@@ -44497,13 +44497,17 @@ impl GameState {
                     referenced_lki.insert(ObjectIncarnationRef::of(*object_id, incarnation));
                 }
             }
-            // CR 400.7 + CR 608.2h: tap and damage events name specific
+            // CR 400.7 + CR 608.2h: tap, turn-face-up, and damage events name specific
             // incarnations; pending triggers still read their full departure
             // snapshots, not the latest history for a new object with the same id.
             if let GameEvent::PermanentTapped {
                 object_id: source_id,
                 incarnation: Some(incarnation),
                 ..
+            }
+            | GameEvent::TurnedFaceUp {
+                object_id: source_id,
+                incarnation: Some(incarnation),
             }
             | GameEvent::DamageDealt {
                 source_id,
@@ -44884,6 +44888,10 @@ impl GameState {
                     incarnation: Some(incarnation),
                     ..
                 }
+                | GameEvent::TurnedFaceUp {
+                    object_id,
+                    incarnation: Some(incarnation),
+                }
                 | GameEvent::SpellCast {
                     object_id,
                     cast_incarnation: Some(incarnation),
@@ -45013,7 +45021,9 @@ impl GameState {
                 | GameEvent::Flipped { .. }
                 | GameEvent::Specialized { .. }
                 | GameEvent::DayNightChanged { .. }
-                | GameEvent::TurnedFaceUp { .. }
+                | GameEvent::TurnedFaceUp {
+                    incarnation: None, ..
+                }
                 | GameEvent::TurnedFaceDown { .. }
                 | GameEvent::CardsRevealed { .. }
                 | GameEvent::ChosenNumbersRevealed { .. }

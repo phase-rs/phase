@@ -1437,6 +1437,13 @@ pub(crate) fn event_context_incarnation(
                 incarnation: Some(incarnation),
                 ..
             } if *object_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
+            // CR 400.7 + CR 608.2h: a turn-face-up trigger stamps the permanent's
+            // battlefield incarnation so departed/blinked LKI resolves its turned-up
+            // characteristics (Pyrotechnic Performer).
+            GameEvent::TurnedFaceUp {
+                object_id,
+                incarnation: Some(incarnation),
+            } if *object_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
             // CR 400.7 + CR 608.2h: a cast-spell trigger stamps the spell's stack incarnation so
             // countered-spell LKI resolves its stack characteristics (Sorcerer Class Level 3).
             GameEvent::SpellCast {
@@ -4058,7 +4065,7 @@ pub(crate) fn extract_source_from_event(
         GameEvent::Transformed { object_id } => Some(*object_id),
         // CR 710.4: the flipped permanent is the event's subject.
         GameEvent::Flipped { object_id } => Some(*object_id),
-        GameEvent::TurnedFaceUp { object_id } => Some(*object_id),
+        GameEvent::TurnedFaceUp { object_id, .. } => Some(*object_id),
         GameEvent::TurnedFaceDown { object_id } => Some(*object_id),
         GameEvent::Cycled { object_id, .. } => Some(*object_id),
         GameEvent::CreatureSuspected { object_id } => Some(*object_id),
@@ -5526,6 +5533,10 @@ mod tests {
             GameEvent::PermanentTapped {
                 object_id: named,
                 caused_by: None,
+                incarnation: Some(3),
+            },
+            GameEvent::TurnedFaceUp {
+                object_id: named,
                 incarnation: Some(3),
             },
             GameEvent::SpellCast {

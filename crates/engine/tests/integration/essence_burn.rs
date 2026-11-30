@@ -1062,10 +1062,9 @@ fn essence_burn_face_down_keeps_die_exile() {
     priority_for(&mut r, P0);
     let out = r.cast(open).target_object(host).resolve();
     out.assert_zone(&[open], Zone::Graveyard);
-    assert!(out
-        .events()
-        .iter()
-        .any(|event| matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == host)));
+    assert!(out.events().iter().any(
+        |event| matches!(event, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == host)
+    ));
     assert_eq!(r.state().objects[&host].incarnation, incarnation);
     assert_eq!(r.state().objects[&host].damage_marked, 0);
     assert_eq!(live_resolution_count(&r, host), 1);
@@ -1143,7 +1142,7 @@ fn essence_burn_face_up_keeps_die_exile() {
         let out = r.cast(open).target_object(host).resolve();
         out.assert_zone(&[open], Zone::Graveyard);
         assert!(out.events().iter().any(
-            |event| matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == host)
+            |event| matches!(event, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == host)
         ));
         let obj = &r.state().objects[&host];
         assert!(!obj.face_down);

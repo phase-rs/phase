@@ -13358,4 +13358,144 @@ mod attacked_referent_recipient_tests {
             );
         }
     }
+
+    /// CR 120.1 + CR 608.2b + CR 608.2c + CR 702.15b: `TargetOnly -> DamageEachPlayer {
+    /// damage_source: Some(DamageSource::Target), amount: Power { Anaphoric } }`:
+    /// (a) When `TargetOnly` has no surviving target (`targets: vec![]`), chain descent marks
+    ///     `TargetDamageSourceBinding::Illegal` and `resolve_each_player_portions` deals 0 damage
+    ///     with zero `DamageDealt` events — never falling back to `ability.source_id` even when
+    ///     `ability.source_id` is a 5/5 creature on the battlefield.
+    /// (b) When `TargetOnly` targets a 4/4 lifelink creature while `ability.source_id` is a 1/1
+    ///     without lifelink, `resolve_object_pt`'s `Anaphoric` fallback reads the 4/4's power (4,
+    ///     not 1), deals 4 damage to each opponent attributed to `target_creature`, and grants the
+    ///     controller +4 lifelink life per opponent.
+    #[test]
+    fn damage_each_player_target_source_illegal_subject_and_anaphoric_power() {
+        use crate::types::ability::{DamageSource, PlayerFilter};
+        use crate::types::keywords::Keyword;
+
+        let make_creature = |state: &mut GameState,
+                             card_id: u64,
+                             name: &str,
+                             power: i32,
+                             toughness: i32,
+                             lifelink: bool|
+         -> ObjectId {
+            let id = create_object(
+                state,
+                CardId(card_id),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.power = Some(power);
+            obj.base_power = Some(power);
+            obj.toughness = Some(toughness);
+            obj.base_toughness = Some(toughness);
+            if lifelink {
+                obj.keywords.push(Keyword::Lifelink);
+                obj.base_keywords.push(Keyword::Lifelink);
+            }
+            id
+        };
+
+        let make_chain = |source: ObjectId, targets: Vec<TargetRef>| -> ResolvedAbility {
+            let child = ResolvedAbility::new(
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::Anaphoric,
+                        },
+                    },
+                    player_filter: PlayerFilter::Opponent,
+                    damage_source: Some(DamageSource::Target),
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            );
+            ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Typed(
+                        TypedFilter::creature().controller(ControllerRef::You),
+                    ),
+                },
+                targets,
+                source,
+                PlayerId(0),
+            )
+            .sub_ability(child)
+        };
+
+        // --- Sub-case (a): pruned/illegal target subject must deal 0 damage and never fall back ---
+        {
+            let mut state = GameState::new(FormatConfig::standard(), 3, 91);
+            let source_5_5 = make_creature(&mut state, 100, "Host Five-Five", 5, 5, false);
+            let ability = make_chain(source_5_5, vec![]);
+
+            let mut events = Vec::new();
+            crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
+                .unwrap();
+
+            assert_eq!(
+                state.players[1].life, 20,
+                "CR 608.2b: illegal target subject deals 0 to P1 (no fallback to 5/5 source)"
+            );
+            assert_eq!(
+                state.players[2].life, 20,
+                "CR 608.2b: illegal target subject deals 0 to P2 (no fallback to 5/5 source)"
+            );
+            assert_eq!(state.players[0].life, 20);
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, GameEvent::DamageDealt { .. })),
+                "CR 608.2b: illegal target subject must emit zero DamageDealt events, got {events:?}"
+            );
+        }
+
+        // --- Sub-case (b): legal 4/4 lifelink target vs 1/1 non-lifelink source ---
+        {
+            let mut state = GameState::new(FormatConfig::standard(), 3, 92);
+            let source_1_1 = make_creature(&mut state, 101, "Host One-One", 1, 1, false);
+            let target_4_4 = make_creature(&mut state, 102, "Lifelink Four-Four", 4, 4, true);
+            let ability = make_chain(source_1_1, vec![TargetRef::Object(target_4_4)]);
+
+            let mut events = Vec::new();
+            crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
+                .unwrap();
+
+            assert_eq!(
+                state.players[1].life, 16,
+                "CR 608.2c: Power(Anaphoric) reads target 4/4's power (4), not source 1/1's power (1)"
+            );
+            assert_eq!(
+                state.players[2].life, 16,
+                "CR 608.2c: P2 takes 4 damage from target 4/4"
+            );
+            assert_eq!(
+                state.players[0].life, 28,
+                "CR 120.1 + CR 702.15b: P0 gains +8 lifelink life (+4 per opponent) from target 4/4"
+            );
+            let damage_hits: Vec<(ObjectId, PlayerId, u32)> = events
+                .iter()
+                .filter_map(|e| match e {
+                    GameEvent::DamageDealt {
+                        source_id,
+                        target: TargetRef::Player(pid),
+                        amount,
+                        ..
+                    } => Some((*source_id, *pid, *amount)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                damage_hits,
+                vec![(target_4_4, PlayerId(1), 4), (target_4_4, PlayerId(2), 4)],
+                "CR 120.1: DamageDealt must attribute to target_4_4 (never source_1_1)"
+            );
+        }
+    }
 }

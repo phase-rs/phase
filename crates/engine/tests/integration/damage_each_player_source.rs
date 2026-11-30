@@ -20,11 +20,11 @@ use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastingVariant, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -66,6 +66,9 @@ const ORIGIN_OF_THOR_ORACLE: &str =
 I — You may discard a card. If you do, draw two cards.\n\
 II — Whenever you cast a spell this turn, put a +1/+1 counter on target creature you control.\n\
 III — Target creature you control deals damage equal to its power to each opponent.";
+
+const PYROTECHNIC_PERFORMER_ORACLE: &str = "Disguise {R} (You may cast this card face down for {3} as a 2/2 creature with ward {2}. Turn it face up any time for its disguise cost.)\n\
+Whenever this creature or another creature you control is turned face up, that creature deals damage equal to its power to each opponent.";
 
 fn mana_units(types: &[ManaType]) -> Vec<ManaUnit> {
     types
@@ -1221,11 +1224,11 @@ fn v7_ingris_replacement_pause_resume_preserves_non_self_source_and_departed_lki
 // V8 — Kediss, Emberclaw Familiar & Hawkeye's Bow
 // ============================================================================
 
-/// CR 120.1 + CR 608.2k (Kediss 2020-11-10 ruling):
-/// (a) In a 3-player Commander game, a 3/3 lifelink commander dealing combat
-///     damage to P1 triggers Kediss, causing the commander (NOT Kediss) to deal
-///     3 noncombat damage to P2 ONLY (never P1, no re-trigger), granting P0 +6
-///     total lifelink life (+3 combat + +3 noncombat).
+/// CR 120.1 + CR 608.2k + CR 903.3 (Kediss 2020-11-10 ruling):
+/// (a) In a 3-player Commander game, Kalitas, Traitor of Ghet (3/4 lifelink
+///     commander) dealing combat damage to P1 triggers Kediss, causing Kalitas
+///     (NOT Kediss) to deal 3 noncombat damage to P2 ONLY (never P1, no
+///     re-trigger), granting P0 +6 total lifelink life (+3 combat + +3 noncombat).
 /// (b) Equipping Hawkeye's Bow onto Healer's Hawk and tapping it (attacking)
 ///     triggers Hawkeye's Bow to have Healer's Hawk deal 1 damage to each
 ///     opponent (`source_id == hawk`, +2 lifelink life for P0).
@@ -1248,14 +1251,17 @@ fn v8_kediss_and_hawkeyes_bow_non_self_damage_source() {
             })
             .from_oracle_text_with_keywords(&["Partner"], KEDISS_ORACLE)
             .id();
-        let commander = scenario
-            .add_creature(P0, "Lifelink Commander", 3, 3)
-            .as_legendary()
-            .lifelink()
-            .commander()
-            .id();
+        let commander =
+            scenario.add_real_card(P0, "Kalitas, Traitor of Ghet", Zone::Battlefield, db);
 
         let mut runner = scenario.build();
+        // CR 903.3: designate Kalitas, Traitor of Ghet as P0's commander in place.
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&commander)
+            .expect("Kalitas, Traitor of Ghet exists")
+            .is_commander = true;
         let p0_start = runner.life(P0);
         let p1_start = runner.life(P1);
         let p2_start = runner.life(P2);
@@ -1560,5 +1566,379 @@ fn v9_origin_of_thor_chapter_iii_single_target_slot_and_illegal_target_fizzle() 
             hits.is_empty(),
             "CR 608.2b: fizzled target-sourced DamageEachPlayer must emit zero DamageDealt events, got {hits:?}"
         );
+    }
+}
+
+// ============================================================================
+// Regression — Eshki, Temur's Roar: SpellCast P/T live on stack & countered LKI
+// ============================================================================
+
+/// CR 608.2h + CR 400.7: Eshki, Temur's Roar ("Whenever you cast a creature spell,
+/// put a +1/+1 counter on Eshki. If that spell's power is 4 or greater, draw a
+/// card. If that spell's power is 6 or greater, Eshki deals damage equal to
+/// Eshki's power to each opponent.") reads the cast creature spell's power from
+/// `Zone::Stack` while live and from stack exit LKI when countered:
+/// (a) Casting Colossal Dreadmaw (6/6) live on the stack puts a +1/+1 counter on
+///     Eshki (2/2 -> 3/3), draws 1 card, and deals 3 damage to each opponent.
+/// (b) When Counterspell counters Colossal Dreadmaw before Eshki's trigger
+///     resolves, stack LKI still sees power 6 (>= 4 and >= 6), so Eshki still
+///     gets the +1/+1 counter, draws 1 card, and deals 3 damage to each opponent.
+#[test]
+fn eshki_temurs_roar_reads_cast_creature_spell_power_live_on_stack_and_countered_lki() {
+    let db = shared_card_db().expect("integration card fixture must load");
+
+    // --- Sub-case (a): live creature spell on the stack ---
+    {
+        let mut scenario = GameScenario::new_n_player(3, 57);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let eshki = scenario.add_real_card(P0, "Eshki, Temur's Roar", Zone::Battlefield, db);
+        let dreadmaw = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Hand, db);
+        scenario.add_card_to_library_top(P0, "Forest");
+        scenario.with_mana_pool(
+            P0,
+            mana_units(&[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Green,
+                ManaType::Green,
+            ]),
+        );
+
+        let mut runner = scenario.build();
+        let outcome = runner.cast(dreadmaw).resolve();
+        assert_settled(&runner, "Eshki live creature spell on stack");
+
+        assert_eq!(
+            runner.state().objects[&dreadmaw].zone,
+            Zone::Battlefield,
+            "reach-guard: Colossal Dreadmaw resolved onto the battlefield"
+        );
+        assert_eq!(
+            runner.state().objects[&eshki]
+                .counters
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            1,
+            "Eshki received a +1/+1 counter"
+        );
+        assert_eq!(
+            runner.state().objects[&eshki].power,
+            Some(3),
+            "Eshki is 3/3 after the +1/+1 counter"
+        );
+        assert_eq!(
+            runner.state().players[P0.0 as usize].hand.len(),
+            1,
+            "CR 608.2h: live spell power 6 >= 4 caused P0 to draw 1 card"
+        );
+        assert_eq!(
+            runner.life(P1),
+            17,
+            "CR 608.2h: live spell power 6 >= 6 caused Eshki to deal 3 damage to P1"
+        );
+        assert_eq!(
+            runner.life(P2),
+            17,
+            "CR 608.2h: live spell power 6 >= 6 caused Eshki to deal 3 damage to P2"
+        );
+        let hits = damage_events_to_players(outcome.events());
+        assert_eq!(hits, vec![(eshki, P1, 3, false), (eshki, P2, 3, false)]);
+    }
+
+    // --- Sub-case (b): Colossal Dreadmaw countered before Eshki's trigger resolves ---
+    {
+        let mut scenario = GameScenario::new_n_player(3, 58);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let eshki = scenario.add_real_card(P0, "Eshki, Temur's Roar", Zone::Battlefield, db);
+        let dreadmaw = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Hand, db);
+        let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+        scenario.add_card_to_library_top(P0, "Forest");
+        scenario.with_mana_pool(
+            P0,
+            mana_units(&[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Green,
+                ManaType::Green,
+            ]),
+        );
+        scenario.with_mana_pool(P1, mana_units(&[ManaType::Blue, ManaType::Blue]));
+
+        let mut runner = scenario.build();
+        runner.cast(dreadmaw).commit();
+        assert_eq!(
+            runner.state().stack.len(),
+            2,
+            "reach-guard: Colossal Dreadmaw + Eshki trigger are on the stack"
+        );
+
+        pass_priority_until(&mut runner, P1);
+        runner.cast(counterspell).target_object(dreadmaw).commit();
+        resolve_top_entry_collecting_events(&mut runner);
+        assert_eq!(
+            runner.state().objects[&dreadmaw].zone,
+            Zone::Graveyard,
+            "reach-guard: Colossal Dreadmaw was countered into the graveyard"
+        );
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "reach-guard: Eshki's trigger remains on the stack"
+        );
+
+        let events = resolve_stack_collecting_events(&mut runner);
+        assert_settled(&runner, "Eshki countered creature spell LKI");
+
+        assert_eq!(
+            runner.state().objects[&eshki]
+                .counters
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            1,
+            "Eshki received a +1/+1 counter"
+        );
+        assert_eq!(
+            runner.state().players[P0.0 as usize].hand.len(),
+            1,
+            "CR 400.7 + CR 608.2h: countered spell stack LKI power 6 >= 4 drew 1 card"
+        );
+        assert_eq!(
+            runner.life(P1),
+            17,
+            "CR 400.7 + CR 608.2h: countered spell stack LKI power 6 >= 6 dealt 3 to P1"
+        );
+        assert_eq!(
+            runner.life(P2),
+            17,
+            "CR 400.7 + CR 608.2h: countered spell stack LKI power 6 >= 6 dealt 3 to P2"
+        );
+        let hits = damage_events_to_players(&events);
+        assert_eq!(hits, vec![(eshki, P1, 3, false), (eshki, P2, 3, false)]);
+    }
+}
+
+// ============================================================================
+// Pyrotechnic Performer — TurnedFaceUp LKI (CR 400.7 + CR 608.2h + CR 702.15c)
+// ============================================================================
+
+/// CR 400.7 + CR 608.2h + CR 702.15c + CR 702.37e + CR 708.8 (Pyrotechnic
+/// Performer 2024-02-02 ruling): turning a face-down Glacial Stalker (4/5,
+/// enchanted with Lifelink) face up via `GameAction::TurnFaceUp` stamps the
+/// permanent's battlefield incarnation on `GameEvent::TurnedFaceUp`.
+/// (a) Destroyed by Murder before Pyrotechnic Performer's trigger resolves:
+///     departed LKI supplies both its power (4, not Performer's 3) and lifelink
+///     (+8 life to P0, `source_id == stalker`).
+/// (b) Blinked by Cloudshift before Pyrotechnic Performer's trigger resolves:
+///     the new incarnation on the battlefield has NO lifelink, yet the trigger
+///     reads the old turned-up incarnation's exit LKI and still grants P0 +8 life.
+#[test]
+fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
+    let db = shared_card_db().expect("integration card fixture must load");
+
+    let add_performer = |scenario: &mut GameScenario| -> ObjectId {
+        scenario
+            .add_creature(P0, "Pyrotechnic Performer", 3, 2)
+            .with_subtypes(vec!["Lizard", "Assassin"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            })
+            .from_oracle_text_with_keywords(&["Disguise"], PYROTECHNIC_PERFORMER_ORACLE)
+            .id()
+    };
+
+    // --- Sub-case (a): turned-up Glacial Stalker destroyed by Murder before resolution ---
+    {
+        let mut scenario = GameScenario::new_n_player(3, 59);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let performer = add_performer(&mut scenario);
+        let stalker = scenario.add_real_card(P0, "Glacial Stalker", Zone::Hand, db);
+        let lifelink_aura = scenario.add_real_card(P0, "Lifelink", Zone::Hand, db);
+        let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+        // {3} face-down cast + {W} Lifelink + {4}{U} Morph turn-face-up
+        scenario.with_mana_pool(
+            P0,
+            mana_units(&[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::White,
+            ]),
+        );
+        for _ in 0..3 {
+            scenario.add_basic_land(P1, ManaColor::Black);
+        }
+
+        let mut runner = scenario.build();
+        runner
+            .cast(stalker)
+            .casting_variant(CastingVariant::FaceDown)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .resolve();
+        assert!(
+            runner.state().objects[&stalker].face_down,
+            "reach-guard: Glacial Stalker entered face down as a 2/2"
+        );
+        runner.cast(lifelink_aura).target_object(stalker).resolve();
+        assert!(
+            runner.state().objects[&stalker]
+                .keywords
+                .contains(&Keyword::Lifelink),
+            "reach-guard: face-down Glacial Stalker has lifelink from Aura"
+        );
+
+        let expected_incarnation = runner.state().objects[&stalker].incarnation;
+        let flip_res = runner
+            .act(GameAction::TurnFaceUp {
+                object_id: stalker,
+                x: 0,
+            })
+            .expect("turn Glacial Stalker face up via Morph");
+        assert!(
+            flip_res.events.iter().any(|e| matches!(
+                e,
+                GameEvent::TurnedFaceUp {
+                    object_id,
+                    incarnation,
+                } if *object_id == stalker && *incarnation == Some(expected_incarnation)
+            )),
+            "reach-guard: TurnedFaceUp must stamp the turned-up permanent's incarnation"
+        );
+        assert!(!runner.state().objects[&stalker].face_down);
+        assert_eq!(runner.state().objects[&stalker].power, Some(4));
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "reach-guard: Pyrotechnic Performer trigger is on the stack"
+        );
+
+        // P1 responds with Murder destroying Glacial Stalker before Performer's trigger resolves.
+        pass_priority_until(&mut runner, P1);
+        runner.cast(murder).target_object(stalker).commit();
+        resolve_top_entry_collecting_events(&mut runner);
+        assert_eq!(
+            runner.state().objects[&stalker].zone,
+            Zone::Graveyard,
+            "reach-guard: Glacial Stalker died before Pyrotechnic Performer's trigger resolved"
+        );
+        assert_eq!(runner.state().stack.len(), 1);
+
+        let events = resolve_stack_collecting_events(&mut runner);
+        assert_settled(&runner, "Pyrotechnic Performer destroyed LKI");
+
+        assert_eq!(
+            runner.life(P1),
+            16,
+            "2024-02-02 ruling: departed Glacial Stalker LKI power (4) deals 4 to P1"
+        );
+        assert_eq!(runner.life(P2), 16);
+        assert_eq!(
+            runner.life(P0),
+            28,
+            "CR 702.15c: departed Glacial Stalker LKI lifelink grants +8 life (+4 per opponent)"
+        );
+        let hits = damage_events_to_players(&events);
+        assert_eq!(hits, vec![(stalker, P1, 4, false), (stalker, P2, 4, false)]);
+        assert!(hits.iter().all(|(src, _, _, _)| *src != performer));
+    }
+
+    // --- Sub-case (b): turned-up Glacial Stalker blinked by Cloudshift (CR 400.7) ---
+    {
+        let mut scenario = GameScenario::new_n_player(3, 60);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let performer = add_performer(&mut scenario);
+        let stalker = scenario.add_real_card(P0, "Glacial Stalker", Zone::Hand, db);
+        let lifelink_aura = scenario.add_real_card(P0, "Lifelink", Zone::Hand, db);
+        let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+        // {3} face-down cast + {W} Lifelink + {4}{U} Morph + {W} Cloudshift
+        scenario.with_mana_pool(
+            P0,
+            mana_units(&[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::White,
+                ManaType::White,
+            ]),
+        );
+
+        let mut runner = scenario.build();
+        runner
+            .cast(stalker)
+            .casting_variant(CastingVariant::FaceDown)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .resolve();
+        runner.cast(lifelink_aura).target_object(stalker).resolve();
+        assert!(runner.state().objects[&stalker]
+            .keywords
+            .contains(&Keyword::Lifelink));
+
+        let old_incarnation = runner.state().objects[&stalker].incarnation;
+        runner
+            .act(GameAction::TurnFaceUp {
+                object_id: stalker,
+                x: 0,
+            })
+            .expect("turn Glacial Stalker face up via Morph");
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "reach-guard: Pyrotechnic Performer trigger is on the stack"
+        );
+
+        // P0 blinks Glacial Stalker with Cloudshift; Aura Lifelink falls off and incarnation changes.
+        runner.cast(cloudshift).target_object(stalker).commit();
+        resolve_top_entry_collecting_events(&mut runner);
+        assert_eq!(runner.state().objects[&stalker].zone, Zone::Battlefield);
+        assert_ne!(
+            runner.state().objects[&stalker].incarnation,
+            old_incarnation,
+            "reach-guard: Cloudshift created a new incarnation of Glacial Stalker"
+        );
+        assert!(
+            !runner.state().objects[&stalker]
+                .keywords
+                .contains(&Keyword::Lifelink),
+            "reach-guard: new blinked incarnation has NO lifelink"
+        );
+        assert_eq!(
+            runner.state().objects[&lifelink_aura].zone,
+            Zone::Graveyard,
+            "reach-guard: Aura Lifelink fell off into graveyard"
+        );
+
+        let events = resolve_stack_collecting_events(&mut runner);
+        assert_settled(&runner, "Pyrotechnic Performer blinked LKI");
+
+        assert_eq!(runner.life(P1), 16);
+        assert_eq!(runner.life(P2), 16);
+        assert_eq!(
+            runner.life(P0),
+            28,
+            "CR 400.7 + CR 608.2h + CR 702.15c: old turned-up incarnation's exit LKI had lifelink (+8 life), not the new blinked object"
+        );
+        let hits = damage_events_to_players(&events);
+        assert_eq!(hits, vec![(stalker, P1, 4, false), (stalker, P2, 4, false)]);
+        assert!(hits.iter().all(|(src, _, _, _)| *src != performer));
     }
 }

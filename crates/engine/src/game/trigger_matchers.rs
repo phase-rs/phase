@@ -5095,7 +5095,7 @@ pub(super) fn match_turn_face_up(
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    let GameEvent::TurnedFaceUp { object_id } = event else {
+    let GameEvent::TurnedFaceUp { object_id, .. } = event else {
         return false;
     };
     // CR 603.2a: Filter on the face-up object when a subject filter is present
@@ -19507,7 +19507,10 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::Any);
         trigger.valid_target = Some(TargetFilter::Controller);
 
-        let event = GameEvent::TurnedFaceUp { object_id: flipped };
+        let event = GameEvent::TurnedFaceUp {
+            object_id: flipped,
+            incarnation: None,
+        };
         assert!(match_turn_face_up(
             &event,
             &trigger,
@@ -19536,7 +19539,10 @@ mod tests {
         let mut trigger = make_trigger(TriggerMode::TurnFaceUp);
         trigger.valid_target = Some(TargetFilter::Controller);
 
-        let event = GameEvent::TurnedFaceUp { object_id: flipped };
+        let event = GameEvent::TurnedFaceUp {
+            object_id: flipped,
+            incarnation: None,
+        };
         assert!(!match_turn_face_up(
             &event,
             &trigger,

@@ -9410,8 +9410,16 @@ fn trigger_event_source_identity(
             .find(|record| record.object_id == object_id)
             .and_then(|record| record.incarnation)
             .map(|incarnation| (incarnation, Zone::Battlefield)),
-        // CR 400.7: the remaining stamped events (tapped, blocked, combat
-        // damage source) name a permanent's battlefield incarnation.
+        // CR 608.2h + CR 400.7: a cast spell's expected live zone is the stack;
+        // once it leaves the stack (e.g., countered before the trigger resolves),
+        // `read_object_characteristic_for_incarnation` reads its stack exit LKI.
+        crate::types::events::GameEvent::SpellCast {
+            object_id: event_object,
+            cast_incarnation: Some(incarnation),
+            ..
+        } if *event_object == object_id => Some((*incarnation, Zone::Stack)),
+        // CR 400.7: the remaining stamped events (tapped, blocked, turned face
+        // up, combat damage source) name a permanent's battlefield incarnation.
         _ => crate::game::targeting::event_context_incarnation(
             &crate::types::ability::TargetFilter::TriggeringSource,
             &event,
@@ -9427,8 +9435,9 @@ fn trigger_event_source_identity(
 /// information, which is exact after the step's `lki_cache` is cleared and
 /// after a same-id object has returned. Other zone-change events read their
 /// pinned incarnation. Mana value uses the record's destination zone, while
-/// power and toughness retain their battlefield lookup. Unpinned events use
-/// the characteristic's usual reader.
+/// power and toughness retain their battlefield lookup except when the pinned
+/// event lives on the stack (CR 608.2h: a cast spell's expected zone is
+/// `Zone::Stack`). Unpinned events use the characteristic's usual reader.
 fn read_trigger_event_source_characteristic<F, G>(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
@@ -9449,11 +9458,19 @@ where
     }
     let (id, pin) = trigger_event_source_identity(state, ability, trigger_context)?;
     if let Some((incarnation, destination)) = pin {
+        // CR 608.2h: a stack-pinned event (`SpellCast`) expects its live object on
+        // the stack, so a battlefield zone override for `ZoneChanged` P/T reads
+        // must never clobber `Zone::Stack`.
+        let expected_zone = match (destination, live_zone_override) {
+            (Zone::Stack, _) => Zone::Stack,
+            (_, Some(override_zone)) => override_zone,
+            (zone, None) => zone,
+        };
         read_object_characteristic_for_incarnation(
             state,
             id,
             Some(incarnation),
-            live_zone_override.unwrap_or(destination),
+            expected_zone,
             obj_extract,
             lki_extract,
         )

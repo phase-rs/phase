@@ -1829,7 +1829,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             card_seg(state, *merged_id),
         ],
 
-        GameEvent::TurnedFaceUp { object_id } => {
+        GameEvent::TurnedFaceUp { object_id, .. } => {
             vec![card_seg(state, *object_id), text(" is turned face up")]
         }
 

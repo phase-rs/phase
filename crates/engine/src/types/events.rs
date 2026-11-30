@@ -1904,6 +1904,12 @@ pub enum GameEvent {
     },
     TurnedFaceUp {
         object_id: ObjectId,
+        /// CR 400.7 + CR 608.2h: the permanent's battlefield incarnation at the
+        /// instant it was turned face up, so a trigger referencing "that creature"
+        /// (e.g., Pyrotechnic Performer) resolves departed or blinked LKI for the
+        /// turned-up incarnation rather than a later object sharing `object_id`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
     },
     /// CR 701.27b: A face-up permanent was turned face down by a resolving effect
     /// (Cyber Conversion). Distinct from `Transformed` — turning face down and

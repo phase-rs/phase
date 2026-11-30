@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Effect::DamageEachPlayer gains optional damage_source: Option<DamageSource> (CR 120.1); older peers would silently drop damage_source and misattribute non-self each-player damage to the ability source"
+  "reason": "Effect::DamageEachPlayer gains optional damage_source: Option<DamageSource> (CR 120.1) and GameEvent::TurnedFaceUp gains optional incarnation: Option<u64> (CR 400.7 + CR 608.2h); older peers would silently drop damage_source and misattribute non-self each-player damage to the ability source or lose turned-face-up LKI incarnation identity"
 }

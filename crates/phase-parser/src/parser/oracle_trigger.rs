@@ -15476,6 +15476,40 @@ fn parse_self_cycle_trigger_head(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 608.2k + CR 701.32b + CR 904.9: player-actor trigger heads whose direct
+/// object is the ability's own source ("Whenever you tap ~ for mana", Zhur-Taa
+/// Druid; "When you set this scheme in motion", Know Naught but Fire). A bare
+/// "it" in the effect body refers to the ability's own source (`SelfRef`).
+fn parse_self_player_actor_trigger_head(input: &str) -> OracleResult<'_, ()> {
+    let self_tap_for_mana = (
+        tag("you tap "),
+        alt((
+            tag("~"),
+            tag("this creature"),
+            tag("this permanent"),
+            tag("this artifact"),
+            tag("this land"),
+        )),
+        tag(" for mana"),
+    );
+    let self_set_in_motion = (
+        tag("you set "),
+        alt((tag("this scheme"), tag("~"))),
+        tag(" in motion"),
+    );
+    value(
+        (),
+        terminated(
+            preceded(
+                alt((tag("when "), tag("whenever "))),
+                alt((value((), self_tap_for_mana), value((), self_set_in_motion))),
+            ),
+            (opt(tag(",")), eof),
+        ),
+    )
+    .parse(input)
+}
+
 fn trigger_object_pronoun_ref_for_condition(
     condition_text: &str,
     trigger_subject: &TargetFilter,
@@ -15483,6 +15517,12 @@ fn trigger_object_pronoun_ref_for_condition(
     let lower = condition_text.to_lowercase();
     // CR 608.2k + CR 702.29c: "it" refers to the card named by the cycle trigger.
     if parse_self_cycle_trigger_head(&lower).is_ok() {
+        return Some(TargetFilter::SelfRef);
+    }
+    // CR 608.2k + CR 701.32b: "it" refers to the ability's own source when a
+    // player-actor trigger head names self directly (Zhur-Taa Druid, Know
+    // Naught but Fire).
+    if parse_self_player_actor_trigger_head(&lower).is_ok() {
         return Some(TargetFilter::SelfRef);
     }
 
