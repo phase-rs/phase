@@ -2,8 +2,12 @@ import { Component, Suspense, type ComponentProps, useCallback, useEffect, useSt
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
-import { getPlayerId } from "../../hooks/usePlayerId";
+import { GAME_Z_LAYER } from "../../constants/ui";
+import { useCanActForWaitingState, getPlayerId } from "../../hooks/usePlayerId";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { reportBoundaryError } from "../../services/telemetryEvents";
+import { useGameStore } from "../../stores/gameStore";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -22,16 +26,16 @@ const Dice3D = safeLazy(
   "Dice3D",
   loadDice3DModule,
   (m) => m.Dice3D,
-  function StaticDice3D({ result, onSettle }: Dice3DFallbackProps) {
-    return <SettledPlaceholder label={String(result)} onSettle={onSettle} />;
+  function StaticDice3D({ result, size, onSettle }: Dice3DFallbackProps) {
+    return <SettledPlaceholder label={String(result)} size={size} onSettle={onSettle} />;
   },
 );
 const Coin3D = safeLazy(
   "Coin3D",
   loadCoin3DModule,
   (m) => m.Coin3D,
-  function StaticCoin3D({ face, labels, onSettle }: Coin3DFallbackProps) {
-    return <SettledPlaceholder label={labels?.[face] ?? face} onSettle={onSettle} />;
+  function StaticCoin3D({ face, labels, size, onSettle }: Coin3DFallbackProps) {
+    return <SettledPlaceholder label={labels?.[face] ?? face} size={size} onSettle={onSettle} />;
   },
 );
 
@@ -41,6 +45,9 @@ type Dice3DFallbackProps = ComponentProps<typeof Dice3DImpl>;
 type Coin3DFallbackProps = ComponentProps<typeof Coin3DImpl>;
 
 const DIE_SIZE = 132;
+/** The coin's size in the compact arrangement: a bottom-docked log on a short
+ *  screen leaves too little board above it for the full face. */
+const COIN_SIZE_COMPACT = 80;
 
 // Accent RGB triples (sans `rgb(...)`) so they compose into rgba()/gradients.
 const GOLD = "251,191,36"; // amber-400 — the winner / emphasis accent
@@ -74,8 +81,8 @@ function hasWebGL(): boolean {
 /**
  * Full-screen dice-roll / coin-flip moment. Gated on `uiStore.diceRoll` (set by
  * `flashDiceRoll`), it animates the engine's already-known result in real 3D.
- * Mirrors the TurnBanner pattern: `fixed inset-0`, AnimatePresence,
- * pointer-events-none. Falls back to a static result under reduced-motion, when
+ * `fixed inset-0` with AnimatePresence; its backdrop button skips the roll
+ * unless the roll has yielded to a decision prompt (below). Falls back to a static result under reduced-motion, when
  * WebGL is unavailable, or when an ability roll never reports its landing
  * (`uiStore.diceRollStalled`). The roll is cosmetic, so degrading is safe.
  *
@@ -84,6 +91,13 @@ function hasWebGL(): boolean {
  * sequenced ahead of the mulligan UI in `GamePage` (CR 103.1 before CR 103.5),
  * so the two never compete; the raised z-index is defense-in-depth for in-game
  * rolls that can fire while other overlays are up.
+ *
+ * An in-game roll yields while this player has a decision to make (the roll's
+ * own result can open one), or while a physical contest is on screen (it takes
+ * clicks without naming one acting player): the result moves to the top, drops beneath the
+ * dialog layers so a prompt draws over it, and lets every click through, with
+ * no backdrop, skip button, hint or Escape binding. It still closes on its own
+ * countdown. The contest never yields: it holds until the player dismisses it.
  *
  * Its side gutters bound the captions that name a player (the roll winner, a
  * coin flip's outcome): each sits in a row as wide as the overlay inside them,
@@ -98,12 +112,26 @@ export function DiceRollOverlay() {
   // A roll whose landing never arrived shows its static result, as one whose
   // renderer threw does (the boundary's fallback).
   const animate = !shouldReduceMotion && hasWebGL() && !diceRollStalled;
+  const canAct = useCanActForWaitingState();
+  const waitingForType = useGameStore((s) => s.waitingFor?.type);
+  const isCompactHeight = useIsCompactHeight();
+  const logPanelOpen = useUiStore((s) => s.logPanelOpen);
+  // Below `lg` the log docks under the board (GamePage's `lg:flex-row` and the
+  // panel's `lg:h-full`); at `lg` it is a side column that does not shorten the
+  // board. This overlay is portaled to `document.body` and spans the viewport;
+  // a bottom-docked log on a compact height leaves little board visible above
+  // it, so the coin shrinks and the top padding tightens to fit.
+  const logDocksBelow = !useMediaQuery("(min-width: 1024px)");
+  const tightHeight = isCompactHeight && logPanelOpen && logDocksBelow;
+  const yieldsToPrompt =
+    diceRoll?.context !== "startingPlayer" &&
+    (waitingForType === "PhysicalContest" || (canAct && waitingForType !== "Priority"));
 
   // Tap-to-skip via keyboard: Escape dismisses the current roll (advancing to
   // the next queued one, or clearing the overlay). Bound only while a roll is
-  // showing so it never shadows Escape elsewhere.
+  // showing and not yielding, so it never shadows Escape elsewhere.
   useEffect(() => {
-    if (!diceRoll) return;
+    if (!diceRoll || yieldsToPrompt) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -112,7 +140,7 @@ export function DiceRollOverlay() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [diceRoll, skipDiceRoll]);
+  }, [diceRoll, yieldsToPrompt, skipDiceRoll]);
 
   // Prefetch the code-split 3D chunk on mount. Every game opens with the
   // starting-player contest (CR 103.1), so `three` is needed within seconds —
@@ -138,7 +166,11 @@ export function DiceRollOverlay() {
     <AnimatePresence>
       {diceRoll && (
         <motion.div
-          className={`fixed inset-0 z-[55] flex items-center justify-center pointer-events-none ${BANNER_TITLE_GUTTERS}`}
+          className={`fixed inset-0 flex justify-center pointer-events-none ${
+            yieldsToPrompt
+              ? `${GAME_Z_LAYER.boardChoiceGrid} items-start ${tightHeight ? "pt-2" : "pt-16"}`
+              : "z-[55] items-center"
+          } ${BANNER_TITLE_GUTTERS}`}
           role="status"
           aria-live="polite"
           initial={{ opacity: 0 }}
@@ -149,30 +181,34 @@ export function DiceRollOverlay() {
           {/* Vignette backdrop: darker at the edges, focusing the eye centrally.
               Clickable (pointer-events re-enabled) to skip the roll — the overlay
               itself stays pointer-events-none so it never traps board input. */}
-          <button
-            type="button"
-            aria-label={dismissHint}
-            onClick={skipDiceRoll}
-            className="absolute inset-0 cursor-pointer bg-[radial-gradient(circle_at_center,rgba(2,6,23,0.55),rgba(2,6,23,0.86)_70%)] backdrop-blur-[2px] pointer-events-auto"
-          />
+          {!yieldsToPrompt && (
+            <button
+              type="button"
+              aria-label={dismissHint}
+              onClick={skipDiceRoll}
+              className="absolute inset-0 cursor-pointer bg-[radial-gradient(circle_at_center,rgba(2,6,23,0.55),rgba(2,6,23,0.86)_70%)] backdrop-blur-[2px] pointer-events-auto"
+            />
+          )}
           {/* Keyed by payload identity so each roll the FIFO advances to gets a
               fresh component instance (resets settle state, re-runs the 3D mount),
               and by `animate` so a roll that falls back to its static face
               remounts already landed. */}
           <DiceRollBoundary
             key={`${diceRollKey(diceRoll)}:${animate ? "animated" : "static"}`}
-            fallback={<DiceRollContent payload={diceRoll} animate={false} />}
+            fallback={<DiceRollContent payload={diceRoll} animate={false} compact={tightHeight} />}
           >
-            <DiceRollContent payload={diceRoll} animate={animate} />
+            <DiceRollContent payload={diceRoll} animate={animate} compact={tightHeight} />
           </DiceRollBoundary>
-          <motion.span
-            className="pointer-events-none absolute bottom-8 text-xs font-medium uppercase tracking-[0.2em] text-slate-400/70"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 1, duration: 0.5 }}
-          >
-            {dismissHint}
-          </motion.span>
+          {!yieldsToPrompt && (
+            <motion.span
+              className="pointer-events-none absolute bottom-8 text-xs font-medium uppercase tracking-[0.2em] text-slate-400/70"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 1, duration: 0.5 }}
+            >
+              {dismissHint}
+            </motion.span>
+          )}
         </motion.div>
       )}
     </AnimatePresence>
@@ -217,7 +253,15 @@ function diceRollKey(payload: DiceRollPayload): string {
   return key;
 }
 
-function DiceRollContent({ payload, animate }: { payload: DiceRollPayload; animate: boolean }) {
+function DiceRollContent({
+  payload,
+  animate,
+  compact,
+}: {
+  payload: DiceRollPayload;
+  animate: boolean;
+  compact: boolean;
+}) {
   const { t } = useTranslation();
   const speedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const settleDiceRoll = useUiStore((s) => s.settleDiceRoll);
@@ -236,6 +280,7 @@ function DiceRollContent({ payload, animate }: { payload: DiceRollPayload; anima
       <CoinFlip
         payload={payload}
         animate={animate}
+        compact={compact}
         speedMultiplier={speedMultiplier}
         playerLabel={playerLabel}
         onLanded={onLanded}
@@ -269,12 +314,14 @@ function DiceRollContent({ payload, animate }: { payload: DiceRollPayload; anima
 function CoinFlip({
   payload,
   animate,
+  compact,
   speedMultiplier,
   playerLabel,
   onLanded,
 }: {
   payload: Extract<DiceRollPayload, { kind: "coin" }>;
   animate: boolean;
+  compact: boolean;
   speedMultiplier: number;
   playerLabel: (playerId: number) => string;
   onLanded: () => void;
@@ -296,42 +343,53 @@ function CoinFlip({
     ? t("diceRoll.wonCoinFlip", { name: playerLabel(payload.playerId) })
     : t("diceRoll.lostCoinFlip", { name: playerLabel(payload.playerId) });
   const outcomeRef = useBannerTitleFit(outcome, COIN_OUTCOME_MINIMUM_REM);
+  // The board visible above the bottom log fits the coin only this small.
+  const coinSize = compact ? COIN_SIZE_COMPACT : DIE_SIZE;
 
   return (
-    <div className="relative flex w-full flex-col items-center gap-4 select-none">
-      <span className="text-sm font-semibold uppercase tracking-[0.25em] text-slate-400">
+    <div
+      className={`relative flex w-full flex-col items-center select-none ${compact ? "gap-2" : "gap-4"}`}
+    >
+      <span
+        className={`font-semibold uppercase tracking-[0.25em] text-slate-400 ${compact ? "text-xs" : "text-sm"}`}
+      >
         {t("diceRoll.coinFlip")}
       </span>
       <DieFace
         animate={animate}
         accent={settled ? resultAccent : NEUTRAL}
         emphasize={settled}
+        size={coinSize}
         onSettle={onSettle}
       >
         {(handleSettle) =>
           animate ? (
-            <Suspense fallback={<DiePlaceholder label="" />}>
+            <Suspense fallback={<DiePlaceholder label="" size={coinSize} />}>
               <Coin3D
                 face={face}
                 speedMultiplier={speedMultiplier}
                 onSettle={handleSettle}
-                size={DIE_SIZE}
+                size={coinSize}
                 labels={{ heads: t("diceRoll.heads"), tails: t("diceRoll.tails") }}
               />
             </Suspense>
           ) : (
-            <DiePlaceholder label={t(`diceRoll.${face}`)} />
+            <DiePlaceholder label={t(`diceRoll.${face}`)} size={coinSize} />
           )
         }
       </DieFace>
       {/* Holds a one-line banner's height so the coin doesn't shift when it
           lands. A long name that wraps grows the row instead of spilling out.
           As wide as the overlay inside its gutters: the banner's line. */}
-      <div className="flex min-h-14 w-full items-center justify-center">
+      <div
+        className={`flex w-full items-center justify-center ${compact ? "min-h-8" : "min-h-14"}`}
+      >
         {settled && (
           <motion.span
             ref={outcomeRef}
-            className="rounded-full border px-5 py-2 text-center text-balance text-2xl font-extrabold uppercase tracking-wide"
+            className={`rounded-full border text-center text-balance font-extrabold uppercase tracking-wide ${
+              compact ? "px-3 py-1 text-base" : "px-5 py-2 text-2xl"
+            }`}
             initial={{ opacity: 0, scale: 0.82, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={{ type: "spring", stiffness: 260, damping: 20 }}
@@ -575,6 +633,7 @@ function DieFace({
   emphasize = false,
   ignored = false,
   value,
+  size = DIE_SIZE,
   onSettle,
 }: {
   children: (handleSettle: () => void) => ReactNode;
@@ -585,6 +644,8 @@ function DieFace({
   ignored?: boolean;
   /** When set, a numeric result badge pops in below the die as it lands. */
   value?: number;
+  /** Edge length of the face; the caller may shrink it for a short column. */
+  size?: number;
   onSettle?: () => void;
 }) {
   const { t } = useTranslation();
@@ -609,7 +670,7 @@ function DieFace({
     >
       <div
         className={`relative rounded-2xl${ignored ? " opacity-60 saturate-50" : ""}`}
-        style={{ width: DIE_SIZE, height: DIE_SIZE }}
+        style={{ width: size, height: size }}
       >
         {/* Lingering glow for the emphasized die (the contest winner, a landed coin). */}
         {emphasize && (
@@ -687,11 +748,11 @@ function DieFace({
 /** Static stand-in for the 3D die: the result face as plain text. Used as the
  *  Suspense fallback while `three` loads, and as the reduced-motion / no-WebGL
  *  presentation. */
-function DiePlaceholder({ label }: { label: string }) {
+function DiePlaceholder({ label, size = DIE_SIZE }: { label: string; size?: number }) {
   return (
     <div
       className="flex h-full w-full items-center justify-center rounded-2xl bg-slate-800/90 font-extrabold text-slate-100"
-      style={{ fontSize: DIE_SIZE * 0.42 }}
+      style={{ fontSize: size * 0.42 }}
     >
       {label}
     </div>
@@ -700,9 +761,17 @@ function DiePlaceholder({ label }: { label: string }) {
 
 /** The static stand-in used as a `safeLazy` fallback: shows the result and
  *  reports settled on mount, since there is no 3D animation to wait for. */
-function SettledPlaceholder({ label, onSettle }: { label: string; onSettle?: () => void }) {
+function SettledPlaceholder({
+  label,
+  size = DIE_SIZE,
+  onSettle,
+}: {
+  label: string;
+  size?: number;
+  onSettle?: () => void;
+}) {
   useEffect(() => {
     onSettle?.();
   }, [onSettle]);
-  return <DiePlaceholder label={label} />;
+  return <DiePlaceholder label={label} size={size} />;
 }

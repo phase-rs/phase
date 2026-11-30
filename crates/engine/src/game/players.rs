@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::game::game_object::{ExileSupplier, ObjectIdentityBindingExt};
 use crate::types::ability::{AggregateFunction, ControllerRef, PlayerRelation, SeatDirection};
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::GameState;
@@ -391,7 +392,7 @@ pub fn apnap_order_from(
             | ControllerRef::ParentTargetController
             | ControllerRef::EventTargetController
             | ControllerRef::ParentTargetOwner
-            | ControllerRef::DefendingPlayer
+            | ControllerRef::DefendingPlayer { .. }
             | ControllerRef::SourceChosenPlayer
             | ControllerRef::ChosenPlayer { .. }
             | ControllerRef::TriggeringPlayer
@@ -418,6 +419,10 @@ pub fn apnap_order_from(
 /// links of the incarnation this read is made for. The final linked-exile LKI
 /// fallback is incarnation-bounded the same way (CR 400.7). A record with a
 /// trigger source context reads `linked_exile_pile`.
+///
+/// Pair filtering is limited to bound reads through `linked_exile_pile`;
+/// a raw zone-change snapshot and `links_for_reader` (e.g. cast permissions)
+/// retain their source-scoped reads.
 pub fn linked_exile_cards_for_source(
     state: &GameState,
     source_id: ObjectId,
@@ -446,7 +451,7 @@ pub fn linked_exile_cards_for_source(
     let linked: Vec<LinkedExileSnapshot> =
         crate::game::exile_links::links_for_reader(state, source_id, reader)
             .filter_map(|link| {
-                crate::game::exile_links::exiled_card_snapshot(state, link.exiled_id)
+                crate::game::exile_links::exiled_card_snapshot(state, link.exiled_id, link.supplier)
             })
             .collect();
     if !linked.is_empty() {
@@ -462,33 +467,257 @@ pub fn linked_exile_cards_for_source(
         .collect()
 }
 
-/// CR 607.2a + CR 400.7: The cards linked to a trigger bound to `source`: its
-/// latched snapshot plus the linked-exile LKI recorded for that incarnation
-/// (its departure pile and what it exiled after departing).
-pub fn linked_exile_pile(
-    state: &GameState,
-    source: &TriggerSourceContext,
-) -> Vec<LinkedExileSnapshot> {
+/// CR 607.5 + CR 607.2a: the resolving ability's provenance for the bound
+/// source. `None` is unknown; `Granted` identifies a grant but not its effect.
+fn pile_reader_pair(state: &GameState, source: &TriggerSourceContext) -> Option<ExileSupplier> {
+    crate::game::exile_links::resolving_exile_supplier(state, source.identity.reference.object_id)
+}
+
+/// CR 607.1 + CR 607.5: latched and LKI reads. A characteristic pair
+/// (`Paired`) reads only its own pair's pile (`ExileSupplier::pairs_with`), so
+/// it refuses a granted exile and a different pair's exile. A granted reader
+/// (abilities acquired as a linked pair by one effect, CR 607.5) does not read a
+/// characteristic pile either: a `Paired` supplier is refused, a `Granted` one
+/// admitted. Unknown provenance (`None`) on either side keeps the legacy
+/// fail-open behavior. The grant's effect identity is not tracked, so two
+/// unrelated grants on the same object can still share a latched or LKI pile.
+/// The strict-pairing sibling is `ExileSupplier::pairs_with`.
+fn pair_compatible(supplier: Option<ExileSupplier>, reader: Option<ExileSupplier>) -> bool {
+    use ExileSupplier::{Granted, Paired};
+
+    match (supplier, reader) {
+        (None, _) | (Some(_), None) => true,
+        (Some(Granted), Some(Granted)) => true,
+        (Some(Paired(_)), Some(Granted)) | (Some(Granted), Some(Paired(_))) => false,
+        (Some(supplier @ Paired(_)), Some(reader @ Paired(_))) => supplier.pairs_with(reader),
+    }
+}
+
+/// CR 607.2a + CR 607.5: the latched half of a bound trigger's pile — the
+/// snapshot taken when the trigger latched, admitted by the pair rule.
+fn latched_pile_entries<'a>(
+    source: &'a TriggerSourceContext,
+    reader: Option<ExileSupplier>,
+) -> impl Iterator<Item = LinkedExileSnapshot> + 'a {
+    source
+        .linked_exile_snapshot
+        .iter()
+        .filter(move |snap| pair_compatible(snap.supplier, reader))
+        .cloned()
+}
+
+/// CR 608.2h + CR 607.2a + CR 400.7 + CR 607.5: the links the bound incarnation
+/// has made since the latch. A card exiled with the source after the trigger
+/// latched (by an earlier instance of the same doubled trigger, CR 603.2d)
+/// belongs to a resolving read. It is read only while the bound incarnation is
+/// still the current object in the zone it was observed in — a source that
+/// changed zones is a new object whose links are not this trigger's — and only
+/// for a card exiled by an ability of the reading ability's own pair; with no
+/// known reading pair no later link is admitted. The read is the latch's own
+/// surface (`live_linked_exile_snapshots`), so an off-battlefield source reads
+/// no live links.
+fn live_pile_entries<'a>(
+    state: &'a GameState,
+    source: &'a TriggerSourceContext,
+    reader: Option<ExileSupplier>,
+) -> impl Iterator<Item = LinkedExileSnapshot> + 'a {
     let bound = source.identity.reference;
-    let mut pile = source.linked_exile_snapshot.clone();
-    // `departed`, not `admits`: an entry whose successor is this incarnation
-    // belongs to an earlier departure, a different object.
-    let later = state
+    source
+        .identity
+        .is_current(state)
+        .then(|| {
+            crate::game::zones::live_linked_exile_snapshots(
+                state,
+                bound.object_id,
+                source.identity.expected_zone,
+            )
+        })
+        .into_iter()
+        .flatten()
+        .filter(move |snap| {
+            snap.supplier
+                .zip(reader)
+                .is_some_and(|(supplier, reader)| supplier.pairs_with(reader))
+        })
+}
+
+/// CR 607.2a + CR 400.7 + CR 607.5: the linked-exile LKI recorded for the bound
+/// incarnation — its departure pile and what it exiled after departing.
+/// `departed`, not `admits`: an entry whose successor is this incarnation
+/// belongs to an earlier departure, a different object.
+fn later_pile_entries<'a>(
+    state: &'a GameState,
+    source: &'a TriggerSourceContext,
+    reader: Option<ExileSupplier>,
+) -> impl Iterator<Item = LinkedExileSnapshot> + 'a {
+    let bound = source.identity.reference;
+    state
         .linked_exile_lki
         .get(&bound.object_id)
         .into_iter()
         .flatten()
-        .filter(|lki| lki.departed == bound.incarnation)
-        .flat_map(|lki| &lki.snapshot);
-    for snap in later {
-        if !pile
+        .filter(move |lki| lki.departed == bound.incarnation)
+        .flat_map(|lki| &lki.snapshot)
+        .filter(move |snap| pair_compatible(snap.supplier, reader))
+        .cloned()
+}
+
+/// CR 607.2a + CR 400.7 + CR 607.5: every entry of the pile of a trigger bound to
+/// `source`, in order, possibly repeating a card: its latched snapshot, then —
+/// while the bound incarnation is still the current object in its observed
+/// zone — the links that object has made since, then the linked-exile LKI
+/// recorded for that incarnation. The one admission rule behind
+/// [`linked_exile_pile`], [`linked_exile_pile_holds`] and
+/// [`linked_exile_pile_as_latched`].
+fn pile_entries<'a>(
+    state: &'a GameState,
+    source: &'a TriggerSourceContext,
+) -> impl Iterator<Item = LinkedExileSnapshot> + 'a {
+    let reader = pile_reader_pair(state, source);
+    latched_pile_entries(source, reader)
+        .chain(live_pile_entries(state, source, reader))
+        .chain(later_pile_entries(state, source, reader))
+}
+
+/// CR 400.7: one entry per card incarnation, first occurrence wins — the same
+/// card exiled again is a new object and keeps its own entry.
+fn de_duplicated(entries: impl Iterator<Item = LinkedExileSnapshot>) -> Vec<LinkedExileSnapshot> {
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .filter(|snap| seen.insert((snap.exiled_id, snap.incarnation)))
+        .collect()
+}
+
+/// CR 607.2a + CR 400.7 + CR 607.5: The cards linked to a trigger bound to
+/// `source` (see [`pile_entries`]), once per card incarnation.
+pub fn linked_exile_pile(
+    state: &GameState,
+    source: &TriggerSourceContext,
+) -> Vec<LinkedExileSnapshot> {
+    de_duplicated(pile_entries(state, source))
+}
+
+/// CR 608.2h + CR 607.2a: the cards a free grant made by a resolving trigger
+/// reads — the latch plus the linked-exile LKI of its bound incarnation, the
+/// same admission rule as [`linked_exile_pile`] and de-duplicated the same way.
+/// A free grant keeps the pool main gives it, the pile as the trigger latched
+/// it. This deliberately does not widen the pool to cards the same resolution
+/// exiles: that is main's behaviour, a pre-existing gap relative to CR 607.2a,
+/// not a reading the rules require. The engine has no election seam between a
+/// free grant and a card's own cast-from-exile permission, so this read
+/// preserves the grant's own pool rather than growing it.
+pub(crate) fn linked_exile_pile_as_latched(
+    state: &GameState,
+    source: &TriggerSourceContext,
+) -> Vec<LinkedExileSnapshot> {
+    let reader = pile_reader_pair(state, source);
+    de_duplicated(
+        latched_pile_entries(source, reader).chain(later_pile_entries(state, source, reader)),
+    )
+}
+
+/// CR 607.2a + CR 400.7: whether `exiled_id` is a card of the pile of a trigger
+/// bound to `source` that is still in exile as the same object. The same answer
+/// as `linked_exile_pile(..).any(..)`, without building and de-duplicating the
+/// pile for every candidate of a zone scan.
+pub fn linked_exile_pile_holds(
+    state: &GameState,
+    source: &TriggerSourceContext,
+    exiled_id: ObjectId,
+) -> bool {
+    pile_entries(state, source)
+        .any(|snap| snap.exiled_id == exiled_id && snap.is_still_exiled(state))
+}
+
+/// CR 607.2a + CR 400.7 + CR 607.5: whether `object_id` is a card "exiled with" the source a
+/// filter is read for, still in exile as the object the pile entry captured. A trigger-bound
+/// read answers from the pile of the trigger's bound incarnation
+/// ([`linked_exile_pile_holds`]); any other context reads the live links of the incarnation
+/// the read is made for ([`linked_exile_cards_for_source`]). The per-candidate authority behind
+/// the `ExiledBySource` filter arm; [`LinkedExilePile`] is its once-per-scan materialization.
+pub fn exiled_by_source_holds(
+    state: &GameState,
+    source_id: ObjectId,
+    trigger_source: Option<&TriggerSourceContext>,
+    object_id: ObjectId,
+) -> bool {
+    match trigger_source {
+        Some(source) => linked_exile_pile_holds(state, source, object_id),
+        None => linked_exile_cards_for_source(state, source_id)
             .iter()
-            .any(|p| p.exiled_id == snap.exiled_id && p.incarnation == snap.incarnation)
-        {
-            pile.push(snap.clone());
+            .any(|entry| entry.exiled_id == object_id && entry.is_still_exiled(state)),
+    }
+}
+
+/// CR 607.2a + CR 400.7 + CR 607.5: the cards of one "cards exiled with ~" pile, materialized
+/// once for a whole zone scan.
+///
+/// A per-candidate membership probe scans the flat link store (O(candidates x links)); the
+/// pile is instead read once per zone scan
+/// (`filter::with_scan_linked_pile`) from the same admission rule (`pile_entries` /
+/// `linked_exile_cards_for_source`), so direct `ExiledBySource` membership reads the store once
+/// per scan. Nested quantity reads still look up per candidate as on main: a `Cmc` threshold
+/// through `resolve_filter_threshold`, an `ObjectScope::OwnedLinkedExileCard` read through
+/// `linked_exile_cards_for_source` (e.g. Triple Triad); a candidate whose context is not served
+/// by the view (a different source or trigger) falls back to the direct probe
+/// ([`exiled_by_source_holds`]), so answers never depend on the view.
+///
+/// The view is a scan-local borrowed value carried by `FilterContext`; it is never stored on
+/// state, so it cannot go stale across a mutation.
+#[derive(Debug)]
+pub struct LinkedExilePile<'a> {
+    source_id: ObjectId,
+    trigger_source: Option<&'a TriggerSourceContext>,
+    /// Exiled ids with at least one admitted entry that is still in exile as the captured object:
+    /// exactly the ids [`exiled_by_source_holds`] answers `true` for.
+    members: std::collections::HashSet<ObjectId>,
+}
+
+impl<'a> LinkedExilePile<'a> {
+    /// Read the pile of `source_id` (or of the trigger's bound incarnation) once.
+    pub fn read(
+        state: &GameState,
+        source_id: ObjectId,
+        trigger_source: Option<&'a TriggerSourceContext>,
+    ) -> Self {
+        let members = match trigger_source {
+            Some(source) => pile_entries(state, source)
+                .filter(|snap| snap.is_still_exiled(state))
+                .map(|snap| snap.exiled_id)
+                .collect(),
+            None => linked_exile_cards_for_source(state, source_id)
+                .into_iter()
+                .filter(|snap| snap.is_still_exiled(state))
+                .map(|snap| snap.exiled_id)
+                .collect(),
+        };
+        Self {
+            source_id,
+            trigger_source,
+            members,
         }
     }
-    pile
+
+    /// Whether this view answers a read made for `source_id` / `trigger_source`. A nested
+    /// evaluation that rebinds either is a different pile and falls back to the direct probe.
+    /// The pile of a trigger read is a function of the whole latched context (its bound
+    /// incarnation, latched snapshot and observed zone), so the context compares whole.
+    pub fn serves(
+        &self,
+        source_id: ObjectId,
+        trigger_source: Option<&TriggerSourceContext>,
+    ) -> bool {
+        self.source_id == source_id
+            && match (self.trigger_source, trigger_source) {
+                (None, None) => true,
+                (Some(read_for), Some(asked)) => std::ptr::eq(read_for, asked) || read_for == asked,
+                (Some(_), None) | (None, Some(_)) => false,
+            }
+    }
+
+    pub fn contains(&self, object_id: ObjectId) -> bool {
+        self.members.contains(&object_id)
+    }
 }
 
 /// CR 406.6 + CR 607.1: Returns true if `player` owns at least one card currently
@@ -511,7 +740,10 @@ pub fn teammates(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
 }
 
 /// CR 810.9a + CR 810.9d: Fold a player population into one i32 by aggregating
-/// each DISTINCT team's shared `team_life_total` exactly once (dedup by team).
+/// each DISTINCT team's exact shared total ([`team_life_sum`]) exactly once
+/// (dedup by team), then saturating the result into `i32` once, so a Sum stays
+/// exact whenever the result fits, even when a team above `i32::MAX` and a team
+/// below 0 fold back into range.
 /// Min/Max = extremum over team totals; Sum = Σ team totals (no double-count).
 /// Empty population → 0. Off-team every player is its own singleton team, so
 /// this matches a per-individual fold: the dedup key is a per-seat variant,
@@ -529,15 +761,24 @@ where
     I: IntoIterator<Item = PlayerId>,
 {
     let mut seen = std::collections::BTreeSet::new();
-    let team_totals = players.into_iter().filter_map(|pid| {
+    let team_sums = players.into_iter().filter_map(|pid| {
         let key = super::topology::shared_life_dedup_key(state, pid);
-        seen.insert(key).then(|| team_life_total(state, pid))
+        seen.insert(key).then(|| team_life_sum(state, pid))
     });
-    match aggregate {
-        AggregateFunction::Max => team_totals.max().unwrap_or(0),
-        AggregateFunction::Min => team_totals.min().unwrap_or(0),
-        AggregateFunction::Sum => team_totals.sum(),
-    }
+    let exact = match aggregate {
+        AggregateFunction::Max => team_sums.max().unwrap_or(0),
+        AggregateFunction::Min => team_sums.min().unwrap_or(0),
+        AggregateFunction::Sum => team_sums.sum(),
+    };
+    super::arithmetic::i64_to_i32_saturating(exact)
+}
+
+/// CR 810.4 + CR 810.9a: the exact value of a player's team's shared life
+/// total: the sum of the living members' `Player::life` fields, in `i64` so no
+/// team can overflow it. Outside a shared-life format it is the player's own
+/// life, and a player who has left the game reads 0, as `team_life_total` does.
+pub(crate) fn team_life_sum(state: &GameState, player: PlayerId) -> i64 {
+    life_fields_total(state, &super::topology::shared_life_members(state, player))
 }
 
 /// CR 810.4 + CR 810.9a: A player's team's shared life total. In non-team
@@ -550,12 +791,65 @@ where
 /// directly. The underlying per-player `life` fields remain the single
 /// source of truth (CR 810.9: life loss/gain still happens to "each player
 /// individually") — this is a pure derived sum, not a separate stored pool.
+/// The reading is the exact [`team_life_sum`] saturated into `i32` once;
+/// saturation keeps the sign, so the CR 810.8c / CR 704.5a "0 or less" check
+/// answers as the exact total does.
 pub fn team_life_total(state: &GameState, player: PlayerId) -> i32 {
-    super::topology::shared_life_members(state, player)
-        .into_iter()
-        .filter_map(|member| state.players.iter().find(|p| p.id == member))
-        .map(|p| p.life)
+    super::arithmetic::i64_to_i32_saturating(team_life_sum(state, player))
+}
+
+/// CR 810.4 + CR 810.9: The stored life fields a life change to `player`
+/// adjusts, in the order the change is stored: `player`'s own field first,
+/// then the other living members of its shared life total in
+/// `topology::shared_life_members` order. Outside a shared-life format this is
+/// `player` alone; `player` is always included, so a player outside every
+/// living team adjusts its own total. Only the writer's life arm
+/// (`GameState::apply_resolved_player_edit`) calls this, once per life change.
+pub(crate) fn life_change_fields(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    if !super::topology::has_shared_life(state, player) {
+        return vec![player];
+    }
+    std::iter::once(player)
+        .chain(
+            super::topology::shared_life_members(state, player)
+                .into_iter()
+                .filter(|&member| member != player),
+        )
+        .collect()
+}
+
+/// CR 810.4 + CR 810.9: The exact sum of the life fields `fields` names, in
+/// `i64` so no team can overflow it. Over [`life_change_fields`] it is the
+/// total a life change adjusts; over `topology::shared_life_members` it is
+/// [`team_life_sum`].
+pub(crate) fn life_fields_total(state: &GameState, fields: &[PlayerId]) -> i64 {
+    fields
+        .iter()
+        .filter_map(|&member| state.players.iter().find(|p| p.id == member))
+        .map(|p| i64::from(p.life))
         .sum()
+}
+
+/// CR 810.9: Stores a change of the total a life change adjusts across the
+/// fields [`life_change_fields`] names. The change lands on the first (the
+/// acting player's own) field first, and only the part that field cannot hold
+/// within the `i32` limits moves on to its teammates, each field saturating at
+/// its own limits. Only the writer's life arm
+/// (`GameState::apply_resolved_player_edit`) calls this.
+pub(crate) fn spread_life_change(state: &mut GameState, fields: &[PlayerId], change: i64) {
+    let mut remaining = change;
+    for &member in fields {
+        if remaining == 0 {
+            break;
+        }
+        let Some(field) = state.players.iter_mut().find(|p| p.id == member) else {
+            continue;
+        };
+        let before = i64::from(field.life);
+        field.life = super::arithmetic::i64_to_i32_saturating(before.saturating_add(remaining));
+        remaining -= i64::from(field.life) - before;
+    }
+    debug_assert_eq!(remaining, 0, "a saturated total always fits its fields");
 }
 
 /// CR 810.10 + CR 810.10a: A player's team's shared poison-counter total.
@@ -721,6 +1015,7 @@ mod tests {
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{CastingVariant, LinkedExileLki, StackEntry, StackEntryKind};
     use crate::types::identifiers::CardId;
+    use crate::types::resolved_commands::ResolvedPlayerEdit;
 
     fn make_state(player_count: u8, config: FormatConfig) -> GameState {
         GameState::new(config, player_count, 0)
@@ -1292,6 +1587,69 @@ mod tests {
         assert_eq!(team_poison_total(&state, PlayerId(2)), 0);
     }
 
+    /// CR 810.4 + CR 810.9a: a Two-Headed Giant team's shared total is the exact
+    /// `i64` sum of its living members' life fields, and the `i32` reading
+    /// saturates it at both limits while keeping its sign: two members at
+    /// `i32::MAX` (or `i32::MIN`) no longer overflow the team reading.
+    #[test]
+    fn team_life_sum_is_exact_and_team_life_total_saturates_at_both_limits() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+
+        state.players[0].life = i32::MAX;
+        state.players[1].life = i32::MAX;
+        assert_eq!(team_life_sum(&state, PlayerId(0)), 4_294_967_294);
+        assert_eq!(team_life_total(&state, PlayerId(0)), i32::MAX);
+
+        state.players[0].life = i32::MIN;
+        state.players[1].life = i32::MIN;
+        assert_eq!(team_life_sum(&state, PlayerId(0)), -4_294_967_296);
+        assert_eq!(team_life_total(&state, PlayerId(0)), i32::MIN);
+
+        // In range: (MAX, MIN) sums to -1 exactly, and both members read the
+        // same team total (CR 810.9a). The opposing team keeps its own 30.
+        state.players[0].life = i32::MAX;
+        state.players[1].life = i32::MIN;
+        assert_eq!(team_life_sum(&state, PlayerId(0)), -1);
+        assert_eq!(team_life_total(&state, PlayerId(0)), -1);
+        assert_eq!(team_life_sum(&state, PlayerId(1)), -1);
+        assert_eq!(team_life_total(&state, PlayerId(1)), -1);
+        assert_eq!(team_life_sum(&state, PlayerId(2)), 30);
+        assert_eq!(team_life_total(&state, PlayerId(2)), 30);
+
+        // Only living members count: an eliminated teammate at MAX adds nothing.
+        state.players[0].life = i32::MAX;
+        state.players[1].life = i32::MAX;
+        eliminate(&mut state, PlayerId(1));
+        assert_eq!(team_life_sum(&state, PlayerId(0)), i64::from(i32::MAX));
+        assert_eq!(team_life_total(&state, PlayerId(0)), i32::MAX);
+
+        // Off-team, the exact sum is the player's own life.
+        let mut commander = GameState::new(FormatConfig::commander(), 4, 0);
+        commander.players[0].life = i32::MIN;
+        assert_eq!(team_life_sum(&commander, PlayerId(0)), i64::from(i32::MIN));
+        assert_eq!(team_life_total(&commander, PlayerId(0)), i32::MIN);
+    }
+
+    /// CR 810.4 + CR 810.9: an eliminated teammate is not part of the shared
+    /// total a life change adjusts. With P1 eliminated at -5 and P0 at
+    /// `i32::MAX`, a gain of 3 for P0 holds P0 at the cap and leaves P1's stored
+    /// field alone; were P1 still counted, the part P0's field cannot hold
+    /// would move P1 to -2.
+    #[test]
+    fn life_gain_at_the_cap_leaves_an_eliminated_teammates_field_alone() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        state.players[0].life = i32::MAX;
+        state.players[1].life = -5;
+        eliminate(&mut state, PlayerId(1));
+
+        state
+            .resolve_and_apply_player_edit(PlayerId(0), ResolvedPlayerEdit::Life { delta: 3 })
+            .unwrap();
+
+        assert_eq!(state.players[0].life, i32::MAX);
+        assert_eq!(state.players[1].life, -5);
+    }
+
     #[test]
     fn archenemy_life_and_poison_are_individual_not_shared_by_side() {
         let mut state = GameState::new(FormatConfig::archenemy(), 4, 0);
@@ -1468,6 +1826,43 @@ mod tests {
         );
     }
 
+    /// CR 810.9a + CR 810.9d: the aggregate folds each team's EXACT shared total
+    /// and saturates into `i32` once at the end, so a team above `i32::MAX` and
+    /// a team below 0 sum back into range exactly.
+    #[test]
+    fn aggregate_over_teams_folds_exact_team_sums_and_saturates_once() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        // Team A (P0 + P1) = 3,000,000,000; team B (P2 + P3) = -2,000,000,000.
+        state.players[0].life = 2_000_000_000;
+        state.players[1].life = 1_000_000_000;
+        state.players[2].life = -1_000_000_000;
+        state.players[3].life = -1_000_000_000;
+        let population = vec![PlayerId(0), PlayerId(2)];
+        // Saturating each team first would give MAX + (-2e9) = 147,483,647.
+        assert_eq!(
+            aggregate_over_teams(&state, population.clone(), AggregateFunction::Sum),
+            1_000_000_000
+        );
+        assert_eq!(
+            aggregate_over_teams(&state, population.clone(), AggregateFunction::Max),
+            i32::MAX
+        );
+        assert_eq!(
+            aggregate_over_teams(&state, population.clone(), AggregateFunction::Min),
+            -2_000_000_000
+        );
+
+        // Two teams at (MAX, 0) each: the exact Sum saturates once at MAX.
+        state.players[0].life = i32::MAX;
+        state.players[1].life = 0;
+        state.players[2].life = i32::MAX;
+        state.players[3].life = 0;
+        assert_eq!(
+            aggregate_over_teams(&state, population, AggregateFunction::Sum),
+            i32::MAX
+        );
+    }
+
     /// CR 904.13b + CR 810.9d: in Archenemy Commander the archenemy's
     /// dedup key must stay distinct from the heroes' shared key even when
     /// the archenemy sits in seat 1 — a bare `TeamId(player.0)` key
@@ -1539,6 +1934,7 @@ mod tests {
                 mana_value: 0,
                 // `departed_pile` makes the card directly in exile.
                 incarnation: 0,
+                supplier: None,
             }],
         }
     }
@@ -1631,6 +2027,7 @@ mod tests {
             owner: PlayerId(1),
             mana_value: 0,
             incarnation: 0,
+            supplier: None,
         };
         let entries = state.linked_exile_lki.get_mut(&source).unwrap();
         entries.push(LinkedExileLki {
@@ -1656,6 +2053,561 @@ mod tests {
         assert_eq!(ids, vec![card, later]);
     }
 
+    /// A battlefield source and two cards in exile, neither linked yet.
+    fn live_source_with_exiles() -> (GameState, ObjectId, ObjectId, ObjectId) {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Source".into(),
+            Zone::Battlefield,
+        );
+        let [first, second] = [CardId(2), CardId(3)].map(|card_id| {
+            create_object(
+                &mut state,
+                card_id,
+                PlayerId(1),
+                "Exiled Card".into(),
+                Zone::Exile,
+            )
+        });
+        (state, source, first, second)
+    }
+
+    fn pile_ids(state: &GameState, context: &TriggerSourceContext) -> Vec<ObjectId> {
+        linked_exile_pile(state, context)
+            .iter()
+            .map(|snapshot| snapshot.exiled_id)
+            .collect()
+    }
+
+    /// An activated ability of `source` whose copiable set is `set` is resolving
+    /// (the live object's incarnation names its creator).
+    fn resolving_characteristic(
+        state: &mut GameState,
+        source: ObjectId,
+        set: crate::types::ability::CharacteristicSetRef,
+    ) {
+        resolving_ability_of(state, source, state.objects[&source].incarnation);
+        let Some(StackEntryKind::ActivatedAbility { ability, .. }) = state
+            .resolving_stack_entry
+            .as_mut()
+            .map(|entry| &mut entry.kind)
+        else {
+            unreachable!("resolving_ability_of pushes an activated ability");
+        };
+        ability.set_source_ability_provenance_recursive(Some(
+            crate::types::ability::AbilityProvenance::Characteristic(set),
+        ));
+    }
+
+    fn copied_set(effect: u64) -> crate::types::ability::CharacteristicSetRef {
+        crate::types::ability::CharacteristicSetRef::Copied(
+            crate::types::ability::CopyEffectInstanceRef {
+                continuous_effect_id: effect,
+                modification_index: 0,
+            },
+        )
+    }
+
+    /// CR 608.2h + CR 607.2a + CR 607.5: while the bound incarnation is still
+    /// current, a card linked to it after the trigger latched by an ability of
+    /// the reading ability's own pair is in the pile, alongside (and
+    /// deduplicated against) the latched snapshot.
+    #[test]
+    fn linked_exile_pile_reads_links_made_after_the_latch_by_the_bound_incarnation() {
+        use crate::types::ability::CharacteristicSetRef::Own;
+        let (mut state, source, first, second) = live_source_with_exiles();
+        resolving_characteristic(&mut state, source, Own);
+        crate::game::exile_links::push_tracked_by_source(&mut state, first, source);
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        assert_eq!(pile_ids(&state, &context), vec![first]);
+
+        crate::game::exile_links::push_tracked_by_source(&mut state, second, source);
+        assert_eq!(pile_ids(&state, &context), vec![first, second]);
+        assert!(linked_exile_pile_holds(&state, &context, second));
+    }
+
+    /// CR 607.2a: the pile reader holds no exclusion of its own for "the card the
+    /// preceding instruction moved" (a card the resolution's ledger names); an
+    /// "other" that means that is written into the reading ability's filter.
+    #[test]
+    fn linked_exile_pile_keeps_a_link_the_resolution_ledger_names() {
+        use crate::types::ability::CharacteristicSetRef::Own;
+        let (mut state, source, first, second) = live_source_with_exiles();
+        resolving_characteristic(&mut state, source, Own);
+        crate::game::exile_links::push_tracked_by_source(&mut state, first, source);
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        crate::game::exile_links::push_tracked_by_source(&mut state, second, source);
+        state.last_zone_changed_ids = vec![second];
+        assert_eq!(pile_ids(&state, &context), vec![first, second]);
+        assert!(linked_exile_pile_holds(&state, &context, second));
+    }
+
+    /// CR 607.5: a card exiled after the latch by another ability pair of the
+    /// same object (a later copy effect's ability) is not the reading
+    /// ability's, whether it is read live or from the latch.
+    #[test]
+    fn linked_exile_pile_excludes_links_of_another_ability_pair() {
+        use crate::types::ability::CharacteristicSetRef::Own;
+        let (mut state, source, first, second) = live_source_with_exiles();
+        resolving_characteristic(&mut state, source, Own);
+        crate::game::exile_links::push_tracked_by_source(&mut state, first, source);
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        // After the latch, an ability of another copiable set exiles `second`.
+        resolving_characteristic(&mut state, source, copied_set(7));
+        crate::game::exile_links::push_tracked_by_source(&mut state, second, source);
+        // The reading ability is the original pair.
+        resolving_characteristic(&mut state, source, Own);
+        assert_eq!(pile_ids(&state, &context), vec![first]);
+        assert!(!linked_exile_pile_holds(&state, &context, second));
+        assert!(linked_exile_pile_holds(&state, &context, first));
+
+        // Reverse order: a card exiled by the other pair BEFORE the latch is
+        // dropped from the latched snapshot when the reader is the original pair.
+        let latched_late = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        assert_eq!(latched_late.linked_exile_snapshot.len(), 2);
+        assert_eq!(pile_ids(&state, &latched_late), vec![first]);
+    }
+
+    /// CR 607.5: a later link no attributable ability made (a cost, a
+    /// replacement effect), and any later link read with no resolving ability of
+    /// the bound source, is not admitted; the latched snapshot is read as before.
+    #[test]
+    fn linked_exile_pile_admits_no_later_link_without_a_known_pair() {
+        use crate::types::ability::CharacteristicSetRef::Own;
+        let (mut state, source, first, second) = live_source_with_exiles();
+        crate::game::exile_links::push_tracked_by_source(&mut state, first, source);
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        // Unattributed exile, read by an attributable reader.
+        crate::game::exile_links::push_tracked_by_source(&mut state, second, source);
+        resolving_characteristic(&mut state, source, Own);
+        assert_eq!(pile_ids(&state, &context), vec![first]);
+        // Attributed exile, read with no resolving ability.
+        let third = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(1),
+            "Third".into(),
+            Zone::Exile,
+        );
+        resolving_characteristic(&mut state, source, Own);
+        crate::game::exile_links::push_tracked_by_source(&mut state, third, source);
+        state.resolving_stack_entry = None;
+        assert_eq!(pile_ids(&state, &context), vec![first]);
+    }
+
+    /// CR 607.1 + CR 607.5: characteristic readers exclude foreign pairs and
+    /// grants; a granted reader excludes every characteristic pair's pile
+    /// (Koh's own ETB exile is not read by its granted trigger). The
+    /// latched/LKI fallback admits unknown provenance and does not distinguish
+    /// grants by effect.
+    #[test]
+    fn linked_exile_pile_supplier_admission_matrix() {
+        use crate::game::game_object::LinkedAbilitySource;
+        use crate::types::ability::CharacteristicSetRef::Own;
+        use crate::types::identifiers::ObjectIncarnationRef;
+        use ExileSupplier::{Granted, Paired};
+
+        let creator = ObjectIncarnationRef::of(ObjectId(1), 1);
+        let own = Paired(LinkedAbilitySource {
+            creator,
+            characteristic_set: Own,
+        });
+        let other = Paired(LinkedAbilitySource {
+            creator,
+            characteristic_set: copied_set(7),
+        });
+        let readers = [None, Some(Granted), Some(own)];
+        for (supplier, expected) in [
+            (None, [true, true, true]),
+            (Some(Granted), [true, true, false]),
+            (Some(own), [true, false, true]),
+            (Some(other), [true, false, false]),
+        ] {
+            for (reader, admitted) in readers.into_iter().zip(expected) {
+                assert_eq!(
+                    pair_compatible(supplier, reader),
+                    admitted,
+                    "supplier {supplier:?}, reader {reader:?}"
+                );
+            }
+        }
+    }
+
+    /// CR 607.1 + CR 607.5: LKI entries made by a foreign pair or a grant
+    /// are dropped; entries of the reading pair and unattributed ones are kept.
+    #[test]
+    fn linked_exile_pile_scopes_lki_entries_to_the_reading_pair() {
+        use crate::game::game_object::LinkedAbilitySource;
+        use crate::types::ability::CharacteristicSetRef::Own;
+        use crate::types::identifiers::ObjectIncarnationRef;
+        let (mut state, source, own, other) = live_source_with_exiles();
+        let unattributed = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(1),
+            "Unattributed".into(),
+            Zone::Exile,
+        );
+        // Synthetic object: this name is fictional, not a real card.
+        let granted = create_object(
+            &mut state,
+            CardId(5),
+            PlayerId(1),
+            "Synthetic Granted Exile".into(),
+            Zone::Exile,
+        );
+        let incarnation = state.objects[&source].incarnation;
+        let pair = |set| {
+            Some(ExileSupplier::Paired(LinkedAbilitySource {
+                creator: ObjectIncarnationRef::of(source, incarnation),
+                characteristic_set: set,
+            }))
+        };
+        let snap = |id, supplier| LinkedExileSnapshot {
+            exiled_id: id,
+            owner: PlayerId(1),
+            mana_value: 0,
+            incarnation: state.objects[&id].incarnation,
+            supplier,
+        };
+        let entry = LinkedExileLki {
+            departed: incarnation,
+            successor: incarnation + 1,
+            snapshot: vec![
+                snap(own, pair(Own)),
+                snap(other, pair(copied_set(7))),
+                snap(granted, Some(ExileSupplier::Granted)),
+                snap(unattributed, None),
+            ],
+        };
+        state.linked_exile_lki.insert(source, vec![entry]);
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        resolving_characteristic(&mut state, source, Own);
+        assert_eq!(pile_ids(&state, &context), vec![own, unattributed]);
+        assert!(!linked_exile_pile_holds(&state, &context, other));
+        assert!(!linked_exile_pile_holds(&state, &context, granted));
+    }
+
+    /// The membership form answers exactly what the vector form does.
+    #[test]
+    fn linked_exile_pile_holds_agrees_with_the_pile() {
+        use crate::types::ability::CharacteristicSetRef::Own;
+        let (mut state, source, first, second) = live_source_with_exiles();
+        resolving_characteristic(&mut state, source, Own);
+        crate::game::exile_links::push_tracked_by_source(&mut state, first, source);
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        crate::game::exile_links::push_tracked_by_source(&mut state, second, source);
+        let mut events = Vec::new();
+        for card in [first, second] {
+            for leave_first in [false, true] {
+                if leave_first {
+                    move_to_zone(&mut state, card, Zone::Graveyard, &mut events);
+                }
+                let expected = linked_exile_pile(&state, &context)
+                    .iter()
+                    .any(|entry| entry.exiled_id == card && entry.is_still_exiled(&state));
+                assert_eq!(linked_exile_pile_holds(&state, &context, card), expected);
+            }
+        }
+    }
+
+    /// Every object id of `state`, in order, with the view's answer next to the direct probe's.
+    fn view_and_probe_answers(
+        state: &GameState,
+        source: ObjectId,
+        trigger_source: Option<&TriggerSourceContext>,
+    ) -> Vec<(ObjectId, bool, bool)> {
+        let view = LinkedExilePile::read(state, source, trigger_source);
+        let mut ids: Vec<ObjectId> = state.objects.keys().copied().collect();
+        ids.sort();
+        ids.into_iter()
+            .map(|id| {
+                (
+                    id,
+                    view.contains(id),
+                    exiled_by_source_holds(state, source, trigger_source, id),
+                )
+            })
+            .collect()
+    }
+
+    /// CR 607.2a + CR 400.7 + CR 607.5: the once-per-scan view answers exactly what the
+    /// per-candidate probe answers, for the trigger-bound reading (latched pile, live links
+    /// made since, a card that left exile) and for the live-link reading, with the CR-derived
+    /// expectation asserted beside the equality.
+    ///
+    /// Mutant: dropping `is_still_exiled` from `LinkedExilePile::read` makes the left-exile
+    /// row answer `true` from the view and `false` from the probe.
+    #[test]
+    fn linked_exile_pile_view_agrees_with_the_direct_probe() {
+        use crate::types::ability::CharacteristicSetRef::Own;
+        let (mut state, source, first, second) = live_source_with_exiles();
+        resolving_characteristic(&mut state, source, Own);
+        crate::game::exile_links::push_tracked_by_source(&mut state, first, source);
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        // `second` is exiled with the source after the trigger latched: the pile reads it live.
+        crate::game::exile_links::push_tracked_by_source(&mut state, second, source);
+        for trigger_source in [Some(&context), None] {
+            let rows = view_and_probe_answers(&state, source, trigger_source);
+            for (id, from_view, from_probe) in &rows {
+                assert_eq!(from_view, from_probe, "{id:?} for {trigger_source:?}");
+            }
+            // Reach guards: both pile cards are members, the source itself is not.
+            assert!(rows.iter().any(|(id, held, _)| *id == first && *held));
+            assert!(rows.iter().any(|(id, held, _)| *id == second && *held));
+            assert!(rows.iter().any(|(id, held, _)| *id == source && !*held));
+        }
+        // CR 400.7: a card that left exile is not a pile card even while its link entry or
+        // latched snapshot remains.
+        let mut events = Vec::new();
+        move_to_zone(&mut state, first, Zone::Graveyard, &mut events);
+        for trigger_source in [Some(&context), None] {
+            let rows = view_and_probe_answers(&state, source, trigger_source);
+            for (id, from_view, from_probe) in &rows {
+                assert_eq!(from_view, from_probe, "{id:?} for {trigger_source:?}");
+            }
+            assert!(rows.iter().any(|(id, held, _)| *id == first && !*held));
+        }
+        // CR 400.7 + CR 603.10a: after the bound incarnation left, its trigger reads the pile it
+        // departed with (the linked-exile LKI); the view agrees with the probe for every card,
+        // including one the successor exiles (the admission rule is `pile_entries`' alone).
+        move_to_zone(&mut state, source, Zone::Graveyard, &mut events);
+        move_to_zone(&mut state, source, Zone::Battlefield, &mut events);
+        let successor_card = create_object(
+            &mut state,
+            CardId(9),
+            PlayerId(1),
+            "Successor Card".into(),
+            Zone::Exile,
+        );
+        crate::game::exile_links::push_tracked_by_source(&mut state, successor_card, source);
+        let rows = view_and_probe_answers(&state, source, Some(&context));
+        for (id, from_view, from_probe) in &rows {
+            assert_eq!(
+                from_view, from_probe,
+                "{id:?} after the source changed zones"
+            );
+        }
+        assert!(
+            rows.iter().any(|(id, held, _)| *id == second && *held),
+            "reach guard: the pile it departed with is still read"
+        );
+    }
+
+    /// CR 607.2a: a view answers only the read it was made for. A nested evaluation that
+    /// rebinds the source, or the trigger context, is not served and reads the store itself.
+    #[test]
+    fn linked_exile_pile_view_serves_only_the_read_it_was_made_for() {
+        let (mut state, source, first, _) = live_source_with_exiles();
+        crate::game::exile_links::push_tracked_by_source(&mut state, first, source);
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        // A second trigger context for the same incarnation whose latched pile differs.
+        let mut other_pile = context.clone();
+        other_pile.linked_exile_snapshot.clear();
+        assert_ne!(context, other_pile, "the two latches read different piles");
+
+        let view = LinkedExilePile::read(&state, source, Some(&context));
+        assert!(view.serves(source, Some(&context)));
+        assert!(
+            view.serves(source, Some(&context.clone())),
+            "a clone of the bound context is the same read"
+        );
+        assert!(!view.serves(source, Some(&other_pile)));
+        assert!(!view.serves(source, None));
+        assert!(!view.serves(ObjectId(source.0 + 1), Some(&context)));
+        let live = LinkedExilePile::read(&state, source, None);
+        assert!(live.serves(source, None));
+        assert!(!live.serves(source, Some(&context)));
+        // Reach guard: a view that served the wrong read would change the answer.
+        assert!(view.contains(first));
+    }
+
+    /// CR 400.7: once the bound incarnation has left, the object that later
+    /// holds the same id is a new object, and its links are not the trigger's.
+    #[test]
+    fn linked_exile_pile_ignores_links_of_a_later_incarnation() {
+        let (mut state, source, first, _) = live_source_with_exiles();
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        let mut events = Vec::new();
+        move_to_zone(&mut state, source, Zone::Graveyard, &mut events);
+        move_to_zone(&mut state, source, Zone::Battlefield, &mut events);
+        crate::game::exile_links::push_tracked_by_source(&mut state, first, source);
+        assert!(linked_ids(&state, source).contains(&first));
+        assert!(
+            pile_ids(&state, &context).is_empty(),
+            "the departed incarnation's trigger must not read its successor's links"
+        );
+    }
+
+    /// Like `resolving_characteristic`, for an ability put on the stack while
+    /// `source` had incarnation `stamp` (a stale reader when `source` has since
+    /// become a new incarnation).
+    fn resolving_characteristic_at(
+        state: &mut GameState,
+        source: ObjectId,
+        stamp: u64,
+        set: crate::types::ability::CharacteristicSetRef,
+    ) {
+        resolving_ability_of(state, source, stamp);
+        let Some(StackEntryKind::ActivatedAbility { ability, .. }) = state
+            .resolving_stack_entry
+            .as_mut()
+            .map(|entry| &mut entry.kind)
+        else {
+            unreachable!("resolving_ability_of pushes an activated ability");
+        };
+        ability.set_source_ability_provenance_recursive(Some(
+            crate::types::ability::AbilityProvenance::Characteristic(set),
+        ));
+    }
+
+    /// CR 400.7 + CR 607.2a + CR 608.2h: a trigger bound to an incarnation that
+    /// has since left reads NONE of the links the object that replaced it holds,
+    /// whatever the link kind. `links_for_reader` admits `UntilSourceLeaves`,
+    /// `UntilOpponentBecomesMonarch`, `ParadigmSource`, `Cipher`, `Haunt` and
+    /// `CraftMaterial` links to every reader (the object they were made for may
+    /// be a later incarnation of the one that made them, CR 400.7d/j), so the
+    /// only thing that stops a stale reader from reading them is the live leg's
+    /// `identity.is_current` gate in `pile_entries`. The fixture makes the link's
+    /// pair EQUAL the stale reader's pair (the link was recorded by an ability of
+    /// the stale incarnation), so the pair filter admits it and only the gate
+    /// refuses; a reader bound to the live incarnation reads the same kind of
+    /// link (the positive control, so the refusal is not vacuous).
+    ///
+    /// Mutant: delete `source.identity.is_current(state)` from the live leg of
+    /// `pile_entries`: every stale-reader assertion below fails (all nine arms).
+    #[test]
+    fn a_stale_reader_never_reads_a_successor_incarnations_link_of_any_kind() {
+        use crate::game::game_object::LinkedAbilitySource;
+        use crate::types::ability::CharacteristicSetRef::Own;
+        use crate::types::game_state::{ExileLink, ExileLinkKind, LookGrant};
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        // Every kind `links_for_reader` matches, each in the form the live
+        // incarnation `live` itself would read.
+        let kinds = |live: u64| {
+            vec![
+                ExileLinkKind::TrackedBySource,
+                ExileLinkKind::CastCost,
+                ExileLinkKind::UntilSourceLeaves {
+                    return_zone: Zone::Battlefield,
+                },
+                ExileLinkKind::UntilOpponentBecomesMonarch {
+                    return_zone: Zone::Battlefield,
+                    controller: PlayerId(0),
+                },
+                ExileLinkKind::ParadigmSource {
+                    player: PlayerId(0),
+                },
+                ExileLinkKind::Cipher,
+                ExileLinkKind::Haunt,
+                ExileLinkKind::CraftMaterial,
+                ExileLinkKind::HideawayLookable {
+                    grant: LookGrant::SourceController,
+                    lookers: std::collections::BTreeSet::from([PlayerId(0)]),
+                    source_incarnation: live,
+                },
+            ]
+        };
+        let arms = kinds(0).len();
+        assert_eq!(arms, 9, "one row per ExileLinkKind arm");
+        for position in 0..arms {
+            let (mut state, source, stale_card, live_card) = live_source_with_exiles();
+            let stale_incarnation = state.objects[&source].incarnation;
+            let stale_context = crate::game::triggers::trigger_source_context_for_latch(
+                &state,
+                &state.objects[&source],
+            );
+            // The source leaves and returns: a new incarnation holds the id.
+            let mut events = Vec::new();
+            move_to_zone(&mut state, source, Zone::Graveyard, &mut events);
+            move_to_zone(&mut state, source, Zone::Battlefield, &mut events);
+            let live_incarnation = state.objects[&source].incarnation;
+            assert_ne!(live_incarnation, stale_incarnation, "a new incarnation");
+            let kind = kinds(live_incarnation)[position].clone();
+
+            // A link of this kind, recorded by an ability of the STALE
+            // incarnation's own pair, on the card the stale reader could read.
+            let pair = |incarnation| {
+                Some(ExileSupplier::Paired(LinkedAbilitySource {
+                    creator: ObjectIncarnationRef::of(source, incarnation),
+                    characteristic_set: Own,
+                }))
+            };
+            state.exile_links.push(ExileLink {
+                exiled_id: stale_card,
+                source_id: source,
+                kind: kind.clone(),
+                supplier: pair(stale_incarnation),
+            });
+            resolving_characteristic_at(&mut state, source, stale_incarnation, Own);
+            assert!(
+                !pile_ids(&state, &stale_context).contains(&stale_card),
+                "{kind:?}: the stale reader must not read the successor's link"
+            );
+            assert!(
+                !linked_exile_pile_holds(&state, &stale_context, stale_card),
+                "{kind:?}: and the membership form agrees"
+            );
+
+            // Positive control: a reader bound to the live incarnation, latched
+            // before its own link existed, reads a link of the same kind made by
+            // an ability of ITS incarnation.
+            let live_context = crate::game::triggers::trigger_source_context_for_latch(
+                &state,
+                &state.objects[&source],
+            );
+            state.exile_links.push(ExileLink {
+                exiled_id: live_card,
+                source_id: source,
+                kind: kind.clone(),
+                supplier: pair(live_incarnation),
+            });
+            resolving_characteristic_at(&mut state, source, live_incarnation, Own);
+            assert!(
+                pile_ids(&state, &live_context).contains(&live_card),
+                "{kind:?}: the live reader reads a link of its own incarnation (control)"
+            );
+            assert!(
+                linked_exile_pile_holds(&state, &live_context, live_card),
+                "{kind:?}: control, membership form"
+            );
+        }
+    }
+
     /// CR 603.10a + CR 607.2a: a leaves record carrying a trigger source context
     /// also reads what the bound incarnation exiled after departing.
     #[test]
@@ -1673,6 +2625,7 @@ mod tests {
             owner: PlayerId(1),
             mana_value: 0,
             incarnation: 0,
+            supplier: None,
         };
         state
             .linked_exile_lki

@@ -694,6 +694,7 @@
     "onlyForXCosts": "{X}を含むコストだけに使う",
     "onlyForAny": "列挙された用途のいずれか1つだけに使う",
     "onlyForSpecialAction": "特定の特別な処理だけに使う",
+    "onlyForSpellProperty": "特定の特性を持つ呪文を唱えるためだけに使う",
     "impossible": "このマナは使えません",
     "convokePayment": "召集による支払い",
     "grantsProperty": "呪文に特性を与える",
@@ -1330,6 +1331,13 @@
       "onlyForFaceDownSpell": "裏向きの呪文にのみ使用可能。",
       "onlyForAny": "次のいずれかの用途にのみ使用可能：{{restrictions}}",
       "onlyForSpecialAction": "特別な処理「{{action}}」にのみ使用可能。",
+      "onlyForSpellProperty": "{{property}}にのみ使用可能。",
+      "spellProperty": {
+        "commander": "あなたの統率者",
+        "notOwnedByCaster": "あなたがオーナーでない呪文",
+        "noAbilities": "能力を持たない呪文",
+        "withoutXInManaCost": "マナ・コストに{X}を含まない呪文"
+      },
       "impossible": "このマナは使用できません。",
       "convokePayment": "この召集の支払いにのみ使用可能。",
       "anySpell": "任意の"
@@ -1511,6 +1519,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "コピーするクリーチャーを1体選択",
+      "singlePrompt": "選んだクリーチャーをコピーします。",
       "title": "コピーするクリーチャーを選択",
       "prompt": "最初に選んだクリーチャーをコピーします。2体目も選んだ場合、そのパワーに等しい数の+1/+1カウンターをコピーの上に置きます。",
       "confirm": "確認",
@@ -2221,6 +2231,14 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "replicate": {
+      "title": "複製コストを支払いますか？",
+      "again": "複製コストをもう一度支払いますか？（支払い済み：{{times}}回）",
+      "decline": "完了",
+      "tapSubtype": "あなたがコントロールするアンタップ状態の{{subtype}}１体をタップする",
+      "tapCreature": "アンタップ状態のクリーチャー１体をタップする",
+      "payEnergy": "エネルギーを{{amount}}点支払う"
+    },
     "gift": {
       "title": "贈り物を約束しますか？",
       "pay": "{{gift}}を約束",
@@ -2291,7 +2309,17 @@
     "decline": "断る",
     "discoverDeclineSuffix": "（残りを一番下に置く）",
     "cascadeDeclineSuffix": "（追放されたカードをすべて一番下に置く）",
-    "graveyardPaidDeclineSuffix": "（墓地に残す）"
+    "graveyardPaidDeclineSuffix": "（墓地に残す）",
+    "alternativePaidEyebrow": "代替コスト",
+    "subtitleAlternativePaid": "マナ・コストを支払う代わりに{{cost}}ことで{{name}}を唱える。または断ってそのままにする。",
+    "castAlternativeSuffix": "（マナ・コストの代わりに{{cost}}）",
+    "alternativePaidDeclineSuffix": "（そのままにする）",
+    "altCostEnergyAmount": "{{amount}}個のエネルギーを支払う",
+    "altCostEnergyManaValue": "そのマナ総量に等しい量のエネルギーを支払う",
+    "altCostLifeAmount": "{{amount}}点のライフを支払う",
+    "altCostLifeManaValue": "そのマナ総量に等しい点数のライフを支払う",
+    "altCostDiscard": "カード1枚を捨てる",
+    "altCostGeneric": "代替コストを支払う"
   },
   "freeCastWindow": {
     "eyebrow": "無料で唱える",
@@ -3116,5 +3144,8 @@
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
     }
+  },
+  "triggerTag": {
+    "more": "他に{{n}}件"
   }
 }

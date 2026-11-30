@@ -1070,7 +1070,7 @@ fn drive_copy_cast(runner: &mut GameRunner, x: u32, target: Option<TargetRef>) {
     }
 }
 
-fn garth_choose(runner: &mut GameRunner, garth: ObjectId, name: &str) {
+pub(crate) fn garth_choose(runner: &mut GameRunner, garth: ObjectId, name: &str) {
     activate_to_the_prompt(runner, garth);
     runner
         .act(GameAction::ChooseOption {
@@ -1430,7 +1430,7 @@ fn an_independent_later_cast_clause_keeps_its_own_target_and_window() {
         );
         assert_eq!(
             *driver,
-            CastFromZoneDriver::LingeringPermission,
+            CastFromZoneDriver::PER_OBJECT_LINGERING,
             "an independent cast clause keeps its window"
         );
     }

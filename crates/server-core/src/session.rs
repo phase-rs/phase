@@ -3006,7 +3006,7 @@ mod tests {
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::game::zones::{add_to_zone, remove_from_zone};
-    use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
+    use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetRef};
     use engine::types::actions::{
         DebugCardCreationKind, MulliganChoice, PrecastCopyShortcutResponse,
         ResolveAllConsentDecision, ResolveAllScope,
@@ -3142,6 +3142,7 @@ mod tests {
                     is_oathbreaker: false,
                     deck_copy_limit: None,
                     deck_size_override: None,
+                    pregame_color_choice: None,
                     metadata: Default::default(),
                     rarities: Default::default(),
                     attraction_lights: vec![],
@@ -5679,15 +5680,15 @@ mod tests {
 
     /// CR 104.3a: "A player who concedes leaves the game immediately." The
     /// concession commits at the engine's action boundary; when its follow-up
-    /// auto-pass resolves an unrepresentable life gain, that follow-up is
+    /// auto-pass resolves an unrepresentable energy gain, that follow-up is
     /// discarded and the session still publishes the departure and its events.
     /// The next ordinary action starts without any concession state and is
-    /// rejected by the same failing tail.
+    /// rejected by the same failing tail. The stack entry is built in code: no
+    /// printed card's ability only gives energy from a hand-placed stack entry;
+    /// the nearest printed card is Fabrication Module ("{4}, {T}: You get
+    /// {E}.").
     #[test]
     fn a_concession_with_a_failing_follow_up_is_published_by_the_session() {
-        use engine::types::ability::{QuantityExpr, TargetFilter};
-        use engine::types::game_state::{AutoPassMode, StackEntry, StackEntryKind};
-
         let mut mgr = SessionManager::new();
         let (code, token0) = mgr
             .create_game_n_players(
@@ -5717,7 +5718,7 @@ mod tests {
                 .expect("another seat");
             state.waiting_for = WaitingFor::Priority { player: holder };
             state.priority_player = holder;
-            state.players[usize::from(holder.0)].life = i32::MAX - 1;
+            state.players[usize::from(holder.0)].energy = u32::MAX - 1;
             state.stack = vec![StackEntry {
                 id: ObjectId(9_001),
                 source_id: ObjectId(9_001),
@@ -5725,9 +5726,8 @@ mod tests {
                 kind: StackEntryKind::ActivatedAbility {
                     source_id: ObjectId(9_001),
                     ability: Box::new(ResolvedAbility::new(
-                        Effect::GainLife {
+                        Effect::GainEnergy {
                             amount: QuantityExpr::Fixed { value: 2 },
-                            player: TargetFilter::Controller,
                         },
                         vec![],
                         ObjectId(9_001),
@@ -5781,8 +5781,8 @@ mod tests {
                 "the failed tail is discarded whole"
             );
             assert_eq!(
-                session.state.players[usize::from(holder.0)].life,
-                i32::MAX - 1
+                session.state.players[usize::from(holder.0)].energy,
+                u32::MAX - 1
             );
         }
 

@@ -3087,6 +3087,7 @@ fn a_room_cast_from_exile_offers_the_face_choice_per_cast() {
         exiled_id: room,
         source_id: permission_source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
 
     cast_room_choosing_front(&mut state, room, CardId(908), "exile");
@@ -3104,6 +3105,7 @@ fn a_room_cast_from_exile_offers_the_face_choice_per_cast() {
         exiled_id: room,
         source_id: permission_source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     let second = apply_as_current(
         &mut state,
@@ -9398,6 +9400,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
         deferred_tapped_permanents: Vec::new(),
+        unpaid_replicate_energy: 0,
         pinned_pool_units: Vec::new(),
         cancel_restore_prepared_source: None,
         payment_mode: crate::types::game_state::CastPaymentMode::Auto,
@@ -9853,6 +9856,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
         deferred_tapped_permanents: Vec::new(),
+        unpaid_replicate_energy: 0,
         pinned_pool_units: Vec::new(),
         cancel_restore_prepared_source: None,
         payment_mode: crate::types::game_state::CastPaymentMode::Auto,
@@ -11975,7 +11979,7 @@ fn non_morph_creature_in_graveyard_offers_no_face_down_cast() {
     );
 }
 
-/// CR 601.2i + CR 708.4: canceling a face-down cast during mana payment must roll
+/// CR 601.2 + CR 733.1 + CR 708.4: canceling a face-down cast during mana payment must roll
 /// the object back to its REAL face in its origin zone — not leave it blanked /
 /// nameless / no-cost. `continue_cast_face_down` blanks the object before payment,
 /// so a `CancelCast` from `WaitingFor::ManaPayment` has to reveal the stashed real
@@ -12028,13 +12032,13 @@ fn face_down_cast_cancel_at_mana_payment_restores_real_card() {
         "precondition: the object must be blanked face down with the real card stashed"
     );
 
-    // Back out of the cast during mana payment (CR 601.2i).
+    // Back out of the cast during mana payment (CR 601.2 + CR 733.1).
     apply_as_current(&mut state, GameAction::CancelCast).expect("cancel must be accepted");
 
     let obj = &state.objects[&morph];
     assert!(
         !obj.face_down,
-        "CR 601.2i: canceling the face-down cast must clear the face-down blank"
+        "CR 601.2 + CR 733.1: canceling the face-down cast must clear the face-down blank"
     );
     assert_eq!(
         obj.name, "Secret Beast",
@@ -12057,7 +12061,7 @@ fn face_down_cast_cancel_at_mana_payment_restores_real_card() {
     assert_eq!(
         obj.zone,
         Zone::Hand,
-        "CR 601.2i: the object returns to its origin zone (hand), not stranded on the stack"
+        "CR 601.2 + CR 733.1: the object returns to its origin zone (hand), not stranded on the stack"
     );
 }
 
@@ -14060,4 +14064,117 @@ fn priority_boundary_unwinds_a_nested_copy_owner_chain() {
         "the inner owner completes before the outer one"
     );
     assert_eq!(state.last_created_token_ids, vec![a]);
+}
+
+/// CR 608.2c + CR 616.1: a list slot never continues a sibling that closed in
+/// an EARLIER action. Unexpected Fangs on an own creature under Hardened
+/// Scales and Branching Evolution pauses at its head's replacement-order
+/// choice; the lifelink slot then runs in the answering action, whose event
+/// buffer starts at 0 again. A sibling left over from the pausing action could
+/// match the slot's depth, verb and buffer length by chance, so the per-action
+/// reset (`clear_player_action_transients`) clears it: for EVERY planted
+/// stale sibling the slot fails closed and its placement carries no lead.
+#[test]
+fn stale_list_slot_sibling_from_an_earlier_action_is_not_continued() {
+    use crate::types::ability::EffectKind;
+    use crate::types::game_state::{ClosedInstruction, InstructionWatch};
+    use crate::types::keywords::KeywordKind;
+
+    const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
+    const BRANCHING_EVOLUTION: &str = "If one or more +1/+1 counters would be put on a creature you control, twice that many +1/+1 counters are put on that creature instead.";
+    const ALL_WILL_BE_ONE: &str = "Whenever you put one or more counters on a permanent or player, this enchantment deals that much damage to target opponent, creature an opponent controls, or planeswalker an opponent controls.";
+    const UNEXPECTED_FANGS: &str = "Put a +1/+1 counter and a lifelink counter on target creature.";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
+    scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
+    scenario.add_enchantment_from_oracle(P0, "All Will Be One", ALL_WILL_BE_ONE);
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let fangs = scenario
+        .add_spell_to_hand_from_oracle(P0, "Unexpected Fangs", true, UNEXPECTED_FANGS)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(fangs).target_object(bear).commit();
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            break;
+        }
+        runner
+            .pass_holding_team()
+            .expect("passing priority resolves Unexpected Fangs");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "reach 1: the head paused on the replacement-order choice, got {:?}",
+        runner.state().waiting_for
+    );
+    let paused = runner.state().clone();
+    let lifelink = CounterType::Keyword(KeywordKind::Lifelink);
+
+    let plant = |kind: EffectKind, watch: InstructionWatch| {
+        let mut hits = Vec::new();
+        for depth in 0..=3 {
+            for end in 0..=64 {
+                let mut state = paused.clone();
+                state.last_closed_instruction = Some(ClosedInstruction {
+                    depth,
+                    kind,
+                    start: 0,
+                    watch,
+                    end,
+                });
+                let result =
+                    apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 })
+                        .expect("the replacement-order choice is accepted");
+                let leads: Vec<_> = result
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        GameEvent::CounterAdded {
+                            object_id,
+                            counter_type,
+                            instruction_lead,
+                            ..
+                        } if *object_id == bear => Some((counter_type.clone(), *instruction_lead)),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    leads
+                        .iter()
+                        .any(|(counter_type, _)| *counter_type == lifelink),
+                    "reach 2: the lifelink slot ran in the answering action \
+                     (depth {depth}, end {end}): {leads:?}"
+                );
+                if leads.iter().any(|(_, lead)| lead.is_some()) {
+                    hits.push((depth, end));
+                }
+            }
+        }
+        hits
+    };
+
+    assert_eq!(
+        plant(EffectKind::PutCounter, InstructionWatch::Watched),
+        Vec::<(usize, usize)>::new(),
+        "a stale sibling from the pausing action was continued at these (depth, end) pairs"
+    );
+    // Counterparts, green in every build: another verb never matches, and an
+    // `Unwatched` sibling proves nothing.
+    assert_eq!(
+        plant(EffectKind::Tap, InstructionWatch::Watched),
+        Vec::<(usize, usize)>::new()
+    );
+    assert_eq!(
+        plant(EffectKind::PutCounter, InstructionWatch::Unwatched),
+        Vec::<(usize, usize)>::new()
+    );
 }

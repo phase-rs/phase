@@ -658,6 +658,7 @@
     "onlyForXCosts": "Gastar solo en costes que incluyan {X}",
     "onlyForAny": "Gastar solo en uno de los usos indicados",
     "onlyForSpecialAction": "Gastar solo en una acción especial específica",
+    "onlyForSpellProperty": "Gastar solo para lanzar hechizos con una propiedad específica",
     "impossible": "Este maná no se puede gastar",
     "convokePayment": "Pago de convocar",
     "grantsProperty": "Otorga una propiedad al hechizo",
@@ -1294,6 +1295,13 @@
       "onlyForFaceDownSpell": "Solo para hechizos boca abajo.",
       "onlyForAny": "Solo para uno de estos usos: {{restrictions}}",
       "onlyForSpecialAction": "Solo para la acción especial {{action}}.",
+      "onlyForSpellProperty": "Solo para {{property}}.",
+      "spellProperty": {
+        "commander": "tu comandante",
+        "notOwnedByCaster": "hechizos que no posees",
+        "noAbilities": "hechizos sin habilidades",
+        "withoutXInManaCost": "hechizos sin {X} en su coste de maná"
+      },
       "impossible": "Este maná no se puede gastar.",
       "convokePayment": "Solo para este pago de convocar.",
       "anySpell": "cualquiera"
@@ -1470,6 +1478,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Elige una criatura para copiar",
+      "singlePrompt": "Se copia la criatura que elijas.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Confirmar",
@@ -2180,6 +2190,14 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "replicate": {
+      "title": "¿Pagar el coste de reproducir?",
+      "again": "¿Volver a pagar el coste de reproducir? (Pagado {{times}} veces)",
+      "decline": "Listo",
+      "tapSubtype": "Gira un {{subtype}} enderezado que controlas",
+      "tapCreature": "Gira una criatura enderezada",
+      "payEnergy": "Paga {{amount}} de energía"
+    },
     "gift": {
       "title": "¿Prometer un regalo?",
       "pay": "Prometer {{gift}}",
@@ -2250,7 +2268,17 @@
     "decline": "Rechazar",
     "discoverDeclineSuffix": "(pon el resto en el fondo)",
     "cascadeDeclineSuffix": "(baraja todas las cartas exiliadas hacia el fondo)",
-    "graveyardPaidDeclineSuffix": "(dejarla en el cementerio)"
+    "graveyardPaidDeclineSuffix": "(dejarla en el cementerio)",
+    "alternativePaidEyebrow": "Coste alternativo",
+    "subtitleAlternativePaid": "Lanza {{name}} {{cost}} en vez de pagar su coste de maná. O rehúsa y déjala donde está.",
+    "castAlternativeSuffix": "({{cost}} en vez de su coste de maná)",
+    "alternativePaidDeclineSuffix": "(dejarla donde está)",
+    "altCostEnergyAmount": "pagando {{amount}} de energía",
+    "altCostEnergyManaValue": "pagando energía igual a su valor de maná",
+    "altCostLifeAmount": "pagando {{amount}} vidas",
+    "altCostLifeManaValue": "pagando vidas igual a su valor de maná",
+    "altCostDiscard": "descartando una carta",
+    "altCostGeneric": "pagando un coste alternativo"
   },
   "freeCastWindow": {
     "eyebrow": "Lanzamiento gratis",
@@ -3116,5 +3144,8 @@
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
     }
+  },
+  "triggerTag": {
+    "more": "+{{n}} más"
   }
 }

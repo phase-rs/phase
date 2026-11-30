@@ -1,11 +1,11 @@
-import { motion, useReducedMotion } from "framer-motion";
+import { motion, useReducedMotion, type Easing } from "framer-motion";
 import type React from "react";
-import { memo, useCallback, useEffect, useId, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
-import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
@@ -24,6 +24,14 @@ import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
+import { attackLungeBand, sampleLunge } from "../../animation/attackLunge.ts";
+import {
+  forgetEndedAttacks,
+  lungeRecord,
+  recordLunge,
+  remainingLunge,
+  type CardLunge,
+} from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -86,6 +94,32 @@ const HOVERED_CARD_Z_INDEX = 60;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
 const EMPTY_KEYWORD_BADGES: Keyword[] = [];
 const EMPTY_LINKED_EXILE_IDS: ObjectId[] = [];
+
+/** Whether the committed update declares `id` attacking. */
+function declaredNow(id: ObjectId): boolean {
+  return useGameStore
+    .getState()
+    .events.some((event) => event.type === "AttackersDeclared" && event.data.attacker_ids.includes(id));
+}
+
+/** Fraction of the lunge at which the wind-up position is reached. */
+const LUNGE_ARRIVAL = 0.18;
+/** Hold-to-thrust gap for the hanging bands; short next to the hold. */
+const LUNGE_SNAP = 0.12;
+/** Per-segment easing for a hanging lunge: pull out, hold, snap in, settle. */
+const LUNGE_HANG_EASE: Easing[] = ["easeOut", "linear", "easeIn", "easeOut"];
+
+/** The y translation currently painted on a card (its own transform, if any). */
+function currentTranslateY(element: HTMLElement | null): number {
+  if (!element || typeof window === "undefined") return 0;
+  const transform = window.getComputedStyle(element).transform;
+  if (!transform || transform === "none") return 0;
+  const match = /^matrix(3d)?\((.+)\)$/.exec(transform);
+  if (!match) return 0;
+  const values = match[2].split(",").map((value) => Number.parseFloat(value));
+  const offset = match[1] ? values[13] : values[5];
+  return Number.isFinite(offset) ? offset : 0;
+}
 
 // CR 602.5: display-only badge summarizing which of this permanent's activated
 // abilities are currently blocked, and why. Reads the engine-provided
@@ -282,6 +316,11 @@ export const PermanentCard = memo(function PermanentCard({
   const { t } = useTranslation("game");
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
+  // The seat whose area the board renders at the bottom — the layout's own
+  // authority (GameBoard). It differs from the local seat while this client
+  // controls another player's turn, and a card's lunge direction must follow
+  // the area that renders it, not who owns it.
+  const perspectivePlayerId = usePerspectivePlayerId();
   const canActForWaitingState = useCanActForWaitingState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
@@ -511,6 +550,123 @@ export const PermanentCard = memo(function PermanentCard({
     showAttachmentFan();
   }, [showAttachmentFan]);
 
+  // An attacker lunges once per attack: when its controller picks it, or, for an
+  // attack nobody picked here, on the update that declares it. The ledger lets a
+  // redrawn card carry on where it was. A restored session is never a new attack.
+  const reduceMotion = useReducedMotion() === true;
+  const attackingNow =
+    committedAttackerIds.has(objectId)
+    || (combatMode === "attackers" && selectedAttackers.includes(objectId));
+  const [lunge, setLunge] = useState<CardLunge | null>(null);
+  const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const seenAttack = useRef<{ generation: number; attacking: boolean } | null>(null);
+
+  useLayoutEffect(() => {
+    const isAttacker = (id: ObjectId) =>
+      committedAttackerIds.has(id)
+      || (combatMode === "attackers" && selectedAttackers.includes(id));
+    forgetEndedAttacks(isAttacker);
+    const seen = seenAttack.current;
+    seenAttack.current = { generation: sessionGeneration, attacking: attackingNow };
+
+    const advance = () => {
+      if (!attackingNow || (seen && seen.generation !== sessionGeneration)) {
+        setLunge(null);
+        return;
+      }
+      if (seen?.attacking) return;
+      const multiplier = usePreferencesStore.getState().animationSpeedMultiplier;
+      const still = reduceMotion || !(multiplier > 0);
+      const played = lungeRecord(objectId, sessionGeneration);
+      if (played) {
+        setLunge(still ? null : remainingLunge(played, performance.now()));
+        return;
+      }
+      // A card that appears already attacking is new only if this update says so.
+      const picked = !committedAttackerIds.has(objectId);
+      if (!seen && !picked && !declaredNow(objectId)) return;
+      if (still) {
+        // Spent unplayed: turning motion on later must not start it late.
+        recordLunge(objectId, { generation: sessionGeneration, startedAt: 0, lunge: null });
+        setLunge(null);
+        return;
+      }
+      if (!obj) return;
+      const band = attackLungeBand(obj.power);
+      // Compact height uses its own smaller magnitude; an opponent's card mirrors
+      // the direction because its slide already points the other way. Direction
+      // follows the area that renders the card: the perspective seat's own area
+      // is at the bottom, every other seat's is mirrored above it.
+      const magnitude = isCompactHeight ? 12 : 30;
+      const direction = obj.controller === perspectivePlayerId ? -1 : 1;
+      const from = currentTranslateY(cardRef.current);
+      // Wind-up pulls back from wherever the card sits; the thrust is measured
+      // from the card's slot.
+      const windUp = from - direction * magnitude * band.windUp;
+      const thrust = direction * magnitude * band.thrust;
+      const rest = direction * magnitude;
+      const hanging = band.hang > 0;
+      const next: CardLunge = {
+        ...(hanging
+          ? {
+              // A hanging band repeats the wind-up frame with explicit times,
+              // then snaps to the thrust over a short, accelerating segment.
+              yKeyframes: [from, windUp, windUp, thrust, rest],
+              scaleKeyframes: [1, band.windUpScale, band.windUpScale, band.peakScale, 1],
+              times: [
+                0,
+                LUNGE_ARRIVAL,
+                LUNGE_ARRIVAL + band.hang,
+                LUNGE_ARRIVAL + band.hang + LUNGE_SNAP,
+                1,
+              ],
+              ease: LUNGE_HANG_EASE,
+            }
+          : {
+              ...sampleLunge([from, windUp, thrust, rest], [1, band.windUpScale, band.peakScale, 1]),
+              ease: "linear" as const,
+            }),
+        durationMs: band.durationMs * Math.min(multiplier, 1),
+        elapsedMs: 0,
+      };
+      recordLunge(objectId, { generation: sessionGeneration, startedAt: performance.now(), lunge: next });
+      setLunge(next);
+    };
+    advance();
+
+    // A collapsed card plays for the members it stands in for: spend theirs too,
+    // so expanding the group later does not play them late.
+    const own = lungeRecord(objectId, sessionGeneration);
+    for (const id of coveredIds ?? []) {
+      if (id === objectId || !isAttacker(id) || lungeRecord(id, sessionGeneration)) continue;
+      recordLunge(id, own ?? { generation: sessionGeneration, startedAt: 0, lunge: null });
+    }
+  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration]);
+
+  // The lunge is a finite keyframe run; after it, y is the resting slide again.
+  useEffect(() => {
+    if (!lunge) return;
+    const timer = window.setTimeout(() => setLunge(null), lunge.durationMs - lunge.elapsedMs);
+    return () => window.clearTimeout(timer);
+  }, [lunge]);
+
+  const lungeY = lunge?.yKeyframes ?? null;
+  const lungeScale = lunge?.scaleKeyframes ?? null;
+  const cardTransition = useMemo(() => {
+    const spring = { type: "spring" as const, stiffness: 300, damping: 20 };
+    if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring };
+    // The spring stays on rotate/opacity (attackers tap while they slide); only
+    // y and scale run keyframes.
+    const keyframes = {
+      duration: lunge.durationMs / 1000,
+      times: lunge.times,
+      ease: lunge.ease,
+      // A negative delay starts the run partway through.
+      delay: -lunge.elapsedMs / 1000,
+    };
+    return { rotate: spring, opacity: spring, y: keyframes, scale: keyframes };
+  }, [lunge]);
+
   if (!obj) return null;
 
   const isLand = obj.card_types.core_types.includes("Land");
@@ -666,10 +822,11 @@ export const PermanentCard = memo(function PermanentCard({
   const tapOpacity = isPhasedOut ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
-  // Attacker slide-forward: player creatures slide up, opponent creatures slide down.
+  // Attacker slide-forward: the perspective player's creatures slide up, every
+  // other area's slide down; the card follows the area that renders it.
   // Reduced on compact-height where 30px would overflow the small creature row.
   const attackSlideMagnitude = isCompactHeight ? 12 : 30;
-  const attacksUpward = obj.controller === playerId;
+  const attacksUpward = obj.controller === perspectivePlayerId;
   const attackSlide = isAttacking ? (attacksUpward ? -attackSlideMagnitude : attackSlideMagnitude) : 0;
 
   const handleClick = (e: React.MouseEvent) => {
@@ -857,9 +1014,10 @@ export const PermanentCard = memo(function PermanentCard({
       animate={{
         rotate: isRotatedFull ? tapAngle : 0,
         opacity: tapOpacity,
-        y: attackSlide,
+        y: lungeY ?? attackSlide,
+        ...(lungeScale ? { scale: lungeScale } : {}),
       }}
-      transition={{ type: "spring", stiffness: 300, damping: 20 }}
+      transition={cardTransition}
       onClick={handleClick}
       {...longPressHandlers}
       onPointerEnter={handlePointerEnter}

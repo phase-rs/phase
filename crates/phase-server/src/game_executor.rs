@@ -465,11 +465,34 @@ pub(crate) fn prepare_spectator_frames(
     frames.push((last.clone(), message));
 }
 
+/// Whether `sender` currently holds a seat delivery route in `game_code`.
+///
+/// One channel may hold both a seat route and a spectator registration: a
+/// spectator join does not retire the seat route, and a seat attach does not
+/// retire the registration. The seat projection is authoritative while the
+/// route exists; the registration is the fallback once it is gone. Delivery
+/// consults this predicate, never the captured route maps, so a seat route
+/// installed after frames were prepared still wins.
+pub(crate) fn seat_route_owns(
+    routes: &HashMap<String, HashMap<PlayerId, crate::socket_mailbox::Sender>>,
+    game_code: &str,
+    sender: &crate::socket_mailbox::Sender,
+) -> bool {
+    routes
+        .get(game_code)
+        .is_some_and(|players| players.values().any(|seat| seat.same_channel(sender)))
+}
+
 /// A spectator may switch games while projection runs. Recheck captured
 /// channels against the live registry under the same fence as that switch;
-/// never enqueue an old-room frame after the destination bootstrap.
+/// never enqueue an old-room frame after the destination bootstrap. A channel
+/// that currently owns a seat route gets its seat projection from the same
+/// publication and keeps its registration, so only its prepared spectator copy
+/// is discarded — including when the seat route was installed after the frames
+/// were prepared.
 pub(crate) async fn publish_spectator_frames(
     executor: &GameExecutor,
+    connections: &SharedConnections,
     routes: &SharedGameSpectators,
     game_code: &str,
     frames: Vec<(crate::socket_mailbox::Sender, ServerMessage)>,
@@ -477,12 +500,16 @@ pub(crate) async fn publish_spectator_frames(
     let mut failed = Vec::new();
     let mut discarded = Vec::new();
     {
+        // `connections` -> `game_spectators` is the declared downward order.
+        // Both are held across the check and the enqueue so a seat attach
+        // cannot land between them.
+        let seats = connections.lock().await;
         let registry = routes.lock().await;
         for (sender, message) in frames {
             let current = registry.get(game_code).is_some_and(|recipients| {
                 recipients.iter().any(|active| active.same_channel(&sender))
             });
-            if !current {
+            if !current || seat_route_owns(&seats, game_code, &sender) {
                 discarded.push(message);
             } else if sender
                 .send_recovering(message, |message| discarded.push(message))
@@ -507,6 +534,7 @@ pub(crate) struct StateUpdatePublisher {
     player_count: u8,
     players: HashMap<PlayerId, crate::socket_mailbox::Sender>,
     spectators: Vec<crate::socket_mailbox::Sender>,
+    seat_routes: SharedConnections,
     spectator_routes: Option<SharedGameSpectators>,
     spectator_frames: Vec<(crate::socket_mailbox::Sender, ServerMessage)>,
     failed_spectators: Vec<crate::socket_mailbox::Sender>,
@@ -545,6 +573,7 @@ impl StateUpdatePublisher {
             player_count,
             players,
             spectators,
+            seat_routes: connections.clone(),
             spectator_routes: game_spectators.cloned(),
             spectator_frames: Vec::new(),
             failed_spectators: Vec::new(),
@@ -626,6 +655,7 @@ impl StateUpdatePublisher {
 
     /// Runs only inside a CPU job, after the caller's existing snapshot guard.
     pub(crate) fn publish(&mut self, source: &StateUpdateSource<'_>) {
+        let mut seated = Vec::new();
         for (&player, sender) in &self.players {
             // Preserve the old seat-range boundary without projecting seats
             // which have no connection to receive their snapshot.
@@ -645,9 +675,28 @@ impl StateUpdatePublisher {
                 None
             };
             let _ = sender.send_completion(message, command_id);
+            seated.push(sender);
         }
-        self.collect_closed_spectators();
-        if self.spectators.is_empty() {
+        let failed = &mut self.failed_spectators;
+        self.spectators.retain(|sender| {
+            if sender.is_closed() {
+                failed.push(sender.clone());
+                false
+            } else {
+                true
+            }
+        });
+        // A channel that just received its seat projection gets no spectator
+        // copy of this publication, even if its seat route is removed before
+        // the flush (lobby pruning does not take the session lease). The fence
+        // in `publish_spectator_frames` covers a seat route installed after.
+        let spectators: Vec<_> = self
+            .spectators
+            .iter()
+            .filter(|sender| !seated.iter().any(|seat| seat.same_channel(sender)))
+            .cloned()
+            .collect();
+        if spectators.is_empty() {
             return;
         }
         let Ok(message) = build_spectator_state_update_message(
@@ -659,7 +708,7 @@ impl StateUpdatePublisher {
         ) else {
             return;
         };
-        prepare_spectator_frames(&mut self.spectator_frames, &self.spectators, message);
+        prepare_spectator_frames(&mut self.spectator_frames, &spectators, message);
     }
 
     async fn flush_spectators(&mut self, executor: &GameExecutor) {
@@ -672,24 +721,13 @@ impl StateUpdatePublisher {
             .expect("prepared spectator frames have a captured registry");
         let failed = publish_spectator_frames(
             executor,
+            &self.seat_routes,
             routes,
             &self.full_key.game_code,
             std::mem::take(&mut self.spectator_frames),
         )
         .await;
         self.failed_spectators.extend(failed);
-    }
-
-    fn collect_closed_spectators(&mut self) {
-        let failed = &mut self.failed_spectators;
-        self.spectators.retain(|sender| {
-            if sender.is_closed() {
-                failed.push(sender.clone());
-                false
-            } else {
-                true
-            }
-        });
     }
 
     pub(crate) async fn finish(mut self, executor: &GameExecutor) {
@@ -1108,6 +1146,10 @@ mod tests {
             let spectators: SharedGameSpectators =
                 Arc::new(tokio::sync::Mutex::new(HashMap::new()));
             let drafts = Arc::new(tokio::sync::Mutex::new(crate::DraftSessionManager::new()));
+            let lobby = Arc::new(tokio::sync::Mutex::new(lobby_broker::Broker::new()));
+            let tournament_hosting = Arc::new(tokio::sync::Mutex::new(
+                server_core::TournamentHostingManager::new(),
+            ));
             let submit = |code: String, token: String, started: oneshot::Sender<()>| {
                 let executor = executor.clone();
                 let state = state.clone();
@@ -1116,6 +1158,8 @@ mod tests {
                 let connections = connections.clone();
                 let spectators = spectators.clone();
                 let drafts = drafts.clone();
+                let lobby = lobby.clone();
+                let tournament_hosting = tournament_hosting.clone();
                 async move {
                     let (tx, mut messages) = crate::socket_mailbox::channel();
                     connections
@@ -1134,6 +1178,8 @@ mod tests {
                         &state,
                         &db,
                         &drafts,
+                        &lobby,
+                        &tournament_hosting,
                         &connections,
                         &tx,
                         &game_db,
@@ -1482,6 +1528,10 @@ mod tests {
             let spectators: SharedGameSpectators =
                 Arc::new(tokio::sync::Mutex::new(HashMap::new()));
             let draft_state = Arc::new(tokio::sync::Mutex::new(crate::DraftSessionManager::new()));
+            let lobby = Arc::new(tokio::sync::Mutex::new(lobby_broker::Broker::new()));
+            let tournament_hosting = Arc::new(tokio::sync::Mutex::new(
+                server_core::TournamentHostingManager::new(),
+            ));
             let mut identity = empty_identity();
             identity.set_session(code_b, PlayerId(0), token_b);
             let (queued, waiting) = oneshot::channel();
@@ -1498,6 +1548,8 @@ mod tests {
                         &state,
                         &db,
                         &draft_state,
+                        &lobby,
+                        &tournament_hosting,
                         &connections,
                         &tx,
                         &game_db,
