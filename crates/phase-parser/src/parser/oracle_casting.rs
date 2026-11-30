@@ -51,7 +51,7 @@ pub fn additional_cost_line_text(line: &str) -> Option<&str> {
     // CR 207.2c + CR 207.2d: only an ability word or flavor word is read past. A label that
     // names a rules term, or a Saga chapter (CR 714.2b), keeps the line on its own route.
     (lower_starts_with(&rest.to_lowercase(), THIS_SPELL_ADDITIONAL_COST_PREFIX)
-        && !is_saga_chapter(&line.to_lowercase())
+        && !is_saga_chapter(line)
         && !label_names_rules_term(&label.to_lowercase()))
     .then_some(rest)
 }
