@@ -20244,7 +20244,7 @@ mod token_anaphor_rewrite_tests {
         }
     }
 
-    /// R1f (CR 608.2c): the post-token pass skips a def whose `repeat_for`
+    /// CR 608.2c: the post-token pass skips a def whose `repeat_for`
     /// iterates a published population, sub chain included, and only that
     /// def. Synthetic defs [Token, D1, D2]: D1 repeats over `repeat_for` with
     /// an `Attach { SelfRef, ParentTarget }` sub, D2 is the same `Attach`

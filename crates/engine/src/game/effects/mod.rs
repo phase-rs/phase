@@ -43322,7 +43322,7 @@ mod tests {
         consumer
     }
 
-    /// R2-EQ (CR 608.2c): the hand-built consumer shape is Liberated Livestock's
+    /// CR 608.2c: the hand-built consumer shape is Liberated Livestock's
     /// parse. Liberated Livestock (verbatim Oracle text, MTGJSON): "When this
     /// creature dies, create a 1/1 white Cat creature token with lifelink, a 1/1
     /// white Bird creature token with flying, and a 2/4 white Ox creature token.
@@ -43409,7 +43409,7 @@ mod tests {
         tail
     }
 
-    /// U2-u1: CR 111.1 + CR 608.2c — a token instruction's consumer is its
+    /// CR 111.1 + CR 608.2c — a token instruction's consumer is its
     /// direct sub while that sub carries the parser's population form; any
     /// node between the instruction and the reader (a non-token node or
     /// another token instruction, whatever the link) ends it, and a token
@@ -43462,7 +43462,7 @@ mod tests {
         );
     }
 
-    /// U2-u2: CR 608.2c — the population grows by union, in first-publish order.
+    /// CR 608.2c — the population grows by union, in first-publish order.
     #[test]
     fn extend_token_population_is_an_ordered_union() {
         let mut state = GameState::new_two_player(42);
@@ -43493,7 +43493,7 @@ mod tests {
         crate::game::quantity::object_count_matching_ids(state, filter, &ctx, consumer.source_id)
     }
 
-    /// U2-u3: CR 608.2c — the token instruction rewrites the sentinel on every outcome,
+    /// CR 608.2c — the token instruction rewrites the sentinel on every outcome,
     /// an empty and a paused creation included, so the consumer never falls
     /// back to the chain's set or an earlier resolution's
     /// (`targeting::resolve_tracked_set_id`'s ladder); a delivered head's set
@@ -43586,7 +43586,7 @@ mod tests {
         assert_eq!(state.tracked_object_sets[&reveal_set], vec![ObjectId(5)]);
     }
 
-    /// U2-u4: CR 608.2c — the resume join adds the ledger only to a bound
+    /// CR 608.2c — the resume join adds the ledger only to a bound
     /// population at the parked head itself (the consumer of the paused
     /// creation); a parked chain headed by a Token node joins nothing.
     /// Synthetic chain: no printed card has this shape (in the card data, the
@@ -43639,7 +43639,7 @@ mod tests {
         );
     }
 
-    /// U2-u7: CR 608.2c — a consumer of a population a reveal bound (the
+    /// CR 608.2c — a consumer of a population a reveal bound (the
     /// parser's `RevealUntil` producer: "For each of those permanents, …")
     /// heading a parked chain gains nothing from a non-empty token-creation
     /// ledger, which persists across resolutions; a token instruction's own
@@ -43666,7 +43666,7 @@ mod tests {
         );
     }
 
-    /// U2-u5: CR 608.2c — an earlier reveal's binder stops at a token
+    /// CR 608.2c — an earlier reveal's binder stops at a token
     /// instruction that has its own consumer; the reveal's own population form
     /// before the instruction is still bound.
     #[test]
@@ -43705,7 +43705,7 @@ mod tests {
         );
     }
 
-    /// U2-u6: CR 400.7 — a member that left the battlefield is a new object
+    /// CR 400.7 — a member that left the battlefield is a new object
     /// and is no longer counted; the live member still is.
     #[test]
     fn token_population_counts_only_battlefield_members() {
@@ -43733,7 +43733,7 @@ mod tests {
         assert_eq!(consumer_population(&state, &rebound), vec![live]);
     }
 
-    /// U4-u1: CR 608.2c + CR 608.2d — the forwarded-attach member loop decides
+    /// CR 608.2c + CR 608.2d — the forwarded-attach member loop decides
     /// its "you may" per iteration; without `forward_result`, with a host that is
     /// not the member, or without the Attach sub it is one up-front choice.
     #[test]
@@ -43771,7 +43771,7 @@ mod tests {
         }
     }
 
-    /// U4-u2: CR 608.2c — the single binding authority writes the member into
+    /// CR 608.2c — the single binding authority writes the member into
     /// the forwarded Attach sub's host slot (leaving the move's own targets
     /// empty), and into the instruction's own slot for a parent-target root.
     #[test]
@@ -82594,7 +82594,7 @@ mod paused_pick_host_ownership_tests {
         hosts
     }
 
-    /// (a) The pick owns a host while the outer frame carries another: the
+    /// The pick owns a host while the outer frame carries another: the
     /// pick's tail is its own frame holding its host, the outer keeps its own.
     #[test]
     fn paused_pick_with_host_never_merges_into_host_carrying_frame() {
@@ -82620,7 +82620,7 @@ mod paused_pick_host_ownership_tests {
         );
     }
 
-    /// (b) The pick has no host beside an outer frame that carries one: its
+    /// The pick has no host beside an outer frame that carries one: its
     /// own host-free frame, so the outer host can never reach the answer.
     #[test]
     fn paused_pick_without_host_is_not_merged_into_host_carrying_frame() {
@@ -82637,7 +82637,7 @@ mod paused_pick_host_ownership_tests {
         );
     }
 
-    /// (d) Positive: with no host on either side the tail merges as before,
+    /// Positive: with no host on either side the tail merges as before,
     /// so a pick without a host keeps its frame layout.
     #[test]
     fn shared_tail_still_merges_into_host_free_frame() {

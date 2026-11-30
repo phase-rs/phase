@@ -67951,7 +67951,7 @@ mod token_population_walk_tests {
         )
     }
 
-    /// R1: Liberated Livestock's dies trigger parses with no gap: one creation
+    /// Liberated Livestock's dies trigger parses with no gap: one creation
     /// instruction of the three tokens, then the per-token optional Aura put whose moved Aura is
     /// forwarded into an Attach hosted by the iteration member.
     #[test]
@@ -68024,7 +68024,7 @@ mod token_population_walk_tests {
         assert!(attach.sub_ability.is_none());
     }
 
-    /// R1n-a / R1n-b guard: a plain token sequence and a single token are
+    /// A shared-verb token list and a single token are
     /// admitted token producers. A shared-verb list is one instruction: its
     /// members fold into the one `Effect::Token` node.
     #[test]
@@ -68038,7 +68038,7 @@ mod token_population_walk_tests {
         assert!(is_token_producer(&single));
     }
 
-    /// R1n-a: a token clause with any tail is not a token producer: the
+    /// A token clause with any tail is not a token producer: the
     /// engine publishes the instruction's tokens only to its direct sub.
     /// Synthetic: each tail is spliced onto Liberated Livestock's creation
     /// instruction; the only printed cards with "For each of those tokens"
@@ -68103,7 +68103,7 @@ mod token_population_walk_tests {
         assert!(is_stop(&clause), "an attached member must stop the walk");
     }
 
-    /// R1n-a: a token producer reached across a transparent instruction is
+    /// A token producer reached across a transparent instruction is
     /// declined (the engine publishes a creation's population by adjacency
     /// only). Synthetic text: no printed card has an instruction between its
     /// token creation and "For each of those tokens"; nearest printed cards: Liberated
@@ -68128,7 +68128,7 @@ mod token_population_walk_tests {
         assert_eq!(admitted_population_producer(&ir.clauses), None);
     }
 
-    /// CR 111.1: only "tokens" restates a token run's population; a reveal
+    /// CR 111.1: only "tokens" restates a token creation's population; a reveal
     /// keeps cards, never tokens.
     #[test]
     fn token_population_is_restated_only_by_tokens() {
@@ -68145,7 +68145,7 @@ mod token_population_walk_tests {
         assert!(reveal.is_restated_by(&PopulationAnaphor::Pronoun));
     }
 
-    /// R1n-c: the Equipment-attach siblings stay honest gaps; their token
+    /// The Equipment-attach siblings stay honest gaps; their token
     /// instruction still parses (reach guard).
     #[test]
     fn equipment_attach_siblings_stay_unimplemented() {
@@ -68220,7 +68220,7 @@ mod token_population_walk_tests {
         words.iter().map(|word| word.to_string()).collect()
     }
 
-    /// R1n-c: the six self-host put cards ("attached to this creature",
+    /// The six self-host put cards ("attached to this creature",
     /// "attached to Danitha", "attached to it" outside a per-member
     /// iteration) gain no iteration-member host: no `Attach` node of any
     /// ability or trigger has a `ParentTarget` host. Reach guard: each card's
@@ -68316,7 +68316,7 @@ mod token_population_walk_tests {
         }
     }
 
-    /// R1n-d (CR 608.2c): "For each of them" after a token run is not the
+    /// CR 608.2c: "For each of them" after a token creation is not the
     /// token population (only "those tokens" restates it): Invoke the
     /// Ancients claims no published-population repeat. Reach guard: its token
     /// instruction and its counter choice still parse.
@@ -68356,10 +68356,10 @@ mod token_population_walk_tests {
         );
     }
 
-    /// R1g (CR 608.2c + CR 611.2c): a pronoun grant after a token creator
+    /// CR 608.2c + CR 611.2c: a pronoun grant after a token creator
     /// keeps the created-referent binding: "They" names the tokens that one
     /// `Token` instruction created (`LastCreated`), never the population
-    /// sentinel a token run publishes only to its adjacent per-member
+    /// sentinel a token creation publishes only to its adjacent per-member
     /// consumer. Paired positive: Dack Fayden's goad grant still reads the
     /// reveal-until's population.
     #[test]
@@ -68427,8 +68427,8 @@ mod token_population_walk_tests {
                 assert_eq!(grant.affected, Some(TargetFilter::LastCreated), "{name}");
             }
         }
-        // G1: the grant rewrite admits the reveal producer and never the
-        // token run.
+        // The grant rewrite admits the reveal producer and never the
+        // token creation.
         assert!(!AdmittedPopulationProducer::CreatedTokens.grants_read_population());
         assert!(AdmittedPopulationProducer::RevealUntilKeptOnBattlefield {
             filter: TargetFilter::Typed(TypedFilter::creature()),

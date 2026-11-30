@@ -169,7 +169,7 @@ fn mana(kinds: &[ManaType]) -> Vec<ManaUnit> {
 }
 
 // ---------------------------------------------------------------------------
-// U5: the specified host is legality-checked before the Aura enters
+// The specified host is legality-checked before the Aura enters
 // ---------------------------------------------------------------------------
 
 /// Boonweaver Giant: "When this creature enters, you may search your graveyard,
@@ -484,7 +484,7 @@ fn gift_of_immortality_reattaches_to_unprotected_host() {
 /// RESOLVER-level row: the card's own parsed return ability is resolved through
 /// the production resolver, zone pipeline and delivery. Trigger collection is
 /// bypassed only because the dies trigger is never collected at this commit
-/// (pre-existing defect D1, not claimed here), so this row is not end to end.
+/// (a pre-existing defect, not claimed here), so this row is not end to end.
 #[test]
 fn radiant_grace_return_ability_resolves_attached_to_opponent() {
     let db = shared_card_db().expect("the Radiant Grace row needs the integration card fixture");
@@ -709,7 +709,7 @@ fn runed_crown_rune_of_might_enters_attached_to_equipment() {
 }
 
 // ---------------------------------------------------------------------------
-// B1: the untargeted resolution-time pick
+// The untargeted resolution-time pick
 // ---------------------------------------------------------------------------
 
 /// Storm Herald: "Haste / When this creature enters, return any number of Aura
@@ -964,7 +964,7 @@ fn invincible_iron_man_put_artifact_enters_unattached() {
 }
 
 // ---------------------------------------------------------------------------
-// B1 synthetic shape: a specified (context-reference) host on a standalone
+// Synthetic shape: a specified (context-reference) host on a standalone
 // untargeted pick. Printed on Academy Researchers and Stormkeld Curator, whose
 // parse drops the host today; Liberated Livestock reaches the same seam inside
 // its per-token iteration (its rows live in `liberated_livestock_token_run.rs`

@@ -1,7 +1,7 @@
 //! "For each of those tokens, you may put an Aura card from your hand and/or
 //! graveyard onto the battlefield attached to it." — the per-token iteration
-//! engine: the creation instruction's population (U2) and the iteration
-//! member as the forwarded Attach host, with one "you may" per token (U4).
+//! engine: the creation instruction's population and the iteration
+//! member as the forwarded Attach host, with one "you may" per token.
 //!
 //! Liberated Livestock (verbatim Oracle text, MTGJSON): "When this creature
 //! dies, create a 1/1 white Cat creature token with lifelink, a 1/1 white Bird
@@ -141,8 +141,8 @@ fn livestock_consumer() -> AbilityDefinition {
 }
 
 /// `def` with `description` cleared on it and on every `sub_ability` /
-/// `else_ability` below it (the phase-2 equality scope: descriptions are
-/// display text, every other field is the contract).
+/// `else_ability` below it (descriptions are display text, every other
+/// field is the contract).
 fn without_descriptions(def: &AbilityDefinition) -> AbilityDefinition {
     let mut def = def.clone();
     def.description = None;
@@ -178,7 +178,7 @@ fn assert_parse_is_instrument(parsed_execute: &AbilityDefinition) {
     assert_eq!(
         names,
         ["Cat", "Bird", "Ox"],
-        "P0-1: the one creation event's three tokens"
+        "the one creation event's three tokens"
     );
     let consumer = parsed_execute
         .sub_ability
@@ -733,11 +733,14 @@ fn assert_settled(runner: &GameRunner) {
 fn assert_each_token_got_one_aura(board: &Board, drive: &Drive, creature_only: bool) {
     let derived = derived_population(board);
     let state = board.runner.state();
-    assert!(!derived.is_empty(), "reach guard: the run created tokens");
+    assert!(
+        !derived.is_empty(),
+        "reach guard: the creation created tokens"
+    );
     assert_eq!(
         drive.consumer_prompts(),
         derived.len(),
-        "one \"you may\" per token of the run; seen {:?}",
+        "one \"you may\" per token of the creation; seen {:?}",
         drive.seen
     );
     let mut hosts = Vec::new();
@@ -791,7 +794,7 @@ fn derived_named(board: &Board, name: &str) -> Vec<ObjectId> {
 
 fn the_derived(board: &Board, name: &str) -> ObjectId {
     let found = derived_named(board, name);
-    assert_eq!(found.len(), 1, "exactly one {name} token of the run");
+    assert_eq!(found.len(), 1, "exactly one {name} token of the creation");
     found[0]
 }
 
@@ -853,10 +856,10 @@ fn order_first(source: &'static str) -> OrderPolicy {
 }
 
 // ---------------------------------------------------------------------------
-// U2: the population is exactly the tokens the run created
+// The population is exactly the tokens the one creation event created
 // ---------------------------------------------------------------------------
 
-/// R2 (CR 608.2c, CR 111.1): the population is the run's own tokens, not the
+/// R2 (CR 608.2c, CR 111.1): the population is this creation's own tokens, not the
 /// Soldiers Raise the Alarm created earlier this turn (named by the ledger when
 /// the trigger begins).
 #[test]
@@ -913,7 +916,7 @@ fn r6c_compound_delivery_pauses() {
     assert_eq!(
         drive.count(|seen| matches!(seen, Seen::Order(_))),
         6,
-        "reach guard: one ordering prompt per token (P0-4)"
+        "reach guard: one ordering prompt per token"
     );
     assert_eq!(derived_population(&board).len(), 6);
     assert_each_token_got_one_aura(&board, &drive, false);
@@ -978,7 +981,7 @@ fn r6e_esix_copies_are_iterated() {
     assert!(board.runner.state().objects[&bears].attachments.is_empty());
 }
 
-/// R6f, accept-every-offer variant: accept every offer: the population is
+/// R6f, accept variant: accept the one offer (CR 614.5): the population is
 /// whatever the creation delivered (no Treasure iterated).
 #[test]
 fn r6f_esix_without_copy_source_accept_all() {
@@ -1007,7 +1010,7 @@ fn r6f_esix_without_copy_source_accept_all() {
         let host = attached_to(&board, *aura).expect("an Aura on the battlefield is attached");
         assert!(
             derived.contains(&host),
-            "an Aura's host is a token the run delivered; host {host:?}"
+            "an Aura's host is a token the creation delivered; host {host:?}"
         );
         assert!(!treasures.contains(&host), "no Treasure is iterated");
     }
@@ -1393,7 +1396,7 @@ fn r10_two_deaths_disjoint_populations() {
 }
 
 // ---------------------------------------------------------------------------
-// U4: per-token "you may" and the member as the Attach host
+// Per-token "you may" and the member as the Attach host
 // ---------------------------------------------------------------------------
 
 /// R3 (CR 608.2d): each token gets its own "you may": the first decision is
@@ -1598,7 +1601,7 @@ fn rs1_paused_pick_delivers_the_member_host_across_save() {
         .is_none());
 }
 
-/// RS2 (H1): after iteration 1's paused pick, iteration 2 (the Bird, a single
+/// RS2: after iteration 1's paused pick, iteration 2 (the Bird, a single
 /// eligible Aura left: the shortcut) sees its own member.
 #[test]
 fn rs2_second_iteration_sees_its_own_member() {
@@ -1697,7 +1700,7 @@ fn rs4_member_host_after_a_drained_creation_pause() {
 }
 
 // ---------------------------------------------------------------------------
-// Parse identity and the reveal-before-run fixture
+// Parse identity and the reveal-before-creation fixture
 // ---------------------------------------------------------------------------
 
 /// R-EQ (CR 608.2c, CR 608.2d, CR 303.4f): the production parse of Liberated
@@ -1712,12 +1715,12 @@ fn parse_equals_the_reviewed_instrument() {
 /// Synthetic: Dack Fayden, Helping Hand's first two sentences (its enters
 /// trigger, "When Dack Fayden enters" replaced by "When this creature
 /// enters") followed by Liberated Livestock's two sentences verbatim. No
-/// printed card has a reveal-until before a token run; the nearest printed
+/// printed card has a reveal-until before a token creation; the nearest printed
 /// cards are Dack Fayden, Helping Hand and Liberated Livestock.
 const REVEAL_THEN_LIVESTOCK: &str = "When this creature enters, reveal cards from the top of your library until you reveal X creature cards, where X is the number of opponents you have. Put those creature cards onto the battlefield, then shuffle. Create a 1/1 white Cat creature token with lifelink, a 1/1 white Bird creature token with flying, and a 2/4 white Ox creature token. For each of those tokens, you may put an Aura card from your hand and/or graveyard onto the battlefield attached to it.";
 
-/// R9n (CR 608.2c, CR 400.7): a reveal-until before a token run does not
-/// capture the run's population sentinel. Two players (X = 1); Grizzly Bears
+/// R9n (CR 608.2c, CR 400.7): a reveal-until before a token creation does not
+/// capture the creation's population sentinel. Two players (X = 1); Grizzly Bears
 /// is P0's library; four Pacifisms in hand; every prompt accepted. The
 /// consumer iterates exactly the Cat, Bird and Ox, and the revealed Grizzly
 /// Bears is never a member.
@@ -1783,7 +1786,7 @@ fn r9n_reveal_before_token_run_is_not_the_population() {
         .copied()
         .filter(|id| !before.contains(id) && state.objects[id].is_token)
         .collect();
-    assert_eq!(tokens.len(), 3, "the run's three tokens");
+    assert_eq!(tokens.len(), 3, "the creation's three tokens");
     for name in ["Cat", "Bird", "Ox"] {
         let token = tokens
             .iter()

@@ -36031,7 +36031,7 @@ mod put_attach_host_lowering_tests {
         })
     }
 
-    /// R-C2 (CR 303.4f + CR 608.2c): a counted put with the member host keeps
+    /// CR 303.4f + CR 608.2c: a counted put with the member host keeps
     /// its resolution-choice cardinality AND gains the `Attach` sub. The host
     /// arm intercepts every `attach_host: Some(_)` whatever its
     /// `choice_count`, so dropping `multi_target` would lower a counted put as

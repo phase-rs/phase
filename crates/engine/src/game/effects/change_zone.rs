@@ -18590,14 +18590,14 @@ mod paused_pick_attach_host_tests {
             .and_then(|pending| pending.search_attach_host)
     }
 
-    /// (c) No frame: nothing to take.
+    /// No frame: nothing to take.
     #[test]
     fn no_frame_takes_nothing() {
         let mut state = GameState::new_two_player(7);
         assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
     }
 
-    /// (c) A marker naming another producer is not this pick's frame: its host
+    /// A marker naming another producer is not this pick's frame: its host
     /// is left where it is.
     #[test]
     fn another_producers_marker_takes_nothing() {
@@ -18617,7 +18617,7 @@ mod paused_pick_attach_host_tests {
         assert_eq!(active_host(&state), Some(HOST));
     }
 
-    /// (e) The pick's own frame: its host is taken once, then is gone.
+    /// The pick's own frame: its host is taken once, then is gone.
     #[test]
     fn matching_producer_takes_the_host_once() {
         let mut state = GameState::new_two_player(7);
