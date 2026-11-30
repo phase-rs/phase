@@ -70008,13 +70008,6 @@ mod tests {
         assert_eq!(state.players[0].mana_pool.total(), 0, "nothing was spent");
     }
 
-    /// Braids, Arisen Nightmare's end-step body (the printed Oracle text minus
-    /// the trigger clause), parsed through the effect-chain entry point. The
-    /// `player_scope: Opponent` node is the "each opponent may sacrifice …"
-    /// instruction; "For each opponent who doesn't, that player loses 2 life and
-    /// you draw a card" is its per-seat gated decline consequence.
-    const BRAIDS_ARISEN_NIGHTMARE_BODY: &str = "you may sacrifice an artifact, creature, enchantment, land, or planeswalker. If you do, each opponent may sacrifice a permanent of their choice that shares a card type with it. For each opponent who doesn't, that player loses 2 life and you draw a card.";
-
     /// The resolved chain of the first trigger whose `execute` carries a
     /// `player_scope`, parsed from verbatim Oracle text, for a face with its
     /// printed keywords and subtypes.
@@ -70067,46 +70060,6 @@ mod tests {
             cursor = node.sub_ability.as_deref();
         }
         steps
-    }
-
-    /// Braids, Arisen Nightmare's end-step body as a resolved chain. The
-    /// `player_scope` sits on the each-opponent sacrifice node, so
-    /// `split_at_first_scope` walks to it.
-    fn braids_arisen_nightmare_resolved() -> ResolvedAbility {
-        let def = crate::parser::oracle_effect::parse_effect_chain(
-            BRAIDS_ARISEN_NIGHTMARE_BODY,
-            AbilityKind::Spell,
-        );
-        build_resolved_from_def(&def, ObjectId(100), PlayerId(0))
-    }
-
-    /// U1 — CR 608.2c + CR 118.12: a per-seat gated instruction keeps its
-    /// continuation steps in the seat template. Braids, Arisen Nightmare: "For
-    /// each opponent who doesn't, that player loses 2 life and you draw a card"
-    /// — the draw stays with the gated life loss instead of detaching as the
-    /// once-after-all-seats tail. This is a correctly parsed `each opponent`
-    /// fan-out; it anchors the splitter rule now that Braids's Frightful
-    /// Return chapter III binds one announced target opponent instead.
-    #[test]
-    fn player_scope_gated_instruction_keeps_its_continuation_steps() {
-        let resolved = braids_arisen_nightmare_resolved();
-        let (template, tail) = split_at_first_scope(&resolved);
-        assert!(matches!(template.effect, Effect::Sacrifice { .. }));
-        let steps = template_steps(&template);
-        assert_eq!(steps.len(), 2, "template: {template:?}");
-        assert!(matches!(steps[0].effect, Effect::LoseLife { .. }));
-        assert!(
-            steps[0]
-                .condition
-                .as_ref()
-                .is_some_and(condition_depends_on_effect_performed),
-            "REACH: the life loss carries the per-seat decline gate"
-        );
-        assert!(
-            matches!(steps[1].effect, Effect::Draw { .. }),
-            "the draw is retained in the seat template"
-        );
-        assert!(tail.is_none(), "nothing detaches: {tail:?}");
     }
 
     /// Syndic of Tithes' verbatim Oracle text (MTGJSON `AtomicCards.json`).

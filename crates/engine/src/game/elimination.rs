@@ -1760,9 +1760,11 @@ fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
 ///
 /// Returns the seat the interrupted batch still owes priority, if it carried
 /// one: the live recipient, or the next living player in turn order when the
-/// recipient itself departed (CR 800.4j). `None` when no recipient was
-/// scheduled, or when the prompt was merely rebuilt/completed rather than
-/// dropped. On drop, clear the carrier and hand the seat back so the caller
+/// recipient itself departed. For a departed non-active recipient, apply the
+/// CR 800.4a next-seat handoff to the deferred CR 117.3c grant; CR 800.4j
+/// governs a departed active player. `None` when no recipient was scheduled,
+/// or when the prompt was merely rebuilt/completed rather than dropped. On
+/// drop, clear the carrier and hand the seat back so the caller
 /// can re-install it if the same queue's deferred tail opens another prompt.
 /// A rebuilt or completed prompt keeps the rebuild/finisher's own routing.
 fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
@@ -7508,9 +7510,10 @@ mod tests {
         );
     }
 
-    /// F5 dead-recipient arm (CR 800.4j): the drop must hand back the NEXT
-    /// LIVING seat when the carried recipient itself departed, so the settled
-    /// batch caller re-installs a seat that can actually receive priority.
+    /// For a departed non-active recipient, apply the CR 800.4a next-seat
+    /// handoff to the deferred CR 117.3c grant; CR 800.4j governs a departed
+    /// active player. The drop must hand back the next living seat so the
+    /// settled batch caller re-installs a seat that can receive priority.
     /// P1 is the carried recipient and has left; the prompt's only legal target
     /// was P1's own creature and left with P1, so the drop really removes the
     /// half-built ability rather than rebuilding its prompt.

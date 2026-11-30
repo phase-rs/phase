@@ -413,8 +413,9 @@ fn run_post_action_pipeline_core(
     // CR 117.3c + CR 117.5: the player this pass is scheduled to hand priority
     // back to across an ordering or construction prompt, when one is explicitly
     // known. A settled convergence's carried recipient takes precedence over the
-    // ordinary priority-window actor. The persisted player is re-pointed by
-    // CR 800.4j if this same pass eliminates them.
+    // ordinary priority-window actor. For a departed non-active recipient,
+    // apply the CR 800.4a next-seat handoff to the deferred CR 117.3c grant;
+    // CR 800.4j governs a departed active player.
     let priority_recipient = carried_priority_recipient.or(ordinary_action_actor);
 
     // Capture stack depth before any trigger/SBA processing so we can detect
@@ -1470,11 +1471,11 @@ mod tests {
         }
     }
 
-    /// CR 800.4j: a carried recipient who left the game in the same pass is
-    /// re-pointed to the next player in turn order still in it before it is
-    /// installed across a construction prompt. Installing the dead player would
-    /// strand the batch, because elimination only repairs a field that is
-    /// already installed.
+    /// For a departed non-active recipient, apply the CR 800.4a next-seat
+    /// handoff to the deferred CR 117.3c grant; CR 800.4j governs a departed
+    /// active player. Re-point before installing the recipient across the
+    /// construction prompt: installing the dead player would strand the batch
+    /// because elimination only repairs a field that is already installed.
     #[test]
     fn a_dead_carried_recipient_is_repointed_across_a_construction_prompt() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 0x5A17);
@@ -1484,7 +1485,7 @@ mod tests {
         assert_eq!(
             state.pending_trigger_construction_priority_recipient,
             Some(P2),
-            "CR 800.4j: the wait passes to the next player in turn order still in the game"
+            "For a departed non-active recipient, apply the CR 800.4a next-seat handoff to the deferred CR 117.3c grant; CR 800.4j governs a departed active player."
         );
     }
 
