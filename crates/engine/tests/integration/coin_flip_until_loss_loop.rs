@@ -1044,7 +1044,7 @@ fn strongbox_zone_observer(dredge: bool) {
     );
 }
 
-/// CR 603.2c + CR 603.3b: a won-flip observer waits through the parent instruction's draw
+/// CR 603.2c + CR 603.3: a won-flip observer waits through the parent instruction's draw
 /// choice after the kept run completes. Chaotic Strike's "Draw a card." is its own sentence,
 /// outside the outcome (CR 608.2c), so the kept win's pump completes the run and the parent
 /// draw pauses on dredge (CR 614.1a, CR 705.2).

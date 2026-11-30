@@ -757,12 +757,12 @@ pub(super) fn strip_target_declaring_chosen_type_conditional(
 /// The ability exists on the stack independently of its source (CR 113.7a), and
 /// a source that changed zones is a new object (CR 400.7), so the gate reads the
 /// source incarnation stamped when the ability was activated (CR 602.2a). The
-/// caller admits only the first instruction of an ability-root activated chain:
-/// there no earlier instruction of the same resolution can have moved the
-/// source, so the activation-epoch `SourceMatchesFilter` answers exactly. Every
-/// other position stays an explicit gap through the general ladder (#11269: a
-/// later instruction would still read the announced incarnation after an earlier
-/// one moved the source).
+/// caller admits the first instruction of a fresh `Activated` body (in printed
+/// cards, an ability root): there no earlier instruction of the same resolution
+/// can have moved the source, so the activation-epoch `SourceMatchesFilter`
+/// answers exactly. Every other position stays an explicit gap through the
+/// general ladder (#11269: a later instruction would still read the announced
+/// incarnation after an earlier one moved the source).
 ///
 /// Frenetic Sliver ("{0}: If this permanent is on the battlefield, flip a
 /// coin. …"; ruling: "For any given Sliver, this ability can be activated

@@ -43,6 +43,8 @@ const SORCERERS_STRONGBOX: &str =
     "{2}, {T}: Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.";
 const FRENETIC_EFREET: &str = "Flying\n{0}: Flip a coin. If you win the flip, this creature phases out. If you lose the flip, sacrifice this creature. (While it's phased out, it's treated as though it doesn't exist. It phases in before you untap during your next untap step.)";
 const DURKWOOD_TRACKER: &str = "{1}{G}, {T}: If this creature is on the battlefield, it deals damage equal to its power to target attacking creature. That creature deals damage equal to its power to this creature.";
+const MIJAE_DJINN: &str = "Whenever this creature attacks, flip a coin. If you lose the flip, remove this creature from combat and tap it.";
+const ALWAYS_WATCHING: &str = "Nontoken creatures you control get +1/+1 and have vigilance.";
 
 const W: bool = true;
 const L: bool = false;
@@ -162,7 +164,17 @@ fn in_graveyard_of(runner: &GameRunner, owner: PlayerId, object_id: ObjectId) ->
         .contains(&object_id)
 }
 
-/// CR 613.1f: apply every Sliver grant before reading or activating a granted ability.
+fn is_attacking(runner: &GameRunner, object_id: ObjectId) -> bool {
+    runner.state().combat.as_ref().is_some_and(|combat| {
+        combat
+            .attackers
+            .iter()
+            .any(|attacker| attacker.object_id == object_id)
+    })
+}
+
+/// CR 613.1f: apply every granted ability (a Sliver's coin, Always Watching's vigilance)
+/// before a test reads or uses it.
 fn relayer(runner: &mut GameRunner) {
     runner.state_mut().layers_dirty.mark_full();
     evaluate_layers(runner.state_mut());
@@ -717,6 +729,67 @@ fn frenetic_efreet_without_a_gate_flips_every_resolution() {
         vec![L, L],
         "CR 113.7a: the second activation still resolves and flips"
     );
+}
+
+/// R13. CR 705.2 + CR 608.2c + CR 506.4: Mijae Djinn's attack trigger flips one coin, and
+/// "If you lose the flip, remove this creature from combat and tap it" puts both instructions
+/// in the lost outcome. Always Watching gives the Djinn vigilance, so it attacks untapped
+/// (CR 702.20b). A won flip leaves it attacking and untapped; a lost flip removes it from
+/// combat and taps it.
+#[test]
+fn mijae_djinn_lost_flip_alone_removes_it_from_combat_and_taps_it() {
+    for outcome in [W, L] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let djinn = scenario
+            .add_creature_from_oracle(P0, "Mijae Djinn", 6, 3, MIJAE_DJINN)
+            .with_subtypes(vec!["Djinn"])
+            .id();
+        scenario.add_enchantment_from_oracle(P0, "Always Watching", ALWAYS_WATCHING);
+        let mut runner = scenario.build();
+        relayer(&mut runner);
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(djinn, AttackTarget::Player(P1))])
+            .expect("declaring the attack must succeed");
+
+        // Reach: the attack trigger waits, and the Djinn attacks untapped.
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "won = {outcome}: the attack trigger waits"
+        );
+        assert!(
+            is_attacking(&runner, djinn),
+            "won = {outcome}: the Djinn is attacking"
+        );
+        assert!(
+            !runner.state().objects[&djinn].tapped,
+            "won = {outcome}: CR 702.20b: attacking doesn't tap a creature with vigilance"
+        );
+
+        pin_outcomes(&mut runner, &[outcome]);
+        let events = resolve_stack(&mut runner);
+        assert_eq!(
+            coin_flips(&events),
+            vec![outcome],
+            "CR 705.2: one coin per resolution"
+        );
+        let tapped = runner.state().objects[&djinn].tapped;
+        if outcome == W {
+            assert!(
+                is_attacking(&runner, djinn),
+                "the won flip leaves the Djinn attacking"
+            );
+            assert!(!tapped, "the tap belongs to the lost outcome alone");
+        } else {
+            assert!(
+                !is_attacking(&runner, djinn),
+                "CR 506.4: the lost outcome removes the Djinn from combat"
+            );
+            assert!(tapped, "the lost outcome taps the Djinn");
+        }
+    }
 }
 
 /// The E-2.2 board: P0's Durkwood Tracker (4/3) activates on P0's own attacking 2/9 during the

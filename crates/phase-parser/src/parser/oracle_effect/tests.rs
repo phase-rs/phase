@@ -69233,7 +69233,6 @@ const FRENETIC_SLIVER: &str = "All Slivers have \"{0}: If this permanent is on t
 const GOBLIN_ARCHAEOLOGIST: &str = "{R}, {T}: Flip a coin. If you win the flip, destroy target artifact and untap this creature. If you lose the flip, sacrifice this creature.";
 const SORCERERS_STRONGBOX: &str =
     "{2}, {T}: Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.";
-const MIJAE_DJINN: &str = "Whenever this creature attacks, flip a coin. If you lose the flip, remove this creature from combat and tap it.";
 const INVERT_POLARITY: &str = "Choose target spell, then flip a coin. If you win the flip, gain control of that spell and you may choose new targets for it. If you lose the flip, counter that spell.";
 const DURKWOOD_TRACKER: &str = "{1}{G}, {T}: If this creature is on the battlefield, it deals damage equal to its power to target attacking creature. That creature deals damage equal to its power to this creature.";
 
@@ -69519,20 +69518,7 @@ fn coin_flip_outcome_conjuncts_stay_inside_their_outcome() {
         draw.effect
     );
 
-    // Not claimed: only the coin count is pinned for these two.
-    let mijae = parse_oracle_text(
-        MIJAE_DJINN,
-        "Mijae Djinn",
-        &[],
-        &["Creature".to_string()],
-        &["Djinn".to_string()],
-    );
-    let execute = mijae.triggers[0]
-        .execute
-        .as_deref()
-        .expect("Mijae Djinn's attack trigger has an effect");
-    assert_eq!(flip_coin_nodes(execute).len(), 1, "{execute:#?}");
-
+    // Not claimed: only the coin count is pinned for Invert Polarity.
     let invert = parse_oracle_text(
         INVERT_POLARITY,
         "Invert Polarity",

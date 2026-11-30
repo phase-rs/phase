@@ -1397,7 +1397,6 @@ face = [
   { key = "michelangelo, improviser", class = "wrong_count", clauses = ["Whenever Michelangelo deals combat damage to a player, you may put a creature card and/or a land card from your hand onto the battlefield."] },
   { key = "midlife upgrade", class = "cost_wrong", clauses = ["As an additional cost to cast this spell, sacrifice X Contraptions."] },
   { key = "midnight arsonist", class = "dropped_qualifier", clauses = ["When this creature enters, destroy up to X target artifacts without mana abilities, where X is the number of Vampires you control."] },
-  { key = "mijae djinn", class = "condition_wrong", clauses = ["If you lose the flip, remove this creature from combat and tap it."] },
   { key = "mikey & mona, mutant sitters", class = "target_wrong", clauses = ["Target player chooses a creature they control and puts two +1/+1 counters on it."] },
   { key = "mila, crafty companion", class = "trigger_wrong", clauses = ["Whenever an opponent attacks one or more planeswalkers you control, put a loyalty counter on each planeswalker you control."] },
   { key = "mimeofacture", class = "wrong_player", clauses = ["Search that player's library for a card with the same name and put it onto the battlefield under your control."] },

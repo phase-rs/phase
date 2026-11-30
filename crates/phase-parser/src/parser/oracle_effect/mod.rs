@@ -54264,9 +54264,11 @@ fn parse_effect_chain_ir_body(
         // Admitted only for the first instruction of an ability-root activated
         // chain: no earlier instruction of this resolution can have moved the
         // source there, so the activation-epoch reading is exact.
-        // `enclosing_damage_context == None` is the ability-root signal (printed
-        // and granted activated bodies both enter with `None`; nested bodies get
-        // `Some`). `ResolvedChainRoot` is not required: that proof exists for
+        // `enclosing_damage_context == None` marks a fresh body: printed and
+        // granted activated abilities, and also die-table rows, mana-spend trigger
+        // bodies and the cost-text fallback, none of which opens with a
+        // source-zone "if" on a printed card; nested chain bodies get `Some`.
+        // `ResolvedChainRoot` is not required: that proof exists for
         // gates that read the gated instruction's own target, which the
         // parent/sub hand-off can misread, while a source-zone gate reads the
         // ability's source, identical on parent and sub.
