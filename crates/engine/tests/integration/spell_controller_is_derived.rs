@@ -2528,6 +2528,42 @@ fn commandeer_splits_coalesced_spells_into_live_controller_groups() {
     );
 }
 
+#[test]
+fn soul_warden_triggers_form_one_display_group_per_controller() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let active_warden = scenario.add_real_card(P0, "Soul Warden", Zone::Battlefield, db);
+    let other_warden = scenario.add_real_card(P1, "Soul Warden", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 2],
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(bears).commit();
+    runner.pass_both_players(); // Resolve only the Bears, not the triggers they cause.
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.stack.len(), 2);
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 2);
+    // CR 603.3a + CR 603.3b: each Warden's controller puts its trigger on the
+    // stack in APNAP order. Each displayed representative must show that seat.
+    for (i, (warden, seat)) in [(active_warden, P0), (other_warden, P1)].into_iter().enumerate() {
+        let entry = &state.stack[i];
+        assert!(matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }));
+        assert_eq!(entry.source_id, warden);
+        let group = &views.stack_display_groups[i];
+        assert_eq!(group.count, 1);
+        assert_eq!(group.representative, entry.id);
+        assert_eq!(views.stack_entry_details[&group.representative].controller, seat);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // MED-1 (review-impl round 1, charter revision 1) — a paused permanent
 // spell's KEEP-classified riders (warp's CR 702.185a exile trigger, Room's

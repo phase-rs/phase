@@ -65,6 +65,7 @@ describe("StackDisplay exit under the real AnimatePresence", () => {
   afterEach(() => {
     cleanup();
     MotionGlobalConfig.skipAnimations = false;
+    MotionGlobalConfig.useManualTiming = false;
     prefersReducedMotion.current = false;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -83,6 +84,18 @@ describe("StackDisplay exit under the real AnimatePresence", () => {
     expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
     expect(document.querySelector('[data-stack-entry="10"]')).not.toBeNull();
     expect(anchorStyle(panelAnchor())).toEqual(before);
+  });
+
+  it("makes the exiting panel inert, and a repopulated one interactive again", () => {
+    seed(1);
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    expect(screen.getByTestId("stack-panel").closest("[inert]")).toBeNull();
+
+    seed(0);
+    expect(screen.getByTestId("stack-panel").closest("[inert]")).not.toBeNull();
+
+    seed(1, 20);
+    expect(screen.getByTestId("stack-panel").closest("[inert]")).toBeNull();
   });
 
   it("removes the panel subtree once the exit completes", async () => {
@@ -117,7 +130,7 @@ describe("StackDisplay exit under the real AnimatePresence", () => {
     expect(document.querySelector('[data-stack-entry="20"]')).not.toBeNull();
   });
 
-  it("removes the panel under reduced motion", async () => {
+  it("removes the panel without advancing animation time under reduced motion", async () => {
     prefersReducedMotion.current = true;
     const media = {
       matches: true,
@@ -131,10 +144,18 @@ describe("StackDisplay exit under the real AnimatePresence", () => {
     };
     vi.stubGlobal("matchMedia", vi.fn(() => media));
 
+    // Finish the entrance first: even an ordinary fade could be a no-op
+    // if the panel were still at its initial opacity of zero.
+    MotionGlobalConfig.skipAnimations = true;
     seed(1);
     const { container } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
-    expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
+    const panel = screen.getByTestId("stack-panel");
+    await waitFor(() => expect(panel.parentElement).toHaveStyle({ opacity: "1" }));
+    MotionGlobalConfig.skipAnimations = false;
 
+    // Keep dispatching real Motion frames, but freeze their timestamp. The
+    // zero-duration exit can complete on the next update; a spring cannot.
+    MotionGlobalConfig.useManualTiming = true;
     seed(0);
 
     await waitFor(() => expect(container).toBeEmptyDOMElement(), { timeout: 2_000 });

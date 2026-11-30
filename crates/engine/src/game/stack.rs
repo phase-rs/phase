@@ -10141,10 +10141,12 @@ mod tests {
         assert_eq!(groups[1].count, 1);
     }
 
-    /// CR 112.2 + CR 613.1b: two players' text-identical triggers are separate
-    /// stack objects. Coalescing them draws one player's card with a ×N badge
-    /// and the other player's trigger has no card, name, or seat marker of its
-    /// own — the display would lose the controller, not just a duplicate.
+    /// CR 603.3 + CR 603.3a: each player's trigger goes on the stack as an object
+    /// controlled by the player who controlled its source when it triggered, so
+    /// two players' text-identical triggers are separate stack objects.
+    /// Coalescing them draws one player's card with a ×N badge and the other
+    /// player's trigger has no card, name, or seat marker of its own — the
+    /// display would lose the controller, not just a duplicate.
     #[test]
     fn stack_display_groups_distinguish_different_controllers() {
         use crate::types::ability::{Effect, ResolvedAbility};

@@ -480,6 +480,10 @@ export function StackDisplay({
       scaleKey="stack"
       resizeCorner={dockedLeft ? "br" : "bl"}
     >
+      {/* `AnimatePresence` keeps the departing panel with the props it last had,
+          so inertness has to sit outside it: an exiting panel takes no clicks or
+          focus, and cannot leave the next stack's panel collapsed. */}
+      <div className="contents" inert={!hasStack}>
       <AnimatePresence onExitComplete={() => setPanelExited(stack.length === 0)}>
         {hasStack && (
         <motion.div
@@ -625,6 +629,7 @@ export function StackDisplay({
       </motion.div>
         )}
     </AnimatePresence>
+      </div>
     </DraggableWidget>
   );
 }
