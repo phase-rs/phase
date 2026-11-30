@@ -334,6 +334,22 @@ describe("DeckStack", () => {
     }
   });
 
+  it("moves the foil copy of a shared printing by its accessible label", () => {
+    const witness = { count: 1, name: "Eternal Witness", sourcePrinting: { setCode: "cmm", collectorNumber: "286" } };
+    const foil = { ...witness, finishIntent: "foil" as const };
+    const onMoveCard = vi.fn();
+    render(
+      <DeckStack deck={{ main: [witness, foil], sideboard: [] }}
+        commanders={[]} cardDataCache={new Map()} onAddCard={vi.fn()}
+        canAddCard={() => true} onRemoveCard={vi.fn()} onMoveCard={onMoveCard}
+        onRemoveCommander={vi.fn()} groupMode="type" />,
+    );
+    expect(screen.getByText("CMM 286")).toBeVisible();
+    expect(screen.getByText("CMM 286 · Foil")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /^move one Eternal Witness \(CMM 286 · Foil\)/i }));
+    expect(onMoveCard).toHaveBeenCalledWith(expect.objectContaining(foil), "main");
+  });
+
   it("returns focus to the durable deck surface after the art picker closes", async () => {
     vi.spyOn(scryfall, "resolveOracleIdSync").mockReturnValue("oracle-1");
     vi.spyOn(scryfall, "hasAlternatePrintingsSync").mockReturnValue(true);

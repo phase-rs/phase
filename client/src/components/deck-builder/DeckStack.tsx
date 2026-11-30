@@ -74,6 +74,7 @@ function createDeckStackItems(
   commanders: string[],
   cardDataCache: Map<string, ScryfallCard>,
   mode: GroupMode,
+  translate: Parameters<typeof printingLabel>[2],
 ): Record<DeckStackSection, DeckStackItem[]> {
   const commandersItems: DeckStackItem[] = [];
   for (const name of commanders) {
@@ -93,11 +94,9 @@ function createDeckStackItems(
   for (const entry of deck.main) {
     const card = cardDataCache.get(entry.name);
     mainItems.push({
-      count: entry.count,
-      name: entry.name,
+      ...entry,
       scryfallId: card?.id,
-      sourcePrinting: entry.sourcePrinting,
-      printingLabel: printingLabel(entry, mainRepeatedNames),
+      printingLabel: printingLabel(entry, mainRepeatedNames, translate),
       section: "main",
       groupTitle: groupKey(mode, card),
       sortKey: [groupRank(mode, card), card?.cmc ?? 0, entry.name.toLowerCase()],
@@ -109,11 +108,9 @@ function createDeckStackItems(
   for (const entry of deck.sideboard) {
     const card = cardDataCache.get(entry.name);
     sideboardItems.push({
-      count: entry.count,
-      name: entry.name,
+      ...entry,
       scryfallId: card?.id,
-      sourcePrinting: entry.sourcePrinting,
-      printingLabel: printingLabel(entry, sideboardRepeatedNames),
+      printingLabel: printingLabel(entry, sideboardRepeatedNames, translate),
       section: "sideboard",
       groupTitle: groupKey(mode, card),
       sortKey: [groupRank(mode, card), card?.cmc ?? 0, entry.name.toLowerCase()],
@@ -463,8 +460,8 @@ export function DeckStack({
   const { t } = useTranslation("deck-builder");
   const isMaybeboard = isMaybeboardPolicy(useSideboardPolicy(format));
   const sections = useMemo(
-    () => createDeckStackItems(deck, commanders, cardDataCache, groupMode),
-    [deck, commanders, cardDataCache, groupMode],
+    () => createDeckStackItems(deck, commanders, cardDataCache, groupMode, t),
+    [deck, commanders, cardDataCache, groupMode, t],
   );
   const mainDeckCount = totalCards(deck.main) + commanders.length;
   const sideboardCount = totalCards(deck.sideboard);

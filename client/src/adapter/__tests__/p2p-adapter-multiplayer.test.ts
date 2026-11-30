@@ -134,6 +134,7 @@ const mocks = vi.hoisted(() => {
   // admission check is fail-closed, so a mock that did not resolve would kick
   // every guest in this suite.
   const checkDeckPrintingsBounds = vi.fn(async (_printings: unknown) => undefined);
+  const admitDeckPrintings = vi.fn(async (printings: unknown) => printings);
   const getViewerSnapshot = vi.fn(async (pid: number) => ({
     state: { filteredFor: pid, players: [] },
     actions: [],
@@ -158,6 +159,7 @@ const mocks = vi.hoisted(() => {
     checkDeckCompatibility,
     evaluateDeckFormatGate,
     checkDeckPrintingsBounds,
+    admitDeckPrintings,
     getState,
     getLegalActions,
     /**
@@ -483,6 +485,7 @@ vi.mock("../wasm-adapter", () => {
     checkDeckCompatibility: mocks.checkDeckCompatibility,
     evaluateDeckFormatGate: mocks.evaluateDeckFormatGate,
     checkDeckPrintingsBounds: mocks.checkDeckPrintingsBounds,
+    admitDeckPrintings: mocks.admitDeckPrintings,
     getCardFaceData: ownerArt.face,
     getState: mocks.getState,
     getLegalActions: mocks.getLegalActions,
@@ -534,6 +537,7 @@ beforeEach(() => {
   // never leak into the next test's admission.
   mocks.checkDeckPrintingsBounds.mockReset();
   mocks.checkDeckPrintingsBounds.mockResolvedValue(undefined);
+  mocks.admitDeckPrintings.mockClear();
   mockGetViewerSnapshot.mockReset();
   mockGetViewerSnapshot.mockImplementation(async (pid: number) => ({
     state: { filteredFor: pid, players: [] },
@@ -3496,6 +3500,33 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       "JoinedHuman",
     ]);
     adapter.dispose();
+  });
+
+  it("admits a guest's submitted finish before retaining the deck used at start", async () => {
+    const { adapter, emitConnection } = makeHost(2);
+    const row = {
+      section: "main_deck", name: "Eternal Witness", count: 1,
+      printing: { set_code: "cmm", collector_number: "286", finish: { foil: "future-treatment" } },
+    };
+    const admitted = { ...row, printing: { ...row.printing, finish: { foil: "standard" } } };
+    mocks.admitDeckPrintings.mockResolvedValueOnce([admitted]);
+    try {
+      await adapter.initialize();
+      await joinGuest(emitConnection, {
+        type: "guest_deck", wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        deckData: { player: { main_deck: [row.name], sideboard: [], printings: [row] } },
+      });
+      await flushPromises(20);
+      expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledWith([row]);
+      expect(mocks.admitDeckPrintings).toHaveBeenCalledWith([row]);
+      await adapter.initializeGame();
+      const [outgoing] = mockInitializeHostGame.mock.calls[0] as unknown as [unknown];
+      expect(outgoing).toMatchObject({
+        opponent: { main_deck: [row.name], printings: [admitted] },
+      });
+    } finally {
+      adapter.dispose();
+    }
   });
 
   it.each(["WASM", "native"] as const)("V11 %s host preserves service-selected guest C and an ownerless guest beside host A", async (transport) => {
@@ -7786,7 +7817,7 @@ describe("P2P wire-protocol version gate", () => {
     expect(oldJoin.open).toBe(false);
     expect(await sentOfType(oldJoin, "game_setup")).toBeUndefined();
 
-    const printing = { set_code: "m21", collector_number: "272", automatic_art_catalog_version: 1 };
+    const printing = { set_code: "m21", collector_number: "272", finish: { foil: "standard" as const } };
     const forest = buildGameObject({ id: 271, name: "Forest", zone: "Battlefield", printing });
     mockGetViewerSnapshot.mockImplementation(async (pid: number) => ({
       state: { ...remoteState("current setup"), filteredFor: pid, players: [], objects: { [forest.id]: forest } },

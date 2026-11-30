@@ -344,6 +344,15 @@ describe("openPhaseSocket", () => {
     expect(ws.close).toHaveBeenCalled();
   });
 
+  it("rejects a compatible lobby-only response before a gameplay attachment can send", async () => {
+    const promise = openPhaseSocket("ws://test", { requireFull: true });
+    const ws = MockWebSocket.instances[0];
+    ws.deliverMessage(helloFrame({ mode: "LobbyOnly" }));
+    await expect(promise).rejects.toMatchObject({ kind: "protocol_mismatch" });
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(ws.close).toHaveBeenCalled();
+  });
+
   it("rejects Full v142 before it can read modal history keyed by incarnation", async () => {
     const promise = openPhaseSocket("ws://test");
     const ws = MockWebSocket.instances[0];

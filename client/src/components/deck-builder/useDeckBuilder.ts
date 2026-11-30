@@ -6,7 +6,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import type { ParsedDeck, DeckEntry } from "../../services/deckParser";
 import { resolveCommander } from "../../services/commanderResolution";
-import { addOneCopy, countDeckEntriesByName, deckEntryKey, deduplicateEntries, expandParsedDeck, removeOneCopy, repairParsedDeck } from "../../services/deckParser";
+import { addOneCopy, countDeckEntriesByName, deckEntryKey, deckEntryPrintingKey, deduplicateEntries, expandParsedDeck, removeOneCopy, repairParsedDeck } from "../../services/deckParser";
 import { evaluateDeckCompatibility, type DeckCompatibilityResult } from "../../services/deckCompatibility";
 import {
   STORAGE_KEY_PREFIX,
@@ -419,10 +419,14 @@ export function useDeckBuilder({
 
   const handleRemoveCard = useCallback(
     (entry: DeckEntry, section: "main" | "sideboard") => {
+      if (removeOneCopy(deck[section], entry) === deck[section]) return;
       markDirty();
-      setDeck((prev) => ({ ...prev, [section]: removeOneCopy(prev[section], entry) }));
+      setDeck((prev) => {
+        const rows = removeOneCopy(prev[section], entry);
+        return rows === prev[section] ? prev : { ...prev, [section]: rows };
+      });
     },
-    [markDirty],
+    [deck, markDirty],
   );
 
   // CR 100.4a: the copy limit applies to the main deck, sideboard, and command
@@ -499,32 +503,36 @@ export function useDeckBuilder({
     (entry: DeckEntry, section: "main" | "sideboard") => {
       if (!canIncrement(entry.name)) return;
       const key = deckEntryKey(entry);
+      if (!deck[section].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
       markDirty();
       setDeck((prev) => ({
         ...prev,
         [section]: prev[section].map((row) =>
-          deckEntryKey(row) === key ? { ...row, count: row.count + 1 } : row,
+          row.count > 0 && deckEntryKey(row) === key ? { ...row, count: row.count + 1 } : row,
         ),
       }));
     },
-    [canIncrement, markDirty],
+    [canIncrement, deck, markDirty],
   );
 
   const handleMoveCard = useCallback(
     (entry: DeckEntry, from: "main" | "sideboard") => {
       const to = from === "main" ? "sideboard" : "main";
+      const key = deckEntryKey(entry);
+      if (!deck[from].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
       markDirty();
       setDeck((prev) => {
-        const source = removeOneCopy(prev[from], entry);
-        if (source === prev[from]) return prev;
+        const current = prev[from].find((row) => row.count > 0 && deckEntryKey(row) === key);
+        if (!current) return prev;
+        const source = removeOneCopy(prev[from], current);
         return {
           ...prev,
           [from]: source,
-          [to]: deduplicateEntries([...prev[to], { count: 1, name: entry.name, sourcePrinting: entry.sourcePrinting }]),
+          [to]: deduplicateEntries([...prev[to], { ...current, count: 1 }]),
         };
       });
     },
-    [markDirty],
+    [deck, markDirty],
   );
 
   // User edits to the name, format and bracket advance editRevision like card edits, so a save that completes
@@ -785,6 +793,7 @@ export function useDeckBuilder({
   const handleSetCommander = useCallback(
     (card: string | DeckEntry) => {
       const cardName = typeof card === "string" ? card : card.name;
+      const printingKey = typeof card === "string" ? undefined : deckEntryPrintingKey(card);
       // The panel passes a name from the engine's current candidate answer; a
       // deck row passes its exact entry and answers to per-name eligibility,
       // so a second copy of a designated card can still be picked from its row.
@@ -835,8 +844,13 @@ export function useDeckBuilder({
           // for the user to re-pick.
           // The clicked row can be gone by the time the pairing check
           // returns; the designation still takes one copy of that name.
+          const printingSibling = printingKey === undefined ? undefined : prev.main.find(
+            (row) => row.count > 0 && deckEntryPrintingKey(row) === printingKey,
+          );
           const exact = removeOneCopy(prev.main, card);
-          const filtered = exact === prev.main ? removeOneCopy(prev.main, cardName) : exact;
+          const filtered = exact === prev.main
+            ? removeOneCopy(prev.main, printingSibling ?? cardName)
+            : exact;
           const restored = displaced.reduce(addOneCopy, filtered);
           return { ...prev, main: restored };
         });

@@ -2,10 +2,15 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { act, cleanup, render, renderHook, within, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import init, { clear_game_state } from "@wasm/engine";
+import init, {
+  clear_game_state, clear_replay_playback, export_game_state_json, export_replay_log,
+  get_game_state, get_legal_actions_for_viewer_js, initialize_game, load_card_database,
+  load_replay_for_playback, replay_header_js, replay_seek_js, restore_game_state, submit_action,
+} from "@wasm/engine";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
-import type { CardPrinting, GameObject } from "../../adapter/types";
+import type { CardPrinting, GameAction, GameObject, GameState } from "../../adapter/types";
 import { CardImage } from "../../components/card/CardImage";
+import { parseMtgaDeck } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
 import type { PrintingEntry } from "../../services/scryfall";
 import type { VisualPackBackend } from "../../services/visualPacks/backend";
@@ -93,7 +98,9 @@ function exactRequested(id: string) {
   return resolveAssets.mock.calls.some(([keys]) => requestsExact(keys, id));
 }
 function response(input: string) {
-  if (input.includes("scryfall-printings")) return Response.json({ [forestOracle]: entries });
+  if (input.includes("scryfall-printings")) {
+    return Response.json({ [forestOracle]: entries, [witnessOracle]: [witnessPrinting] });
+  }
   if (input.includes("scryfall-data")) return Response.json({ [forestOracle]: oracleEntry, forest: oracleEntry });
   if (input.includes("card-data.json")) return Response.json({ forest });
   return new Response(null, { status: 404 });
@@ -109,6 +116,51 @@ beforeAll(async () => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => response(String(input))));
   vi.stubGlobal("caches", { match: async (input: string) => response(input) });
   await getSharedAdapter().initialize();
+}, 60_000);
+
+it("restores raw and trusted finish values on both objects and detached printing rows", async () => {
+  expect(load_card_database(JSON.stringify(await realFinishCards()))).toBe(2);
+  try {
+    const initial = initialize_game({
+      player: {
+        main_deck: [witnessName, ...Array<string>(6).fill("Forest")], sideboard: [],
+        printings: [{
+          section: "main_deck", name: witnessName, count: 1,
+          printing: { set_code: "cmm", collector_number: "286" },
+        }],
+      },
+      opponent: { main_deck: Array<string>(12).fill("Forest"), sideboard: [] },
+    }, 42, FORMAT_DEFAULTS.Freeform, null, 2, 0);
+    expect(initial.error).toBeUndefined();
+    const visible = get_game_state().state as GameState;
+    const id = visible.players[0].hand.find((id) => visible.objects[id].name === witnessName);
+    expect(id).toBeDefined();
+    const before = export_game_state_json();
+    for (const finish of [{ foil: "future-treatment" }, { foil: 7 }, null, undefined,
+      { foil: "standard" }, "etched", { foil: "surge" }]) {
+      for (const envelope of ["raw", "trusted"]) {
+        const input = JSON.parse(before);
+        const objectPrinting = input.state.objects[id!].printing;
+        const poolRow = input.state.deck_pools.find((pool: { player: number }) => pool.player === 0).printings.rows[0];
+        expect(poolRow).toMatchObject({ name: witnessName, count: 1, section: "main_deck" });
+        expect(objectPrinting).toEqual({ set_code: "cmm", collector_number: "286" });
+        if (finish !== undefined) {
+          objectPrinting.finish = finish;
+          poolRow.printing.finish = finish;
+        }
+        clear_game_state();
+        restore_game_state(JSON.stringify(envelope === "raw" ? input.state : input));
+        const restored = get_game_state().state as GameState;
+        expect(restored.players[0].hand).toContain(id);
+        expect(restored.objects[id!].printing).toEqual(objectPrinting);
+        const exported = JSON.parse(export_game_state_json()).state;
+        expect(exported.objects[id!].printing).toEqual(objectPrinting);
+        expect(exported.deck_pools.find((pool: { player: number }) => pool.player === 0).printings.rows[0]).toEqual(poolRow);
+      }
+    }
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
 }, 60_000);
 
 beforeEach(() => {
@@ -132,8 +184,225 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clear_replay_playback();
   clear_game_state();
 });
+
+const witnessName = "Eternal Witness";
+const witnessOracle = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+const witnessPrinting: PrintingEntry = {
+  ...entries[0], id: "39704000-65d3-4d39-849e-a3b617376bbc",
+  set: "cmm", set_name: "Commander Masters", collector_number: "286",
+  games: ["paper"], finishes: ["foil", "nonfoil"],
+};
+
+it("resolves paper eligibility and availability through the real engine binding", async () => {
+  const { resolveDeckPrintingFinishes } = await import("@wasm/engine");
+  const inputs = [
+    { intent: "foil", games: ["mtgo"], finishes: ["nonfoil", "foil"] }, // ME4 186
+    { intent: "foil", games: ["paper"], finishes: ["nonfoil"] }, // LEG 276
+    { intent: "foil", games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"] }, // CMM 286
+    { intent: "etched", games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"] }, // CMM 286
+    { intent: "foil", games: ["paper", "mtgo"], finishes: ["etched"] }, // CMM 612
+    { intent: "etched", games: ["paper", "mtgo"], finishes: ["etched"] }, // CMM 612
+    { intent: "foil", games: ["paper", "mtgo"], finishes: ["foil"], promo_types: ["surgefoil"] }, // FIN 547
+    { intent: "surge", games: ["paper", "arena", "mtgo"], finishes: ["nonfoil", "foil"] }, // FIN 243
+    { intent: "foil", finishes: ["foil"] },
+    { intent: "foil", games: ["paper"], finishes: ["future"] },
+    { intent: "foil", games: ["paper"], finishes: ["future", "foil"] },
+  ];
+  expect(resolveDeckPrintingFinishes(inputs)).toEqual([
+    "nonfoil", "nonfoil", { foil: "standard" }, "nonfoil", "etched", "etched",
+    { foil: "surge" }, { foil: "standard" }, "nonfoil", "nonfoil", { foil: "standard" },
+  ]);
+});
+
+it("admits fresh finish rows through the real binding without dropping their neighbors", async () => {
+  const { admitDeckPrintings } = await import("@wasm/engine");
+  const pair = { set_code: "cmm", collector_number: "286" };
+  const witness = { section: "main_deck", name: witnessName, count: 2 };
+  const medallion = { section: "sideboard", name: "Pearl Medallion", count: 1 };
+  const etched = { set_code: "cmm", collector_number: "612", finish: "etched" };
+  const rows = [
+    { ...witness, printing: { ...pair, finish: { foil: 7 } } },
+    { ...medallion, printing: etched },
+    { ...witness, count: 1, printing: { ...pair, finish: { foil: "future-treatment" } } },
+  ];
+  expect(admitDeckPrintings(rows)).toEqual([
+    { ...witness, printing: pair },
+    { ...medallion, printing: etched },
+    { ...witness, count: 1, printing: { ...pair, finish: { foil: "standard" } } },
+  ]);
+});
+
+async function realFinishCards() {
+  const contents = await readFile(resolve(__dirname, "../../../public/card-data.json"), "utf8");
+  const cards: Record<string, { oracle_text?: string }> = JSON.parse(contents);
+  const witness = cards["eternal witness"];
+  expect(witness.oracle_text).toContain("When this creature enters");
+  return { "eternal witness": witness, forest: cards.forest };
+}
+
+it("preserves saved replay finishes through real playback header decode and seeks", async () => {
+  expect(load_card_database(JSON.stringify(await realFinishCards()))).toBe(2);
+  try {
+    const row = {
+      section: "main_deck", name: witnessName, count: 1,
+      printing: { set_code: "cmm", collector_number: "286" },
+    };
+    const initial = initialize_game({
+      player: { main_deck: [witnessName, ...Array<string>(6).fill("Forest")], sideboard: [], printings: [row] },
+      opponent: { main_deck: Array<string>(12).fill("Forest"), sideboard: [] },
+    }, 42, FORMAT_DEFAULTS.Freeform, null, 2, 0);
+    expect(initial.error).toBeUndefined();
+
+    for (const actor of [0, 1]) {
+      const keep: GameAction = { type: "MulliganDecision", data: { choice: { type: "Keep" } } };
+      expect(get_legal_actions_for_viewer_js(actor).actions).toEqual(expect.arrayContaining([keep]));
+      expect(submit_action(actor, keep).error).toBeUndefined();
+    }
+    const pass: GameAction = { type: "PassPriority" };
+    expect(get_legal_actions_for_viewer_js(0).actions).toEqual(expect.arrayContaining([pass]));
+    expect(submit_action(0, pass).error).toBeUndefined();
+
+    const original = export_replay_log();
+    const live = export_game_state_json();
+    const actionCount = load_replay_for_playback(original);
+    expect(actionCount).toBe(3);
+    function visibleWitness(state: GameState) {
+      const witnesses = state.players[0].hand.map((id) => state.objects[id]).filter(
+        (card) => card.name === witnessName && card.printing?.set_code === "cmm"
+          && card.printing.collector_number === "286",
+      );
+      expect(witnesses).toHaveLength(1);
+      return witnesses[0];
+    }
+    const reachedId = visibleWitness(replay_seek_js(actionCount).state).id;
+    expect(visibleWitness(replay_seek_js(0).state).id).toBe(reachedId);
+
+    for (const finish of [{ foil: "future-treatment" }, { foil: 7 }, null, undefined, "etched"]) {
+      const log = JSON.parse(original);
+      const recordedRow = log.header.deck_data.player.printings[0];
+      expect(recordedRow).toEqual(row);
+      if (finish !== undefined) recordedRow.printing.finish = finish;
+      expect(load_replay_for_playback(JSON.stringify(log))).toBe(actionCount);
+      const loadedRows = replay_header_js().deck_data.player.printings;
+      expect(loadedRows).toEqual([recordedRow]);
+      expect(Object.hasOwn(loadedRows[0].printing, "finish")).toBe(finish !== undefined);
+      for (const seek of [actionCount, 0, actionCount]) {
+        const card = visibleWitness(replay_seek_js(seek).state);
+        expect(card.id).toBe(reachedId);
+        expect(Object.hasOwn(card.printing!, "finish")).toBe(finish !== undefined);
+        expect(card.printing?.finish).toEqual(finish);
+      }
+      expect(get_game_state().state.players[0].hand).toContain(reachedId);
+      expect(export_game_state_json()).toBe(live);
+    }
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it.each(["worker", "fallback"] as const)("validates finished runs through the real %s binding", async (route) => {
+  const cards = await realFinishCards();
+  const originalWorker = globalThis.Worker;
+  const originalFetch = globalThis.fetch;
+  const originalCache = globalThis.caches;
+  const originalPost = self.postMessage;
+  const originalHandler = self.onmessage;
+  let corruptReply = false;
+  let workerRequests = 0;
+  let workerResolutions = 0;
+  getSharedAdapter().dispose();
+
+  const fetchCards = (input: RequestInfo | URL) => String(input).includes("card-data.json")
+    ? Promise.resolve(Response.json(cards))
+    : originalFetch(input);
+  vi.stubGlobal("fetch", fetchCards);
+  vi.stubGlobal("caches", { match: fetchCards });
+  try {
+    if (route === "worker") {
+      await import("../../adapter/engine-worker");
+      const handler = self.onmessage;
+      expect(handler).not.toBe(originalHandler);
+      const replyIds = new Set<number>();
+      vi.stubGlobal("Worker", class {
+        onmessage?: (event: { data: unknown }) => void;
+        constructor() {
+          self.postMessage = ((response: { id: number; data?: unknown; type: string }) => {
+            if (replyIds.delete(response.id) && response.type === "result") {
+              workerResolutions++;
+              expect(response.data).toEqual([{ foil: "standard" }]);
+              if (corruptReply) response = { ...response, data: [{ foil: 7 }] };
+            }
+            queueMicrotask(() => this.onmessage?.({ data: response }));
+          }) as typeof self.postMessage;
+        }
+        postMessage(data: { id: number; type: string }) {
+          if (data.type === "resolveDeckPrintingFinishes") {
+            workerRequests++;
+            replyIds.add(data.id);
+          }
+          queueMicrotask(() => { handler?.call(self, { data } as MessageEvent); });
+        }
+        terminate() {}
+      });
+    } else {
+      expect(load_card_database(JSON.stringify(cards))).toBe(2);
+    }
+    await getSharedAdapter().warmCardDatabase();
+    const baseDeck = parseMtgaDeck("Deck\n2 Eternal Witness (CMM) 286");
+    const mixed = parseMtgaDeck("Deck\n1 Eternal Witness (CMM) 286 *F*\n1 Eternal Witness (CMM) 286");
+    const base = await submitParsedDeck(baseDeck, plain);
+    const baseline = {
+      section: "main_deck", name: witnessName, count: 2,
+      printing: { set_code: "cmm", collector_number: "286" },
+    };
+    expect(base.printings).toEqual([baseline]);
+    const delivered = await submitParsedDeck(mixed, plain);
+    expect(workerRequests).toBe(route === "worker" ? 1 : 0);
+    expect(delivered.printings).toEqual([
+      { ...baseline, count: 1, printing: { ...baseline.printing, finish: { foil: "standard" } } },
+      { ...baseline, count: 1 },
+    ]);
+    expect(workerResolutions).toBe(route === "worker" ? 1 : 0);
+    if (route === "worker") {
+      corruptReply = true;
+      expect(await submitParsedDeck(mixed, plain)).toEqual(base);
+      expect(workerResolutions).toBe(2);
+    } else {
+      const alternating = Array.from({ length: 2047 }, (_, index) => ({
+        count: 1, name: "Forest",
+        sourcePrinting: { setCode: "m21", collectorNumber: index % 2 === 0 ? "272" : "273" },
+      }));
+      const atCap = await submitParsedDeck({ main: [...alternating, ...baseDeck.main], sideboard: [] }, plain);
+      expect(atCap.printings).toHaveLength(2048);
+      expect(atCap.printings?.at(-1)).toEqual(baseline);
+      const adapter = getSharedAdapter();
+      const check = vi.spyOn(adapter, "checkDeckPrintingsBounds");
+      const resolveFinishes = vi.spyOn(adapter, "resolveDeckPrintingFinishes");
+      try {
+        expect(await submitParsedDeck({ main: [...alternating, ...mixed.main], sideboard: [] }, plain)).toEqual(atCap);
+        await expect(resolveFinishes.mock.results[0].value).resolves.toEqual([{ foil: "standard" }]);
+        expect(check.mock.calls.map(([rows]) => (rows as unknown[]).length)).toEqual([2048, 2049]);
+        const refusal = await check.mock.results[1].value.then(() => null, String);
+        expect(refusal).toContain("2048");
+      } finally {
+        check.mockRestore();
+        resolveFinishes.mockRestore();
+      }
+    }
+  } finally {
+    getSharedAdapter().dispose();
+    self.onmessage = originalHandler;
+    self.postMessage = originalPost;
+    vi.stubGlobal("Worker", originalWorker);
+    vi.stubGlobal("fetch", originalFetch);
+    vi.stubGlobal("caches", originalCache);
+    load_card_database(JSON.stringify({ forest }));
+    await getSharedAdapter().initialize();
+  }
+}, 60_000);
 
 async function initializeDeck(deck: SubmissionDeck) {
   const adapter = getSharedAdapter();

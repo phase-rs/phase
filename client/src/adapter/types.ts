@@ -787,10 +787,13 @@ export type DeckSection =
   | "main_deck" | "sideboard" | "commander" | "companion" | "attraction_deck"
   | "planar_deck" | "scheme_deck" | "contraption_deck" | "signature_spell" | "unknown";
 
+export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
+
 /** Mirrors the engine's `CardPrinting`. */
 export interface CardPrinting {
   set_code: string;
   collector_number: string;
+  finish?: CardFinish;
   automatic_art_catalog_version?: number;
 }
 
@@ -799,7 +802,7 @@ export interface DeckPrinting {
   section: DeckSection;
   name: string;
   count: number;
-  printing: Pick<CardPrinting, "set_code" | "collector_number">;
+  printing: Pick<CardPrinting, "set_code" | "collector_number" | "finish">;
 }
 
 /** Name-only per-player deck list, mirroring the engine's `PlayerDeckList`. */

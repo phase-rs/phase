@@ -2500,8 +2500,20 @@ pub fn parse_lobby_client_message(text: &str) -> ParsedFrame {
         data_json
     );
     match serde_json::from_str::<LobbyClientMessage>(&reconstructed) {
-        Ok(msg) => match crate::validation::validate_lobby_message(&msg) {
-            Ok(()) => ParsedFrame::Message(Box::new(msg)),
+        Ok(mut msg) => match crate::validation::validate_lobby_message(&msg) {
+            Ok(()) => {
+                match &mut msg {
+                    LobbyClientMessage::CreateGameWithSettings { deck, .. }
+                    | LobbyClientMessage::JoinGameWithPassword { deck, .. }
+                    | LobbyClientMessage::SubmitTournamentDeck { deck, .. } => {
+                        engine::types::card_printing::admit_validated_deck_printings(
+                            &mut deck.printings,
+                        );
+                    }
+                    _ => {}
+                }
+                ParsedFrame::Message(Box::new(msg))
+            }
             Err(reason) => correlated_tournament_rejection(&msg, reason),
         },
         Err(e) => ParsedFrame::Malformed(e.to_string()),
@@ -2595,6 +2607,49 @@ mod tests {
         // which refuses an older full-game peer that cannot preserve the exact
         // Full-session identity across draft match attachment and follow-ups.
         assert_eq!(MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION.saturating_sub(1));
+    }
+
+    #[test]
+    fn tournament_submission_canonicalizes_only_fresh_printing_rows() {
+        use serde_json::json;
+
+        let deck = json!({
+            "main_deck":["Eternal Witness", "Pearl Medallion"],
+            "printings":[
+                {"section":"main_deck","name":"Eternal Witness","count":1,
+                 "printing":{"set_code":"cmm","collector_number":"286","finish":{"foil":"future-treatment"}}},
+                {"section":"main_deck","name":"Pearl Medallion","count":1,
+                 "printing":{"set_code":"cmm","collector_number":"612","finish":{"foil":7}}},
+                {"section":"sideboard","name":"Pearl Medallion","count":1,
+                 "printing":{"set_code":"cmm","collector_number":"612","finish":"etched"}},
+            ],
+        });
+        let retained: DeckData = serde_json::from_value(deck.clone()).unwrap();
+        let mut tournament = meta_fixture();
+        tournament.players[0].deck = Some(retained);
+        let saved = serde_json::to_string(&tournament).unwrap();
+        let restored: TournamentMeta = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored.players[0].deck.as_ref().unwrap()).unwrap()["printings"],
+            deck["printings"]
+        );
+        let wire = json!({
+            "type":"SubmitTournamentDeck",
+            "data":{"code":"TOUR01","player_token":"tok","deck":deck},
+        });
+        let ParsedFrame::Message(message) = parse_lobby_client_message(&wire.to_string()) else {
+            panic!("expected admitted tournament submission");
+        };
+        let LobbyClientMessage::SubmitTournamentDeck { deck, .. } = *message else {
+            panic!("expected tournament deck");
+        };
+        let mut expected = wire["data"]["deck"]["printings"].clone();
+        expected[0]["printing"]["finish"] = json!({"foil":"standard"});
+        expected[1]["printing"]
+            .as_object_mut()
+            .unwrap()
+            .remove("finish");
+        assert_eq!(serde_json::to_value(deck.printings).unwrap(), expected);
     }
 
     #[test]

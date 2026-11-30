@@ -392,3 +392,27 @@ test("Archidekt: emits separate lines for two printings of one card", async () =
   const response = await call("https://archidekt.com/decks/123/forests");
   assert.equal(await response.text(), "Name: Forests\n[Main]\n4 Forest (ONE) 276\n3 Forest (DMU) 277\n");
 });
+test("Archidekt retains its captured Foil modifier in main and sideboard", async () => {
+  // The captured deck defines Sideboard without any cards in it.
+  const marked = {
+    quantity: 1, modifier: "Foil", categories: ["Ramp"],
+    card: { oracleCard: { name: "A Realm Reborn" }, edition: { editioncode: "fin" }, collectorNumber: "196" },
+  };
+  const normal = {
+    quantity: 1, modifier: "Normal", categories: ["Draw"],
+    card: {
+      oracleCard: { name: "Aesi, Tyrant of Gyre Strait" },
+      edition: { editioncode: "plst" }, collectorNumber: "CMR-365",
+    },
+  };
+  mockUpstream({
+    cards: [marked, normal, { ...marked, categories: ["Sideboard"] }],
+    categories: [{ name: "Sideboard", includedInDeck: true }],
+  });
+  const response = await call("https://archidekt.com/decks/123456");
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), [
+    "[Main]", "1 A Realm Reborn (FIN) 196 *F*", "1 Aesi, Tyrant of Gyre Strait (PLST) CMR-365",
+    "[Sideboard]", "1 A Realm Reborn (FIN) 196 *F*", "",
+  ].join("\n"));
+});

@@ -49,7 +49,10 @@ use engine::game::{
     PlayerDeckList, ReplayPlayer,
 };
 use engine::types::actions::{DebugAction, DebugCardCreationKind};
-use engine::types::card_printing::{deserialize_deck_printings, validate_deck_printings_bounds};
+use engine::types::card_printing::{
+    admit_validated_deck_printings, deserialize_deck_printings, validate_deck_printings_bounds,
+    FinishResolutionInput,
+};
 use engine::types::custom_format::{CustomFormatDef, CustomFormatRules};
 use engine::types::events::GameEvent;
 use engine::types::format::{
@@ -1898,6 +1901,26 @@ pub fn check_deck_printings_bounds_js(printings: JsValue) -> Result<(), JsValue>
     })
 }
 
+#[wasm_bindgen(js_name = resolveDeckPrintingFinishes)]
+pub fn resolve_deck_printing_finishes_js(inputs: JsValue) -> Result<JsValue, JsValue> {
+    let inputs: Vec<FinishResolutionInput> = serde_wasm_bindgen::from_value(inputs)?;
+    Ok(to_js(
+        &inputs
+            .iter()
+            .map(FinishResolutionInput::resolve)
+            .collect::<Vec<_>>(),
+    ))
+}
+
+#[wasm_bindgen(js_name = admitDeckPrintings)]
+pub fn admit_deck_printings_js(printings: JsValue) -> Result<JsValue, JsValue> {
+    let mut rows = deserialize_deck_printings(serde_wasm_bindgen::Deserializer::from(printings))?;
+    validate_deck_printings_bounds("printings", &rows)
+        .map_err(|reason| JsValue::from_str(&reason))?;
+    admit_validated_deck_printings(&mut rows);
+    Ok(to_js(&rows))
+}
+
 /// Why `check_printings_bounds` refused a guest deck's `printings` value.
 #[derive(Debug)]
 enum PrintingsRefusal<E> {
@@ -2321,6 +2344,13 @@ mod ai_pod_export_tests {
 enum InitSessionKind {
     Local,
     MultiplayerHost,
+    RetainedMultiplayerHost,
+}
+
+impl InitSessionKind {
+    fn is_host(self) -> bool {
+        matches!(self, Self::MultiplayerHost | Self::RetainedMultiplayerHost)
+    }
 }
 
 /// Is a game installed in this engine right now?
@@ -2352,9 +2382,7 @@ fn init_guard(kind: InitSessionKind) -> Result<(), &'static str> {
         }
         // The other direction: refuse rather than overwrite a resident local
         // game.
-        InitSessionKind::MultiplayerHost if game_state_present() => {
-            Err("engine already holds a game")
-        }
+        kind if kind.is_host() && game_state_present() => Err("engine already holds a game"),
         // A local game may always replace another local game — that is how a
         // rematch starts, and nothing clears `GAME_STATE` in between.
         _ => Ok(()),
@@ -2364,7 +2392,7 @@ fn init_guard(kind: InitSessionKind) -> Result<(), &'static str> {
 /// Claim the engine for `kind`. Called immediately after the state install so
 /// the flag and the game it describes are set in one uninterruptible step.
 fn claim_engine_for(kind: InitSessionKind) {
-    if kind == InitSessionKind::MultiplayerHost {
+    if kind.is_host() {
         MULTIPLAYER_MODE.with(|cell| cell.set(true));
     }
 }
@@ -2472,6 +2500,7 @@ pub fn initialize_multiplayer_host_game(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
+    retained_deck_printings: Option<bool>,
 ) -> JsValue {
     if let Err(reason) = init_guard(InitSessionKind::MultiplayerHost) {
         return occupied_refusal(reason);
@@ -2484,7 +2513,11 @@ pub fn initialize_multiplayer_host_game(
         player_count,
         first_player,
         None,
-        InitSessionKind::MultiplayerHost,
+        if retained_deck_printings == Some(true) {
+            InitSessionKind::RetainedMultiplayerHost
+        } else {
+            InitSessionKind::MultiplayerHost
+        },
     )
 }
 
@@ -2688,7 +2721,7 @@ fn initialize_game_inner(
     // is claimed *after* this install (see `claim_engine_for`), so the
     // thread-local is still clear here and a host game would otherwise be given
     // local debug permissions.
-    initialize_debug_permissions(&mut state, kind == InitSessionKind::MultiplayerHost);
+    initialize_debug_permissions(&mut state, kind.is_host());
     // CR 732.2a: project the immutable match config (incl. the combo-detector opt-in)
     // onto the runtime `loop_detection` gate via the single engine authority shared
     // with the server path. The detector is player-count-agnostic, so it carries
@@ -2712,7 +2745,7 @@ fn initialize_game_inner(
     // returning that envelope here gives the user a real failure message
     // instead of a silently-broken match.
     if let Some(deck_data) = deck_data {
-        let deck_list = match deck_data {
+        let mut deck_list = match deck_data {
             Ok(d) => d,
             Err(e) => {
                 return Err(serde_json::json!({
@@ -2728,6 +2761,15 @@ fn initialize_game_inner(
                 "error": true,
                 "reasons": reasons,
             }));
+        }
+        if draft_session_min_deck_size.is_none() && kind != InitSessionKind::RetainedMultiplayerHost
+        {
+            for deck in std::iter::once(&mut deck_list.player)
+                .chain(std::iter::once(&mut deck_list.opponent))
+                .chain(deck_list.ai_decks.iter_mut())
+            {
+                admit_validated_deck_printings(&mut deck.printings);
+            }
         }
         recorded_deck_list = Some(deck_list.clone());
 
@@ -10137,8 +10179,21 @@ pub fn apply_seat_mutation(state_json: &str, mutation_json: &str) -> Result<JsVa
 
     let mut state = decode_persisted_seat_state(state_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid SeatState: {e}")))?;
-    let mutation: SeatMutation = serde_json::from_str(mutation_json)
+    let mut mutation: SeatMutation = serde_json::from_str(mutation_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid SeatMutation: {e}")))?;
+    if let SeatMutation::SetKind {
+        kind:
+            seat_reducer::types::SeatKind::Ai {
+                deck: DeckChoice::DeckList(deck),
+                ..
+            },
+        ..
+    } = &mut mutation
+    {
+        validate_deck_printings_bounds("mutation.kind.ai.deck.printings", &deck.printings)
+            .map_err(|reason| JsValue::from_str(&reason))?;
+        admit_validated_deck_printings(&mut deck.printings);
+    }
 
     let ctx = ReducerCtx {
         platform: Platform::Wasm,

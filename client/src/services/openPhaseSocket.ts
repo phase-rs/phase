@@ -138,6 +138,8 @@ export interface OpenOptions<T extends PhaseSocketTransport = WebSocket> {
    * default.
    */
   surface?: ProtocolSurface;
+  /** Gameplay attachments require a server that can run the game. */
+  requireFull?: true;
   /**
    * Prepared StateCodecV1 decoder session, or a best-effort pending lease.
    * Pending leases never delay dialing: only a lease ready at the first
@@ -439,7 +441,9 @@ export function openPhaseSocket(
         stateCodecs: parseStateCodecs(data.state_codecs),
       };
 
-      const rejection = serverProtocolRejection(info, surface);
+      const rejection = opts.requireFull && info.mode !== "Full"
+        ? "This server only supports lobby traffic"
+        : serverProtocolRejection(info, surface);
       if (rejection) {
         settle(() => {
           releaseLease();

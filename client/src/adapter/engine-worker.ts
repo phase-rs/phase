@@ -44,6 +44,8 @@ import init, {
   evaluate_deck_compatibility_js,
   evaluateDeckFormatGate,
   checkDeckPrintingsBounds,
+  resolveDeckPrintingFinishes,
+  admitDeckPrintings,
   customFormatFromLobbyConfig,
   formatConfigForCustomRules,
   apply_seat_mutation,
@@ -114,6 +116,7 @@ type EngineRequest =
       playerCount?: number;
       firstPlayer?: number;
       draftSessionMinDeckSize?: number;
+      retainedDeckPrintings?: true;
     }
   | { type: "submitAction"; id: number; actor: number; action: GameAction }
   | {
@@ -178,6 +181,8 @@ type EngineRequest =
   | { type: "evaluateDeckCompatibility"; id: number; request: unknown }
   | { type: "evaluateDeckFormatGate"; id: number; request: unknown }
   | { type: "checkDeckPrintingsBounds"; id: number; printings: unknown }
+  | { type: "resolveDeckPrintingFinishes"; id: number; inputs: unknown }
+  | { type: "admitDeckPrintings"; id: number; printings: unknown }
   | { type: "customFormatFromLobbyConfig"; id: number; name: string; formatConfig: unknown }
   | { type: "formatConfigForCustomRules"; id: number; customRules: unknown }
   | { type: "getCardFaceData"; id: number; cardName: string }
@@ -389,6 +394,14 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         result(msg.id, null);
         break;
       }
+      case "resolveDeckPrintingFinishes": {
+        result(msg.id, resolveDeckPrintingFinishes(msg.inputs));
+        break;
+      }
+      case "admitDeckPrintings": {
+        result(msg.id, admitDeckPrintings(msg.printings));
+        break;
+      }
 
       // Custom-format save/select. Neither call touches the card database —
       // they are pure format-schema conversions — so neither gates on it.
@@ -497,6 +510,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
+            msg.retainedDeckPrintings,
           )
           : initialize_draft_match_host_game(
             msg.deckData ?? null,

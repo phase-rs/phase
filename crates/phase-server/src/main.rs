@@ -12702,9 +12702,50 @@ async fn handle_resync_state(
     let _ = tx.send(ServerMessage::error(FULL_SOCKET_AUTHORITY_REJECTION));
 }
 
+fn admit_client_deck_printings(message: &mut ClientMessage) {
+    use draft_core::types::DraftAction;
+    use engine::types::card_printing::admit_validated_deck_printings;
+    use seat_reducer::types::{SeatKind, SeatMutation};
+
+    match message {
+        ClientMessage::CreateGame { deck }
+        | ClientMessage::JoinGame { deck, .. }
+        | ClientMessage::JoinGameWithPassword { deck, .. }
+        | ClientMessage::SubmitTournamentDeck { deck, .. } => {
+            admit_validated_deck_printings(&mut deck.printings);
+        }
+        ClientMessage::CreateGameWithSettings { deck, ai_seats, .. } => {
+            admit_validated_deck_printings(&mut deck.printings);
+            for seat in ai_seats {
+                if let Some(DeckChoice::DeckList(deck)) = &mut seat.deck {
+                    admit_validated_deck_printings(&mut deck.printings);
+                }
+            }
+        }
+        ClientMessage::SeatMutate {
+            mutation:
+                SeatMutation::SetKind {
+                    kind:
+                        SeatKind::Ai {
+                            deck: DeckChoice::DeckList(deck),
+                            ..
+                        },
+                    ..
+                },
+        } => admit_validated_deck_printings(&mut deck.printings),
+        ClientMessage::DraftAction {
+            action: DraftAction::SubmitDeck { printings, .. },
+            ..
+        } => {
+            admit_validated_deck_printings(printings);
+        }
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_client_message(
-    client_msg: ClientMessage,
+    mut client_msg: ClientMessage,
     resync: Option<socket_mailbox::ResyncPermit>,
     socket: &mut NegotiatedSocket,
     state: &SharedState,
@@ -12769,6 +12810,7 @@ async fn handle_client_message(
         }
     }
 
+    admit_client_deck_printings(&mut client_msg);
     match client_msg {
         ClientMessage::ClientHello { .. } | ClientMessage::Ping { .. } => {
             unreachable!("the independent decoder consumes handshake and heartbeat frames");

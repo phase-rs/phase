@@ -12,6 +12,7 @@ import type {
   ContestClickInput,
   ContestDriveResult,
   DebugHandRevealCapability,
+  DeckPrinting,
   EngineAdapter,
   EngineSnapshot,
   FormatConfig,
@@ -1378,6 +1379,16 @@ export class WasmAdapter
     return this.fallback!.checkDeckPrintingsBounds(printings);
   }
 
+  async resolveDeckPrintingFinishes(inputs: unknown): Promise<unknown> {
+    await this.initialize();
+    return (this.engine ?? this.fallback!).resolveDeckPrintingFinishes(inputs);
+  }
+
+  async admitDeckPrintings(printings: unknown): Promise<DeckPrinting[]> {
+    await this.initialize();
+    return await (this.engine ?? this.fallback!).admitDeckPrintings(printings) as DeckPrinting[];
+  }
+
   /**
    * Axis A: ask the ENGINE to capture a lobby `FormatConfig` as a saved
    * custom-format definition. Rejects (with the engine's own message) for a
@@ -1668,6 +1679,7 @@ export class WasmAdapter
     matchConfig?: MatchConfig,
     firstPlayer?: number,
     owner?: HostSessionOwner,
+    retainedDeckPrintings?: true,
   ): Promise<SubmitResult> {
     this.assertInitialized("initializeMultiplayerHostGame");
     if (deckData) {
@@ -1683,6 +1695,7 @@ export class WasmAdapter
         playerCount,
         firstPlayer,
         draftSessionAuthorityOf(formatConfig),
+        retainedDeckPrintings,
       );
       this.invalidateAiDecisionDiagnostics();
       return result;
@@ -1696,6 +1709,7 @@ export class WasmAdapter
       firstPlayer,
       owner,
       draftSessionAuthorityOf(formatConfig),
+      retainedDeckPrintings,
     );
     this.invalidateAiDecisionDiagnostics();
     return { events: result.events, log_entries: result.log_entries };
@@ -1815,12 +1829,15 @@ interface MainThreadFallback {
     firstPlayer?: number,
     owner?: HostSessionOwner,
     draftSessionMinDeckSize?: number,
+    retainedDeckPrintings?: true,
   ): Promise<SubmitResult>;
   estimateBracketForDeck(request: BracketEstimateRequest): Promise<BracketEstimate | null>;
   deckSignalsForDeck(deck: BracketDeckRequest): Promise<DeckSignals | null>;
   evaluateDeckCompatibility(request: unknown): Promise<unknown>;
   evaluateDeckFormatGate(request: unknown): Promise<unknown>;
   checkDeckPrintingsBounds(printings: unknown): Promise<void>;
+  resolveDeckPrintingFinishes(inputs: unknown): Promise<unknown>;
+  admitDeckPrintings(printings: unknown): Promise<unknown>;
   customFormatFromLobbyConfig(name: string, formatConfig: unknown): Promise<unknown>;
   formatConfigForCustomRules(customRules: unknown): Promise<unknown>;
   getCardFaceData(cardName: string): Promise<unknown>;
@@ -2159,12 +2176,14 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       firstPlayer?: number,
       owner?: HostSessionOwner,
       draftSessionMinDeckSize?: number,
+      retainedDeckPrintings?: true,
     ) => {
       await mainThread.ensureComboTable();
       return enqueue(() => {
         const r = draftSessionMinDeckSize === undefined
           ? wasm.initialize_multiplayer_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
+            retainedDeckPrintings,
           )
           : wasm.initialize_draft_match_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
@@ -2208,6 +2227,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     checkDeckPrintingsBounds: (printings: unknown) =>
       enqueue(() => wasm.checkDeckPrintingsBounds(printings)),
+    resolveDeckPrintingFinishes: (inputs: unknown) =>
+      enqueue(() => wasm.resolveDeckPrintingFinishes(inputs)),
+    admitDeckPrintings: (printings: unknown) =>
+      enqueue(() => wasm.admitDeckPrintings(printings)),
 
     customFormatFromLobbyConfig: (name: string, formatConfig: unknown) =>
       enqueue(() => wasm.customFormatFromLobbyConfig(name, formatConfig)),

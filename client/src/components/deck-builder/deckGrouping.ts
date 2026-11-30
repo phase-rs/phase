@@ -137,8 +137,17 @@ export function repeatedEntryNames(entries: DeckEntry[]): Set<string> {
   return repeated;
 }
 
-export function printingLabel(entry: DeckEntry, repeatedNames: ReadonlySet<string>): string | undefined {
-  if (!entry.sourcePrinting || !repeatedNames.has(entry.name)) return undefined;
-  const { setCode, collectorNumber } = entry.sourcePrinting;
-  return `${setCode.toUpperCase()} ${collectorNumber}`;
+export function printingLabel(
+  entry: DeckEntry,
+  repeatedNames: ReadonlySet<string>,
+  translate: (key: "card.finishFoil" | "card.finishEtched" | "card.finishSurge") => string,
+): string | undefined {
+  const printing = entry.sourcePrinting && (entry.finishIntent || repeatedNames.has(entry.name))
+    ? `${entry.sourcePrinting.setCode.toUpperCase()} ${entry.sourcePrinting.collectorNumber}`
+    : undefined;
+  const finish = entry.finishIntent === "foil" ? translate("card.finishFoil")
+    : entry.finishIntent === "etched" ? translate("card.finishEtched")
+    : entry.finishIntent === "surge" ? translate("card.finishSurge")
+    : undefined;
+  return printing && finish ? `${printing} · ${finish}` : printing ?? finish;
 }

@@ -32,6 +32,26 @@ afterEach(cleanup);
 
 const emptyDeck = { main: [], sideboard: [] };
 
+it("labels marked list rows and dispatches the complete selected entry", () => {
+  const witness = { count: 1, name: "Eternal Witness", sourcePrinting: { setCode: "cmm", collectorNumber: "286" } };
+  const foil = { ...witness, finishIntent: "foil" as const };
+  const onMoveCard = vi.fn();
+  render(
+    <DeckList deck={{ main: [
+      witness, foil,
+      { name: "Pearl Medallion", count: 1, finishIntent: "etched" },
+      { name: "Squall, SeeD Mercenary", count: 1, finishIntent: "surge", sourcePrinting: { setCode: "fin", collectorNumber: "547" } },
+    ], sideboard: [] }}
+      onRemoveCard={vi.fn()} onIncrementCard={vi.fn()} canIncrementCard={() => true}
+      onMoveCard={onMoveCard} onImport={vi.fn()} cardDataCache={new Map()} groupMode="type" />,
+  );
+  expect(screen.getByText("CMM 286")).toBeVisible();
+  expect(screen.getByText("Etched")).toBeVisible();
+  expect(screen.getByText("FIN 547 · Surge foil")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /^move (?:one )?Eternal Witness \(CMM 286 · Foil\)/i }));
+  expect(onMoveCard).toHaveBeenCalledWith(foil, "main");
+});
+
 describe("DeckList commander section", () => {
   it("shows designated commanders in list view and demotes them via the remove button", () => {
     // The bug this guards: once set, a commander is filtered out of deck.main,

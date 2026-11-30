@@ -18,6 +18,7 @@ interface ImportCard {
   name: string;
   set?: string;
   collectorNumber?: string;
+  foil?: true;
 }
 
 interface DeckSections {
@@ -116,10 +117,11 @@ function parseDeckUrl(raw: string): ParsedDeckUrl | null {
 function cardLine(card: ImportCard): string {
   const set = card.set?.trim();
   const cn = card.collectorNumber?.trim();
+  const finish = card.foil ? " *F*" : "";
   if (set && cn && /^[A-Za-z0-9]+$/.test(set) && !/\s/.test(cn)) {
-    return `${card.count} ${card.name} (${set.toUpperCase()}) ${cn}`;
+    return `${card.count} ${card.name} (${set.toUpperCase()}) ${cn}${finish}`;
   }
-  return `${card.count} ${card.name}`;
+  return `${card.count} ${card.name}${finish}`;
 }
 
 function pushSection(lines: string[], header: string, cards: ImportCard[]): void {
@@ -243,6 +245,7 @@ function projectMoxfield(deck: MoxfieldDeck): { text: string; empty: boolean } {
 interface ArchidektCardEntry {
   quantity?: unknown;
   categories?: unknown;
+  modifier?: unknown;
   card?: {
     oracleCard?: { name?: unknown };
     edition?: { editioncode?: unknown };
@@ -312,6 +315,9 @@ function projectArchidekt(deck: ArchidektDeck): { text: string; empty: boolean }
       : [];
     const bucket = classifyArchidektCard(categories, inclusion);
     if (bucket === "skip") continue;
+    if ((bucket === "main" || bucket === "sideboard") && entry.modifier === "Foil") {
+      card.foil = true;
+    }
     sections[bucket].push(card);
   }
 

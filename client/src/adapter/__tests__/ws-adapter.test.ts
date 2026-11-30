@@ -374,6 +374,36 @@ describe("WebSocketAdapter", () => {
     expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ConcedeMatch" }));
   });
 
+  it.each(["host", "join"] as const)("does not send a populated %s setup to a lobby-only socket", async (mode) => {
+    MockWebSocket.last = null;
+    const joining = new WebSocketAdapter(
+      mode === "host" ? "native-engine" : "wss://localhost:9374/ws", mode,
+      { main_deck: ["Eternal Witness"], sideboard: [] },
+      mode === "join" ? "GAME01" : undefined,
+      undefined, undefined, undefined, {
+        stateCodecSessionProvider: null,
+        ...(mode === "host" ? { nativeAi: {
+          socketFactory: () => new MockWebSocket("native-engine") as unknown as PhaseSocketTransport,
+          playerCount: 2,
+          aiSeats: [{ seatIndex: 1, difficulty: "Hard", deck: { main_deck: ["Forest"], sideboard: [] } }],
+        } } : {}),
+      },
+    );
+    try {
+      const failure = expect(joining.initialize()).rejects.toMatchObject({ recoverable: false });
+      const hello = JSON.parse(SERVER_HELLO);
+      hello.data.mode = "LobbyOnly";
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const rejected = MockWebSocket.last!;
+      rejected.dispatchSynthetic("message", JSON.stringify(hello));
+      await failure;
+      expect(rejected.send).not.toHaveBeenCalled();
+      expect(rejected.close).toHaveBeenCalledOnce();
+    } finally {
+      joining.dispose();
+    }
+  });
+
   const fullFollowUpCases = [
     {
       label: "StateUpdate",

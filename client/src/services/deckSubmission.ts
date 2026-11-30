@@ -1,4 +1,4 @@
-import type { DeckPrinting, DeckSection } from "../adapter/types";
+import type { CardFinish, DeckPrinting, DeckSection } from "../adapter/types";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
 import type { SourcePrinting } from "../hooks/useCardImage";
 import {
@@ -7,7 +7,7 @@ import {
   type CardArtOverride,
 } from "../stores/preferencesStore";
 import { selectSubmissionPrinting } from "./artSelection";
-import { expandParsedDeck, type ExpandedDeck, type ParsedDeck } from "./deckParser";
+import { expandParsedDeck, type ExpandedDeck, type FinishIntent, type ParsedDeck } from "./deckParser";
 import { getCardPrintings, type PrintingEntry } from "./scryfall";
 
 export type SubmissionArtSnapshot = Readonly<{
@@ -35,7 +35,45 @@ type EntryContext = {
   name: string;
   count: number;
   source?: SourcePrinting;
+  finishIntent?: FinishIntent;
 };
+
+function decodeFinishes(value: unknown, count: number): CardFinish[] | undefined {
+  if (!Array.isArray(value) || value.length !== count) return undefined;
+  const finishes: CardFinish[] = [];
+  for (let index = 0; index < count; index++) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) return undefined;
+    const finish: unknown = value[index];
+    if (finish === "nonfoil" || finish === "etched") {
+      finishes.push(finish);
+    } else if (finish && typeof finish === "object" && Reflect.ownKeys(finish).length === 1
+      && Object.prototype.hasOwnProperty.call(finish, "foil") && "foil" in finish
+      && (finish.foil === "standard" || finish.foil === "surge")) {
+      finishes.push({ foil: finish.foil });
+    } else {
+      return undefined;
+    }
+  }
+  return finishes;
+}
+
+function appendPrinting(rows: DeckPrinting[], context: EntryContext, match: PrintingEntry, finish?: CardFinish) {
+  const last = rows.at(-1);
+  const count = Math.ceil(context.count);
+  const lastFinish = last?.printing.finish;
+  const sameFinish = lastFinish === finish
+    || (typeof lastFinish === "object" && typeof finish === "object" && lastFinish.foil === finish.foil);
+  if (last && last.section === context.section && last.name === context.name
+      && last.printing.set_code === match.set && last.printing.collector_number === match.collector_number
+      && sameFinish) {
+    last.count += count;
+  } else {
+    rows.push({
+      section: context.section, name: context.name, count,
+      printing: { set_code: match.set, collector_number: match.collector_number, ...(finish ? { finish } : {}) },
+    });
+  }
+}
 
 /** Bind once at fresh submission; pass this owned snapshot to every seat in a batch. */
 export function captureSubmissionArtPreferences(): SubmissionArtSnapshot {
@@ -79,6 +117,7 @@ export function submitParsedDeck(
       contexts.push({
         section, name: entry.name, count: entry.count,
         source: entry.sourcePrinting ? { ...entry.sourcePrinting } : undefined,
+        finishIntent: entry.finishIntent,
       });
     }
   }
@@ -112,8 +151,9 @@ async function annotate<T extends SubmissionDeck>(
   const deadline = Date.now() + PREPARATION_MS;
   let timer: number | undefined;
   const expired = () => Date.now() >= deadline;
-  const timeout = new Promise<T>((resolve) => {
-    timer = window.setTimeout(() => resolve(deck), PREPARATION_MS);
+  let validatedBase: SubmittedDeck<T> = deck;
+  const timeout = new Promise<SubmittedDeck<T>>((resolve) => {
+    timer = window.setTimeout(() => resolve(validatedBase), PREPARATION_MS);
   });
   async function prepare(): Promise<SubmittedDeck<T>> {
     const adapter = getSharedAdapter();
@@ -142,6 +182,7 @@ async function annotate<T extends SubmissionDeck>(
     await Promise.all(identities.values());
     if (expired()) return deck;
     const rows: DeckPrinting[] = [];
+    const selected: { context: EntryContext; match: PrintingEntry }[] = [];
     for (const context of contexts) {
       const identity = await identities.get(context.name);
       if (!identity || !(context.count > 0)) continue;
@@ -149,28 +190,35 @@ async function annotate<T extends SubmissionDeck>(
         identity.oracleId, identity.printings, snapshot.artChain, snapshot.artOverrides, context.source,
       );
       if (!match) continue;
-      for (let copy = 0; copy < context.count; copy++) {
-        const last = rows[rows.length - 1];
-        if (last && last.section === context.section && last.name === context.name
-            && last.printing.set_code === match.set && last.printing.collector_number === match.collector_number) {
-          last.count++;
-        } else {
-          rows.push({
-            section: context.section, name: context.name, count: 1,
-            printing: { set_code: match.set, collector_number: match.collector_number },
-          });
-        }
-      }
+      selected.push({ context, match });
+      appendPrinting(rows, context, match);
     }
     if (rows.length === 0 || expired()) return deck;
     // The engine alone owns row and UTF-8 byte bounds. Never truncate a rejection.
     await adapter.checkDeckPrintingsBounds(rows);
-    return expired() ? deck : { ...deck, printings: rows };
+    if (expired()) return deck;
+    validatedBase = { ...deck, printings: rows };
+    const inputs = selected.flatMap(({ context, match }) => context.finishIntent ? [{
+      intent: context.finishIntent, games: match.games, finishes: match.finishes, promo_types: match.promo_types,
+    }] : []);
+    if (inputs.length === 0) return validatedBase;
+    const reply = await adapter.resolveDeckPrintingFinishes(inputs);
+    if (expired()) return validatedBase;
+    const finishes = decodeFinishes(reply, inputs.length);
+    if (!finishes) return validatedBase;
+    const candidate: DeckPrinting[] = [];
+    let index = 0;
+    for (const { context, match } of selected) {
+      const finish = context.finishIntent ? finishes[index++] : undefined;
+      appendPrinting(candidate, context, match, finish === "nonfoil" ? undefined : finish);
+    }
+    await adapter.checkDeckPrintingsBounds(candidate);
+    return expired() ? validatedBase : { ...deck, printings: candidate };
   }
 
   try {
     // Late work owns only private rows, never a returned submission's arrays.
-    return await Promise.race([prepare().catch(() => deck), timeout]);
+    return await Promise.race([prepare().catch(() => validatedBase), timeout]);
   } finally {
     clearTimeout(timer);
   }

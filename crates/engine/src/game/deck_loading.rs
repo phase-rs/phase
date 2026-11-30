@@ -2745,6 +2745,7 @@ fn assign_basic_land_art(copies: &mut [DeckCardCopy<'_>]) {
         copy.printing = Some(Cow::Owned(CardPrinting {
             set_code: choice.set_code.clone(),
             collector_number: choice.collector_number.clone(),
+            finish: None,
             automatic_art_catalog_version: Some(catalog.version),
         }));
         rotation.next = (rotation.next + 1) % rotation.choices.len();

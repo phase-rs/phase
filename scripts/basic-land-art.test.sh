@@ -224,4 +224,24 @@ for mutation in 'del(.set_name)' 'del(.border_color)' '.frame_effects = [false]'
 done
 cmp "$catalog" "$dir/original-catalog.json"
 
+if [[ $# -eq 2 ]]; then
+  # Compare the pinned real Scryfall snapshot to an index generated at the base SHA.
+  generate "$1" "$dir/finish-index.json"
+  jq -c 'map_values(map(del(.finishes, .promo_types, .games)))' "$dir/finish-index.json" > "$dir/art-only-index.json"
+  jq -c . "$2" > "$dir/base-index.json"
+  cmp "$dir/base-index.json" "$dir/art-only-index.json"
+  jq -e '
+    [ .[][] ] as $rows
+    | any($rows[]; .id == "39704000-65d3-4d39-849e-a3b617376bbc"
+        and .set == "cmm" and .collector_number == "286"
+        and (.games | index("paper")) and (.finishes | index("foil"))
+        and (.finishes | index("nonfoil")))
+      and any($rows[]; .id == "51df7137-8bfc-4140-b436-88834bd78b73"
+        and .set == "fin" and .collector_number == "547"
+        and (.promo_types | index("surgefoil")) and .finishes == ["foil"])
+      and all($rows[]; (.set != "plst" or .collector_number != "UMA-163")
+        and (.set != "fin" or .collector_number != "72"))
+  ' "$dir/finish-index.json" >/dev/null
+fi
+
 echo "Basic-land art self-test passed."

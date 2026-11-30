@@ -615,7 +615,7 @@ describe("fetchCardImageUrl", () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to a real local printing when canonical image data is Scryfall's soon placeholder", async () => {
+  it.each([false, true])("falls back from Scryfall's placeholder with finish metadata present = %s", async (metadata) => {
     const oracleId = "war-room-oracle";
     global.fetch = vi.fn()
       .mockResolvedValueOnce(
@@ -686,6 +686,7 @@ describe("fetchCardImageUrl", () => {
                 set: "cmm",
                 set_name: "Commander Masters",
                 collector_number: "1054",
+                ...(metadata ? { finishes: ["nonfoil"], promo_types: [], games: ["paper"] } : {}),
                 released_at: "2023-08-04",
                 border_color: "black",
                 frame_effects: [],
@@ -703,12 +704,17 @@ describe("fetchCardImageUrl", () => {
         ),
       );
 
-    const { fetchCardImageAssetByOracleId, fetchCardImageUrl } = await loadScryfallModule();
+    const { fetchCardImageAssetByOracleId, fetchCardImageUrl, getCardPrintings, hasAlternatePrintingsSync } =
+      await loadScryfallModule();
     const url = await fetchCardImageUrl("War Room", 0, "normal");
     const oracleAsset = await fetchCardImageAssetByOracleId(oracleId, "War Room", "normal");
 
     expect(url).toBe("https://cards.scryfall.io/normal/front/w/r/war-room.jpg");
     expect(oracleAsset.src).toBe("https://cards.scryfall.io/normal/front/w/r/war-room.jpg");
+    expect(hasAlternatePrintingsSync(oracleId)).toBe(true);
+    const printings = await getCardPrintings(oracleId);
+    expect(printings.map((printing) => printing.id)).toEqual(["future-placeholder", "real-printing"]);
+    expect(printings[1].games).toEqual(metadata ? ["paper"] : undefined);
     expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 

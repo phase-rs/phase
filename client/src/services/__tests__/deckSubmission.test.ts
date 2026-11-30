@@ -9,10 +9,14 @@ import type { PrintingEntry } from "../scryfall";
 import type * as Scryfall from "../scryfall";
 
 const io = vi.hoisted(() => ({
-  face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), supply: vi.fn(),
+  face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), supply: vi.fn(), resolveFinishes: vi.fn(),
 }));
 vi.mock("../../adapter/wasm-adapter", () => ({
-  getSharedAdapter: () => ({ getCardFaceData: io.face, checkDeckPrintingsBounds: io.bounds }),
+  getSharedAdapter: () => ({
+    getCardFaceData: io.face,
+    checkDeckPrintingsBounds: io.bounds,
+    resolveDeckPrintingFinishes: io.resolveFinishes,
+  }),
 }));
 vi.mock("../scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
@@ -62,6 +66,138 @@ beforeEach(() => {
   localStorage.clear();
 });
 afterEach(() => { vi.useRealTimers(); });
+
+describe("finish submission", () => {
+  const witness: PrintingEntry = {
+    ...A, id: "39704000-65d3-4d39-849e-a3b617376bbc",
+    set: "cmm", set_name: "Commander Masters", collector_number: "286",
+    games: ["paper"], finishes: ["foil", "nonfoil"],
+  };
+  const base = detectAndParseDeck("Deck\n2 Eternal Witness (CMM) 286");
+  const mixed = detectAndParseDeck("Deck\n1 Eternal Witness (CMM) 286 *F*\n1 Eternal Witness (CMM) 286");
+  const snapshot = { artChain: [], artOverrides: {} };
+  const expected = row("main_deck", "Eternal Witness", 2, witness);
+
+  beforeEach(() => { io.printings.mockResolvedValue([witness]); });
+
+  it.each([[{ foil: 7 }], [], ["etched", "etched"], Array(1)].map((reply) => ({ reply })))(
+    "preserves the exact validated base when the finish reply is invalid %j",
+    async ({ reply }) => {
+      const plain = await submitParsedDeck(base, snapshot);
+      expect(plain.printings).toEqual([expected]);
+      io.bounds.mockClear();
+      io.resolveFinishes.mockResolvedValue(reply);
+      expect(await submitParsedDeck(mixed, snapshot)).toEqual(plain);
+      expect(io.resolveFinishes).toHaveBeenCalledWith([expect.objectContaining({ intent: "foil", games: ["paper"] })]);
+      expect(io.bounds.mock.calls).toEqual([[[expected]]]);
+    },
+  );
+
+  it("validates independent same-key finished and unmarked runs", async () => {
+    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }]);
+    const plain = row("main_deck", "Eternal Witness", 1, witness);
+    const finished = { ...plain, printing: { ...plain.printing, finish: { foil: "standard" } } };
+    expect((await submitParsedDeck(mixed, snapshot)).printings).toEqual([finished, plain]);
+    expect(io.bounds.mock.calls).toEqual([[[expected]], [[finished, plain]]]);
+  });
+
+  it("resolves a source-less request only when the base preferences select art", async () => {
+    const deck = detectAndParseDeck("Deck\n1 Eternal Witness *F*");
+    expect((await submitParsedDeck(deck, snapshot)).printings).toBeUndefined();
+    expect(io.face).not.toHaveBeenCalled();
+    expect(io.resolveFinishes).not.toHaveBeenCalled();
+    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }]);
+    const resolved = await submitParsedDeck(deck, { artChain: [{ type: "newest" }], artOverrides: {} });
+    expect(resolved.printings).toEqual([
+      { ...expected, count: 1, printing: { ...expected.printing, finish: { foil: "standard" } } },
+    ]);
+    expect(io.resolveFinishes).toHaveBeenCalledOnce();
+  });
+
+  it("passes the substituted printing's facts even for a keyed Surge request", async () => {
+    const surge = {
+      ...witness, id: "51df7137-8bfc-4140-b436-88834bd78b73",
+      set: "fin", collector_number: "547", finishes: ["foil"], promo_types: ["surgefoil"],
+    };
+    const standard = {
+      ...witness, id: "cc4e5234-fb41-48f7-91f4-039710542bc3",
+      set: "fin", collector_number: "243", promo_types: ["universesbeyond", "ffviii"],
+    };
+    const name = "Squall, SeeD Mercenary";
+    io.printings.mockResolvedValue([surge, standard]);
+    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }]);
+    const deck = detectAndParseDeck(`Deck\n1 ${name} (FIN) 547 <surge foil>`);
+    const result = await submitParsedDeck(deck, { artChain: [], artOverrides: { [name]: pin(standard) } });
+    expect(io.resolveFinishes).toHaveBeenCalledWith([{
+      intent: "surge", games: standard.games, finishes: standard.finishes, promo_types: standard.promo_types,
+    }]);
+    const base = row("main_deck", name, 1, standard);
+    expect(result.printings).toEqual([{ ...base, printing: { ...base.printing, finish: { foil: "standard" } } }]);
+  });
+
+  it("keeps foil-only selected printings art-only in special slots", async () => {
+    const card = (id: string, set: string, collector_number: string, finish = "foil"): PrintingEntry => ({
+      ...A, id, set, collector_number, games: ["paper"], finishes: [finish],
+    });
+    const medallion = card("33eec8c7-0391-4d9d-a388-d4bbd11abf03", "cmm", "612", "etched");
+    const titania = card("711f4094-9a78-42f7-8f75-f57af921dd2f", "sld", "2662");
+    const lurrus = card("c2c9065c-54e5-473b-b2cd-f2826d92bc17", "mul", "181z");
+    const garruk = card("68d3ec62-f33e-473f-bb65-da8166544b81", "peld", "191s");
+    const trophy = card("abd61b58-78d0-4e0c-aedd-d34feeaebe91", "sld", "2891");
+    const furnace = card("d89133d1-06e7-4b8f-8f42-e0551fd93a5b", "opca", "26", "nonfoil");
+    const printings = new Map<string, PrintingEntry>([
+      ["Eternal Witness", witness], ["Pearl Medallion", medallion],
+      ["Titania, Protector of Argoth", titania], ["Lurrus of the Dream-Den", lurrus],
+      ["Garruk, Cursed Huntsman", garruk], ["Assassin's Trophy", trophy], ["Furnace Layer", furnace],
+    ]);
+    io.printings.mockImplementation(async (name: string) => [printings.get(name)]);
+    const strategy = { artChain: [{ type: "newest" as const }], artOverrides: {} };
+    const witnessDeck = detectAndParseDeck("Deck\n1 Eternal Witness (CMM) 286 *F*");
+    const medallionDeck = detectAndParseDeck("Deck\n1 Pearl Medallion (CMM) 612 *E*");
+    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }]);
+    expect((await submitParsedDeck({
+      ...witnessDeck, commander: ["Titania, Protector of Argoth"], planar_deck: ["Furnace Layer"],
+    }, strategy)).printings).toEqual([
+      { ...expected, count: 1, printing: { ...expected.printing, finish: { foil: "standard" } } },
+      row("commander", "Titania, Protector of Argoth", 1, titania),
+      row("planar_deck", "Furnace Layer", 1, furnace),
+    ]);
+    io.resolveFinishes.mockResolvedValueOnce(["etched"]);
+    expect((await submitParsedDeck({ ...medallionDeck, companion: "Lurrus of the Dream-Den" }, strategy)).printings).toEqual([
+      { ...row("main_deck", "Pearl Medallion", 1, medallion),
+        printing: { set_code: "cmm", collector_number: "612", finish: "etched" } },
+      row("companion", "Lurrus of the Dream-Den", 1, lurrus),
+    ]);
+    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }]);
+    expect((await submitParsedDeck({
+      ...witnessDeck, commander: ["Garruk, Cursed Huntsman"], signature_spell: ["Assassin's Trophy"],
+    }, strategy)).printings).toEqual([
+      { ...expected, count: 1, printing: { ...expected.printing, finish: { foil: "standard" } } },
+      row("commander", "Garruk, Cursed Huntsman", 1, garruk),
+      row("signature_spell", "Assassin's Trophy", 1, trophy),
+    ]);
+    expect(io.resolveFinishes.mock.calls.map(([inputs]) => inputs.length)).toEqual([1, 1, 1]);
+  });
+
+  it("returns validated art at the original deadline even when the resolver replies late", async () => {
+    vi.useFakeTimers();
+    const batch = held<unknown>();
+    io.resolveFinishes.mockReturnValue(batch.promise);
+    const plain = await submitParsedDeck(base, snapshot);
+    io.bounds.mockClear();
+    const pending = submitParsedDeck(mixed, snapshot);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.bounds.mock.calls).toEqual([[[expected]]]);
+    expect(io.resolveFinishes).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    expect(result).toEqual(plain);
+    batch.resolve([{ foil: "standard" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.bounds.mock.calls).toEqual([[[expected]]]);
+    expect(result).toEqual(plain);
+  });
+});
 
 describe("catalog-covered basic land submission", () => {
   const forest = "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6";

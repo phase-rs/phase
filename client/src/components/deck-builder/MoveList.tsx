@@ -104,7 +104,7 @@ export function MoveList({
           <CardEntryRow
             key={deckEntryKey(entry)}
             entry={entry}
-            printingLabel={printingLabel(entry, repeatedNames)}
+            printingLabel={printingLabel(entry, repeatedNames, t)}
             section={section}
             onMove={onMove}
             onRemove={onRemove}

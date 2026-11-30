@@ -2011,8 +2011,8 @@ describe("multiplayerStore", () => {
 
     // Positive FIRST: without it the negative below would be satisfied by a
     // `startHosting` that opened nothing at all.
-    await waitFor(() => expect(openPhaseSocket).toHaveBeenCalledWith(URL_B));
-    expect(openPhaseSocket).not.toHaveBeenCalledWith(URL_A);
+    await waitFor(() => expect(openPhaseSocket).toHaveBeenCalledWith(URL_B, { requireFull: true }));
+    expect(vi.mocked(openPhaseSocket).mock.calls.map(([url]) => url)).not.toContain(URL_A);
   });
 
   // V-U15e
@@ -2048,8 +2048,8 @@ describe("multiplayerStore", () => {
     saveWsSession(written);
     vi.mocked(openPhaseSocket).mockClear();
     expect(useMultiplayerStore.getState().resumeServerHosting()).toBe(true);
-    await waitFor(() => expect(openPhaseSocket).toHaveBeenCalledWith(URL_B));
-    expect(openPhaseSocket).not.toHaveBeenCalledWith(URL_A);
+    await waitFor(() => expect(openPhaseSocket).toHaveBeenCalledWith(URL_B, { requireFull: true }));
+    expect(vi.mocked(openPhaseSocket).mock.calls.map(([url]) => url)).not.toContain(URL_A);
 
     // Paired negative: with the session cleared there is nothing to resume.
     useMultiplayerStore.getState().cancelHosting();
@@ -2314,7 +2314,7 @@ describe("multiplayerStore", () => {
 
       // Reach-guard: the INITIAL open was already B, so the assertion after
       // the drop cannot pass on a reconnect that never fired.
-      expect(openPhaseSocket).toHaveBeenCalledWith(URL_B);
+      expect(openPhaseSocket).toHaveBeenCalledWith(URL_B, { requireFull: true });
       const opensBefore = vi.mocked(openPhaseSocket).mock.calls.length;
 
       emitServerMessage("GameCreated", {
@@ -2333,8 +2333,8 @@ describe("multiplayerStore", () => {
 
       // The call count rose, so this is not passing on a timer that never ran.
       expect(vi.mocked(openPhaseSocket).mock.calls.length).toBeGreaterThan(opensBefore);
-      expect(openPhaseSocket).toHaveBeenLastCalledWith(URL_B);
-      expect(openPhaseSocket).not.toHaveBeenCalledWith(URL_C);
+      expect(openPhaseSocket).toHaveBeenLastCalledWith(URL_B, { requireFull: true });
+      expect(vi.mocked(openPhaseSocket).mock.calls.map(([url]) => url)).not.toContain(URL_C);
     } finally {
       vi.useRealTimers();
     }

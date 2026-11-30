@@ -269,6 +269,14 @@ export class EngineWorkerClient {
     await this.request<null>({ type: "checkDeckPrintingsBounds", printings });
   }
 
+  resolveDeckPrintingFinishes(inputs: unknown): Promise<unknown> {
+    return this.request({ type: "resolveDeckPrintingFinishes", inputs });
+  }
+
+  admitDeckPrintings(printings: unknown): Promise<unknown> {
+    return this.request({ type: "admitDeckPrintings", printings });
+  }
+
   async customFormatFromLobbyConfig(name: string, formatConfig: unknown): Promise<unknown> {
     return this.request<unknown>({ type: "customFormatFromLobbyConfig", name, formatConfig });
   }
@@ -336,6 +344,7 @@ export class EngineWorkerClient {
     playerCount?: number,
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
+    retainedDeckPrintings?: true,
   ): Promise<SubmitResult> {
     return this.request<SubmitResult>({
       type: "initializeMultiplayerHostGame",
@@ -346,6 +355,7 @@ export class EngineWorkerClient {
       playerCount,
       firstPlayer,
       draftSessionMinDeckSize,
+      retainedDeckPrintings,
     });
   }
 
