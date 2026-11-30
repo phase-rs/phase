@@ -806,6 +806,98 @@ pub(crate) fn settle_player_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
+/// the open "may" offer that player held as the ability's bound
+/// `scoped_player`: a seat leg of an "each player/opponent" instruction (Sail
+/// into the West's "each player may discard their hand and draw seven cards";
+/// Kwain, Itinerant Meddler's "Each player may draw a card") or a single bound
+/// player (Braids, Conjurer Adept's "that player may put an artifact, creature,
+/// or land card from their hand onto the battlefield"; a damaged or lone target
+/// player). A player who left is no longer in the game, so they make no choice:
+/// the offer resolves as declined, and the instruction goes on for the players
+/// still in the game, offering the next seat or finishing it. Reports whether
+/// it settled, so a departed controller's spell the walk continued is not
+/// retired as eliminated.
+pub(crate) fn settle_departed_seat_optional_offer_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let player = *player;
+    if super::players::is_alive(state, player)
+        || state
+            .active_optional_effect_frame()
+            .is_none_or(|frame| frame.ability.scoped_player != Some(player))
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let event_start = events.len();
+    // CR 608.2d: the departed seat's "may" is answered as declined; the handler
+    // gives priority to a living seat and drains the rest of the walk.
+    super::engine_payment_choices::handle_optional_effect_choice(state, false, events)?;
+    if departure_triggers == DepartureTriggers::CollectedByDeparture {
+        super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
+    }
+    Ok(DepartureSettlement::Settled)
+}
+
+/// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
+/// the open "up to" zone choice of an "each player" seat that player held
+/// (Sail into the West's "each player returns up to two cards from their
+/// graveyard to their hand"). Every candidate left the game with its owner, so
+/// the departed seat's prompt admits only the empty answer; answering it
+/// continues the walk for the players still in the game. Reports whether it
+/// settled, so a departed controller's spell the walk continued is not retired
+/// as eliminated.
+pub(crate) fn settle_departed_seat_zone_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        min_count: 0,
+        up_to: true,
+        effect_kind: EffectKind::ChangeZone,
+        is_cost_payment: false,
+        mass_library_order: None,
+        zone,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    if super::players::is_alive(state, *player)
+        || cards.iter().any(|card| {
+            state
+                .objects
+                .get(card)
+                .is_some_and(|object| object.zone == *zone)
+        })
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let waiting_for = state.waiting_for.clone();
+    let event_start = events.len();
+    let outcome = handle_resolution_choice(
+        state,
+        waiting_for,
+        GameAction::SelectCards { cards: Vec::new() },
+        events,
+    )?;
+    if departure_triggers == DepartureTriggers::CollectedByDeparture
+        && matches!(&outcome, ResolutionChoiceOutcome::WaitingFor(_))
+    {
+        super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
+    }
+    adopt_departure_choice_outcome(state, events, outcome);
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 800.4a: run the instructions a departure's settlement resumed, and
 /// collect the triggers their events produce (a concession is not scanned by
 /// the post-action pipeline).
@@ -2512,7 +2604,10 @@ struct VoteRoundState {
 /// validated ballot at `idx` for `round.player`, then either advances to the
 /// same voter's next vote (CR 701.38d), the next voter (CR 101.4), or — once
 /// every voter has voted — fans out the per-choice sub-effects via
-/// `vote::resolve_tally` and drains the post-vote continuation.
+/// `vote::resolve_tally_step`. When an outcome parked a player's choice (the
+/// tally is `Waiting`), that choice is returned; otherwise priority is granted
+/// and the post-vote continuation drains. On either arm the tally action's
+/// observer triggers are parked once when the action does not end at priority.
 ///
 /// `idx` is the ballot index: for named votes it indexes `options`; for object
 /// votes it indexes `candidate_objects`. Validation (membership / range) is the
@@ -2608,8 +2703,10 @@ fn append_vote_ballot_and_advance(
         ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
     } else {
         // CR 701.38: All votes cast — emit the final tally (the reveal step for
-        // secret ballots), fan out per-choice sub-effects, then drain any
-        // post-Vote continuation.
+        // secret ballots) and fan out per-choice sub-effects. The post-Vote
+        // continuation drains here only when no outcome parked a choice;
+        // otherwise it drains when that choice is answered.
+        let tally_events_start = events.len();
         events.push(GameEvent::VoteResolved {
             source_id,
             tallies: options
@@ -2619,7 +2716,7 @@ fn append_vote_ballot_and_advance(
                 .collect(),
         });
         let candidate_object_ids: Vec<ObjectId> = candidate_objects.iter().copied().collect();
-        let _ = effects::vote::resolve_tally(
+        let tally = effects::vote::resolve_tally_step(
             state,
             source_id,
             controller,
@@ -2633,7 +2730,21 @@ fn append_vote_ballot_and_advance(
             &chain_root_targets,
             events,
         );
-        ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, controller, events))
+        // CR 117.2e: no player has priority while a spell or ability is
+        // resolving — a tally whose outcome parked a choice returns that choice
+        // (mirrors the roll-die resume arm).
+        let waiting_for = match tally {
+            Ok(effects::ResolutionProgress::Waiting) => state.waiting_for.clone(),
+            Ok(effects::ResolutionProgress::Complete | effects::ResolutionProgress::Queued)
+            | Err(_) => finish_with_continuation(state, controller, events),
+        };
+        // CR 603.2 + CR 603.3: abilities that triggered on this vote ("whenever
+        // players finish voting") wait for the next time a player would receive
+        // priority. An action that ends on a choice reaches no post-action
+        // pipeline, so park them; at Priority this is a no-op and the pipeline
+        // collects them (mirrors the ScryChoice arm).
+        super::triggers::park_observer_triggers_if_paused(state, events, tally_events_start);
+        ResolutionChoiceOutcome::WaitingFor(waiting_for)
     }
 }
 
@@ -5220,7 +5331,7 @@ pub(super) fn handle_resolution_choice(
         // CR 701.38: Tally a vote, then either advance to the same voter's
         // next vote (CR 701.38d), the next voter (CR 101.4), or — if every
         // voter has voted — fan out the per-choice sub-effects via
-        // `vote::resolve_tally` and drain the post-vote continuation.
+        // `vote::resolve_tally_step` and drain the post-vote continuation unless an outcome parked a choice.
         (
             WaitingFor::VoteChoice {
                 player,

@@ -457,6 +457,7 @@ mod vizier_of_many_faces_embalm_copy_panic_5278;
 mod vohar_discard_drain;
 mod volatile_fault_that_player_search;
 mod vorinclex_loyalty_actor_scope;
+mod vote_outcome_prompt_suspension;
 mod vraska_betrayals_sting;
 mod waiting_for_actor_authority_census;
 mod wakka_devoted_guardian_end_step;

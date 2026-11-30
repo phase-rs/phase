@@ -1029,6 +1029,46 @@ pub(crate) fn eliminate_players(
                 resume = DepartureResume::ResolutionTail;
             }
         }
+
+        // CR 800.4a + CR 101.4 + CR 608.2m: a player bound to a "may" offer or an
+        // up-to zone choice (a seat of an "each player …" instruction or a single bound
+        // player) who left while that choice was open makes no
+        // choice; the walk goes on for the players still in the game. Runs after every
+        // departure sweep and before the generic dead-actor repoint, which would
+        // otherwise give priority while the resolution is unfinished (CR 117.2e).
+        let departed_seat_zone_choice =
+            match super::engine_resolution_choices::settle_departed_seat_zone_choice_after_departure(
+                state,
+                events,
+                departure_triggers,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "departed seat's zone choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "departed seat's zone choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+        let departed_seat_optional_offer =
+            match super::engine_resolution_choices::settle_departed_seat_optional_offer_after_departure(
+                state,
+                events,
+                departure_triggers,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "departed seat's optional offer was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "departed seat's optional offer was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
         // its resolution's tail owed; the caller resumes it and settles the action.
         if simultaneous_unless == DepartureResume::ResolutionTail {
@@ -1275,6 +1315,14 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    departed_seat_zone_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
+                    departed_seat_optional_offer,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     scoped_unless_poll,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1347,6 +1395,8 @@ pub(crate) fn eliminate_players(
                 player_scope_choice,
                 resolution_object_choice,
                 resolution_player_choice,
+                departed_seat_zone_choice,
+                departed_seat_optional_offer,
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,
