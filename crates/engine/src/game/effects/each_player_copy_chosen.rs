@@ -57,6 +57,12 @@ pub(crate) struct CopyChosenParams {
 }
 
 impl CopyChosenParams {
+    pub(crate) fn eligible_objects(&self, state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+        let ctx =
+            FilterContext::from_source_with_controller(self.source_id, self.source_controller);
+        compute_eligible(state, player, &self.choose_filter, self.choose_scope, &ctx)
+    }
+
     pub(crate) fn from_pending(p: &PendingEachPlayerCopyChosen) -> Self {
         Self {
             choose_filter: p.choose_filter.clone(),
@@ -154,15 +160,7 @@ pub(crate) fn advance_to_next_player(
         let player = players_left[0];
         let rest: Vec<PlayerId> = players_left[1..].to_vec();
 
-        let ctx =
-            FilterContext::from_source_with_controller(params.source_id, params.source_controller);
-        let eligible = compute_eligible(
-            state,
-            player,
-            &params.choose_filter,
-            params.choose_scope,
-            &ctx,
-        );
+        let eligible = params.eligible_objects(state, player);
 
         // CR 101.3: a player with no eligible object does nothing — skip.
         if eligible.is_empty() {

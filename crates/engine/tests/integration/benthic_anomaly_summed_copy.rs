@@ -101,6 +101,14 @@ fn resolve(
     choose: impl Fn(&[ObjectId]) -> ObjectId,
     copy: impl Fn(&[ObjectId]) -> ObjectId,
 ) -> Prompts {
+    drive_resolution(runner, choose, |eligible| Some(copy(eligible)))
+}
+
+fn drive_resolution(
+    runner: &mut GameRunner,
+    choose: impl Fn(&[ObjectId]) -> ObjectId,
+    copy: impl Fn(&[ObjectId]) -> Option<ObjectId>,
+) -> Prompts {
     let mut prompts = Prompts::default();
     for _ in 0..100 {
         match runner.state().waiting_for.clone() {
@@ -140,6 +148,7 @@ fn resolve(
                     .collect();
                 let chosen = copy(&eligible);
                 prompts.copy_picks.push(eligible);
+                let Some(chosen) = chosen else { break };
                 runner
                     .act(GameAction::SelectTargets {
                         targets: vec![TargetRef::Object(chosen)],
@@ -210,7 +219,7 @@ fn assert_colorless_eldrazi_creature(runner: &GameRunner, token: ObjectId) {
 /// creature using the chosen creatures' current totals, replacing Artifact
 /// and Golem.
 #[test]
-fn copies_one_chosen_creature_with_the_chosen_creatures_total_pt() {
+fn benthic_anomaly_copies_one_chosen_creature_with_the_chosen_creatures_total_pt() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -276,7 +285,7 @@ fn copies_one_chosen_creature_with_the_chosen_creatures_total_pt() {
 /// Commander Eesha is the sole chosen creature and is copied without a copy
 /// prompt. The 2/4 copy keeps Eesha's legendary supertype and flying.
 #[test]
-fn a_single_chosen_creature_is_copied_with_its_supertypes_kept() {
+fn benthic_anomaly_single_chosen_creature_is_copied_with_its_supertypes_kept() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -316,7 +325,7 @@ fn a_single_chosen_creature_is_copied_with_its_supertypes_kept() {
 /// them, so only the other opponent's Grizzly Bears is chosen and copied.
 /// With no opposing creature at all, nothing is copied.
 #[test]
-fn an_opponent_without_creatures_adds_nothing() {
+fn benthic_anomaly_opponent_without_creatures_adds_nothing() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -361,4 +370,90 @@ fn an_opponent_without_creatures_adds_nothing() {
         runner.state().battlefield.contains(&anomaly),
         "reach: Benthic Anomaly itself resolved"
     );
+}
+
+/// Reach the live copy prompt with a Grizzly Bears controlled by each of P1
+/// and P2. P3 has no creatures and keeps the game going after both concede.
+fn bears_copy_prompt(second_owner: PlayerId) -> (GameRunner, ObjectId) {
+    let db = shared_card_db().expect("the fixture includes Grizzly Bears");
+    let mut scenario = GameScenario::new_n_player(4, 303);
+    scenario.at_phase(Phase::PreCombatMain);
+    let first = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let second = scenario.add_real_card(second_owner, "Grizzly Bears", Zone::Battlefield, db);
+    let anomaly = add_benthic_anomaly(&mut scenario);
+    let mut runner = scenario.build();
+    seed_creature_types(&mut runner);
+    let bear = runner.state_mut().objects.get_mut(&second).unwrap();
+    bear.base_controller = Some(P2);
+    bear.controller = P2;
+
+    cast(&mut runner, anomaly);
+    let prompts = drive_resolution(
+        &mut runner,
+        |cards| {
+            assert_eq!(cards.len(), 1, "one Bear per nonempty pool");
+            cards[0]
+        },
+        |_| None,
+    );
+    let mut pools = prompts.pools;
+    pools.sort();
+    assert_eq!(pools, vec![vec![first], vec![second]]);
+    assert_eq!(
+        prompts
+            .copy_picks
+            .into_iter()
+            .map(sorted)
+            .collect::<Vec<_>>(),
+        vec![vec![first, second]]
+    );
+    (runner, anomaly)
+}
+
+#[test]
+fn benthic_anomaly_copy_prompt_ends_when_both_sources_leave() {
+    // CR 104.3a + CR 800.4a: P1 owns both Bears and their concession removes
+    // both, even though P2 controls one. CR 609.3: no copy can be made.
+    let (mut runner, anomaly) = bears_copy_prompt(P1);
+    for player_id in [P1, P2] {
+        runner
+            .act(GameAction::Concede { player_id })
+            .expect("concession succeeds");
+    }
+    resolve(
+        &mut runner,
+        |cards| panic!("unexpected creature pool: {cards:?}"),
+        |eligible| panic!("no copy source remains: {eligible:?}"),
+    );
+    assert_resolved(&runner);
+    assert!(tokens(&runner).is_empty());
+    assert!(runner.state().battlefield.contains(&anomaly));
+}
+
+#[test]
+fn benthic_anomaly_copy_prompt_uses_only_remaining_source_after_concession() {
+    let (mut runner, anomaly) = bears_copy_prompt(P2);
+
+    // CR 104.3a + CR 800.4a: P1's Bear leaves. P2 still owns and controls
+    // theirs, making it the only choice, so the copy is made at once; P2's
+    // concession right after (the review's four-player sequence) leaves the
+    // finished copy alone.
+    for player_id in [P1, P2] {
+        runner
+            .act(GameAction::Concede { player_id })
+            .expect("concession succeeds");
+    }
+    resolve(
+        &mut runner,
+        |cards| panic!("unexpected creature pool: {cards:?}"),
+        |eligible| panic!("a single remaining source is forced: {eligible:?}"),
+    );
+
+    assert_resolved(&runner);
+    let created = tokens(&runner);
+    assert_eq!(created.len(), 1);
+    let copy = &runner.state().objects[&created[0]];
+    assert_eq!(copy.name, "Grizzly Bears");
+    assert_eq!(copy.controller, P0);
+    assert!(runner.state().battlefield.contains(&anomaly));
 }
