@@ -32,13 +32,15 @@ use engine::game::elimination::eliminate_player;
 use engine::game::layers::{evaluate_layers, flush_layers};
 use engine::game::perf_counters;
 use engine::game::scenario::{GameScenario, P0, P1};
-use engine::game::stack::{resolve_top, stack_object_controller};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::stack::{resolve_top, stack_display_groups, stack_object_controller};
 use engine::game::targeting::{find_legal_targets, resolved_targets};
 use engine::game::zones::{create_object, move_to_zone};
 use engine::types::ability::{
     ContinuousModification, ControllerRef, Duration, Effect, QuantityExpr, ResolvedAbility,
     TargetFilter, TargetRef, TypedFilter,
 };
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
@@ -46,7 +48,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -2368,9 +2370,9 @@ fn stack_entry_detail_reports_the_live_controller() {
     );
 }
 
-/// SIBLING (V11): `group_key` is NOT extended — two coalesced look-alike
-/// entries with different controllers each render their own display, which
-/// is only possible because the field is per-entry.
+/// SIBLING (V11): the display projection is per-entry AND `group_key` keys on
+/// the same live controller, so two look-alike entries with different
+/// controllers stay separate groups, each rendering its own display.
 #[test]
 fn two_look_alike_entries_with_different_controllers_each_render_their_own() {
     let mut state = new_state();
@@ -2385,6 +2387,190 @@ fn two_look_alike_entries_with_different_controllers_each_render_their_own() {
     let views = engine::game::derived_views::derive_views(&state, None);
     assert_eq!(views.stack_entry_details[&a].controller, P0);
     assert_eq!(views.stack_entry_details[&b].controller, P1);
+    assert_eq!(
+        views.stack_display_groups.len(),
+        2,
+        "REVERT-FAILING: grouping on entry.controller (both P1) coalesces these twins: {:?}",
+        views.stack_display_groups
+    );
+}
+
+/// CR 112.2 + CR 613.1b: a real production cast path pins the controller axis
+/// of `group_key` to the LIVE controller, not the wire entry's by-default
+/// caster. Two Opts from one caster coalesce while both are theirs; Commandeer
+/// takes one, and the delivered groups split so each group's row carries its
+/// own controller.
+///
+/// REVERT-FAILING: replace `stack_display_controller(state, entry)` in
+/// `stack::group_key` with `entry.controller` — both Opts keep their CR 112.2
+/// default (P0), and the post-theft groups collapse to one with count 2.
+#[test]
+fn commandeer_splits_coalesced_spells_into_live_controller_groups() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let opt_a = scenario.add_real_card(P0, "Opt", Zone::Hand, db);
+    let opt_b = scenario.add_real_card(P0, "Opt", Zone::Hand, db);
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    let blue = |count: usize| -> Vec<ManaUnit> {
+        (0..count)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect()
+    };
+    scenario.with_mana_pool(P0, blue(2)); // Opt {U}, twice.
+    scenario.with_mana_pool(P1, blue(7)); // Commandeer {5}{U}{U}.
+    let mut runner = scenario.build();
+
+    runner.cast(opt_a).commit();
+    runner.cast(opt_b).commit();
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "reach guard: both Opts committed to the stack"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "the caster keeps priority after the second Opt commits"
+    );
+
+    // CONTROL: the two look-alikes are one drawn card under their caster.
+    let before = stack_display_groups(runner.state());
+    assert_eq!(
+        before.len(),
+        1,
+        "same-name, same-controller spells coalesce: {before:?}"
+    );
+    assert_eq!(before[0].count, 2);
+    assert_eq!(before[0].member_ids, vec![opt_a, opt_b]);
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 },
+        "P1 may respond to the two Opts"
+    );
+    runner.cast(commandeer).target_object(opt_b).commit();
+
+    for _ in 0..16 {
+        if runner.state().objects[&commandeer].zone != Zone::Stack
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("decline Commandeer's new-target option");
+            }
+            ref other => panic!("unexpected Commandeer prompt: {other:?}"),
+        }
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "Commandeer's resolution must return priority, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&commandeer].zone,
+        Zone::Graveyard,
+        "Commandeer resolved"
+    );
+    assert_eq!(
+        state.objects[&opt_a].controller, P0,
+        "the untargeted Opt stays with its caster"
+    );
+    assert_eq!(
+        state.objects[&opt_b].controller, P1,
+        "Commandeer's live control change"
+    );
+    assert_eq!(
+        state.objects[&opt_b].zone,
+        Zone::Stack,
+        "the stolen spell is still on the stack"
+    );
+    let entry_b = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == opt_b)
+        .expect("opt_b is still a stack entry");
+    assert_eq!(
+        entry_b.controller, P0,
+        "the wire entry keeps its CR 112.2 by-default caster"
+    );
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(
+        views.stack_display_groups.len(),
+        2,
+        "the stolen copy must not coalesce with its twin: {:?}",
+        views.stack_display_groups
+    );
+    assert_eq!(views.stack_display_groups[0].representative, opt_a);
+    assert_eq!(views.stack_display_groups[0].count, 1);
+    assert_eq!(views.stack_display_groups[1].representative, opt_b);
+    assert_eq!(views.stack_display_groups[1].count, 1);
+    assert_eq!(
+        views.stack_entry_details[&opt_a].controller, P0,
+        "the surviving group draws P0's Opt"
+    );
+    assert_eq!(
+        views.stack_entry_details[&opt_b].controller, P1,
+        "the stolen group draws P1's Opt"
+    );
+}
+
+#[test]
+fn soul_warden_triggers_form_one_display_group_per_controller() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let active_warden = scenario.add_real_card(P0, "Soul Warden", Zone::Battlefield, db);
+    let other_warden = scenario.add_real_card(P1, "Soul Warden", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 2],
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(bears).commit();
+    runner.pass_both_players(); // Resolve only the Bears, not the triggers they cause.
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.stack.len(), 2);
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 2);
+    // CR 603.3a + CR 603.3b: each Warden's controller puts its trigger on the
+    // stack in APNAP order. Each displayed representative must show that seat.
+    for (i, (warden, seat)) in [(active_warden, P0), (other_warden, P1)]
+        .into_iter()
+        .enumerate()
+    {
+        let entry = &state.stack[i];
+        assert!(matches!(
+            entry.kind,
+            StackEntryKind::TriggeredAbility { .. }
+        ));
+        assert_eq!(entry.source_id, warden);
+        let group = &views.stack_display_groups[i];
+        assert_eq!(group.count, 1);
+        assert_eq!(group.representative, entry.id);
+        assert_eq!(
+            views.stack_entry_details[&group.representative].controller,
+            seat
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2402,7 +2588,6 @@ mod paused_permanent_spell_keeps_the_cast_time_controller_for_keep_riders {
         AbilityDefinition, AbilityKind, EffectScope, ReplacementDefinition, ReplacementMode,
         TapStateChange,
     };
-    use engine::types::actions::GameAction;
     use engine::types::mana::ManaCostShard;
     use engine::types::replacements::ReplacementEvent;
 
