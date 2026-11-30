@@ -57,7 +57,11 @@ function decodeFinishes(value: unknown, count: number): CardFinish[] | undefined
   return finishes;
 }
 
-function appendPrinting(rows: DeckPrinting[], context: EntryContext, match: PrintingEntry, finish?: CardFinish) {
+type CanonicalDeckPrinting = DeckPrinting & {
+  printing: Omit<DeckPrinting["printing"], "finish"> & { finish?: CardFinish };
+};
+
+function appendPrinting(rows: CanonicalDeckPrinting[], context: EntryContext, match: PrintingEntry, finish?: CardFinish) {
   const last = rows.at(-1);
   const count = Math.ceil(context.count);
   const lastFinish = last?.printing.finish;
@@ -181,7 +185,7 @@ async function annotate<T extends SubmissionDeck>(
     }
     await Promise.all(identities.values());
     if (expired()) return deck;
-    const rows: DeckPrinting[] = [];
+    const rows: CanonicalDeckPrinting[] = [];
     const selected: { context: EntryContext; match: PrintingEntry }[] = [];
     for (const context of contexts) {
       const identity = await identities.get(context.name);
@@ -206,7 +210,7 @@ async function annotate<T extends SubmissionDeck>(
     if (expired()) return validatedBase;
     const finishes = decodeFinishes(reply, inputs.length);
     if (!finishes) return validatedBase;
-    const candidate: DeckPrinting[] = [];
+    const candidate: CanonicalDeckPrinting[] = [];
     let index = 0;
     for (const { context, match } of selected) {
       const finish = context.finishIntent ? finishes[index++] : undefined;

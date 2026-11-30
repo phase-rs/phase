@@ -39,7 +39,7 @@ export function automaticArtCatalogVersion(printing: CardPrinting | null | undef
 export type DisplayFinish = "standard" | "etched" | "surge";
 
 export function displayFinish(printing: CardPrinting | null | undefined): DisplayFinish | undefined {
-  const finish: unknown = printing?.finish;
+  const finish = printing?.finish;
   if (finish === "etched") return "etched";
   if (!finish || typeof finish !== "object" || Array.isArray(finish)) return undefined;
   const keys = Reflect.ownKeys(finish);

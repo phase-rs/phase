@@ -1622,21 +1622,26 @@ fn authorize_client_draft_action(seat: usize, action: DraftAction) -> Result<Dra
             card_instance_ids,
         }),
         // The seat is table authority and is overwritten with the authenticated
-        // one; the designation, companion and owner printings are player data and are carried
-        // through untouched.
+        // one. The designation and companion are carried through, and fresh draft
+        // submissions carry owner art only.
         DraftAction::SubmitDeck {
             main_deck,
             commanders,
             companion,
-            printings,
+            mut printings,
             ..
-        } => Ok(DraftAction::SubmitDeck {
-            seat: seat as u8,
-            main_deck,
-            commanders,
-            companion,
-            printings,
-        }),
+        } => {
+            for row in &mut printings {
+                row.printing.finish = None;
+            }
+            Ok(DraftAction::SubmitDeck {
+                seat: seat as u8,
+                main_deck,
+                commanders,
+                companion,
+                printings,
+            })
+        }
         // The seat is table authority and is overwritten with the
         // authenticated one; the pile and the decision are player data and are
         // carried through untouched. EXACTLY `Pick`'s contract above. The
@@ -2196,8 +2201,11 @@ mod tests {
                 row["section"] = serde_json::json!(section);
                 hostile.push(row);
             }
+            let mut etched = printing_row("Plains", "m21", 1);
+            etched["printing"]["collector_number"] = serde_json::json!("260");
+            etched["printing"]["finish"] = serde_json::json!("etched");
+            hostile.insert(0, etched);
             hostile.extend([
-                printing_row("Plains", "owner-a", 1),
                 printing_row("Plains", "owner-b", u32::MAX),
                 printing_row("Plains", "exhausted", 1),
             ]);
@@ -2234,6 +2242,12 @@ mod tests {
             )
             .unwrap();
             assert_eq!(mgr.sessions[&code].session.status, DraftStatus::Pairing);
+            let submitted = &mgr.sessions[&code].session.submitted_decks[&PlayerId(0)];
+            assert_eq!(
+                submitted.printings[0].printing,
+                CardPrinting::owner("m21", "260"),
+                "fresh draft submission stores the art pair without the injected finish"
+            );
             let persisted = serde_json::to_string(&mgr.sessions[&code].to_persisted()).unwrap();
             let mut restored = DraftSessionManager::new();
             restored
@@ -2283,14 +2297,16 @@ mod tests {
                             })
                             .collect();
                     actual.sort_by(|left, right| left.1.set_code.cmp(&right.1.set_code));
-                    let sets: &[&str] = match player.draft_seat {
-                        0 => &["owner-a", "owner-b"],
-                        1 => &["owner-c"],
+                    let pairs: &[(&str, &str)] = match player.draft_seat {
+                        0 => &[("m21", "260"), ("owner-b", "001")],
+                        1 => &[("owner-c", "001")],
                         _ => &[],
                     };
-                    let expected: Vec<_> = sets
+                    let expected: Vec<_> = pairs
                         .iter()
-                        .map(|set| ("Plains".to_string(), CardPrinting::owner(*set, "001")))
+                        .map(|(set, number)| {
+                            ("Plains".to_string(), CardPrinting::owner(*set, *number))
+                        })
                         .collect();
                     assert_eq!(actual, expected,
                         "pairing objects retain the authenticated owner's exact printing budget: pod seat {}",

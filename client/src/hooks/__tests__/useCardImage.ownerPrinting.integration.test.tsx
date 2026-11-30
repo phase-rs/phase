@@ -223,14 +223,18 @@ it("admits fresh finish rows through the real binding without dropping their nei
   const witness = { section: "main_deck", name: witnessName, count: 2 };
   const medallion = { section: "sideboard", name: "Pearl Medallion", count: 1 };
   const etched = { set_code: "cmm", collector_number: "612", finish: "etched" };
+  const commander = { section: "commander", name: "Isamaru, Hound of Konda", count: 1 };
+  const commanderArt = { set_code: "chk", collector_number: "19" };
   const rows = [
     { ...witness, printing: { ...pair, finish: { foil: 7 } } },
     { ...medallion, printing: etched },
+    { ...commander, printing: { ...commanderArt, finish: "etched" } },
     { ...witness, count: 1, printing: { ...pair, finish: { foil: "future-treatment" } } },
   ];
   expect(admitDeckPrintings(rows)).toEqual([
     { ...witness, printing: pair },
     { ...medallion, printing: etched },
+    { ...commander, printing: commanderArt },
     { ...witness, count: 1, printing: { ...pair, finish: { foil: "standard" } } },
   ]);
 });

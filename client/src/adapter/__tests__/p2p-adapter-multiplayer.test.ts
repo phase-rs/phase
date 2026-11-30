@@ -1,4 +1,4 @@
-import type { CardPrinting } from "../types";
+import type { CardPrinting, DeckPrinting } from "../types";
 /**
  * Integration-style tests for `P2PHostAdapter` covering the 3-4p multiplayer
  * additions (per-guest fan-out, token issuance, action verification, kick,
@@ -3505,7 +3505,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
   it("admits a guest's submitted finish before retaining the deck used at start", async () => {
     const { adapter, emitConnection } = makeHost(2);
-    const row = {
+    const row: DeckPrinting = {
       section: "main_deck", name: "Eternal Witness", count: 1,
       printing: { set_code: "cmm", collector_number: "286", finish: { foil: "future-treatment" } },
     };
@@ -12548,9 +12548,9 @@ function projectedFoils() {
   ] as const;
   return specs.map(([index, face, finish, expected], offset) => {
     const row = foilCatalog[index];
-    const printing = {
+    const printing: CardPrinting = {
       set_code: row.set, collector_number: row.collector, ...(finish === undefined ? {} : { finish }),
-    } as CardPrinting;
+    };
     return {
       expected, url: exactFoilUrl(index, face === 1),
       object: buildGameObject({

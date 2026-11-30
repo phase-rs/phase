@@ -793,7 +793,7 @@ export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
 export interface CardPrinting {
   set_code: string;
   collector_number: string;
-  finish?: CardFinish;
+  finish?: unknown;
   automatic_art_catalog_version?: number;
 }
 

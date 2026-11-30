@@ -11691,9 +11691,9 @@ function projectedFoils() {
   ] as const;
   return specs.map(([index, face, finish, expected], offset) => {
     const row = foilCatalog[index];
-    const printing = {
+    const printing: CardPrinting = {
       set_code: row.set, collector_number: row.collector, ...(finish === undefined ? {} : { finish }),
-    } as CardPrinting;
+    };
     return {
       expected, url: exactFoilUrl(index, face === 1),
       object: buildGameObject({

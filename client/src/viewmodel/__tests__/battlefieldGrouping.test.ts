@@ -863,7 +863,7 @@ it("groups the same Eternal Witness printing by its canonical displayed finish w
   ].map((printing, index) => makeGameObject({
     id: index + 1, name: "Eternal Witness",
     printed_ref: { oracle_id: "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c", face_name: "Eternal Witness" },
-    printing: printing as GameObject["printing"],
+    printing,
   }));
   const ids = (enabled: boolean) => groupByName(copies, undefined, undefined, undefined, enabled).map((group) => group.ids);
   expect(ids(true)).toEqual([[1, 2, 3, 6, 7, 8, 9], [4, 5]]);

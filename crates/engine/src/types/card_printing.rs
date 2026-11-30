@@ -162,6 +162,9 @@ pub struct SubmittedDeckPrinting {
 
 impl SubmittedDeckPrinting {
     pub fn from_validated_row(mut row: DeckPrinting) -> Self {
+        if !matches!(row.section, DeckSection::MainDeck | DeckSection::Sideboard) {
+            row.printing.finish = None;
+        }
         let finish = match row.printing.finish.take() {
             Some(Value::String(value)) if value == "etched" => CardFinish::Etched,
             Some(Value::Object(fields)) if fields.len() == 1 => match fields.get("foil") {
