@@ -1332,6 +1332,21 @@ fn finish_spell_stack_exit(
     }
 }
 
+/// CR 104.1 + CR 800.4: the game has ended, the resolving spell is still on the
+/// stack, and its owner or controller is among the players who left. In a
+/// multiplayer game CR 800.4a has already taken such a spell off the stack. In a
+/// two-player game it stays where it stood, and its resolution goes no further.
+fn resolving_object_left_with_the_game(state: &GameState, entry: &StackEntry) -> bool {
+    if state.game_end.is_none() || !spell_still_on_stack(state, entry.id) {
+        return false;
+    }
+    let owner = state.objects.get(&entry.id).map(|obj| obj.owner);
+    [owner, Some(stack_object_controller(state, entry))]
+        .into_iter()
+        .flatten()
+        .any(|player| state.eliminated_players.contains(&player))
+}
+
 /// CR 608.2n / CR 608.3 / CR 608.3e: Predicate guard for post-resolution
 /// default-zone moves on a resolving spell.
 ///
@@ -2993,6 +3008,36 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             clear_illegal_local_target_slots(ability);
             execute_effect(state, ability, events);
         }
+    }
+
+    // CR 104.1 + CR 800.4: "A game ends immediately when a player wins, when the
+    // game is a draw, or when the game is restarted." When an instruction ends a
+    // two-player game by making this object's owner or controller lose (Flame
+    // Rift's damage to its caster's Nefarious Lich), that player's objects stay
+    // where they stood instead of leaving under CR 800.4a, so the rest of the
+    // resolution never runs: the spell is not put into a graveyard (CR 608.2n),
+    // no permanent enters (CR 608.3), and no on-resolution hook arms. The spell
+    // remains on the stack in the final state, and the carrier settles as the
+    // ordinary epilogue below would settle it.
+    if resolving_object_left_with_the_game(state, &entry) {
+        state.current_trigger_event = None;
+        state.current_trigger_events.clear();
+        state.current_trigger_match_count = None;
+        state.die_result_this_resolution = None;
+        events.push(GameEvent::StackResolved {
+            object_id: entry.id,
+        });
+        if super::triggers::resolution_completion_can_settle(state)
+            && state.active_spell_resolution().is_none()
+            && state.pending_resolution_completion.is_none()
+        {
+            finish_resolving_stack_entry(
+                state,
+                super::lifecycle::DelayedTerminalDisposition::Resolved,
+            );
+            state.resolution_source_relatch = None;
+        }
+        return 1;
     }
 
     // CR 608.2c + CR 608.2n: the controller follows the spell's instructions in

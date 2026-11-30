@@ -4623,7 +4623,9 @@ fn nefarious_lich_ends_the_game_inside_the_batch() {
         for index in 0..graveyard {
             scenario.add_creature_to_graveyard(P1, &format!("Graveyard Filler {index}"), 1, 1);
         }
-        scenario.add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH);
+        let lich = scenario
+            .add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH)
+            .id();
         let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
         let mut runner = scenario.build();
 
@@ -4632,7 +4634,13 @@ fn nefarious_lich_ends_the_game_inside_the_batch() {
         assert_p1_lost_inside_the_batch(&runner, &combat.events);
         assert!(combat.prompts.is_empty());
         assert_eq!(life(&runner, P1), 20, "graveyard {graveyard}");
-        assert!(runner.state().players[1].graveyard.is_empty());
+        // CR 104.1 + CR 800.4: P1's loss ends this two-player game, so no CR 800.4a
+        // departure sweep takes P1's objects out of the final board.
+        assert_eq!(
+            runner.state().objects[&lich].zone,
+            Zone::Battlefield,
+            "graveyard {graveyard}"
+        );
     }
 }
 
