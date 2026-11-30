@@ -377,6 +377,11 @@ fn register_transient_effect(
     end_permission: Option<&EndEffectPermission>,
 ) {
     let modifications = snapshot_transient_modifications(state, ability, &static_def.modifications);
+    // CR 609.3: a latch that resolved every modification to nothing (protection
+    // from the colors of a colorless referent) leaves no effect to install.
+    if modifications.is_empty() && !static_def.modifications.is_empty() {
+        return;
+    }
     let modifications = latch_chosen_text_words(state, modifications);
     bind_transient_effect(
         state,
@@ -985,20 +990,37 @@ fn bind_transient_effect(
                 bound_actor,
             );
         }
-        // Pass-through: the caller already pinned a specific player.
-        // CR 800.4a: a player who left the game holds no objects.
-        Some(TargetFilter::SpecificPlayer { id }) => {
-            if crate::game::players::is_alive(state, *id) {
-                install_transient(
-                    state,
-                    end_permission,
-                    ability,
-                    duration.clone(),
-                    TargetFilter::SpecificPlayer { id: *id },
-                    modifications.clone(),
-                    static_def.condition.clone(),
-                    bound_actor,
-                );
+        // CR 608.2c + CR 102.1: a reference that names exactly one player binds that
+        // player. `SpecificPlayer` is already pinned. `ScopedPlayer` is "that player"
+        // of a player-iterating frame, stamped on the ability as `scoped_player`: the
+        // active player of an "on each player's turn" phase trigger (Peace in Our
+        // Time: "If they do, they can't attack this turn") or the seat of a
+        // per-player iteration. `resolve_effect_player_ref` resolves it and, unlike
+        // `effects::resolve_player_for_context_ref`, never falls back to the
+        // controller, so an unbound scope names no one and installs nothing.
+        // CR 800.4a: a player who left the game is not bound.
+        Some(player_ref @ (TargetFilter::SpecificPlayer { .. } | TargetFilter::ScopedPlayer)) => {
+            let bound =
+                crate::game::targeting::resolve_effect_player_ref(state, ability, player_ref)
+                    .filter(|id| crate::game::players::is_alive(state, *id));
+            match bound {
+                Some(id) => {
+                    install_transient(
+                        state,
+                        end_permission,
+                        ability,
+                        duration.clone(),
+                        TargetFilter::SpecificPlayer { id },
+                        modifications.clone(),
+                        static_def.condition.clone(),
+                        bound_actor,
+                    );
+                }
+                None => tracing::debug!(
+                    source_id = ?ability.source_id,
+                    affected = ?player_ref,
+                    "a single-player reference names no live player, so the player-scoped effect installs nothing"
+                ),
             }
         }
         // CR 104.3: "There are several ways to lose the game." + CR 119.7: "If an
@@ -1231,11 +1253,13 @@ fn affected_object_ids(
 }
 
 /// An application filter that `bind_transient_effect`'s non-targeted match binds to players.
+/// `ScopedPlayer` binds through the single-player arm, which it shares with `SpecificPlayer`.
 fn binds_as_player(filter: &TargetFilter) -> bool {
     match filter {
-        TargetFilter::Controller | TargetFilter::SpecificPlayer { .. } | TargetFilter::Player => {
-            true
-        }
+        TargetFilter::Controller
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::Player => true,
         TargetFilter::Typed(tf) => is_bare_player_typed(tf),
         TargetFilter::None
         | TargetFilter::Any
@@ -1254,7 +1278,6 @@ fn binds_as_player(filter: &TargetFilter) -> bool {
         | TargetFilter::PlayerWhoChoseLabel { .. }
         | TargetFilter::PlayerMatching { .. }
         | TargetFilter::Neighbor { .. }
-        | TargetFilter::ScopedPlayer
         | TargetFilter::AttachedTo
         | TargetFilter::LastCreated
         | TargetFilter::LastRevealed
@@ -1521,7 +1544,8 @@ pub(crate) fn snapshot_transient_modifications(
 
     modifications
         .iter()
-        .map(|modification| match modification {
+        .flat_map(|modification| latch_referent_color_protection(state, ability, modification))
+        .map(|modification| match &modification {
             ContinuousModification::AddDynamicPower { value }
                 if !quantity_expr_uses_recipient(value) =>
             {
@@ -1768,6 +1792,65 @@ pub(crate) fn snapshot_transient_modifications(
                 }
             }
             _ => modification.clone(),
+        })
+        .collect()
+}
+
+/// CR 702.16i + CR 608.2h: "protection from each of that creature's colors"
+/// (Éowyn, Fearless Knight; Samite Elder) is one protection ability per color
+/// the referenced object has, determined once, when the effect is applied. The
+/// referent is read as announced: still on the battlefield, its current colors
+/// (Samite Elder); gone, its colors as it last existed there (Éowyn's ruling).
+/// A referent with no colors, or none at all, adds nothing (CR 609.3). Every
+/// other modification passes through unchanged.
+fn latch_referent_color_protection(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    modification: &ContinuousModification,
+) -> Vec<ContinuousModification> {
+    let ContinuousModification::AddKeyword {
+        keyword:
+            crate::types::keywords::Keyword::Protection(
+                crate::types::keywords::ProtectionTarget::EachColor(
+                    crate::types::keywords::ProtectionColorSet::ColorsOf(referent),
+                ),
+            ),
+    } = modification
+    else {
+        return vec![modification.clone()];
+    };
+    let ids = forwarded_result_object_targets(state, ability, referent).unwrap_or_else(|| {
+        crate::game::targeting::resolved_object_ids_for_filter(state, ability, referent)
+    });
+    let Some(&id) = ids.first() else {
+        return Vec::new();
+    };
+    let colors = match ability.occurrence_pin_for(id) {
+        // A targeted referent: the incarnation announced for it, live while it
+        // is still that object, else its exit snapshot.
+        Some(pin) => {
+            crate::game::keywords::protection_source(state, Some(id), Some(pin.incarnation))
+                .colors()
+        }
+        // An unpinned referent (a forwarded result) is read live only while it
+        // is still on the battlefield; once gone, from its last known colors.
+        None => match state.objects.get(&id) {
+            Some(object) if object.zone == crate::types::zones::Zone::Battlefield => {
+                object.effective_colors()
+            }
+            _ => state
+                .lki_cache
+                .get(&id)
+                .map(|lki| lki.colors.clone())
+                .unwrap_or_default(),
+        },
+    };
+    colors
+        .into_iter()
+        .map(|color| ContinuousModification::AddKeyword {
+            keyword: crate::types::keywords::Keyword::Protection(
+                crate::types::keywords::ProtectionTarget::Color(color),
+            ),
         })
         .collect()
 }
@@ -4771,6 +4854,203 @@ mod tests {
                 &state,
                 PlayerId(0)
             )
+        );
+    }
+
+    /// CR 608.2c + CR 102.1: Peace in Our Time ("At the beginning of combat on each
+    /// player's turn, that player may draw a card. If they do, they can't attack this
+    /// turn and you put a peace counter on this enchantment.") lowers "they can't
+    /// attack this turn" to a `GenericEffect` whose static's `affected` is
+    /// `ScopedPlayer`. It binds the player the trigger stamped as `scoped_player`, as
+    /// `SpecificPlayer`, and never the controller. The shared single-player arm still
+    /// binds a pinned live `SpecificPlayer`. CR 800.4a: a player who left the game is
+    /// bound by neither reference.
+    ///
+    /// REVERT-FAIL: case (b) installs nothing without the `ScopedPlayer` member of the
+    /// shared arm. Cases (a), (d) and (e) are negatives whose positive guards are (b)
+    /// and (c). Cases (c) and (d) preserve the `SpecificPlayer` arm the shared arm
+    /// replaced.
+    #[test]
+    fn generic_effect_scoped_player_affected_binds_to_that_player() {
+        use crate::game::static_abilities::player_transient_static_modes;
+
+        /// Resolve Peace in Our Time's ban on a fresh two-player board. P0 controls the
+        /// source, `scoped_player` is the stamp the phase trigger writes, and
+        /// `p1_eliminated` removes P1 from the game first.
+        fn resolve_ban(
+            affected: TargetFilter,
+            scoped_player: Option<PlayerId>,
+            p1_eliminated: bool,
+        ) -> (GameState, ObjectId) {
+            let mut state = GameState::new_two_player(42);
+            state.players[1].is_eliminated = p1_eliminated;
+            let source = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Peace in Our Time".to_string(),
+                Zone::Battlefield,
+            );
+            let ban = StaticDefinition::new(StaticMode::CantAttack)
+                .affected(affected)
+                .modifications(vec![ContinuousModification::AddStaticMode {
+                    mode: StaticMode::CantAttack,
+                }]);
+            let mut ability = ResolvedAbility::new(
+                Effect::GenericEffect {
+                    static_abilities: vec![ban],
+                    duration: Some(Duration::UntilEndOfTurn),
+                    target: None,
+                    end_cost: None,
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            )
+            .duration(Duration::UntilEndOfTurn);
+            ability.scoped_player = scoped_player;
+
+            let mut events = Vec::new();
+            resolve(&mut state, &ability, &mut events).unwrap();
+            (state, source)
+        }
+
+        // (b) The scoped player is bound, and the controller is not.
+        let (state, source) = resolve_ban(TargetFilter::ScopedPlayer, Some(PlayerId(1)), false);
+        assert_eq!(state.transient_continuous_effects.len(), 1);
+        assert_eq!(
+            state.transient_continuous_effects[0].affected,
+            TargetFilter::SpecificPlayer { id: PlayerId(1) },
+            "CR 102.1: \"they\" is the scoped player, whose ban binds to them"
+        );
+        assert!(
+            player_transient_static_modes(&state, PlayerId(1))
+                .any(|(carrier, mode)| carrier == source && matches!(mode, StaticMode::CantAttack)),
+            "the scoped player's CantAttack is read back with its source"
+        );
+        assert!(
+            player_transient_static_modes(&state, PlayerId(0))
+                .next()
+                .is_none(),
+            "CR 109.5: the controller is \"you\", not \"they\", so it is not banned"
+        );
+
+        // (a) An unbound scope names no one: there is no controller fallback.
+        let (state, _) = resolve_ban(TargetFilter::ScopedPlayer, None, false);
+        assert!(
+            state.transient_continuous_effects.is_empty(),
+            "an unbound scoped player installs nothing, not a ban on the controller"
+        );
+
+        // (c) Preservation: a pinned live player is still bound.
+        let (state, _) = resolve_ban(
+            TargetFilter::SpecificPlayer { id: PlayerId(1) },
+            None,
+            false,
+        );
+        assert_eq!(state.transient_continuous_effects.len(), 1);
+        assert_eq!(
+            state.transient_continuous_effects[0].affected,
+            TargetFilter::SpecificPlayer { id: PlayerId(1) }
+        );
+
+        // (d) Preservation: a pinned player who left the game is not bound.
+        let (state, _) = resolve_ban(TargetFilter::SpecificPlayer { id: PlayerId(1) }, None, true);
+        assert!(
+            state.transient_continuous_effects.is_empty(),
+            "CR 800.4a: a pinned player who left the game is not bound"
+        );
+
+        // (e) A scoped player who left the game is not bound either. The liveness
+        // filter decides this case, because the resolver's `ScopedPlayer` arm returns
+        // the stamp unchecked.
+        let (state, _) = resolve_ban(TargetFilter::ScopedPlayer, Some(PlayerId(1)), true);
+        assert!(
+            state.transient_continuous_effects.is_empty(),
+            "CR 800.4a: a scoped player who left the game is not bound"
+        );
+    }
+
+    /// CR 109.5 + CR 702.11c: a `ScopedPlayer` member of an `Or` affected filter binds as
+    /// a player. The split hands it to the single-player arm instead of broadcasting the
+    /// whole union over objects, where a player matches nothing and the member would be
+    /// dropped silently.
+    ///
+    /// SYNTHETIC: no printed card puts `ScopedPlayer` in an `Or`. The nearest printed
+    /// card is Dawn's Truce, whose `Or { Controller, Typed }` takes the same split arm:
+    /// "Gift a card (You may promise an opponent a gift as you cast this spell. If you
+    /// do, they draw a card before its other effects.) You and permanents you control
+    /// gain hexproof until end of turn. If the gift was promised, permanents you control
+    /// also gain indestructible until end of turn."
+    ///
+    /// REVERT-FAIL: with `ScopedPlayer` back among the non-player filters in
+    /// `binds_as_player`, the `Or` has no player member, the whole union is broadcast,
+    /// and no `SpecificPlayer` effect is installed.
+    #[test]
+    fn or_split_binds_a_scoped_player_member_as_a_player() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Source".to_string(),
+            Zone::Battlefield,
+        );
+        let creature = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Ally".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+
+        let static_def = StaticDefinition::continuous()
+            .affected(TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::ScopedPlayer,
+                    TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                ],
+            })
+            .modifications(vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Hexproof,
+            }]);
+        let mut ability = ResolvedAbility::new(
+            Effect::GenericEffect {
+                static_abilities: vec![static_def],
+                duration: Some(Duration::UntilEndOfTurn),
+                target: None,
+                end_cost: None,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )
+        .duration(Duration::UntilEndOfTurn);
+        ability.scoped_player = Some(PlayerId(1));
+
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+
+        let affected: Vec<_> = state
+            .transient_continuous_effects
+            .iter()
+            .map(|effect| effect.affected.clone())
+            .collect();
+        assert!(
+            affected.contains(&TargetFilter::SpecificObject { id: creature }),
+            "reach guard: the resolution reached the union and bound its object member: \
+             {affected:?}"
+        );
+        assert!(
+            affected.contains(&TargetFilter::SpecificPlayer { id: PlayerId(1) }),
+            "the scoped-player member binds through its player arm: {affected:?}"
         );
     }
 

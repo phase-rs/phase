@@ -69,6 +69,7 @@ type EffectZoneChoiceWaitingFor = Extract<WaitingFor, { type: "EffectZoneChoice"
 type SeparatePilesPartitionWaitingFor = Extract<WaitingFor, { type: "SeparatePilesPartition" }>;
 type SeparatePilesChoiceWaitingFor = Extract<WaitingFor, { type: "SeparatePilesChoice" }>;
 type LearnChoiceWaitingFor = Extract<WaitingFor, { type: "LearnChoice" }>;
+type EachPlayerCopyChosenWaitingFor = Extract<WaitingFor, { type: "EachPlayerCopyChosenSelection" }>;
 type WaitingForWithData = Extract<WaitingFor, { data: object }>;
 
 /**
@@ -851,6 +852,27 @@ interface WaitingForTransient {
   variant?: WaitingFor;
 }
 
+class EachPlayerCopyChosenWaitingForFactory extends PlayerWaitingForFactory<EachPlayerCopyChosenWaitingFor> {}
+
+const eachPlayerCopyChosenWaitingForFactory = EachPlayerCopyChosenWaitingForFactory.define(
+  (): EachPlayerCopyChosenWaitingFor => ({
+    type: "EachPlayerCopyChosenSelection",
+    data: {
+      player: 0,
+      eligible: [],
+      min: 1,
+      max: 1,
+      choose_filter: {},
+      choose_scope: { type: "Any" },
+      source_id: 1,
+      source_controller: 0,
+      remaining_players: [],
+      all_choices: [],
+      scoped_players: [0],
+    },
+  }),
+);
+
 /**
  * Convenience-method factory over the `WaitingFor` union — one method per
  * variant, defaults sourced from the per-variant factories above:
@@ -904,6 +926,10 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
 
   learnChoice(data: Partial<LearnChoiceWaitingFor["data"]> = {}) {
     return this.variant(learnChoiceWaitingForFactory.withData(data).build());
+  }
+
+  eachPlayerCopyChosen(data: Partial<EachPlayerCopyChosenWaitingFor["data"]> = {}) {
+    return this.variant(eachPlayerCopyChosenWaitingForFactory.withData(data).build());
   }
 
   opponentMayChoice(data: Partial<OpponentMayChoiceWaitingFor["data"]> = {}) {
@@ -1237,6 +1263,10 @@ export class GameStateFactory extends Factory<GameState> {
 
   learnChoice(data: Partial<LearnChoiceWaitingFor["data"]> = {}) {
     return this.waitingFor(waitingForFactory.learnChoice(data).build());
+  }
+
+  eachPlayerCopyChosen(data: Partial<EachPlayerCopyChosenWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.eachPlayerCopyChosen(data).build());
   }
 
   opponentMayChoice(data: Partial<OpponentMayChoiceWaitingFor["data"]> = {}) {

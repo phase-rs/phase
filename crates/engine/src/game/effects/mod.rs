@@ -4942,6 +4942,7 @@ fn reveal_until_object_context_from_events(events: &[GameEvent]) -> Option<CostP
                 // revealed card's "isn't prepared" question fails closed here,
                 // as before this field existed.
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 // The reveal subject carries no intensity; no reader asks a
@@ -5009,6 +5010,10 @@ pub(crate) fn lki_snapshot_from_zone_change_record(record: &ZoneChangeRecord) ->
         // CR 722.3a + CR 608.2h: Carry the exit-time prepared designation so
         // LKI look-backs built from a zone-change record answer "prepared".
         was_prepared: record.was_prepared,
+        // CR 701.54b: a zone-change record carries no Ring-bearer designation;
+        // the protection matcher reads the exit snapshot
+        // (`zones::capture_exit_lki`), never one rebuilt from a record.
+        ring_bearer_of: None,
         // CR 608.2h: The zone-change record already froze the exit-time attachment set
         // (the departure sever unattaches everything the instant the host leaves,
         // CR 701.3d), so carry it through rather than dropping it on the way into the
@@ -12660,9 +12665,12 @@ fn protection_target_reads_filter_population(
     target: &crate::types::keywords::ProtectionTarget,
     leaf: &dyn Fn(&TargetFilter) -> bool,
 ) -> bool {
-    use crate::types::keywords::ProtectionTarget;
+    use crate::types::keywords::{ProtectionColorSet, ProtectionTarget};
     match target {
-        ProtectionTarget::Filter(filter) => filter::filter_operands_contain(filter, leaf),
+        ProtectionTarget::Filter(filter)
+        | ProtectionTarget::EachColor(ProtectionColorSet::ColorsOf(filter)) => {
+            filter::filter_operands_contain(filter, leaf)
+        }
         ProtectionTarget::Color(_)
         | ProtectionTarget::CardType(_)
         | ProtectionTarget::Quality(_)
@@ -12673,8 +12681,12 @@ fn protection_target_reads_filter_population(
         | ProtectionTarget::ChosenCardName
         | ProtectionTarget::Everything
         | ProtectionTarget::FromPlayer(_)
-        // A color set (CR 702.16i) carries no TargetFilter operand and does not read LastCreated.
-        | ProtectionTarget::EachColor(_) => false,
+        | ProtectionTarget::RingBearers
+        // These color sets (CR 702.16i) carry no TargetFilter operand and do not read LastCreated.
+        | ProtectionTarget::EachColor(
+            ProtectionColorSet::OutsideCommanderColorIdentity
+            | ProtectionColorSet::AmongPermanentsYouControl,
+        ) => false,
     }
 }
 
@@ -34550,11 +34562,19 @@ pub(crate) fn inherited_parent_occurrences(
         return Vec::new();
     }
     let has_independent_target_slot = sub_has_independent_object_target_slot(sub);
+    // CR 115.6 + CR 601.2c: zero targets is a legal choice for an "up to N"
+    // slot, and a child that made it targets nothing. A declined "and 2 damage
+    // to up to one target creature" (Rakdos Firewheeler) must not fall back to
+    // the first segment's "target opponent".
+    let declined_own_optional_slot =
+        has_independent_target_slot && sub.targets.is_empty() && sub.targeting_is_optional();
     parent
         .target_occurrences()
         .into_iter()
         .filter(|(target_ref, _)| match target_ref {
-            TargetRef::Player(_) => sub.declares_chosen_group.is_none(),
+            TargetRef::Player(_) => {
+                sub.declares_chosen_group.is_none() && !declined_own_optional_slot
+            }
             TargetRef::Object(_) => !has_independent_target_slot,
         })
         .collect()
@@ -46301,6 +46321,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -50729,6 +50750,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,

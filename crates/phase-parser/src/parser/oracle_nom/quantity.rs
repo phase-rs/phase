@@ -2329,17 +2329,53 @@ pub(crate) enum PopulationAnaphor {
 /// ("of those cards that …", "of those opponents who …") or a noun that is not
 /// a type word ("of those colors", "of those tokens") declines.
 pub(crate) fn parse_population_anaphor(input: &str) -> OracleResult<'_, PopulationAnaphor> {
-    preceded(
-        tag("of "),
-        alt((
-            value(PopulationAnaphor::Pronoun, tag("them")),
-            map(
-                preceded(alt((tag("those "), tag("these "))), parse_type_filter_word),
-                PopulationAnaphor::Restated,
-            ),
-        )),
-    )
+    preceded(tag("of "), parse_population_referent).parse(input)
+}
+
+/// CR 608.2c: the demonstrative population itself — "them", "those
+/// <noun>", "these <noun>" — without its leading preposition.
+fn parse_population_referent(input: &str) -> OracleResult<'_, PopulationAnaphor> {
+    alt((
+        value(PopulationAnaphor::Pronoun, tag("them")),
+        map(
+            preceded(alt((tag("those "), tag("these "))), parse_type_filter_word),
+            PopulationAnaphor::Restated,
+        ),
+    ))
     .parse(input)
+}
+
+/// CR 608.2c: an object-property aggregate over a demonstrative population —
+/// "the total power of those creatures", "the greatest power among them" —
+/// whose antecedent the caller has proven to be the chain-published set of
+/// `population` objects. A noun naming another population ("those
+/// artifacts") declines. Intentionally unavailable to the context-free
+/// quantity entry points, which cannot tell what "those" names.
+pub(crate) fn parse_restated_population_aggregate_ref<'a>(
+    input: &'a str,
+    population: &TypeFilter,
+) -> OracleResult<'a, QuantityRef> {
+    let (rest, (function, property)) = parse_object_property_aggregate_head(input)?;
+    let (rest, anaphor) = parse_population_referent(rest)?;
+    let restates = match &anaphor {
+        PopulationAnaphor::Pronoun => true,
+        PopulationAnaphor::Restated(type_filter) => type_filter == population,
+    };
+    if !restates {
+        return Err(oracle_err(input));
+    }
+    let source = CardTypeSetSource::TrackedSet {
+        set: TrackedAnaphorSource::ChainSet,
+        caused_by: None,
+        filter: None,
+    };
+    Ok((
+        rest,
+        QuantityRef::PropertyAggregate(
+            PropertyAggregate::new(function, property, source)
+                .expect("tracked populations support every aggregate property"),
+        ),
+    ))
 }
 
 fn parse_object_property_aggregate_head(
@@ -3571,6 +3607,7 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
