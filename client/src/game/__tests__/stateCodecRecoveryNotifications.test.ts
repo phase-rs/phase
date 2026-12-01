@@ -8,7 +8,7 @@ import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildGameState } from "../../test/factories/gameStateFactory";
-import { abandonPendingDispatches, dispatchAction, isDispatchIdle } from "../dispatch";
+import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, isDispatchIdle } from "../dispatch";
 
 /** Raw network boundary only: negotiation, recovery and notifications remain real. */
 class RecoverySocket extends EventTarget {
@@ -167,6 +167,17 @@ describe("state codec recovery notifications", () => {
     });
     expect(raw.send).toHaveBeenCalledTimes(sendsBeforeBlocked);
     expect(actionsSent(raw)).toHaveLength(1);
+
+    // Outcome callers receive the same recovery refusal, but own their feedback.
+    useAppNotificationStore.getState().clearNotification();
+    const outcome = await dispatchActionWithOutcome({ type: "PassPriority" }, 0);
+    expect(outcome).toMatchObject({
+      status: "refused",
+      error: { code: AdapterErrorCode.ACTION_NOT_SENT, recoverable: true,
+        message: "La transmission de l’état est en cours de rétablissement ; cette action n’a pas été envoyée." },
+    });
+    expect(useAppNotificationStore.getState().notification).toBeNull();
+    expect(raw.send).toHaveBeenCalledTimes(sendsBeforeBlocked);
     expect(raw.close).not.toHaveBeenCalled();
     expect(isDispatchIdle()).toBe(true);
   });

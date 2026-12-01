@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { EngineAdapter, GameState } from "../../adapter/types";
+import type { EngineAdapter, GameState, SubmitResult } from "../../adapter/types";
 import { useGameStore } from "../../stores/gameStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { buildGameState } from "../../test/factories/gameStateFactory";
-import { dispatchAction } from "../dispatch";
+import { dispatchAction, dispatchActionWithOutcome, isDispatchIdle, undoLastAction } from "../dispatch";
 
 /**
  * Undo checkpoints must be engine-authored trusted envelopes captured before
@@ -77,4 +77,38 @@ describe("undo checkpoints", () => {
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
     expect(useGameStore.getState().gameState).toBe(state);
   });
+  it("reports undo for queued and in-flight dispatches without resurrecting their checkpoints", async () => {
+    const state = buildGameState({ turn_number: 2, stack: [] });
+    const previous = buildGameState({ turn_number: 1, stack: [] });
+    const envelope = { state: previous, precast_shortcut_runtime: null };
+    let release!: (result: SubmitResult) => void;
+    const gate = new Promise<SubmitResult>((resolve) => { release = resolve; });
+    const adapter = buildEngineAdapterMock(previous, {
+      submitAction: vi.fn(() => gate),
+      exportPersistenceState: vi.fn().mockResolvedValue(JSON.stringify({ state, precast_shortcut_runtime: null })),
+    });
+    seedStore(state, adapter);
+    useGameStore.setState({
+      gameId: null, pendingUndoId: null, lastCommittedSeq: 0,
+      stateHistory: [{ state: envelope, logSeq: 0 }], logHistory: [], nextLogSeq: 0,
+    });
+    const settlements: string[] = [];
+    const inFlight = dispatchActionWithOutcome({ type: "PassPriority" }, 0)
+      .then((outcome) => { settlements.push("in-flight"); return outcome; });
+    const queued = dispatchActionWithOutcome({ type: "SetPhaseStops", data: { stops: [] } }, 0)
+      .then((outcome) => { settlements.push("queued"); return outcome; });
+    await undoLastAction();
+    const restoredSeq = useGameStore.getState().lastCommittedSeq;
+    await expect(queued).resolves.toEqual({ status: "superseded", cause: "undo" });
+    release({ events: [] });
+    await expect(inFlight).resolves.toEqual({ status: "superseded", cause: "undo" });
+    expect(settlements).toEqual(["queued", "in-flight"]);
+    expect(adapter.submitAction).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledExactlyOnceWith(envelope);
+    expect(useGameStore.getState().gameState).toBe(previous);
+    expect(useGameStore.getState().lastCommittedSeq).toBe(restoredSeq);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
+    expect(isDispatchIdle()).toBe(true);
+  });
+
 });

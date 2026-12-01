@@ -39,23 +39,20 @@ import type {
 import { nextSnapshotSeq } from "../../adapter/types";
 import { nextGameSessionGeneration, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import {
-  buildGameState,
   buildLegalActionsResult,
   buildPriorityWaitingFor,
+  gameStateFactory,
 } from "../../test/factories/gameStateFactory";
-import { dispatchAction, dispatchActionForGameSession } from "../dispatch";
+import { dispatchAction, dispatchActionForGameSession, dispatchActionWithOutcome } from "../dispatch";
 
 const PRIORITY = buildPriorityWaitingFor({ data: { player: 0 } });
 
-const OPTIONAL_EFFECT_CHOICE = {
-  type: "OptionalEffectChoice",
-  data: {
-    player: 0,
-    source_id: 100,
-    description: "Ob Nixilis, the Fallen — you may have target player lose 3 life.",
-  },
-} as unknown as GameState["waiting_for"];
+// Ob Nixilis, the Fallen — Scryfall Oracle (154104b7-4125-4276-8bc7-9a6edfe48cb9).
+const printedText = "Landfall — Whenever a land you control enters, you may have target player lose 3 life. If you do, put three +1/+1 counters on Ob Nixilis.";
+const source = gameObjectFactory.creature(3, 3).legendary().onBattlefield()
+  .named("Ob Nixilis, the Fallen").withId(100).build();
 
 const PRIORITY_ACTIONS = [{ type: "PassPriority" }] as unknown as GameAction[];
 const OPTIONAL_EFFECT_ACTIONS = [
@@ -63,8 +60,11 @@ const OPTIONAL_EFFECT_ACTIONS = [
   { type: "DecideOptionalEffect", data: { accept: false } },
 ] as unknown as GameAction[];
 
-const PRIORITY_STATE = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
-const OPTIONAL_STATE = buildGameState({ waiting_for: OPTIONAL_EFFECT_CHOICE, turn_number: 3 });
+const PRIORITY_STATE = gameStateFactory.withPlayers(0, 1).withObjects(source)
+  .onTurn(3).priority(0).build();
+const OPTIONAL_STATE = gameStateFactory.withPlayers(0, 1).withObjects(source)
+  .onTurn(3).optionalEffectChoice({ player: 0, source_id: source.id, description: printedText }).build();
+const OPTIONAL_EFFECT_CHOICE = OPTIONAL_STATE.waiting_for;
 
 const PRIORITY_LEGAL = buildLegalActionsResult({ actions: PRIORITY_ACTIONS });
 const OPTIONAL_LEGAL = buildLegalActionsResult({ actions: OPTIONAL_EFFECT_ACTIONS });
@@ -201,10 +201,9 @@ describe("P2P host softlock — engine advance during the animation window", () 
     };
     seedStore(adapter);
 
-    const dispatched = dispatchAction({ type: "PassPriority" } as GameAction, 0);
+    const dispatched = dispatchActionWithOutcome({ type: "PassPriority" }, 0);
     // `processAction` has now captured its (pre-advance) snapshot.
     await vi.advanceTimersByTimeAsync(0);
-
     // Engine advances, and a newer commit lands while the animation is still
     // playing — a strictly newer seq than the in-flight one.
     engine.advance();
@@ -213,10 +212,11 @@ describe("P2P host softlock — engine advance during the animation window", () 
     expect(useGameStore.getState().waitingFor).toEqual(OPTIONAL_EFFECT_CHOICE);
 
     await vi.runAllTimersAsync();
-    await dispatched;
 
     // The older in-flight pair was dropped by the revision gate: the store still
     // shows the newer engine version, coherently paired.
+    await expect(dispatched).resolves.toEqual({ status: "superseded", cause: "stale-commit" });
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
     expect(useGameStore.getState().waitingFor).toEqual(OPTIONAL_EFFECT_CHOICE);
     expect(useGameStore.getState().legalActions).toEqual(OPTIONAL_EFFECT_ACTIONS);
     expect(storeHoldsMixedPair()).toBe(false);

@@ -11,7 +11,7 @@ import {
   buildPlayer,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
-import { dispatchAction, dispatchInteraction, isDispatchIdle } from "../dispatch";
+import { dispatchAction, dispatchActionWithOutcome, dispatchInteraction, isDispatchIdle } from "../dispatch";
 
 // Spy on the recovery escalation so we can assert the dispatch.ts branch that
 // fires `notifyEngineLost` on ENGINE_UNRESPONSIVE actually runs. Without this
@@ -352,4 +352,33 @@ describe("dispatchAction recovery on ENGINE_UNRESPONSIVE", () => {
     expect(useGameStore.getState().waitingFor).toBe(nextWaitingFor);
     expect(submitAction).toHaveBeenCalledTimes(1);
   });
+
+  it("settles every queued outcome once when a queued timeout drains the queue", async () => {
+    const error = new AdapterError(AdapterErrorCode.ENGINE_UNRESPONSIVE, "worker did not respond", true);
+    let release!: (result: SubmitResult) => void;
+    const gate = new Promise<SubmitResult>((resolve) => { release = resolve; });
+    const submitAction = vi.fn<EngineAdapter["submitAction"]>()
+      .mockReturnValueOnce(gate).mockRejectedValue(error);
+    useGameStore.setState({
+      adapter: buildEngineAdapterMock(emptyState, { submitAction }),
+      gameState: emptyState, gameMode: "ai", pendingUndoId: null,
+      waitingFor: emptyState.waiting_for, lastCommittedSeq: 0,
+    });
+    const settled: string[] = [];
+    const first = dispatchActionWithOutcome({ type: "PassPriority" }, 0);
+    const second = dispatchActionWithOutcome({ type: "SetPhaseStops", data: { stops: [] } }, 0)
+      .then((outcome) => { settled.push("second"); return outcome; });
+    const third = dispatchActionWithOutcome({ type: "CancelAutoPass" }, 0)
+      .then((outcome) => { settled.push("third"); return outcome; });
+    release({ events: [] });
+    await expect(first).resolves.toEqual({ status: "applied" });
+    await expect(second).resolves.toEqual({ status: "refused", error });
+    await expect(third).resolves.toEqual({ status: "refused", error });
+    expect(settled).toEqual(["second", "third"]);
+    expect(submitAction).toHaveBeenCalledTimes(2);
+    expect(notifyEngineLost).toHaveBeenCalledExactlyOnceWith("submitAction-timeout");
+    expect(useAppNotificationStore.getState().notification).toBeNull();
+    expect(isDispatchIdle()).toBe(true);
+  });
+
 });
