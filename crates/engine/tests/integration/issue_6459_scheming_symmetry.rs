@@ -372,6 +372,63 @@ fn scheming_symmetry_shuffles_one_shared_pile_excluding_both_finds() {
 }
 
 #[test]
+fn scheming_symmetry_shared_find_is_exiled_once_by_opposition_agent() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let (spell, swamp) = add_spell(&mut scenario);
+    add_card(&mut scenario, P0, "Opposition Agent", Zone::Battlefield);
+    let pick = add_card(&mut scenario, P0, "Island", Zone::Library);
+    let mut runner = scenario.build();
+    assert_eq!(runner.state().library_of(P0).len(), 1);
+    assert_eq!(runner.state().library_of(P0).front(), Some(&pick));
+    assert_eq!(runner.state().library_of(P0), runner.state().library_of(P1));
+
+    tap_land(&mut runner, swamp);
+    let mut events = runner
+        .cast(spell)
+        .target_players(&[P1, P0])
+        .resolve()
+        .events()
+        .to_vec();
+    // CR 701.23d + CR 701.23i: both searchers must find the sole shared card.
+    assert_search(&runner, P0);
+    events.extend(answer(&mut runner, pick));
+    assert_search(&runner, P1);
+    assert_eq!(
+        engine::game::turn_control::authorized_submitter_for_player(runner.state(), P1),
+        P0
+    );
+    events.extend(answer(&mut runner, pick));
+
+    // CR 614.6: the modified find exiles the shared card before placement.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, from: Some(Zone::Library), to: Zone::Exile, .. }
+                if *object_id == pick
+            ))
+            .count(),
+        1
+    );
+    let exiled = &runner.state().objects[&pick];
+    assert_eq!(exiled.zone, Zone::Exile);
+    assert!(exiled.casting_permissions.iter().any(|permission| matches!(
+        permission,
+        engine::types::ability::CastingPermission::PlayFromExile { granted_to: P0, .. }
+    )));
+    assert_eq!(shuffled_seats(&events), [P0]);
+    let receipts = receipts(&runner);
+    assert_eq!(receipts.len(), 1);
+    assert!(receipts[0].precondition_order.is_empty());
+    assert!(receipts[0].excluded.is_empty());
+    assert!(receipts[0].resulting_order.is_empty());
+    assert!(runner.state().library_of(P0).is_empty());
+    assert_spell_completion(&runner, spell, &events);
+}
+
+#[test]
 fn scheming_symmetry_skips_a_target_who_gains_shroud() {
     let mut scenario = scenario();
     let (spell, swamp) = add_spell(&mut scenario);

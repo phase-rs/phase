@@ -825,11 +825,26 @@ fn deliver_collected_cards(
     let mut normalized = Vec::<crate::types::game_state::FrozenScopedSearchFoundDisposition>::new();
     for frozen in frozen_dispositions {
         if let Some(existing) = normalized
-            .iter()
+            .iter_mut()
             .find(|existing| existing.identity == frozen.identity)
         {
-            if existing.disposition != frozen.disposition {
-                return Err(EffectError::ConflictingScopedSearchDisposition);
+            // CR 608.2e + CR 614.6: simultaneous finds can name the same shared
+            // card. The modified find moves it once before the original delivery.
+            match (&existing.disposition, &frozen.disposition) {
+                (SearchFoundDisposition::Original, SearchFoundDisposition::Modified(_)) => {
+                    *existing = frozen.clone();
+                }
+                (
+                    SearchFoundDisposition::Modified(first),
+                    SearchFoundDisposition::Modified(second),
+                ) if first != second => {
+                    return Err(EffectError::ConflictingScopedSearchDisposition);
+                }
+                (
+                    SearchFoundDisposition::Original | SearchFoundDisposition::Modified(_),
+                    SearchFoundDisposition::Original,
+                )
+                | (SearchFoundDisposition::Modified(_), SearchFoundDisposition::Modified(_)) => {}
             }
         } else {
             normalized.push(frozen.clone());
@@ -953,6 +968,10 @@ fn scoped_shuffle_placement(
         .iter()
         .filter(|row| {
             matches!(row.disposition, SearchFoundDisposition::Original)
+                && !frozen_dispositions.iter().any(|other| {
+                    other.identity == row.identity
+                        && matches!(other.disposition, SearchFoundDisposition::Modified(_))
+                })
                 && selections.iter().any(|(searcher, identities)| {
                     *searcher == row.searcher && identities.contains(&row.identity)
                 })
@@ -1999,6 +2018,14 @@ mod tests {
             survivors[..1]
         );
 
+        frozen[1].identity = frozen[0].identity;
+        assert!(
+            scoped_shuffle_placement(LibraryPosition::Top, &selections, &frozen)
+                .survivors
+                .is_empty(),
+            "a replacement for the same shared find also removes the original placement"
+        );
+
         frozen[0].disposition = modified;
         let empty_selections = vec![(survivors[0].0, vec![]), (survivors[1].0, vec![])];
         assert!(
@@ -2254,6 +2281,7 @@ mod tests {
         )
         .sub_ability(delivery);
         let identity = ObjectIncarnationRef::from_object(&state.objects[&shared]);
+        let replacement_source = ObjectIncarnationRef::from_object(&state.objects[&source]);
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(search),
@@ -2266,7 +2294,14 @@ mod tests {
                     FrozenScopedSearchFoundDisposition {
                         searcher: PlayerId(0),
                         identity,
-                        disposition: SearchFoundDisposition::Original,
+                        disposition: SearchFoundDisposition::Modified(
+                            BoundSearchFoundDisposition {
+                                destination: Zone::Exile,
+                                source: replacement_source,
+                                grant: None,
+                                actor: Default::default(),
+                            },
+                        ),
                     },
                     FrozenScopedSearchFoundDisposition {
                         searcher: PlayerId(1),
@@ -2274,7 +2309,7 @@ mod tests {
                         disposition: SearchFoundDisposition::Modified(
                             BoundSearchFoundDisposition {
                                 destination: Zone::Hand,
-                                source: ObjectIncarnationRef::from_object(&state.objects[&source]),
+                                source: replacement_source,
                                 grant: None,
                                 actor: Default::default(),
                             },

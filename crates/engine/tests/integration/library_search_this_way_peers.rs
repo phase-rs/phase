@@ -24,9 +24,9 @@
 //! `OptionalEffectChoice`. Accepting searches the library, puts the land onto the
 //! battlefield tapped and moves the merchant to its owner's library; declining
 //! leaves it on the battlefield and performs no search. With a printed Mindlock
-//! Orb the accepted may-search cannot search the library, so the guarded
-//! put-on-bottom does not run and the merchant stays. A save/restore at the
-//! parked choice (`PersistedGameState`) must produce the same outcome.
+//! Orb the may-search is skipped and the merchant stays on the battlefield.
+//! A save/restore at the parked choice (`PersistedGameState`) must produce the
+//! same outcome.
 //!
 //! Unlucky Cabbage Merchant is NOT claimed here: its printed "then shuffle" is
 //! unparsed (`confirmed_misparse: missing_effect`), so these rows prove the guard
@@ -40,9 +40,8 @@
 //! artifact with mana value 2 or less enters the battlefield; one with mana
 //! value 3 or more takes the printed else-branch to hand; both branches shuffle
 //! exactly once after the search. Declining the may-search searches and shuffles
-//! nothing. A printed Mindlock Orb leaves the accepted may-search unable to
-//! search the library, so neither the search record nor the guarded shuffle
-//! exists.
+//! nothing. A printed Mindlock Orb prevents the optional search from being
+//! offered, so there is no search record or guarded shuffle.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -569,7 +568,7 @@ fn run_synthetic_merchant_case(
     // The Food's printed "{2}, {T}, Sacrifice this token: You gain 3 life." is
     // ability 0 of the predefined token. The sacrifice is an object cost paid
     // through `.pay_with`, and the {2} comes from the pool. Paying it triggers
-    // the merchant's "you may search", which parks for the decision.
+    // the merchant's "you may search", which parks when searching is permitted.
     let activation = runner
         .activate(food, 0)
         .pay_with(&[food])
@@ -580,12 +579,6 @@ fn run_synthetic_merchant_case(
         activation.final_waiting_for(),
         WaitingFor::OptionalEffectChoice { player: P0, .. }
     );
-    assert!(
-        optional_offered,
-        "the sacrificed Food must offer the synthetic merchant's may-search: {:?}",
-        activation.final_waiting_for()
-    );
-
     let mut obs = MerchantObs {
         optional_offered,
         decision: None,
@@ -613,7 +606,9 @@ fn run_synthetic_merchant_case(
         );
     }
 
-    if accept {
+    if !optional_offered {
+        settle_to_priority(&mut runner, &mut events);
+    } else if accept {
         let result = runner
             .act(GameAction::DecideOptionalEffect { accept: true })
             .expect("accept the may-search");
@@ -733,21 +728,16 @@ fn synthetic_cabbage_merchant_declining_the_may_search_keeps_it_and_does_not_sea
 
 #[test]
 fn synthetic_cabbage_merchant_muzzled_library_keeps_it_on_the_battlefield() {
-    // CR 701.23a + CR 608.2c: the printed Mindlock Orb ("Players can't search
-    // libraries.") makes the card's "If you search your library this way" false.
-    // The accepted may-search cannot search the library, so the guarded
-    // PutAtLibraryPosition does not run and the synthetic merchant stays on the
-    // battlefield. This row discriminates the gate: with the guard reverted, the
-    // accepted no-search would still bottom it.
+    // CR 101.2 + CR 608.2d: Mindlock Orb prevents the may-search from being
+    // offered. The merchant stays on the battlefield because no search occurred.
     let o = run_synthetic_merchant_case(true, false, true);
     assert!(
-        o.optional_offered,
-        "reach guard: the may-search was offered: {o:?}"
+        !o.optional_offered,
+        "the prohibited may-search is skipped: {o:?}"
     );
     assert_eq!(
-        o.decision,
-        Some(true),
-        "the engine accepted the may-search: {o:?}"
+        o.decision, None,
+        "no optional decision was submitted: {o:?}"
     );
     assert_eq!(
         o.searched, 0,
@@ -833,7 +823,7 @@ fn pathmaker_mana_pool() -> Vec<ManaUnit> {
 }
 
 /// Cast the printed Vehicle from hand (CR 601) and pass priority until its ETB
-/// may-search parks at `OptionalEffectChoice` (CR 603.2 + CR 608.2d).
+/// may-search parks at `OptionalEffectChoice` or the trigger settles at priority.
 fn cast_pathmaker_to_may_search(runner: &mut GameRunner, pathmaker: ObjectId) -> Vec<GameEvent> {
     let mut events = Vec::new();
     runner.cast(pathmaker).commit();
@@ -849,12 +839,15 @@ fn cast_pathmaker_to_may_search(runner: &mut GameRunner, pathmaker: ObjectId) ->
             "unexpected prompt before the ETB may-search: {:?}",
             runner.state().waiting_for
         );
+        if runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty() {
+            return events;
+        }
         let result = runner
             .act(GameAction::PassPriority)
             .expect("pass priority to resolve the Vehicle and its ETB");
         events.extend(result.events);
     }
-    panic!("the ETB may-search did not park at OptionalEffectChoice");
+    panic!("the ETB may-search neither offered a choice nor settled");
 }
 
 #[derive(Debug)]
@@ -864,8 +857,7 @@ struct PathmakerObs {
     searched: usize,
     shuffles: usize,
     search_before_shuffle: bool,
-    /// The accepted trigger executed its `SearchLibrary` instruction (the
-    /// reach guard for a muzzled negative).
+    /// The trigger executed its `SearchLibrary` instruction.
     search_effect_resolved: bool,
     found_zone: Option<Zone>,
     completed: bool,
@@ -888,14 +880,8 @@ fn run_pathmaker_case(found_name: &str, accept: bool, muzzled: bool) -> Pathmake
         runner.state().waiting_for,
         WaitingFor::OptionalEffectChoice { player: P0, .. }
     );
-    assert!(
-        optional_offered,
-        "reach guard: the printed ETB must offer the may-search, got {:?}",
-        runner.state().waiting_for
-    );
-
     let mut search_offered = false;
-    if accept {
+    if optional_offered && accept {
         let result = runner
             .act(GameAction::DecideOptionalEffect { accept: true })
             .expect("accept the may-search");
@@ -927,7 +913,7 @@ fn run_pathmaker_case(found_name: &str, accept: bool, muzzled: bool) -> Pathmake
                 other => panic!("unexpected prompt after accepting the may-search: {other:?}"),
             }
         }
-    } else {
+    } else if optional_offered {
         let result = runner
             .act(GameAction::DecideOptionalEffect { accept: false })
             .expect("decline the may-search");
@@ -1080,14 +1066,14 @@ fn guidelight_pathmaker_declining_the_may_search_does_not_search_or_shuffle() {
     );
 }
 
-/// (4) Printed Mindlock Orb removes the library from the search, so the
-/// accepted may-search searches nothing and its guarded shuffle does not run.
+/// (4) CR 101.2 + CR 608.2d: Mindlock Orb prevents the may-search from being
+/// offered. The trigger settles without a search or a guarded shuffle.
 #[test]
 fn guidelight_pathmaker_muzzled_search_does_not_shuffle() {
     let o = run_pathmaker_case(PATHMAKER_SMALL_ARTIFACT, true, true);
     assert!(
-        o.optional_offered,
-        "reach guard: the ETB may-search was offered: {o:?}"
+        !o.optional_offered,
+        "the prohibited ETB may-search is skipped: {o:?}"
     );
     assert!(
         o.completed,
@@ -1098,8 +1084,8 @@ fn guidelight_pathmaker_muzzled_search_does_not_shuffle() {
         "CR 701.23a: Mindlock Orb removes the library, so no pick is offered: {o:?}"
     );
     assert!(
-        o.search_effect_resolved,
-        "reach guard: the accepted search instruction ran and was muzzled: {o:?}"
+        !o.search_effect_resolved,
+        "the prohibited search instruction did not run: {o:?}"
     );
     assert_eq!(
         o.searched, 0,
