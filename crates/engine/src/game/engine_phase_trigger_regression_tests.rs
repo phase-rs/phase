@@ -1288,7 +1288,7 @@ fn spell_cast_trigger_returns_priority_to_the_caster() {
     ));
     assert_eq!(state.priority_player, PlayerId(1));
 
-    // CR 117.3c: after P1 passes, the next holder in turn order is the active
+    // CR 117.3d: after P1 passes, the next holder in turn order is the active
     // player P0.
     let pass_result = apply_as_current(&mut state, GameAction::PassPriority).unwrap();
     assert!(matches!(

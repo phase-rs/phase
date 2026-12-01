@@ -203,8 +203,9 @@ pub(in crate::game) fn direct_optional_sacrifice_is_admitted(
                 && crate::game::players::is_opponent(state, root.controller, *player) => {}
         _ => return false,
     }
-    crate::game::players::is_alive(state, *player)
-        && crate::game::players::is_alive(state, root.controller)
+    // CR 800.4f: a departed chooser still names the same payer; the
+    // caller settles that cost as unpaid. A departed controller cannot resume.
+    crate::game::players::is_alive(state, root.controller)
         && super::optional_prompt_player(state, root) == Some(*player)
         && resolve_sacrifice_scope(state, root, target).as_slice() == [*player]
 }

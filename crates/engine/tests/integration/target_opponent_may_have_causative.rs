@@ -1903,6 +1903,82 @@ fn rakdos_end_step_picker_departure_declines() {
     }
 }
 
+fn assert_departed_picker_chooser_decline(
+    runner: &mut GameRunner,
+    candidates: &[ObjectId],
+    draw_count: usize,
+) {
+    let (chooser_life, survivor_life) = (runner.life(P1), runner.life(P2));
+    let hand = hand_len(runner, P0);
+    let result = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("the announced chooser concedes with the accepted picker open");
+
+    let state = runner.state();
+    assert!(state.players[P1.0 as usize].is_eliminated);
+    assert!(state.game_end.is_none(), "P0 and P2 are still in the game");
+    // CR 800.4f: the cost is unpaid; neither the departed player nor another
+    // opponent is asked to pay. The final chapter's own SBA is not this cost.
+    assert!(!result.events.iter().any(|event| matches!(
+        event, GameEvent::PermanentSacrificed { object_id, .. } if candidates.contains(object_id)
+    )));
+    assert!(candidates.iter().all(|id| !state.battlefield.contains(id)));
+    assert_eq!(state.players[P1.0 as usize].life, chooser_life);
+    assert_eq!(runner.life(P2), survivor_life);
+    assert!(!result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::LifeChanged {
+            player_id: P1 | P2,
+            ..
+        }
+    )));
+    assert_eq!(hand_len(runner, P0), hand + draw_count);
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(state.priority_player, P0);
+    assert_picker_completed(runner);
+}
+
+#[test]
+fn braids_iii_picker_chooser_departure_declines() {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut scenario = three_players();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let saga = scenario.add_real_card(P0, "Braids's Frightful Return", Zone::Hand, db);
+    let bears: [_; 2] =
+        std::array::from_fn(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+    let mut runner = scenario.build();
+    read_ahead(&mut runner, saga, "3");
+    reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
+    accept_picker(&mut runner, P1, 1, &bears);
+    assert_negative_picker_root(&runner, saga);
+
+    assert_departed_picker_chooser_decline(&mut runner, &bears, 1);
+}
+
+#[test]
+fn rakdos_end_step_picker_chooser_departure_declines() {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut scenario = three_players();
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let rakdos = scenario.add_real_card(P0, "Rakdos, Patron of Chaos", Zone::Hand, db);
+    let bears: [_; 3] =
+        std::array::from_fn(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+    let mut runner = scenario.build();
+    announce_cast(&mut runner, rakdos);
+    return_to_cast_priority(&mut runner, P0);
+    reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
+    assert_eq!(runner.state().phase, Phase::End);
+    accept_picker(&mut runner, P1, 2, &bears);
+    assert_negative_picker_root(&runner, rakdos);
+
+    assert_departed_picker_chooser_decline(&mut runner, &bears, 2);
+}
+
 #[test]
 fn rakdos_end_step_picker_departure_republishes_a_payable_pool() {
     let db = shared_card_db().expect("curated printed cards");

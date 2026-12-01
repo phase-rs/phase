@@ -541,13 +541,19 @@ fn reconcile_direct_optional_sacrifice_after_departure(
     use crate::types::game_state::ResolvingTriggerContext;
     use crate::types::resolution::OptionalEffectFrame;
 
-    let Some(root) = admitted_direct_optional_sacrifice_root(state) else {
+    let (Some(root), WaitingFor::EffectZoneChoice { player, .. }) = (
+        admitted_direct_optional_sacrifice_root(state),
+        &state.waiting_for,
+    ) else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    // CR 800.4a + CR 608.2d: departure can both remove and restore legal
-    // options. If the cost is still payable, refresh the offer, not the
-    // decision: even a pool of exactly the required size needs an answer.
-    if !effects::sacrifice::optional_sacrifice_is_infeasible(state, root) {
+    // CR 800.4f: a departed chooser cannot pay, irrespective of the pool.
+    // CR 800.4a + CR 608.2d: for a living chooser, departure can both remove
+    // and restore legal options. Refresh a payable offer, not the decision:
+    // even a pool of exactly the required size needs an answer.
+    if super::players::is_alive(state, *player)
+        && !effects::sacrifice::optional_sacrifice_is_infeasible(state, root)
+    {
         if let Some(live) = refreshed_direct_optional_sacrifice_cards(state, root) {
             if let WaitingFor::EffectZoneChoice { player, cards, .. } = &mut state.waiting_for {
                 *cards = live;
@@ -13601,10 +13607,20 @@ mod tests {
                 DepartureTriggers::CollectedByDeparture,
             )
             .unwrap_or_else(|error| panic!("{leg:?}: {error}"));
-            if matches!(leg, Leg::Live) {
+            if matches!(leg, Leg::Live | Leg::DeadChooser) {
                 assert_eq!(settlement, DepartureSettlement::Settled);
                 assert_eq!(state.players[0].life, 20);
-                assert_eq!(state.players[1].life, 18);
+                match leg {
+                    Leg::Live => assert_eq!(state.players[1].life, 18),
+                    Leg::DeadChooser => {
+                        assert_eq!(state.players[1].life, 20);
+                        assert!(!events.iter().any(|event| matches!(
+                            event,
+                            GameEvent::LifeChanged { player_id: P1, .. }
+                        )));
+                    }
+                    _ => unreachable!("settled sacrifice legs"),
+                }
                 assert!(state.players[0].hand.iter().copied().eq([drawn]));
                 assert_eq!(
                     events
