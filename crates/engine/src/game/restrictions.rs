@@ -2719,9 +2719,11 @@ pub(crate) fn target_dependent_flash_permission_feasible(
 /// side takes shared team turns (the turn-structure predicate in
 /// `topology::side_takes_shared_turn`, so a future individual-turn team
 /// format stays correctly excluded).
-/// The single membership authority behind `is_sorcery_speed_window` and the
+/// The single membership authority behind `is_sorcery_speed_window`, the
 /// teammate-aware special-action gates (foretell, ninjutsu-family offers,
-/// room unlocks): one spelling, so offer and enforcement cannot drift.
+/// room unlocks), phase-stop scope (`GameState::phase_stop_hit`), and the
+/// auto-pass recommendation rungs: one spelling, so offer and enforcement
+/// cannot drift.
 pub(crate) fn acts_on_active_turn(
     state: &crate::types::game_state::GameState,
     player: PlayerId,

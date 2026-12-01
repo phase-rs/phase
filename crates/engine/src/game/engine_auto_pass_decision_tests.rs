@@ -3525,3 +3525,78 @@ fn teammate_my_next_turn_start_clears_at_team_next_turn() {
         "MyNextTurnStart must clear at the owner's team next turn"
     );
 }
+
+/// CR 805.4a + CR 810.2: on a shared Two-Headed Giant team turn a teammate's
+/// `OwnTurn` phase stop fires (the teammate acts on the active team turn)
+/// while an opponent's does not (the opponent's team is nonactive).
+#[test]
+fn phase_stop_hit_team_turn_membership_in_two_headed_giant() {
+    let mut state = GameState::new(
+        crate::types::format::FormatConfig::two_headed_giant(),
+        4,
+        42,
+    );
+    state.turn_number = 1;
+    state.phase = Phase::Upkeep;
+    state.active_player = PlayerId(0);
+    state.priority_player = PlayerId(0);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(0),
+    };
+    state.phase_stops.insert(
+        PlayerId(1),
+        vec![stop(Phase::Upkeep, PhaseStopScope::OwnTurn)],
+    );
+    state.phase_stops.insert(
+        PlayerId(2),
+        vec![stop(Phase::Upkeep, PhaseStopScope::OwnTurn)],
+    );
+    // Teammate P1 acts on P0's team turn: the stop fires. A seat comparison
+    // misses this — the discriminating assert.
+    assert!(
+        state.phase_stop_hit(PlayerId(1)),
+        "teammate's OwnTurn stop must fire on the team turn"
+    );
+    // Opponent P2 sits on the nonactive team: no hit. This row passes both
+    // pre- and post-fix; it pairs the teammate-fires positive above.
+    assert!(
+        !state.phase_stop_hit(PlayerId(2)),
+        "opponent's OwnTurn stop must not fire on the opposing team turn"
+    );
+}
+
+/// CR 723.5 + CR 805.4a: stop scope follows the preference owner's team
+/// turn when turn control redirects decisions to a teammate of the active
+/// player. This pins the derivation; the production-path 2HG x turn-control
+/// playthrough is explicitly out of scope (no such fixture exists).
+#[test]
+fn phase_stop_hit_team_turn_owner_under_turn_control() {
+    let mut state = GameState::new(
+        crate::types::format::FormatConfig::two_headed_giant(),
+        4,
+        42,
+    );
+    state.turn_number = 1;
+    state.phase = Phase::Upkeep;
+    state.active_player = PlayerId(0);
+    state.turn_decision_controller = Some(PlayerId(1));
+    state.priority_player = PlayerId(1);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(0),
+    };
+    state.phase_stops.insert(
+        PlayerId(1),
+        vec![stop(Phase::Upkeep, PhaseStopScope::OwnTurn)],
+    );
+    // Reach-guard: the latch redirects P0's decisions to teammate P1.
+    assert_eq!(
+        crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(0)),
+        PlayerId(1)
+    );
+    // P1 (controller, on the active team) owns an OwnTurn stop: it fires on
+    // the controller's team turn. A seat comparison misses this.
+    assert!(
+        state.phase_stop_hit(PlayerId(1)),
+        "controller-teammate's OwnTurn stop must fire on the team turn"
+    );
+}

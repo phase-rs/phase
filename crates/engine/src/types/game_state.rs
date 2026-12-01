@@ -31162,7 +31162,8 @@ declare_game_state! {
     /// empty blockers during Declare Blockers, so users can pause the step to
     /// activate instants / Ninjutsu even when no legal blockers exist. Each stop
     /// carries a `PhaseStopScope` (all turns / own turn / opponents' turns),
-    /// resolved against `active_player` (CR 102.1) by `phase_stop_hit`.
+    /// resolved against the owner's team turn (CR 102.1 + CR 805.4/CR 805.4a)
+    /// by `phase_stop_hit`.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub phase_stops: HashMap<PlayerId, Vec<PhaseStop>>,
@@ -42066,13 +42067,16 @@ impl GameState {
     /// on the current turn. Consulted at every engine-driven auto-pass site so the
     /// user's preference is respected whether or not an auto-pass session is active.
     ///
-    /// CR 102.1: scope (`AllTurns` / `OwnTurn` / `OpponentsTurns`) is resolved
-    /// against `active_player` (the player whose turn it is).
+    /// CR 102.1 + CR 805.4/CR 805.4a: scope (`AllTurns` / `OwnTurn` /
+    /// `OpponentsTurns`) is resolved against the owner's team turn — seat
+    /// equality on individual turns, active-team membership on shared team
+    /// turns — via `acts_on_active_turn`.
     pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
+        let on_own_turn = crate::game::restrictions::acts_on_active_turn(self, player);
         self.phase_stops.get(&player).is_some_and(|stops| {
             stops
                 .iter()
-                .any(|stop| stop.phase == self.phase && stop.applies(player, self.active_player))
+                .any(|stop| stop.phase == self.phase && stop.applies(on_own_turn))
         })
     }
 

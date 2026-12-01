@@ -20,7 +20,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
@@ -2867,5 +2867,159 @@ fn stuck_parked_window_advances_to_teammate_who_owes() {
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "the game must hold a fresh priority window, got {:?}",
         runner.state().waiting_for
+    );
+}
+
+/// CR 805.4a + CR 810.2: on a shared Two-Headed Giant team turn the rotated
+/// window evaluates phase-stop scope and SkipLowUse against the window seat's
+/// team turn, not the seat's identity. CR 805.5b: each pass hands the window
+/// to the teammate who still owes. CR 120.3a: Lightning Bolt's 3 damage is
+/// the meaningful action SkipLowUse must skip (Phase C reach reasoning only).
+#[test]
+fn rotated_window_evaluates_phase_stops_and_low_use_on_team_turn() {
+    use engine::types::game_state::PriorityPassingMode;
+    use engine::types::phase::{PhaseStop, PhaseStopScope};
+
+    // Phase A: upkeep, P0 passes, the window rotates to P1, and P1's OwnTurn
+    // upkeep stop holds the rotated window. The Mountain is staged as setup,
+    // not a play (land play is already covered by
+    // `teammate_land_play_accepted_on_team_priority`); with P1's hand empty
+    // the stop is the only hold source.
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    sc.at_phase(Phase::Upkeep);
+    sc.add_basic_land(P1, ManaColor::Red);
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.state_mut().phase_stops.insert(
+        P1,
+        vec![PhaseStop {
+            phase: Phase::Upkeep,
+            scope: PhaseStopScope::OwnTurn,
+        }],
+    );
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("representative pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "rotation must hand the window to P1, got {:?}",
+        runner.state().waiting_for
+    );
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        !ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "P1's OwnTurn upkeep stop must hold the rotated window on the team turn"
+    );
+    // Reach-guard: with the stop removed the empty window recommends
+    // auto-pass (post-fix via the G2 fast path, at BASE via the tail).
+    runner.state_mut().phase_stops.remove(&P1);
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "reach: with no stop the empty rotated window must recommend auto-pass"
+    );
+
+    // Phase B, own team turn: on the same window P1's OpponentsTurns stop
+    // must NOT fire — the window sits on P1's own team turn.
+    runner.state_mut().phase_stops.insert(
+        P1,
+        vec![PhaseStop {
+            phase: Phase::Upkeep,
+            scope: PhaseStopScope::OpponentsTurns,
+        }],
+    );
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "P1's OpponentsTurns stop must not fire on the own team turn"
+    );
+
+    // Phase B, opposing team turn: active P2 with the window driven
+    // P2 -> P3 -> P0 -> P1, so P1 holds a window on the opposing team's
+    // turn and the same OpponentsTurns stop fires.
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    sc.at_phase(Phase::Upkeep);
+    sc.add_basic_land(P1, ManaColor::Red);
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P2;
+    runner.state_mut().priority_player = P2;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P2 };
+    runner.state_mut().phase_stops.insert(
+        P1,
+        vec![PhaseStop {
+            phase: Phase::Upkeep,
+            scope: PhaseStopScope::OpponentsTurns,
+        }],
+    );
+    for (seat, name, next) in [(P2, "P2", P3), (P3, "P3", P0), (P0, "P0", P1)] {
+        game_engine::apply(runner.state_mut(), seat, GameAction::PassPriority)
+            .unwrap_or_else(|err| panic!("{name} passes: {err:?}"));
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player } if player == next
+            ),
+            "after {name} passes the window must name {next:?}, got {:?}",
+            runner.state().waiting_for
+        );
+    }
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        !ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "P1's OpponentsTurns stop must fire on the opposing team's turn"
+    );
+
+    // Phase C: the End step defeats the G2 fast path (Upkeep/Draw only), so a
+    // window with a feasibly castable Bolt isolates SkipLowUse: the mode
+    // skips the meaningful-action window on the own team turn. Why End, not
+    // Upkeep: G2 fast-passes Upkeep/Draw under both modes, which would hide
+    // the rung under test.
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    sc.at_phase(Phase::End);
+    sc.add_basic_land(P1, ManaColor::Red);
+    sc.add_spell_to_hand_from_oracle(
+        P1,
+        "Lightning Bolt",
+        true,
+        "Lightning Bolt deals 3 damage to any target.",
+    );
+    sc.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P1, PriorityPassingMode::SkipLowUseWindows);
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("representative pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "rotation must hand the window to P1, got {:?}",
+        runner.state().waiting_for
+    );
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "SkipLowUse must skip the End-step window on the own team turn"
+    );
+    // Reach-guard: the same window in Standard mode holds via
+    // own-castability, proving the Bolt window is meaningful.
+    runner.state_mut().priority_passing_modes.remove(&P1);
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        !ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "reach: Standard mode must hold the Bolt window via own-castability"
     );
 }
