@@ -9280,7 +9280,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
-        | StaticMode::DrawsDuringEachOpponentsDrawStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountersCantBeRemoved { .. }
         | StaticMode::CountsAsNamed { .. }

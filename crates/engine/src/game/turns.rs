@@ -2742,7 +2742,9 @@ fn untap_permanents(
 
     // CR 502.3 + CR 702.26b: a permanent that phased out earlier in this step (CR 502.1) is
     // treated as though it does not exist, so it is not untapped and stays tapped.
-    let to_untap: Vec<_> = state
+    // CR 502.3: Skip permanents that have CantUntap (transient or intrinsic)
+    // or are held tapped by a MaxUntapPerType cap.
+    let mut to_untap: Vec<ObjectId> = state
         .battlefield
         .iter()
         .copied()
@@ -2750,88 +2752,36 @@ fn untap_permanents(
             state
                 .objects
                 .get(id)
-                .map(|obj| obj.controller == active && obj.tapped && !obj.is_phased_out())
-                .unwrap_or(false)
+                .is_some_and(|obj| obj.controller == active && is_untap_candidate(obj))
+        })
+        .filter(|id| {
+            !chosen_not_to_untap.contains(id)
+                && !cant_untap_ids.contains(id)
+                && !intrinsic_cant_untap.contains(id)
+                && !max_untap_skipped.contains(id)
         })
         .collect();
 
+    // CR 502.3 + CR 113.6: Seedborn-Muse-class grants add other players'
+    // permanents to this same untap. "Then they untap them all
+    // simultaneously": the active player's permanents and every granted
+    // permanent form ONE set, so a permanent named by overlapping grants
+    // (Seedborn Muse plus Teferi's emblem) is untapped — or, CR 122.1d, has a
+    // stun counter removed instead — exactly once.
+    //
+    // "Doesn't untap during your untap step" restrictions (Grim Monolith,
+    // Frozen Shade) do not apply to a granted permanent: this is another
+    // player's untap step, not its controller's.
+    let mut in_set: HashSet<ObjectId> = to_untap.iter().copied().collect();
+    to_untap.extend(
+        granted_untap_ids(state)
+            .into_iter()
+            .filter(|id| in_set.insert(*id)),
+    );
+
     for id in to_untap {
-        // CR 502.3: Skip permanents that have CantUntap (transient or intrinsic)
-        // or are held tapped by a MaxUntapPerType cap.
-        if chosen_not_to_untap.contains(&id)
-            || cant_untap_ids.contains(&id)
-            || intrinsic_cant_untap.contains(&id)
-            || max_untap_skipped.contains(&id)
-        {
-            continue;
-        }
-
-        let proposed = ProposedEvent::Untap {
-            object_id: id,
-            applied: HashSet::new(),
-        };
-
-        match replacement::replace_event(state, proposed, events) {
-            ReplacementResult::Execute(event) => {
-                if let ProposedEvent::Untap { object_id, .. } = event {
-                    let has_stun = state
-                        .objects
-                        .get(&object_id)
-                        .is_some_and(|o| o.counters.contains_key(&CounterType::Stun));
-                    if has_stun {
-                        // CR 122.1d + CR 101.2: Skip removal when blocked by
-                        // CountersCantBeRemoved (Fear of Sleep Paralysis).
-                        if !super::effects::counters::counter_removal_blocked(
-                            state,
-                            object_id,
-                            &CounterType::Stun,
-                        ) {
-                            super::effects::counters::apply_counter_removal(
-                                state,
-                                object_id,
-                                CounterType::Stun,
-                                1,
-                                events,
-                            );
-                        }
-                    } else if crate::game::object_state::resolve_and_apply_object_edit(
-                        state,
-                        object_id,
-                        crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
-                        false,
-                    )
-                    .expect("untap-step object must remain a live exact object")
-                    {
-                        events.push(GameEvent::PermanentUntapped { object_id });
-                    }
-                }
-            }
-            ReplacementResult::Prevented => {
-                // "Doesn't untap during untap step" effects
-            }
-            ReplacementResult::NeedsChoice(_) => {
-                // Edge case for untap step; skip for now
-            }
-        }
+        untap_through_replacement(state, id, events);
     }
-
-    // CR 502.3 + CR 113.6: Seedborn-Muse-class statics grant a second untap
-    // pass during each OTHER player's untap step. Scan the battlefield for
-    // `StaticMode::UntapsDuringEachOtherPlayersUntapStep` sources whose
-    // controller is NOT the active player; that controller untaps all of
-    // their permanents matching the static's `affected` filter.
-    //
-    // This runs AFTER the active player's normal untap and BEFORE the
-    // "until controller's next untap step" prune, so it does not interfere
-    // with either. Untapping already-untapped permanents is a no-op, so
-    // multiple Seedborn-like sources (e.g. copy effects) compose safely.
-    // Phased-out sources are excluded by `active_static_definitions`.
-    //
-    // Note: "doesn't untap during your controller's untap step" restrictions
-    // (Frozen Shade, Tidewater Minion) do NOT apply here — this is "another
-    // player's untap step", not the permanent's controller's. This is
-    // consistent with CR 502.3.
-    execute_seedborn_statics(state, events, active);
 
     // CR 502.3: Prune "until controller's next untap step" effects AFTER the untap
     // step has been processed, so the permanent skips exactly one untap.
@@ -3176,101 +3126,110 @@ fn max_untap_eligible_group(
         .collect()
 }
 
-/// CR 502.3 + CR 113.6: Second-pass untap for `UntapsDuringEachOtherPlayersUntapStep`
-/// statics (Seedborn Muse class). Runs during the active player's untap step,
-/// after the normal active-player untap. Each matching source whose controller
-/// != `active_player` triggers an untap of that controller's permanents
-/// matching the static's `affected` filter.
-fn execute_seedborn_statics(state: &mut GameState, events: &mut Vec<GameEvent>, active: PlayerId) {
-    use crate::game::filter::{matches_target_filter, FilterContext};
-    use crate::types::ability::TargetFilter;
+/// CR 502.3 + CR 702.26b: a permanent the untap turn-based action can untap —
+/// tapped, and not phased out (a phased-out permanent is treated as though it
+/// does not exist).
+fn is_untap_candidate(obj: &crate::game::game_object::GameObject) -> bool {
+    obj.tapped && !obj.is_phased_out()
+}
 
-    // Collect (source_id, source_controller, affected_filter) tuples up-front
-    // so we don't borrow `state` mutably while iterating statics.
-    // CR 114.4: `game_active_statics` admits battlefield permanents plus command-zone emblems.
-    let seedborn_pulls: Vec<(ObjectId, PlayerId, TargetFilter)> =
+/// CR 502.3 + CR 113.6 + CR 114.4: the permanents that
+/// `UntapsDuringEachOtherPlayersUntapStep` grants add to this untap step's
+/// untap, in battlefield order and without duplicates.
+///
+/// A grant applies only during an untap step that is not its controller's
+/// own: CR 805.4a makes every member of the active team an active player on a
+/// shared team turn, so a teammate's grant does not reach that team's step.
+/// Teferi's emblem prints "each opponent's untap step", which the parser gates
+/// with `StaticCondition::DuringOpponentsTurn` (CR 102.3), already evaluated
+/// by `game_active_statics`. Command-zone emblems are admitted there too
+/// (CR 114.4).
+fn granted_untap_ids(state: &GameState) -> Vec<ObjectId> {
+    use crate::game::filter::matches_target_filter;
+
+    let grants: Vec<(ObjectId, PlayerId, TargetFilter)> =
         super::functioning_abilities::game_active_statics(state)
-            .filter(|(_, def)| {
+            .filter(|(obj, def)| {
                 matches!(def.mode, StaticMode::UntapsDuringEachOtherPlayersUntapStep)
+                    && !super::players::is_turn_player(state, obj.controller)
             })
-            .filter(|(obj, _)| obj.controller != active)
             .filter_map(|(obj, def)| {
                 def.affected
                     .as_ref()
-                    .map(|f| (obj.id, obj.controller, f.clone()))
+                    .map(|filter| (obj.id, obj.controller, filter.clone()))
             })
             .collect();
-
-    if seedborn_pulls.is_empty() {
-        return;
+    if grants.is_empty() {
+        return Vec::new();
     }
 
-    for (source_id, source_controller, filter) in seedborn_pulls {
-        let ctx = FilterContext::from_source_with_controller(source_id, source_controller);
-        // Snapshot IDs so the mutation loop doesn't alias the battlefield iteration.
-        let to_untap: Vec<ObjectId> = state
-            .battlefield
-            .iter()
-            .copied()
-            .filter(|id| {
-                state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.controller == source_controller && obj.tapped)
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            grants.iter().any(|(source_id, source_controller, filter)| {
+                state.objects.get(id).is_some_and(|obj| {
+                    obj.controller == *source_controller && is_untap_candidate(obj)
+                }) && matches_target_filter(
+                    state,
+                    *id,
+                    filter,
+                    &FilterContext::from_source_with_controller(*source_id, *source_controller),
+                )
             })
-            .filter(|id| matches_target_filter(state, *id, &filter, &ctx))
-            .collect();
+        })
+        .collect()
+}
 
-        for id in to_untap {
-            // CR 502.3: Untapping is idempotent; already-untapped permanents
-            // (e.g. from an earlier Seedborn pass) are filtered out above.
-            // Route through the replacement pipeline so "doesn't untap"
-            // effects still apply when they are in scope (rare — most such
-            // effects scope to "your controller's untap step", which does
-            // not cover this pass).
-            let proposed = ProposedEvent::Untap {
-                object_id: id,
-                applied: HashSet::new(),
-            };
-            match replacement::replace_event(state, proposed, events) {
-                ReplacementResult::Execute(event) => {
-                    if let ProposedEvent::Untap { object_id, .. } = event {
-                        let has_stun = state
-                            .objects
-                            .get(&object_id)
-                            .is_some_and(|o| o.counters.contains_key(&CounterType::Stun));
-                        if has_stun {
-                            // CR 122.1d + CR 101.2: Same gate as the main
-                            // untap pass — skip removal when blocked.
-                            if !super::effects::counters::counter_removal_blocked(
-                                state,
-                                object_id,
-                                &CounterType::Stun,
-                            ) {
-                                super::effects::counters::apply_counter_removal(
-                                    state,
-                                    object_id,
-                                    CounterType::Stun,
-                                    1,
-                                    events,
-                                );
-                            }
-                        } else if crate::game::object_state::resolve_and_apply_object_edit(
+/// CR 502.3 + CR 614.1 + CR 122.1d: untap one permanent as part of the untap
+/// step's untap, through the replacement pipeline. A stun counter replaces the
+/// untap with removing one stun counter (unless CR 101.2 `CountersCantBeRemoved`
+/// forbids the removal).
+fn untap_through_replacement(state: &mut GameState, id: ObjectId, events: &mut Vec<GameEvent>) {
+    let proposed = ProposedEvent::Untap {
+        object_id: id,
+        applied: HashSet::new(),
+    };
+    match replacement::replace_event(state, proposed, events) {
+        ReplacementResult::Execute(event) => {
+            if let ProposedEvent::Untap { object_id, .. } = event {
+                let has_stun = state
+                    .objects
+                    .get(&object_id)
+                    .is_some_and(|o| o.counters.contains_key(&CounterType::Stun));
+                if has_stun {
+                    // CR 122.1d + CR 101.2: Skip removal when blocked by
+                    // CountersCantBeRemoved (Fear of Sleep Paralysis).
+                    if !super::effects::counters::counter_removal_blocked(
+                        state,
+                        object_id,
+                        &CounterType::Stun,
+                    ) {
+                        super::effects::counters::apply_counter_removal(
                             state,
                             object_id,
-                            crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
-                            false,
-                        )
-                        .expect("Seedborn untap object must remain a live exact object")
-                        {
-                            events.push(GameEvent::PermanentUntapped { object_id });
-                        }
+                            CounterType::Stun,
+                            1,
+                            events,
+                        );
                     }
+                } else if crate::game::object_state::resolve_and_apply_object_edit(
+                    state,
+                    object_id,
+                    crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+                    false,
+                )
+                .expect("untap-step object must remain a live exact object")
+                {
+                    events.push(GameEvent::PermanentUntapped { object_id });
                 }
-                ReplacementResult::Prevented => {}
-                ReplacementResult::NeedsChoice(_) => {}
             }
         }
+        // "Doesn't untap during untap step" effects.
+        ReplacementResult::Prevented => {}
+        // Edge case for untap step; skip for now.
+        ReplacementResult::NeedsChoice(_) => {}
     }
 }
 
@@ -3301,18 +3260,22 @@ pub fn execute_draw(state: &mut GameState, events: &mut Vec<GameEvent>) -> Optio
                 .extend(super::players::teammates(state, state.active_player));
         }
 
-        // CR 504.1 + CR 121.2c + CR 805.6a + CR 113.6: Continuous statics granting draws during
-        // an opponent's draw step (Teferi, Who Slows the Sunset emblem).
-        // Evaluated in APNAP order after the active team's turn-based draws.
-        let active_player = state.active_player;
+        // CR 504.1 + CR 113.6 + CR 114.4: continuous statics that make their
+        // controller draw during another player's draw step (Teferi, Who Slows
+        // the Sunset's emblem). A grant applies only in a draw step that is not
+        // its controller's own (CR 805.4a: every member of the active team is an
+        // active player); its "each opponent's" scope (CR 102.3) is the
+        // `DuringOpponentsTurn` condition `game_active_statics` evaluates.
+        // CR 121.2c + CR 805.6a: the active player (team) draws first, then each
+        // other player in turn order — `apnap_order` walks that order.
         for player in super::players::apnap_order(state) {
-            if !super::players::is_opponent(state, player, active_player) {
+            if super::players::is_turn_player(state, player) {
                 continue;
             }
             let draw_count = super::functioning_abilities::game_active_statics(state)
                 .filter(|(obj, def)| {
                     obj.controller == player
-                        && matches!(def.mode, StaticMode::DrawsDuringEachOpponentsDrawStep)
+                        && matches!(def.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep)
                 })
                 .count();
             for _ in 0..draw_count {
@@ -3343,6 +3306,29 @@ pub(crate) fn drain_pending_team_draw_step(
         state.pending_team_draw_step.remove(0);
     }
     None
+}
+
+/// CR 121.2c + CR 805.4b: continue a draw step whose front draw paused on a
+/// replacement choice. The paused player keeps the front of
+/// `state.pending_team_draw_step` until their whole draw instruction has
+/// finished, including any draws a replacement added (Quantum Riddler's "that
+/// many cards plus one") and any nested substitute frames on
+/// `state.resolution_stack`; only then does the queue advance, so "the active
+/// player performs all of their draws first, then each other player in turn
+/// order does the same." While any frame of that draw instruction or another
+/// replacement choice is still live, nothing advances.
+pub(crate) fn continue_draw_step_queue(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Option<WaitingFor> {
+    if state.pending_team_draw_step.is_empty()
+        || !state.resolution_stack.is_empty()
+        || state.pending_replacement.is_some()
+    {
+        return None;
+    }
+    state.pending_team_draw_step.remove(0);
+    drain_pending_team_draw_step(state, events)
 }
 
 fn execute_draw_for(

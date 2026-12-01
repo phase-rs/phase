@@ -2290,9 +2290,10 @@ fn continue_team_draw_step_after_resumed_draw(
     {
         return;
     }
-    state.pending_team_draw_step.remove(0);
-    // A teammate's own draw that parks sets `state.waiting_for` itself.
-    let _ = crate::game::turns::drain_pending_team_draw_step(state, events);
+    // Delegate to the single draw-step continuation authority so nested
+    // replacement frames finish before advancing to the next seat (CR 121.2c).
+    // A queued player's own draw that parks sets `state.waiting_for` itself.
+    let _ = crate::game::turns::continue_draw_step_queue(state, events);
 }
 
 /// Resume the active typed resolution frame through its runtime stack authority.
@@ -13412,7 +13413,7 @@ fn static_mode_reads_filter_population(
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
-        | StaticMode::DrawsDuringEachOpponentsDrawStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountersCantBeRemoved { .. }
         | StaticMode::CountsAsNamed { .. }

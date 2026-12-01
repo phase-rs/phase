@@ -29266,14 +29266,24 @@ fn effect_teferi_who_slows_the_sunset_emblem_parses_two_sibling_statics() {
         2,
         "expected two sibling static abilities, got {statics:?}"
     );
+    // CR 102.3: both clauses print "each opponent's", so both grants carry the
+    // team-aware `DuringOpponentsTurn` gate (a teammate's step is excluded).
     assert_eq!(
         statics[0].mode,
         StaticMode::UntapsDuringEachOtherPlayersUntapStep
     );
+    assert_eq!(
+        statics[0].condition,
+        Some(crate::types::ability::StaticCondition::DuringOpponentsTurn)
+    );
     assert_eq!(statics[0].active_zones, vec![Zone::Command]);
     assert_eq!(
         statics[1].mode,
-        StaticMode::DrawsDuringEachOpponentsDrawStep
+        StaticMode::DrawsDuringEachOtherPlayersDrawStep
+    );
+    assert_eq!(
+        statics[1].condition,
+        Some(crate::types::ability::StaticCondition::DuringOpponentsTurn)
     );
     assert_eq!(statics[1].active_zones, vec![Zone::Command]);
 }
