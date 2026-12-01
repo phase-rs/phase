@@ -819,3 +819,118 @@ fn a_targeted_last_cast_finishes_invoke_calamity_before_priority() {
     assert_eq!(runner.state().players[1].life, 18);
     assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
 }
+
+/// CR 104.1 + CR 104.3a + CR 405.2 + CR 608.2g: P0 resolves Invoke Calamity,
+/// free-casts Divination while Opt remains eligible for the second cast, and P1
+/// concedes while the free-cast window is open. The final stack and board
+/// projection keep both spells in stack order (Divination above Invoke
+/// Calamity), preserve Invoke Calamity's paid facts, and retire the live
+/// resolution carrier.
+#[test]
+fn concession_during_invoke_calamity_free_cast_window_keeps_stack_order_and_paid_facts() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let invoke = scenario
+        .add_spell_to_hand_from_oracle(P0, "Invoke Calamity", true, INVOKE_CALAMITY_TEXT)
+        .with_mana_cost(ManaCost::generic(1))
+        .id();
+    let divination = scenario
+        .add_spell_to_graveyard(P0, "Divination", false)
+        .with_mana_cost(ManaCost::generic(3))
+        .from_oracle_text("Draw two cards.")
+        .id();
+    let opt = scenario
+        .add_spell_to_hand(P0, "Opt", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Blue],
+            generic: 0,
+        })
+        .from_oracle_text(
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.) Draw a card.",
+        )
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+
+    let mut runner = scenario.build();
+    let invoke_card_id = runner.state().objects[&invoke].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: invoke,
+            card_id: invoke_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("casting Invoke Calamity must succeed");
+    let invoke_paid_before = runner.state().stack_paid_facts[&invoke].clone();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            kind: CastOfferKind::FreeCastWindow { .. },
+            ..
+        }
+    ));
+
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("P0 free-casts Divination");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            kind: CastOfferKind::FreeCastWindow {
+                ref candidates,
+                remaining_casts: Some(1),
+                ..
+            },
+            ..
+        } if candidates.contains(&opt)
+    ));
+    assert_eq!(runner.state().objects[&divination].zone, Zone::Stack);
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes during the open free-cast window");
+
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(state.objects[&invoke].zone, Zone::Stack);
+    assert_eq!(state.objects[&divination].zone, Zone::Stack);
+    assert_eq!(
+        state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![invoke, divination],
+        "CR 405.2 + CR 608.2g: Divination cast during resolution sits above Invoke Calamity"
+    );
+    assert_eq!(
+        state.stack_paid_facts.get(&invoke),
+        Some(&invoke_paid_before),
+        "restored Invoke Calamity retains its paid snapshot"
+    );
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 2);
+    assert_eq!(views.stack_display_groups[0].representative, invoke);
+    assert_eq!(views.stack_display_groups[1].representative, divination);
+    assert!(views.stack_entry_details[&invoke].paid.iter().any(|fact| {
+        matches!(
+            fact,
+            engine::game::derived_views::StackPaidFactView::ManaSpent { amount: 1 }
+        )
+    }));
+}

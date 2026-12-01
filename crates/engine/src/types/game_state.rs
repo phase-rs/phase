@@ -28972,6 +28972,23 @@ pub struct StackPaidSnapshot {
     pub convoked_creatures: usize,
 }
 
+/// CR 405.2 + CR 107.3a: Position and paid-cost snapshot carried off `state.stack`
+/// when `stack::resolve_top` pops an entry into `resolving_stack_entry`.
+///
+/// Paired with `resolving_stack_entry` (installed on pop in `stack::resolve_top`
+/// and cleared by `stack::finish_resolving_stack_entry`). When a duel ends before
+/// a resolving spell finishes (CR 104.1), `elimination::retire_finished_game_resolution`
+/// restores the entry at `stack_index` (keeping CR 608.2g spells cast during its
+/// resolution above it) and restores `paid_facts` into `state.stack_paid_facts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ResolvingStackMetadata {
+    /// Zero-based index in `state.stack` from which the entry was popped (0 = bottom).
+    pub stack_index: usize,
+    /// Paid-cost snapshot removed from `state.stack_paid_facts` on pop (CR 107.3a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_facts: Option<StackPaidSnapshot>,
+}
+
 /// CR 603.2: Maintained index from `TriggerEventKey` to the candidate set of
 /// battlefield permanents whose triggers could match an event with that key.
 /// Consulted by `collect_pending_triggers` to skip the full battlefield scan
@@ -32977,6 +32994,11 @@ declare_game_state! {
     /// survives a mid-resolution pause, like `resolving_spell_final_part`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resolving_stack_object: Option<ObjectIncarnationRef>,
+    /// CR 405.2 + CR 107.3a: Stack position and paid-cost snapshot paired with
+    /// `resolving_stack_entry`. Serialized because the carrier survives
+    /// mid-resolution pauses (CR 608.2d/g choices, replacement prompts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resolving_stack_metadata: Option<ResolvingStackMetadata>,
     /// CR 603.3b + CR 608.2g: a terminal resolution batch (currently Ripple)
     /// has settled, but its final spell is still completing announcement. Keep
     /// the provenance until the post-announcement priority pipeline can collect
@@ -42749,6 +42771,7 @@ impl GameState {
             resolving_trigger_firing: None,
             resolving_spell_final_part: None,
             resolving_stack_object: None,
+            resolving_stack_metadata: None,
             pending_resolution_completion: None,
             resolution_source_relatch: None,
             current_trigger_events: Vec::new(),
@@ -46887,6 +46910,7 @@ impl GameState {
             resolving_trigger_firing: _,
             resolving_spell_final_part: _,
             resolving_stack_object: _,
+            resolving_stack_metadata: _,
             pending_resolution_completion: _,
             lki_copiable_values: _,
             linked_exile_lki: _,
@@ -48578,6 +48602,10 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // every iteration; excluding it cannot hide growth (`resolution_source_relatch`
         // precedent).
         resolving_stack_object: _,
+        // `resolving_stack_metadata` (CR 405.2 + CR 107.3a pop position and paid
+        // facts): EXCLUDED like `resolving_stack_entry` and `resolving_stack_object`
+        // — a companion to the live carrier, cleared whenever it settles.
+        resolving_stack_metadata: _,
         pending_resolution_completion: _,
         current_trigger_events: _,
         stack_trigger_event_batches: _,

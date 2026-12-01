@@ -305,6 +305,78 @@ fn unmoored_ego_announces_one_target_and_the_searched_opponent_draws() {
     );
 }
 
+/// CR 104.3a + CR 104.1 + CR 800.4: In a duel, P0 casts Unmoored Ego targeting
+/// P1 and concedes at its card-name choice prompt. P1 wins immediately,
+/// Unmoored Ego stays on the final stack without any departure zone move, its
+/// paid facts survive, and the prompt and resolution carrier retire cleanly.
+#[test]
+fn unmoored_ego_caster_concession_at_named_choice_keeps_spell_on_stack() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let ego = sc
+        .add_spell_to_hand_from_oracle(P0, "Unmoored Ego", false, UNMOORED_EGO)
+        .with_mana_cost(ManaCost::generic(3))
+        .id();
+    sc.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| {
+                engine::types::mana::ManaUnit::new(
+                    engine::types::mana::ManaType::Colorless,
+                    ObjectId(0),
+                    false,
+                    vec![],
+                )
+            })
+            .collect(),
+    );
+    let mut r = sc.build();
+    r.state_mut().all_card_names = std::sync::Arc::from(["Filler".to_string()]);
+    cast(&mut r, ego);
+    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("target P1");
+    }
+    let paid_before = r.state().stack_paid_facts[&ego].clone();
+    r.act(GameAction::PassPriority).expect("P0 passes");
+    r.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::NamedChoice { .. }),
+        "reach guard: Unmoored Ego is paused on its card-name prompt, got {:?}",
+        r.state().waiting_for
+    );
+
+    let concede_events = r
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concedes during the named choice")
+        .events;
+
+    let state = r.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) }
+    ));
+    assert!(
+        !concede_events
+            .iter()
+            .any(|event| matches!(event, GameEvent::ZoneChanged { .. })),
+        "CR 104.1 + CR 800.4: duel concession must not move objects off the stack: {concede_events:?}"
+    );
+    assert_eq!(state.objects[&ego].zone, Zone::Stack);
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, ego);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(state.stack_paid_facts.get(&ego), Some(&paid_before));
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 1);
+    assert_eq!(views.stack_display_groups[0].representative, ego);
+}
+
 /// R6. The tokens belong to the searched opponent.
 #[test]
 fn necromentia_zombies_go_to_the_searched_opponent() {

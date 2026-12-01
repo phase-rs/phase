@@ -3318,6 +3318,8 @@ const DUSKMANTLE_GUILDMAGE: &str = "{1}{U}{B}: Whenever a card is put into an op
 const SHEOLDRED: &str = "Deathtouch\nWhenever you draw a card, you gain 2 life.\nWhenever an opponent draws a card, they lose 2 life.";
 const EXQUISITE_BLOOD: &str = "Whenever an opponent loses life, you gain that much life.";
 const FLAME_RIFT: &str = "Flame Rift deals 4 damage to each player.";
+const EARTHQUAKE: &str =
+    "Earthquake deals X damage to each creature without flying and each player.";
 const DRALNU_LICH_LORD: &str = "If damage would be dealt to Dralnu, sacrifice that many permanents instead.\n{T}: Target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost. (You may cast that card from your graveyard for its flashback cost. Then exile it.)";
 const BOROS_SWIFTBLADE: &str = "Double strike";
 const LABORATORY_MANIAC: &str =
@@ -5627,6 +5629,82 @@ fn nothing_happens_after_a_noncombat_portion_ends_the_game_with_surviving_caster
     let views = engine::game::derived_views::derive_views(state, None);
     assert_eq!(views.stack_display_groups.len(), 1);
     assert_eq!(views.stack_display_groups[0].representative, rift);
+}
+
+/// CR 107.3a + CR 104.1 + CR 800.4: P0 casts Earthquake with X = 4 while P1
+/// controls Nefarious Lich with an empty graveyard. P1 loses during Earthquake's
+/// damage instruction, ending the duel with P0 winning; the restored Earthquake
+/// stack row and derived board projection still show X = 4 and the same paid
+/// facts as before resolution.
+#[test]
+fn earthquake_x_four_lich_loss_preserves_announced_x_and_paid_facts() {
+    let mut scenario = rider_board();
+    scenario.add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH);
+    let earthquake = scenario
+        .add_spell_to_hand_from_oracle(P0, "Earthquake", false, EARTHQUAKE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::X, ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+
+    let mut runner = scenario.build();
+    runner.cast(earthquake).x(4).commit();
+    let paid_before = runner.state().stack_paid_facts[&earthquake].clone();
+    let views_before = engine::game::derived_views::derive_views(runner.state(), None);
+    let paid_views_before = views_before.stack_entry_details[&earthquake].paid.clone();
+    assert_eq!(paid_before.x_value, Some(4));
+    assert!(paid_views_before.iter().any(|fact| matches!(
+        fact,
+        engine::game::derived_views::StackPaidFactView::XValue { value: 4 }
+    )));
+
+    let mut events = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes")
+        .events;
+    events.extend(
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 passes")
+            .events,
+    );
+
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+    assert!(state.players[1].is_eliminated);
+    assert_no_events_after_game_over(&events);
+    assert_eq!(state.objects[&earthquake].zone, Zone::Stack);
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, earthquake);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(
+        state.stack_paid_facts.get(&earthquake),
+        Some(&paid_before),
+        "CR 107.3a: terminal stack retains Earthquake's complete StackPaidSnapshot"
+    );
+
+    let views_after = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views_after.stack_display_groups.len(), 1);
+    assert_eq!(
+        views_after.stack_display_groups[0].representative,
+        earthquake
+    );
+    assert_eq!(
+        views_after.stack_entry_details[&earthquake].paid, paid_views_before,
+        "projected paid facts (including X = 4) match the row before resolution"
+    );
 }
 
 fn damage_dealt_to_player(events: &[GameEvent], player: PlayerId) -> Vec<u32> {

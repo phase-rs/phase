@@ -1659,6 +1659,42 @@ fn conceding_under_a_replacement_paused_optional_sacrifice_retires_its_cursor() 
     assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
 }
 
+/// CR 104.3a + CR 104.1 + CR 800.4: sibling of the P1 concession above — the
+/// spell's own controller and sacrifice payer (P0) concedes while the optional
+/// sacrifice is paused on its second move. Source-bound cleanup must not move
+/// the spell off the stack or settle the parked sacrifice; P1 wins immediately
+/// with the resolving spell still on the stack and the carrier retired.
+#[test]
+fn caster_conceding_under_a_replacement_paused_optional_sacrifice_keeps_spell_on_stack() {
+    let (mut runner, _first, second, life_before) =
+        optional_sacrifice_paused_on_its_second_move(2, true, None);
+
+    let result = apply(
+        runner.state_mut(),
+        P0,
+        GameAction::Concede { player_id: P0 },
+    )
+    .expect("caster concession is accepted");
+
+    assert_finished_game_retired_its_resolution(&runner, Some(P1));
+    assert!(
+        !result
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::ZoneChanged { .. })),
+        "CR 104.1 + CR 800.4: duel concession must not move objects: {:?}",
+        result.events
+    );
+    assert_eq!(runner.state().players[P0.0 as usize].life, life_before);
+    assert!(runner.state().deferred_triggers.is_empty());
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().objects[&runner.state().stack[0].id].zone,
+        Zone::Stack
+    );
+    assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
+}
+
 /// CR 104.3a: the persistence side of the row above. The paused optional payment's
 /// frame names a return-result occurrence that the carrier's retirement clears,
 /// so the cursor holding that frame must go in the same teardown or the finished

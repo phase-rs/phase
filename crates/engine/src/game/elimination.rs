@@ -112,6 +112,7 @@ fn abandon_pending_casts(
 fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
     state: &mut GameState,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut [GameEvent],
 ) -> Option<OptionalEffectFrame> {
     let selecting_payer = match &state.waiting_for {
@@ -149,6 +150,10 @@ fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
             .take_active_optional_effect_frame()
             .expect("elimination cannot stage a buried optional payment frame")
             .expect("elimination cannot stage a missing optional payment frame")
+    } else if matches!(object_departure, ObjectDeparture::StayWhereTheGameEnded) {
+        // CR 104.1 + CR 800.4: a duel ends immediately; do not settle a parked
+        // sacrifice cursor here — `retire_finished_game_resolution` retires it.
+        return None;
     } else {
         super::casting_costs::take_and_settle_parked_resolution_optional_sacrifice(state, events)
             .expect("parked optional sacrifice payment must own its resume cursor")
@@ -624,12 +629,14 @@ pub(crate) fn eliminate_players(
         super::turn_control::invalidate_resolve_all_consent_for_topology_change(state);
         super::engine::take_and_restore_stack_resolution_session(state);
     }
+    let object_departure = ObjectDeparture::for_game(state);
     let interrupted_replacement =
         super::engine_replacement::capture_replacement_before_departure(state, &leaving_set);
     let staged_optional_sacrifice_decline =
         stage_resolution_optional_sacrifice_decline_for_departing_payer(
             state,
             &leaving_set,
+            object_departure,
             events,
         );
 
@@ -701,7 +708,6 @@ pub(crate) fn eliminate_players(
     let mut looked_back_observers = (!leaving_set.is_empty())
         .then(|| super::triggers::ImmediatelyBeforeObservers::latch(state));
 
-    let object_departure = ObjectDeparture::for_game(state);
     for &(player, _) in &leaving {
         leave_nodes.push((
             player,
@@ -755,73 +761,84 @@ pub(crate) fn eliminate_players(
     // instruction has started to resolve and continues fully; the surviving
     // payers still answer and their recorded sacrifices are made, and the
     // tokens owed to a departed controller are not created (CR 800.4b).
-    let token_unless_poll = match state.pending_player_scope_unless_payment.take() {
-        Some(mut pending) => {
-            pending
-                .remaining_players
-                .retain(|player| !leaving_set.contains(player));
-            if !leaving_set.contains(&pending.current_player) {
-                state.pending_player_scope_unless_payment = Some(pending);
-                super::engine_resolution_choices::DepartureSettlement::NotSettled
-            } else if let Some((next, rest)) = pending.remaining_players.split_first() {
-                pending.current_player = *next;
-                pending.remaining_players = rest.to_vec();
-                state.waiting_for = WaitingFor::UnlessPayment {
-                    player: pending.current_player,
-                    cost: pending.cost.clone(),
-                    pending_effect: pending.pending_effect.clone(),
-                    trigger_event: None,
-                    effect_description: None,
-                    remaining: Vec::new(),
-                    affected_object: None,
-                    repeat: None,
-                };
-                state.pending_player_scope_unless_payment = Some(pending);
-                super::engine_resolution_choices::DepartureSettlement::NotSettled
-            } else {
-                // The departed prompt contributes no new decline, but earlier
-                // surviving decliners still owe the source controller one
-                // aggregate token batch. Reinstall then settle through the
-                // regular terminal-payment authority so `waiting_for` cannot
-                // retain this eliminated player's stale prompt.
-                state.pending_player_scope_unless_payment = Some(pending);
-                match crate::game::engine_payment_choices::settle_eliminated_player_scope_token_unless_payment(
-                    state, events,
-                ) {
-                    Ok(_) => super::engine_resolution_choices::DepartureSettlement::Settled,
-                    Err(error) => {
-                        tracing::error!(%error, "token unless payment was not settled after a departure");
-                        debug_assert!(
-                            false,
-                            "token unless payment was not settled after a departure: {error}"
-                        );
+    // CR 104.1 + CR 800.4: in a duel, the departure ends the game immediately,
+    // so neither unless poll settles effects before `check_game_over`.
+    let (token_unless_poll, scoped_unless_poll) = match object_departure {
+        ObjectDeparture::LeaveTheGame => {
+            let token_unless_poll = match state.pending_player_scope_unless_payment.take() {
+                Some(mut pending) => {
+                    pending
+                        .remaining_players
+                        .retain(|player| !leaving_set.contains(player));
+                    if !leaving_set.contains(&pending.current_player) {
+                        state.pending_player_scope_unless_payment = Some(pending);
                         super::engine_resolution_choices::DepartureSettlement::NotSettled
+                    } else if let Some((next, rest)) = pending.remaining_players.split_first() {
+                        pending.current_player = *next;
+                        pending.remaining_players = rest.to_vec();
+                        state.waiting_for = WaitingFor::UnlessPayment {
+                            player: pending.current_player,
+                            cost: pending.cost.clone(),
+                            pending_effect: pending.pending_effect.clone(),
+                            trigger_event: None,
+                            effect_description: None,
+                            remaining: Vec::new(),
+                            affected_object: None,
+                            repeat: None,
+                        };
+                        state.pending_player_scope_unless_payment = Some(pending);
+                        super::engine_resolution_choices::DepartureSettlement::NotSettled
+                    } else {
+                        // The departed prompt contributes no new decline, but earlier
+                        // surviving decliners still owe the source controller one
+                        // aggregate token batch. Reinstall then settle through the
+                        // regular terminal-payment authority so `waiting_for` cannot
+                        // retain this eliminated player's stale prompt.
+                        state.pending_player_scope_unless_payment = Some(pending);
+                        match crate::game::engine_payment_choices::settle_eliminated_player_scope_token_unless_payment(
+                            state, events,
+                        ) {
+                            Ok(_) => super::engine_resolution_choices::DepartureSettlement::Settled,
+                            Err(error) => {
+                                tracing::error!(%error, "token unless payment was not settled after a departure");
+                                debug_assert!(
+                                    false,
+                                    "token unless payment was not settled after a departure: {error}"
+                                );
+                                super::engine_resolution_choices::DepartureSettlement::NotSettled
+                            }
+                        }
                     }
                 }
-            }
-        }
-        None => super::engine_resolution_choices::DepartureSettlement::NotSettled,
-    };
+                None => super::engine_resolution_choices::DepartureSettlement::NotSettled,
+            };
 
-    // CR 800.4a + CR 101.4 + CR 608.2m: reconcile an open player-scope unless
-    // poll before the generic dead-actor repoint below: a departed seat makes
-    // no further choice and pays nothing, the surviving seats' answers stand,
-    // and the next surviving seat is asked (or the poll settles). A departed
-    // controller's instruction has started to resolve and goes on resolving.
-    let scoped_unless_poll = match crate::game::scoped_unless_poll::reconcile_departures(
-        state,
-        &leaving_set,
-        events,
-    ) {
-        Ok(settlement) => settlement,
-        Err(error) => {
-            tracing::error!(%error, "player-scope unless poll was not reconciled after a departure");
-            debug_assert!(
-                false,
-                "player-scope unless poll was not reconciled after a departure: {error}"
-            );
-            super::engine_resolution_choices::DepartureSettlement::NotSettled
+            // CR 800.4a + CR 101.4 + CR 608.2m: reconcile an open player-scope unless
+            // poll before the generic dead-actor repoint below: a departed seat makes
+            // no further choice and pays nothing, the surviving seats' answers stand,
+            // and the next surviving seat is asked (or the poll settles). A departed
+            // controller's instruction has started to resolve and goes on resolving.
+            let scoped_unless_poll = match crate::game::scoped_unless_poll::reconcile_departures(
+                state,
+                &leaving_set,
+                events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "player-scope unless poll was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "player-scope unless poll was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+            (token_unless_poll, scoped_unless_poll)
         }
+        ObjectDeparture::StayWhereTheGameEnded => (
+            super::engine_resolution_choices::DepartureSettlement::NotSettled,
+            super::engine_resolution_choices::DepartureSettlement::NotSettled,
+        ),
     };
 
     // CR 704.3 + CR 104.4a: a SINGLE game-over check after all simultaneous
@@ -863,18 +880,10 @@ pub(crate) fn eliminate_players(
     if let Some(winner) = game_over_winner {
         super::engine_replacement::retire_replacement_at_game_over(state, interrupted_replacement);
         if staged_optional_sacrifice_decline.is_some() {
-            // The game is over: no final part is owed to a finished game, so the
-            // whole family goes, carrier included.
-            crate::game::stack::abandon_active_resolution_carrier(
-                state,
-                crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
-            );
-            // CR 104.1: the abandonment keeps an owed spell's carrier; a
-            // finished game retires it too.
-            crate::game::stack::finish_resolving_stack_entry(
-                state,
-                crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
-            );
+            // CR 104.1: route terminal carrier retirement through the shared
+            // finished-game boundary so any duel spell still on the stack is
+            // restored with its position and paid facts before the carrier ends.
+            retire_finished_game_resolution(state);
         }
         retire_finished_game_triggers(state);
         // CR 104.1: the game is over; no owner arrangement is owed to a finished game.
@@ -886,6 +895,7 @@ pub(crate) fn eliminate_players(
         // CR 104.1: nor is a choose-all-then-act unless poll.
         state.pending_simultaneous_unless = None;
         // CR 104.1: nor is a player-scope unless poll.
+        state.pending_player_scope_unless_payment = None;
         state.pending_player_scope_unless_punishment = None;
         if let Some(phase) = state
             .pending_phase_transition_progress
@@ -2241,9 +2251,9 @@ fn do_eliminate(
     // resume/convergence boundary after every departure has settled.
     super::zone_pipeline::terminalize_paused_entry_for_departed_controller(state, player);
 
-    abandon_source_bound_resolution_prompt(state, player, leaving_set, events);
+    abandon_source_bound_resolution_prompt(state, player, leaving_set, object_departure, events);
     retire_pending_zone_change_contexts_owned_by(state, player, &owned_after);
-    abandon_change_zone_family_for_controller(state, player, leaving_set, events);
+    abandon_change_zone_family_for_controller(state, player, leaving_set, object_departure, events);
 
     crate::game::planechase::preserve_phenomenon_stack_abilities_for_handoff(state, planar_handoff);
 
@@ -2299,13 +2309,15 @@ fn do_eliminate(
             }
             true
         });
-    if let Err(error) =
-        super::effects::settle_player_scope_reveal_after_departure(state, player, events)
-    {
-        debug_assert!(
-            false,
-            "player-scope reveal elimination resume failed: {error}"
-        );
+    if matches!(object_departure, ObjectDeparture::LeaveTheGame) {
+        if let Err(error) =
+            super::effects::settle_player_scope_reveal_after_departure(state, player, events)
+        {
+            debug_assert!(
+                false,
+                "player-scope reveal elimination resume failed: {error}"
+            );
+        }
     }
     if let Some(pending) = state.pending_scoped_library_search.as_mut() {
         match &mut pending.phase {
@@ -2827,8 +2839,16 @@ fn abandon_source_bound_resolution_prompt(
     state: &mut GameState,
     player: PlayerId,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut Vec<GameEvent>,
 ) {
+    // CR 104.1 + CR 800.4: in a duel, the departure ends the game immediately.
+    // Do not run CR 800.4a source-bound carrier cleanup or move the resolving
+    // spell off the stack; `retire_finished_game_resolution` retires the prompt
+    // and carrier together at the finished-game boundary.
+    if matches!(object_departure, ObjectDeparture::StayWhereTheGameEnded) {
+        return;
+    }
     let selecting_resolution_sacrifice = matches!(
         &state.waiting_for,
         WaitingFor::PayCost {
@@ -2933,7 +2953,7 @@ fn abandon_source_bound_resolution_prompt(
         .expect("parked optional sacrifice payment must own its resume cursor");
     }
 
-    finish_abandoned_source_bound_resolution_carrier(state, leaving_set, events);
+    finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
     state.waiting_for = WaitingFor::Priority {
         player: players::next_player(state, player),
     };
@@ -2959,8 +2979,12 @@ fn abandon_source_bound_resolution_prompt(
 fn finish_abandoned_source_bound_resolution_carrier(
     state: &mut GameState,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut Vec<GameEvent>,
 ) {
+    if matches!(object_departure, ObjectDeparture::StayWhereTheGameEnded) {
+        return;
+    }
     if let Some(spell) = crate::game::stack::spell_awaiting_final_part(state).cloned() {
         // Only the owner is decided here. A leaving controller is not: this
         // runs before the leaver's control effects end, so a spell stolen
@@ -2994,8 +3018,12 @@ fn abandon_change_zone_family_for_controller(
     state: &mut GameState,
     player: PlayerId,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut Vec<GameEvent>,
 ) {
+    if matches!(object_departure, ObjectDeparture::StayWhereTheGameEnded) {
+        return;
+    }
     let Some(pending) = state
         .active_change_zone_frame()
         .and_then(|frame| frame.pending.as_ref())
@@ -3009,7 +3037,7 @@ fn abandon_change_zone_family_for_controller(
     let _ = state
         .take_active_change_zone_frame()
         .expect("elimination cannot consume a buried ChangeZone frame");
-    finish_abandoned_source_bound_resolution_carrier(state, leaving_set, events);
+    finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
     state.waiting_for = WaitingFor::Priority {
         player: players::next_player(state, player),
     };
@@ -3290,6 +3318,7 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
         return;
     }
     let resolving_entry = state.resolving_stack_entry.clone();
+    let resolving_metadata = state.resolving_stack_metadata.clone();
     // The parked work goes with its carrier: a parked frame can name a return-result
     // occurrence that the carrier's retirement clears, so neither may outlive the other.
     retire_parked_resolution_work(state);
@@ -3305,9 +3334,11 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
         state,
         crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
     );
-    // CR 104.1 + CR 800.4: Preserve the resolving entry for the terminal stack view
-    // at the finished-game resolution boundary if the spell is still on the stack
-    // in a duel that ended from player elimination.
+    // CR 104.1 + CR 405.2 + CR 608.2g + CR 107.3a + CR 800.4: Restore the
+    // resolving spell entry to its pre-resolution position on `state.stack`
+    // (below any spells cast during its resolution) together with its
+    // `StackPaidSnapshot` so the terminal board view matches the stack at the
+    // moment the duel ended.
     if let Some(entry) = resolving_entry {
         let is_spell_on_stack = matches!(
             entry.kind,
@@ -3321,7 +3352,16 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
             && state.players.len() <= 2
             && !state.stack.iter().any(|e| e.id == entry.id)
         {
-            state.stack.push_back(entry);
+            let entry_id = entry.id;
+            let insert_index = resolving_metadata
+                .as_ref()
+                .map_or(state.stack.len(), |meta| {
+                    meta.stack_index.min(state.stack.len())
+                });
+            state.stack.insert(insert_index, entry);
+            if let Some(paid_facts) = resolving_metadata.and_then(|meta| meta.paid_facts) {
+                state.stack_paid_facts.insert(entry_id, paid_facts);
+            }
         }
     }
 }
