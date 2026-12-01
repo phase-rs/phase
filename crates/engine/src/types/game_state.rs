@@ -1155,6 +1155,14 @@ pub struct LKISnapshot {
     /// (fail closed, the pre-change behavior).
     #[serde(default)]
     pub was_prepared: bool,
+    /// CR 701.54b + CR 608.2h: the player whose Ring-bearer the object was as
+    /// it last existed on the battlefield, if any. The designation lives in
+    /// `GameState::ring_bearer` and is cleared when the permanent leaves
+    /// (CR 701.54e), so a departed source's "protection from Ring-bearers"
+    /// check reads this captured value.
+    /// `#[serde(default)]` ⇒ pre-existing saved states deserialize to `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_bearer_of: Option<PlayerId>,
     /// CR 608.2h + CR 400.7: Attachments (Auras/Equipment) as they last existed on
     /// the battlefield. A departing battlefield permanent keeps none of its own
     /// attachments — the departure sever unattaches them the instant the host
@@ -3095,7 +3103,7 @@ pub struct AttachmentSnapshot {
 /// CR 603.10a + CR 607.2a: Snapshot of a single card linked as "exiled with"
 /// a source at the instant before that source leaves the battlefield.
 /// Readers that consult the live card gate on [`Self::is_still_exiled`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct LinkedExileSnapshot {
     pub exiled_id: ObjectId,
     pub owner: PlayerId,
@@ -3107,6 +3115,46 @@ pub struct LinkedExileSnapshot {
     /// no live object has (fail-closed, mirroring `CostPaidObjectSnapshot`).
     #[serde(default = "crate::types::ability::legacy_incarnation")]
     pub incarnation: u64,
+    /// CR 607.5 + CR 607.2a: the exile's ability provenance, copied from
+    /// the link. `None` is unattributed (e.g. costs, replacement effects,
+    /// or saves predating the field), not a known granted supplier.
+    /// See [`crate::game::game_object::ExileSupplier`] for attributed exiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<crate::game::game_object::ExileSupplier>,
+}
+
+/// CR 607.5: the `supplier` is attribution metadata read by a pile reader, not part of
+/// what a position is. It carries the exiling object's incarnation and copy-effect ids,
+/// which advance every cycle of a loop, so comparing it would make two otherwise
+/// identical positions of a repeating game differ (loop detection compares
+/// `GameState`s). Everything else about the card compares.
+impl PartialEq for LinkedExileSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        let LinkedExileSnapshot {
+            exiled_id,
+            owner,
+            mana_value,
+            incarnation,
+            supplier: _,
+        } = self;
+        *exiled_id == other.exiled_id
+            && *owner == other.owner
+            && *mana_value == other.mana_value
+            && *incarnation == other.incarnation
+    }
+}
+
+/// See the `PartialEq` of [`LinkedExileSnapshot`]: the `supplier` is not part of a position.
+impl PartialEq for ExileLink {
+    fn eq(&self, other: &Self) -> bool {
+        let ExileLink {
+            exiled_id,
+            source_id,
+            kind,
+            supplier: _,
+        } = self;
+        *exiled_id == other.exiled_id && *source_id == other.source_id && *kind == other.kind
+    }
 }
 
 impl LinkedExileSnapshot {
@@ -4088,11 +4136,16 @@ pub enum LookGrant {
     Player { player: PlayerId },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct ExileLink {
     pub exiled_id: ObjectId,
     pub source_id: ObjectId,
     pub kind: ExileLinkKind,
+    /// CR 607.5 + CR 607.2a: the resolving ability's provenance, for readers
+    /// that scope the linked pile to their own pair. `None` means no
+    /// attributable activated or triggered ability made the exile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<crate::game::game_object::ExileSupplier>,
 }
 
 /// CR 702.xxx: Paradigm (Strixhaven) first-resolution record.
@@ -16070,6 +16123,15 @@ pub struct PlayerDeckPool {
     /// [`Self::effective_bracket_tier`].
     #[serde(default)]
     pub estimated_bracket_tier: Option<CommanderBracketTier>,
+    /// CR 903.4a + CR 903.4b: the colors this seat's commanders chose before the game began,
+    /// as the starting deck fixed them, with the companion when one choice covers both
+    /// (`deck_validation::pregame_chosen_colors`). Latched by `load_decks` and read by
+    /// `commander::registered_commander_color_identity` for the whole game, even as the
+    /// commanders change zones. Public: the player reveals the choice as the commanders enter
+    /// the command zone, so viewer projections keep it. Empty when no commander chooses its
+    /// color, and when the deck leaves the choice open (asking for it is phase-rs/phase#5819).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commander_chosen_colors: Vec<ManaColor>,
     /// CR 203.1 + CR 206.1: the owner's printing record for this seat (display-only),
     /// filled at load and never written after it. Redacted with the lists it annotates
     /// (`visibility.rs`, CR 400.2 + CR 100.4).
@@ -16091,7 +16153,7 @@ impl PlayerDeckPool {
 
 impl PlayerDeckPool {
     /// True when `other` holds every deck list in the same allocation with the
-    /// same seat and brackets, i.e. neither pool has written a list since one
+    /// same seat, brackets and chosen colors, i.e. neither pool has written a list since one
     /// was cloned from the other. Identity, not equality: true implies both
     /// serialize identically; false says nothing about content.
     pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
@@ -16112,6 +16174,7 @@ impl PlayerDeckPool {
             current_scheme_deck,
             bracket_tier,
             estimated_bracket_tier,
+            commander_chosen_colors,
             printings,
         } = self;
         // Named rather than written inline: `clippy::type_complexity` rejects the
@@ -16144,6 +16207,7 @@ impl PlayerDeckPool {
         *player == other.player
             && *bracket_tier == other.bracket_tier
             && *estimated_bracket_tier == other.estimated_bracket_tier
+            && *commander_chosen_colors == other.commander_chosen_colors
             && printings_shared
             && lists
                 .into_iter()
@@ -45598,6 +45662,7 @@ impl GameState {
                 tapped: _,
                 is_suspected: _,
                 was_prepared: _,
+                ring_bearer_of: _,
                 attachments,
                 produceable_mana_types: _,
                 intensity: _,
@@ -45696,6 +45761,9 @@ impl GameState {
                 owner: _,
                 mana_value: _,
                 incarnation,
+                // Attribution metadata, not part of a position (see the manual
+                // `PartialEq` on `LinkedExileSnapshot`).
+                supplier: _,
             } in snapshots
             {
                 f(*exiled_id, incarnation);
@@ -51009,6 +51077,12 @@ mod tests {
             ..pool.clone()
         };
         assert!(!other_estimate.shares_storage_with(&pool));
+
+        let other_choice = PlayerDeckPool {
+            commander_chosen_colors: vec![ManaColor::Green],
+            ..pool.clone()
+        };
+        assert!(!other_choice.shares_storage_with(&pool));
     }
 
     /// The retained printing record is part of storage identity: a clone shares it, an
@@ -60900,6 +60974,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -61023,6 +61098,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -61439,6 +61515,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -61579,6 +61656,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 owner: PlayerId(0),
                 mana_value: 0,
                 incarnation,
+                supplier: None,
             };
             record.attachments = vec![attachment.clone()];
             record.linked_exile_snapshot = vec![linked.clone()];
@@ -65437,6 +65515,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -65761,6 +65840,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             tapped: true,
             is_suspected: false,
             was_prepared: false,
+            ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -71168,6 +71248,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         };
         let json = serde_json::to_string(&link).unwrap();
         let deserialized: ExileLink = serde_json::from_str(&json).unwrap();
@@ -71382,6 +71463,32 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             crate::game::bracket_estimate::CommanderBracketTier::Core,
             "a legacy pool with neither a declaration nor an estimate plays at Core"
         );
+    }
+
+    /// CR 903.4b: the latched pre-game color choice crosses the full-game and P2P wire and a
+    /// save. A pool without one serializes exactly as before, and a pool or save from before
+    /// the field reads back with no chosen colors.
+    #[test]
+    fn deck_pool_chosen_colors_round_trip_and_default_to_empty() {
+        let unchosen_json = serde_json::to_value(PlayerDeckPool::default()).unwrap();
+        assert!(
+            unchosen_json.get("commander_chosen_colors").is_none(),
+            "a pool without a chosen color serializes as before: {unchosen_json}"
+        );
+        let unchosen: PlayerDeckPool = serde_json::from_value(unchosen_json).unwrap();
+        assert!(unchosen.commander_chosen_colors.is_empty());
+
+        let chosen = PlayerDeckPool {
+            commander_chosen_colors: vec![ManaColor::Green],
+            ..Default::default()
+        };
+        let chosen_json = serde_json::to_value(&chosen).unwrap();
+        assert_eq!(
+            chosen_json["commander_chosen_colors"],
+            serde_json::json!(["Green"])
+        );
+        let restored: PlayerDeckPool = serde_json::from_value(chosen_json).unwrap();
+        assert_eq!(restored.commander_chosen_colors, vec![ManaColor::Green]);
     }
 
     /// An undeclared pool goes out on the full-game and P2P wire as an explicit
@@ -73509,6 +73616,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         });
         state.pending_trigger = Some(Box::new(PendingTrigger {
             source_id: ObjectId(5),

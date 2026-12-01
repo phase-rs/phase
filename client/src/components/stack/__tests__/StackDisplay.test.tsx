@@ -462,6 +462,41 @@ describe("StackDisplay real grouped surfaces", () => {
       hud.remove();
     }
   });
+
+  it("keeps the default active arc on the coalesced group that resolves next", () => {
+    usePreferencesStore.setState({ showOwnerPrintings: false });
+    const state = seed({
+      printings: [printingA, { ...printingA }, { ...printingA }],
+      livePrintings: [printingA, printingA, printingA],
+    });
+    // seed()'s engine group is [10, 11, 12] and draws 10; the raw top of the
+    // stack is 12. Nothing is hovered, so the default highlight must land on
+    // the drawn card's arc, not on an id no arc carries.
+    state.derived!.stack_entry_details!["10"].targets = [{ target: { Player: 1 }, label: "Opponent" }];
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("data-stack-entry") === "10") return new DOMRect(100, 100, 80, 120);
+      if (this.hasAttribute("data-player-hud")) return new DOMRect(1000, 500, 40, 40);
+      // The pile's visible band, which arcs cut their entries to, shows them all.
+      if (this.hasAttribute("data-stack-pile-scroller")) return new DOMRect(0, 0, 1200, 800);
+      return originalRect.call(this);
+    });
+    const hud = document.createElement("div");
+    hud.dataset.playerHud = "1";
+    document.body.appendChild(hud);
+    try {
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      expect(renderedIds()).toEqual([10]);
+      frame();
+      const arc = Array.from(document.querySelectorAll<SVGPathElement>('path[fill="none"]'))
+        .find((path) => path.getAttribute("d")?.startsWith("M 140 160 "));
+      expect(arc).toBeDefined();
+      expect(arc).toHaveAttribute("stroke", "#C9B037");
+      expect(arc).toHaveAttribute("opacity", "1");
+    } finally {
+      hud.remove();
+    }
+  });
 });
 
 it("splits mixed CMM 286 stack groups and keeps canonically equal groups together", () => {

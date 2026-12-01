@@ -930,8 +930,12 @@ pub fn has_indestructible(obj: &GameObject) -> bool {
 }
 
 /// CR 702.16b: Returns true if target's protection prevents interaction from source.
-pub fn protection_prevents_from(target: &GameObject, source: &GameObject) -> bool {
-    protection_prevents_from_with_source_name(target, Some(source), None)
+pub fn protection_prevents_from(
+    state: &GameState,
+    target: &GameObject,
+    source: &GameObject,
+) -> bool {
+    protection_prevents_from_with_source_name(state, target, Some(source), None)
 }
 
 /// CR 702.16b + CR 615.13 (Matt R8-F1): the resolved quality of the FIRST
@@ -940,13 +944,19 @@ pub fn protection_prevents_from(target: &GameObject, source: &GameObject) -> boo
 /// the batch tally keys protection prevention by this quality plus the
 /// recipient, so disjoint abilities publish separate applications.
 pub fn preventing_protection_quality(
+    state: &GameState,
     target: &GameObject,
     source: &GameObject,
     source_name: Option<&str>,
 ) -> Option<MatchedProtectionQuality> {
-    all_preventing_protection_qualities(target, ProtectionSourceRef::Live(source), source_name)
-        .into_iter()
-        .next()
+    all_preventing_protection_qualities(
+        state,
+        target,
+        ProtectionSourceRef::Live(source),
+        source_name,
+    )
+    .into_iter()
+    .next()
 }
 
 /// CR 616.1 (Matt R10-F1): EVERY resolved quality whose protection ability
@@ -957,6 +967,7 @@ pub fn preventing_protection_quality(
 /// fns delegate to this enumeration's head, so one match can never disagree
 /// with the count.
 pub fn all_preventing_protection_qualities(
+    state: &GameState,
     target: &GameObject,
     source: ProtectionSourceRef<'_>,
     source_name: Option<&str>,
@@ -965,6 +976,7 @@ pub fn all_preventing_protection_qualities(
     for kw in &target.keywords {
         if let Keyword::Protection(ref pt) = kw {
             if let Some(quality) = matching_protection_quality(
+                state,
                 pt,
                 ProtectionBearer::Object(target),
                 source,
@@ -985,11 +997,13 @@ pub fn all_preventing_protection_qualities(
 /// allowing departed sources (such as dead Clones or ceased tokens) to be matched by
 /// their last-known name.
 pub fn protection_prevents_from_with_source_name(
+    state: &GameState,
     target: &GameObject,
     source: Option<&GameObject>,
     source_name: Option<&str>,
 ) -> bool {
     protection_prevents_from_source(
+        state,
         target,
         source.map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
         source_name,
@@ -1001,6 +1015,7 @@ pub fn protection_prevents_from_with_source_name(
 /// characteristics at exit. CR 702.16k checks the controller of the targeting
 /// ability when supplied, independently of those characteristics.
 pub(crate) fn protection_prevents_from_source(
+    state: &GameState,
     target: &GameObject,
     source: ProtectionSourceRef<'_>,
     source_name: Option<&str>,
@@ -1014,6 +1029,7 @@ pub(crate) fn protection_prevents_from_source(
     let characteristics = (!matches!(source, ProtectionSourceRef::NameOnly)).then_some(source);
     protection_qualities(target).any(|quality| {
         matching_protection_quality_with_controller(
+            state,
             quality,
             ProtectionBearer::Object(target),
             characteristics,
@@ -1072,6 +1088,20 @@ impl ProtectionSourceRef<'_> {
             // LKI carries flat colors (no split halves to combine).
             Self::Lki(lki) => lki.colors.clone(),
             Self::NameOnly => Vec::new(),
+        }
+    }
+
+    /// CR 701.54b + CR 701.54e + CR 608.2h: whether the source is a
+    /// Ring-bearer — live, its controller's current Ring-bearer; departed,
+    /// as it last existed on the battlefield.
+    pub(crate) fn is_ring_bearer(&self, state: &GameState) -> bool {
+        match self {
+            Self::Live(object) => {
+                crate::game::effects::ring::ring_bearer_for(state, object.controller)
+                    == Some(object.id)
+            }
+            Self::Lki(lki) => lki.ring_bearer_of.is_some(),
+            Self::NameOnly => false,
         }
     }
 
@@ -1139,11 +1169,13 @@ impl ProtectionBearer<'_> {
 /// sites (targeting, blocking, attaching): no LKI override, so the live
 /// source name decides chosen-name matches.
 pub fn source_matches_protection_target(
+    state: &GameState,
     protection: &ProtectionTarget,
     protected: &GameObject,
     source: &GameObject,
 ) -> bool {
     matching_protection_quality(
+        state,
         protection,
         ProtectionBearer::Object(protected),
         ProtectionSourceRef::Live(source),
@@ -1159,11 +1191,13 @@ pub fn source_matches_protection_target(
 /// Like the object path, this delegates to [`matching_protection_quality`],
 /// so the bool match and the resolved quality can never disagree.
 pub fn source_matches_protection_target_for_player(
+    state: &GameState,
     protection: &ProtectionTarget,
     player_id: PlayerId,
     source: &GameObject,
 ) -> bool {
     matching_protection_quality(
+        state,
         protection,
         ProtectionBearer::Player(player_id),
         ProtectionSourceRef::Live(source),
@@ -1181,12 +1215,14 @@ pub fn source_matches_protection_target_for_player(
 /// controller (`SpecificPlayer` included); the chosen arms are inert for
 /// a player, which carries no chosen attributes.
 pub fn matching_protection_quality(
+    state: &GameState,
     protection: &ProtectionTarget,
     bearer: ProtectionBearer<'_>,
     source: ProtectionSourceRef<'_>,
     source_name: Option<&str>,
 ) -> Option<MatchedProtectionQuality> {
     matching_protection_quality_with_controller(
+        state,
         protection,
         bearer,
         Some(source),
@@ -1198,6 +1234,7 @@ pub fn matching_protection_quality(
 // CR 702.16k: targeting can supply the stack ability's controller even when
 // its source changed controller or no source characteristics are available.
 fn matching_protection_quality_with_controller(
+    state: &GameState,
     protection: &ProtectionTarget,
     bearer: ProtectionBearer<'_>,
     source: Option<ProtectionSourceRef<'_>>,
@@ -1316,6 +1353,12 @@ fn matching_protection_quality_with_controller(
         // resolve_granted_protection before any match; an unexpanded set (a printed
         // keyword, never produced by a card today) resolves to no quality.
         ProtectionTarget::EachColor(_) => None,
+        // CR 701.54b + CR 702.16a: the source holds the Ring-bearer designation
+        // for some player. The designation lives in game state, not on the
+        // object, and follows the Ring as it tempts players (CR 701.54a).
+        ProtectionTarget::RingBearers => source?
+            .is_ring_bearer(state)
+            .then_some(MatchedProtectionQuality::RingBearers),
     }
 }
 
@@ -1398,6 +1441,10 @@ pub fn protection_color_set_members(
                     .flat_map(|obj| obj.color.iter()),
             )
         }
+        // CR 608.2h: a referenced object's colors are latched when a resolving
+        // effect applies the grant (`effects::effect::snapshot_transient_modifications`).
+        // A grant read without that resolution has no referent: no colors.
+        ProtectionColorSet::ColorsOf(_) => Vec::new(),
     }
 }
 
@@ -1459,7 +1506,8 @@ pub fn resolve_granted_protection(
         | ProtectionTarget::ChosenCardName
         | ProtectionTarget::Everything
         | ProtectionTarget::Filter(_)
-        | ProtectionTarget::FromPlayer(_) => vec![quality.clone()],
+        | ProtectionTarget::FromPlayer(_)
+        | ProtectionTarget::RingBearers => vec![quality.clone()],
     }
 }
 
@@ -2218,6 +2266,82 @@ mod tests {
         assert_eq!(tags(&saddle), vec![1, 2]);
     }
 
+    /// CR 701.54b + CR 702.16a: "protection from Ring-bearers" matches a source
+    /// while it is some player's Ring-bearer, whichever player; CR 701.54e +
+    /// CR 608.2h: once it has left the battlefield the designation is gone, and
+    /// a departed source answers from its exit snapshot.
+    #[test]
+    fn ring_bearers_quality_reads_the_live_designation_and_the_exit_snapshot() {
+        use crate::types::card_type::CoreType;
+
+        let mut state = GameState::new_two_player(3);
+        let bearer = create_object(
+            &mut state,
+            CardId(901),
+            PlayerId(1),
+            "Bearer".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&bearer)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        let protected = make_obj();
+        let quality = ProtectionTarget::RingBearers;
+        let matches_live = |state: &GameState| {
+            source_matches_protection_target(state, &quality, &protected, &state.objects[&bearer])
+        };
+
+        assert!(!matches_live(&state), "not yet a Ring-bearer");
+        state.ring_bearer.insert(PlayerId(1), Some(bearer));
+        assert!(
+            matches_live(&state),
+            "an opponent's Ring-bearer has the quality"
+        );
+        assert!(
+            source_matches_protection_target_for_player(
+                &state,
+                &quality,
+                PlayerId(0),
+                &state.objects[&bearer]
+            ),
+            "the quality reads the same for a player bearer"
+        );
+
+        let incarnation = state.objects[&bearer].incarnation;
+        crate::game::zones::move_to_zone(&mut state, bearer, Zone::Graveyard, &mut Vec::new());
+        assert!(
+            !state.ring_bearer.values().any(|b| *b == Some(bearer)),
+            "reach guard: leaving the battlefield ends the designation"
+        );
+        let departed = protection_source(&state, Some(bearer), Some(incarnation));
+        assert!(matches!(departed, ProtectionSourceRef::Lki(_)));
+        assert_eq!(
+            matching_protection_quality(
+                &state,
+                &quality,
+                ProtectionBearer::Object(&protected),
+                departed,
+                None,
+            ),
+            Some(MatchedProtectionQuality::RingBearers),
+            "the departed source was a Ring-bearer as it last existed"
+        );
+        assert!(
+            !matches_live(&state),
+            "the card in the graveyard is no Ring-bearer"
+        );
+    }
+
+    /// A board with no Ring-bearers: the state the matcher reads for
+    /// qualities that live in game state (CR 701.54b).
+    fn board() -> GameState {
+        GameState::new_two_player(3)
+    }
+
     fn make_obj() -> GameObject {
         GameObject::new(
             ObjectId(1),
@@ -2241,13 +2365,23 @@ mod tests {
         let protection =
             ProtectionTarget::FromPlayer(ControllerRef::SpecificPlayer { id: PlayerId(1) });
         assert!(
-            source_matches_protection_target_for_player(&protection, PlayerId(0), &owned_source),
+            source_matches_protection_target_for_player(
+                &board(),
+                &protection,
+                PlayerId(0),
+                &owned_source
+            ),
             "CR 702.16k: a source owned by the named player matches"
         );
         let mut other = owned_source.clone();
         other.owner = PlayerId(0);
         assert!(
-            !source_matches_protection_target_for_player(&protection, PlayerId(0), &other),
+            !source_matches_protection_target_for_player(
+                &board(),
+                &protection,
+                PlayerId(0),
+                &other
+            ),
             "a source neither controlled nor owned by the named player does not match"
         );
     }
@@ -2260,16 +2394,19 @@ mod tests {
         red_source.color = vec![ManaColor::Red];
 
         assert!(source_matches_protection_target_for_player(
+            &board(),
             &ProtectionTarget::Color(ManaColor::Red),
             PlayerId(0),
             &red_source,
         ));
         assert!(!source_matches_protection_target_for_player(
+            &board(),
             &ProtectionTarget::Color(ManaColor::Blue),
             PlayerId(0),
             &red_source,
         ));
         assert!(!source_matches_protection_target_for_player(
+            &board(),
             &ProtectionTarget::ChosenColor,
             PlayerId(0),
             &red_source,
@@ -2742,6 +2879,7 @@ mod tests {
             is_oathbreaker: false,
             deck_copy_limit: None,
             deck_size_override: None,
+            pregame_color_choice: None,
             metadata: Default::default(),
             rarities: Default::default(),
             attraction_lights: vec![],
@@ -2840,6 +2978,7 @@ mod tests {
 
         assert!(
             source_matches_protection_target(
+                &board(),
                 &ProtectionTarget::ChosenCardType,
                 &protected,
                 &creature_source,
@@ -2848,6 +2987,7 @@ mod tests {
         );
         assert!(
             !source_matches_protection_target(
+                &board(),
                 &ProtectionTarget::ChosenCardType,
                 &protected,
                 &instant_source,
@@ -2858,6 +2998,7 @@ mod tests {
         // No chosen card type -> the arm protects from nothing.
         let no_choice = make_obj();
         assert!(!source_matches_protection_target(
+            &board(),
             &ProtectionTarget::ChosenCardType,
             &no_choice,
             &creature_source,
@@ -2885,6 +3026,7 @@ mod tests {
 
         assert!(
             source_matches_protection_target(
+                &board(),
                 &ProtectionTarget::ChosenCardName,
                 &protected,
                 &bear_source,
@@ -2893,6 +3035,7 @@ mod tests {
         );
         assert!(
             !source_matches_protection_target(
+                &board(),
                 &ProtectionTarget::ChosenCardName,
                 &protected,
                 &giant_source,
@@ -2903,6 +3046,7 @@ mod tests {
         // No chosen card name -> the arm protects from nothing.
         let no_choice = make_obj();
         assert!(!source_matches_protection_target(
+            &board(),
             &ProtectionTarget::ChosenCardName,
             &no_choice,
             &bear_source,
@@ -2918,6 +3062,7 @@ mod tests {
         let mut source = make_obj();
         source.color = vec![ManaColor::Red];
         assert!(!source_matches_protection_target(
+            &board(),
             &ProtectionTarget::EachColor(ProtectionColorSet::OutsideCommanderColorIdentity),
             &protected,
             &source,
@@ -3042,6 +3187,7 @@ mod tests {
 
         assert!(
             source_matches_protection_target(
+                &board(),
                 &ProtectionTarget::CardType("assassins".to_string()),
                 &haytham,
                 &assassin_source,
@@ -3056,6 +3202,7 @@ mod tests {
 
         assert!(
             !source_matches_protection_target(
+                &board(),
                 &ProtectionTarget::CardType("assassins".to_string()),
                 &haytham,
                 &knight_source,
@@ -3088,6 +3235,7 @@ mod tests {
 
             assert!(
                 source_matches_protection_target(
+                    &board(),
                     &ProtectionTarget::CardType(quality.to_string()),
                     &protected,
                     &source,
@@ -3115,22 +3263,29 @@ mod tests {
 
         let from_opponents = ProtectionTarget::FromPlayer(ControllerRef::Opponent);
         assert!(
-            source_matches_protection_target(&from_opponents, &protected, &opponent_source),
+            source_matches_protection_target(
+                &board(),
+                &from_opponents,
+                &protected,
+                &opponent_source
+            ),
             "opponent-controlled source must match protection from each of your opponents"
         );
         assert!(
-            !source_matches_protection_target(&from_opponents, &protected, &own_source),
+            !source_matches_protection_target(&board(), &from_opponents, &protected, &own_source),
             "own-controlled source must NOT match protection from each of your opponents"
         );
 
         // CR 702.16k with `You` scope is the controller-relative inverse.
         let from_you = ProtectionTarget::FromPlayer(ControllerRef::You);
         assert!(source_matches_protection_target(
+            &board(),
             &from_you,
             &protected,
             &own_source
         ));
         assert!(!source_matches_protection_target(
+            &board(),
             &from_you,
             &protected,
             &opponent_source
@@ -3194,7 +3349,7 @@ mod tests {
             .core_types
             .push(crate::types::card_type::CoreType::Instant);
 
-        assert!(protection_prevents_from(&protected, &source));
+        assert!(protection_prevents_from(&board(), &protected, &source));
     }
 
     #[test]
@@ -3212,7 +3367,7 @@ mod tests {
             .core_types
             .push(crate::types::card_type::CoreType::Artifact);
 
-        assert!(protection_prevents_from(&protected, &source));
+        assert!(protection_prevents_from(&board(), &protected, &source));
     }
 
     /// CR 702.16a + CR 202.3: Protection from mana value 3 or less prevents
@@ -3241,7 +3396,7 @@ mod tests {
             shards: vec![],
         };
         assert!(
-            protection_prevents_from(&protected, &source_low),
+            protection_prevents_from(&board(), &protected, &source_low),
             "MV 2 source should be prevented by protection from MV 3 or less"
         );
 
@@ -3252,7 +3407,7 @@ mod tests {
             shards: vec![],
         };
         assert!(
-            protection_prevents_from(&protected, &source_exact),
+            protection_prevents_from(&board(), &protected, &source_exact),
             "MV 3 source should be prevented by protection from MV 3 or less"
         );
 
@@ -3263,14 +3418,14 @@ mod tests {
             shards: vec![],
         };
         assert!(
-            !protection_prevents_from(&protected, &source_high),
+            !protection_prevents_from(&board(), &protected, &source_high),
             "MV 4 source should NOT be prevented by protection from MV 3 or less"
         );
 
         // Source with mana value 0 (≤ 3) — should be prevented (tokens, lands)
         let source_zero = make_obj();
         assert!(
-            protection_prevents_from(&protected, &source_zero),
+            protection_prevents_from(&board(), &protected, &source_zero),
             "MV 0 source should be prevented by protection from MV 3 or less"
         );
     }
@@ -3300,7 +3455,7 @@ mod tests {
             shards: vec![],
         };
         assert!(
-            !protection_prevents_from(&protected, &source_low),
+            !protection_prevents_from(&board(), &protected, &source_low),
             "MV 2 source should NOT be prevented by protection from MV 3 or greater"
         );
 
@@ -3311,7 +3466,7 @@ mod tests {
             shards: vec![],
         };
         assert!(
-            protection_prevents_from(&protected, &source_high),
+            protection_prevents_from(&board(), &protected, &source_high),
             "MV 4 source should be prevented by protection from MV 3 or greater"
         );
     }
@@ -4061,11 +4216,11 @@ mod tests {
         green_source.color.push(ManaColor::Green);
 
         assert!(
-            protection_prevents_from(&protected, &colorless_source),
+            protection_prevents_from(&board(), &protected, &colorless_source),
             "protection from colorless must stop a source with no colors"
         );
         assert!(
-            !protection_prevents_from(&protected, &green_source),
+            !protection_prevents_from(&board(), &protected, &green_source),
             "protection from colorless must not stop a colored source"
         );
     }

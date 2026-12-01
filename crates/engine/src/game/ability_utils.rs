@@ -6285,6 +6285,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -8929,16 +8930,25 @@ fn relative_filter_controller(
 /// CR 115.4 + CR 601.2c: "other target" / "another target" filters require
 /// a different choice from the targets already announced for this spell/ability.
 fn target_filter_has_another_target_marker(filter: &TargetFilter) -> bool {
+    target_filter_has_target_marker(filter, |prop| {
+        matches!(
+            prop,
+            FilterProp::Another | FilterProp::OtherThanEarlierTargets
+        )
+    })
+}
+
+fn target_filter_has_target_marker(
+    filter: &TargetFilter,
+    matches_marker: fn(&FilterProp) -> bool,
+) -> bool {
     match filter {
-        TargetFilter::Typed(tf) => tf
-            .properties
+        TargetFilter::Typed(tf) => tf.properties.iter().any(matches_marker),
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => filters
             .iter()
-            .any(|p| matches!(p, FilterProp::Another)),
-        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
-            filters.iter().any(target_filter_has_another_target_marker)
-        }
+            .any(|filter| target_filter_has_target_marker(filter, matches_marker)),
         TargetFilter::TrackedSetFiltered { filter, .. } => {
-            target_filter_has_another_target_marker(filter)
+            target_filter_has_target_marker(filter, matches_marker)
         }
         _ => false,
     }
@@ -12463,6 +12473,41 @@ pub struct RetargetSlotBinding {
     pub run: Option<usize>,
 }
 
+impl RetargetSlotBinding {
+    pub(crate) fn excludes_earlier_targets(&self) -> bool {
+        match &self.enforcement {
+            SlotEnforcement::Filtered(filter) => target_filter_has_target_marker(filter, |prop| {
+                matches!(prop, FilterProp::OtherThanEarlierTargets)
+            }),
+            SlotEnforcement::Legacy => false,
+        }
+    }
+}
+
+/// CR 115.3 + CR 115.7e: "other targets" excludes every earlier declared
+/// occurrence in the evaluated chain, including the positions outside a prompt.
+fn retarget_slot_repeats_earlier_target(
+    chain: &ResolvedAbility,
+    bindings: &[RetargetSlotBinding],
+    position: usize,
+) -> bool {
+    let identity_at = |binding: &RetargetSlotBinding| {
+        let address = &binding.address;
+        let node = node_at(chain, &address.path)?;
+        Some(super::target_occurrences::OccurrenceIdentity {
+            target: node.targets.get(address.slot)?.clone(),
+            pin: node.target_pin_at(address.slot),
+        })
+    };
+    bindings[position].excludes_earlier_targets()
+        && identity_at(&bindings[position]).is_some_and(|current| {
+            bindings[..position]
+                .iter()
+                .filter_map(identity_at)
+                .any(|earlier| current.same_object(&earlier))
+        })
+}
+
 /// Alignment-gate emission for one chain node: pushes zero or more
 /// `RetargetSlotBinding`s for `node`'s own `targets`, following the rule
 /// `chain_retarget_slots`' doc states as invariant (A)/(B).
@@ -13041,23 +13086,25 @@ pub(crate) fn unchanged_targets_stay_legal(
     trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
 ) -> Result<(), EngineError> {
     let slot_is_legal = |chain: &ResolvedAbility,
-                         path: &[ChainStep],
                          node: &ResolvedAbility,
                          filter: &TargetFilter,
-                         position: usize,
+                         binding_index: usize,
                          current: &TargetRef| {
+        let address = &bindings[binding_index].address;
         // CR 400.7 + CR 608.2b: an unchanged target whose announced
         // incarnation is gone names a new object — it is already illegal, so
         // the CR 115.7d first clause lets it stay, whatever the live board
         // holds under its id.
-        if !target_is_current_at(node, position, state) {
+        if !target_is_current_at(node, address.slot, state)
+            || retarget_slot_repeats_earlier_target(chain, bindings, binding_index)
+        {
             return false;
         }
         // CR 115.7d + CR 601.2c: a slot that reads an earlier object a
         // declaring ancestor holds is judged against that ancestor's target in
         // `chain`, so changing the ancestor's target is checked against the
         // unchanged dependent one.
-        let bound = retarget_node_bound_to_prior_object(chain, path, node, filter);
+        let bound = retarget_node_bound_to_prior_object(chain, &address.path, node, filter);
         let judged = bound.as_ref().unwrap_or(node);
         if crate::types::ability::filter_reads_declared_slot(filter) {
             let view = retarget_declared_view(pre, chain);
@@ -13098,14 +13145,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         let Some(pre_current) = pre_node.targets.get(binding.address.slot) else {
             continue;
         };
-        if !slot_is_legal(
-            pre,
-            &binding.address.path,
-            pre_node,
-            filter,
-            binding.address.slot,
-            pre_current,
-        ) {
+        if !slot_is_legal(pre, pre_node, filter, i, pre_current) {
             // CR 115.7d FIRST clause: an already-illegal unchanged target
             // stays accepted.
             continue;
@@ -13116,14 +13156,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         let Some(post_current) = post_node.targets.get(binding.address.slot) else {
             continue;
         };
-        if !slot_is_legal(
-            post,
-            &binding.address.path,
-            post_node,
-            filter,
-            binding.address.slot,
-            post_current,
-        ) {
+        if !slot_is_legal(post, post_node, filter, i, post_current) {
             return Err(EngineError::InvalidAction(
                 "Retarget: the change would make an unchanged target illegal".to_string(),
             ));
@@ -13138,8 +13171,8 @@ pub(crate) fn unchanged_targets_stay_legal(
 /// EDITED referent — the final set is what is evaluated. A dependent slot's
 /// stored candidate pool over-approximates (it cannot know which referent the
 /// same submission elects), so this is the exact check for those slots. Slots
-/// whose filter reads neither are untouched (the stored pool is already
-/// exact).
+/// with an "other targets" marker also need an exact check against the final
+/// prefix of declared occurrences.
 pub(crate) fn changed_dependent_targets_are_legal(
     state: &GameState,
     pre: &ResolvedAbility,
@@ -13160,6 +13193,11 @@ pub(crate) fn changed_dependent_targets_are_legal(
         let Some(post_node) = node_at(post, &binding.address.path) else {
             continue;
         };
+        if retarget_slot_repeats_earlier_target(post, bindings, i) {
+            return Err(EngineError::InvalidAction(
+                "Retarget: a new target repeats an earlier target".to_string(),
+            ));
+        }
         let bound =
             retarget_node_bound_to_prior_object(post, &binding.address.path, post_node, filter);
         let reads_declared_slot = crate::types::ability::filter_reads_declared_slot(filter);
@@ -22448,7 +22486,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -22489,7 +22527,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -22524,7 +22562,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -27703,6 +27741,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
