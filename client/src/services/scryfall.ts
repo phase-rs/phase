@@ -431,6 +431,13 @@ export async function getCardPrintingsByName(cardName: string): Promise<Printing
   return getCardPrintings(entry.oracle_id);
 }
 
+/** Find the catalog entry used by the name-based canonical image. */
+export function findCanonicalPrinting(cardName: string, printings: PrintingEntry[]): PrintingEntry | undefined {
+  const normal = lookupEntryByName(cardName)?.faces[0]?.normal;
+  if (normal) return printings.find((printing) => printing.faces[0]?.normal === normal);
+  return printings.length === 1 ? printings[0] : undefined;
+}
+
 export function resolvePrintingImageUrl(
   printing: PrintingEntry,
   faceIndex: number,

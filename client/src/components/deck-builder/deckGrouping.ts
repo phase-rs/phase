@@ -1,4 +1,9 @@
-import type { DeckEntry } from "../../services/deckParser";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useLongPress } from "../../hooks/useLongPress";
+import { matchSourcePrinting, selectedPrinting } from "../../services/artSelection";
+import { findCanonicalPrinting, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import type { DeckEntry, FinishIntent } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
 
 /** How the main deck is sub-grouped: by card type or by color. Lands stay
@@ -150,4 +155,94 @@ export function printingLabel(
     : entry.finishIntent === "surge" ? translate("card.finishSurge")
     : undefined;
   return printing && finish ? `${printing} · ${finish}` : printing ?? finish;
+}
+
+
+export interface DeckCardTarget {
+  entry: DeckEntry;
+  section: "main" | "sideboard";
+}
+
+export type ChangeDeckCardPrinting = (
+  target: DeckCardTarget, finish: FinishIntent | undefined, source?: DeckEntry["sourcePrinting"],
+) => void;
+
+export const finishLabels = {
+  nonfoil: "finish.normal",
+  foil: "card.finishFoil",
+  etched: "card.finishEtched",
+} as const;
+
+type FinishChoice = keyof typeof finishLabels;
+
+const knownFinishChoices: FinishChoice[] = ["nonfoil", "foil", "etched"];
+
+export function printingFinishChoices(printing?: PrintingEntry): FinishChoice[] {
+  const supported = knownFinishChoices.filter((finish) => printing?.finishes?.includes(finish));
+  return supported.length > 0 ? supported : ["nonfoil", "foil"];
+}
+
+export function displayedDeckPrinting(
+  entry: DeckEntry, oracleId: string, printings: PrintingEntry[],
+  { artChain, artOverrides }: Pick<ReturnType<typeof usePreferencesStore.getState>, "artChain" | "artOverrides"> =
+    usePreferencesStore.getState(),
+): PrintingEntry | undefined {
+  return entry.sourcePrinting
+    ? matchSourcePrinting(printings, entry.sourcePrinting) ?? undefined
+    : selectedPrinting(oracleId, printings, artChain, artOverrides) ?? findCanonicalPrinting(entry.name, printings);
+}
+
+export function printingSource(printing: PrintingEntry): NonNullable<DeckEntry["sourcePrinting"]> {
+  return { setCode: printing.set, collectorNumber: printing.collector_number };
+}
+
+export function useFinishPrinting(entry: DeckEntry | undefined, oracleId: string | null) {
+  const [result, setResult] = useState<{ entry: DeckEntry; oracleId: string; printings: PrintingEntry[] }>();
+  const artChain = usePreferencesStore((s) => s.artChain);
+  const artOverrides = usePreferencesStore((s) => s.artOverrides);
+  useEffect(() => {
+    if (!entry || !oracleId) return;
+    let active = true;
+    const settle = (printings: PrintingEntry[]) => {
+      if (active) setResult({ entry, oracleId, printings });
+    };
+    void getCardPrintings(oracleId).then(settle, () => settle([]));
+    return () => { active = false; };
+  }, [entry, oracleId]);
+  const ready = !oracleId || !entry || (result?.entry === entry && result.oracleId === oracleId);
+  const printing = ready && entry && oracleId && result
+    ? displayedDeckPrinting(entry, oracleId, result.printings, { artChain, artOverrides })
+    : undefined;
+  return { ready, printing };
+}
+
+export function useDeckCardMenuTrigger(open?: (x: number, y: number) => void) {
+  const point = useRef({ x: 0, y: 0 });
+  const { handlers, firedRef } = useLongPress(() => open?.(point.current.x, point.current.y));
+  return {
+    firedRef,
+    handlers: open ? {
+      ...handlers,
+      tabIndex: 0,
+      "aria-haspopup": "menu" as const,
+      onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
+        firedRef.current = false;
+        if (event.pointerType !== "touch" || (event.target instanceof Element && event.target.closest("button"))) return;
+        point.current = { x: event.clientX, y: event.clientY };
+        handlers.onPointerDown(event);
+      },
+      onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        if ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch") return;
+        open(event.clientX, event.clientY);
+      },
+      onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        const { left, bottom } = event.currentTarget.getBoundingClientRect();
+        open(left, bottom);
+      },
+    } : {},
+  };
 }

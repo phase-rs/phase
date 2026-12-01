@@ -150,6 +150,10 @@
     },
     "singletonViolations": "违反单张限制：{{cards}}"
   },
+  "finish": {
+    "label": "表面工艺",
+    "normal": "普通"
+  },
   "contextMenu": {
     "chooseArt": "选择插画…",
     "clearOverride": "清除插画覆盖",

@@ -4,7 +4,8 @@ import type { ScryfallCard } from "../../services/scryfall";
 import { resolveOracleIdSync } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useAppNotificationStore } from "../../stores/appToastStore";
-import type { ParsedDeck, DeckEntry } from "../../services/deckParser";
+import type { ParsedDeck, DeckEntry, FinishIntent } from "../../services/deckParser";
+import type { DeckCardTarget } from "./deckGrouping";
 import { resolveCommander } from "../../services/commanderResolution";
 import { addOneCopy, countDeckEntriesByName, deckEntryKey, deckEntryPrintingKey, deduplicateEntries, expandParsedDeck, removeOneCopy, repairParsedDeck } from "../../services/deckParser";
 import { evaluateDeckCompatibility, type DeckCompatibilityResult } from "../../services/deckCompatibility";
@@ -186,18 +187,18 @@ export function useDeckBuilder({
 
   const artOverrides = usePreferencesStore((s) => s.artOverrides);
   const clearArtOverride = usePreferencesStore((s) => s.clearArtOverride);
-  const [listContextMenu, setListContextMenu] = useState<{ cardName: string; x: number; y: number } | null>(null);
-  const [listPickerCard, setListPickerCard] = useState<{ cardName: string; oracleId: string } | null>(null);
+  const [listContextMenu, setListContextMenu] = useState<{ cardName: string; x: number; y: number; target?: DeckCardTarget } | null>(null);
+  const [listPickerCard, setListPickerCard] = useState<{ cardName: string; oracleId: string; target?: DeckCardTarget } | null>(null);
 
-  const handleListContextMenu = useCallback((cardName: string, x: number, y: number) => {
-    setListContextMenu({ cardName, x, y });
+  const handleListContextMenu = useCallback((cardName: string, x: number, y: number, target: DeckCardTarget) => {
+    setListContextMenu({ cardName, x, y, target });
   }, []);
 
   const handleListChooseArt = useCallback(() => {
     if (!listContextMenu) return;
     const oracleId = resolveOracleIdSync(listContextMenu.cardName);
     if (oracleId) {
-      setListPickerCard({ cardName: listContextMenu.cardName, oracleId });
+      setListPickerCard({ cardName: listContextMenu.cardName, oracleId, target: listContextMenu.target });
     }
   }, [listContextMenu]);
 
@@ -210,9 +211,9 @@ export function useDeckBuilder({
   // Touch-friendly art selection: opens the printing picker directly (the picker
   // has both choose-art and use-default), so the alternate-art badge can be a
   // tap target on mobile where right-click context menus don't exist.
-  const handleOpenArtPicker = useCallback((cardName: string) => {
+  const handleOpenArtPicker = useCallback((cardName: string, target: DeckCardTarget) => {
     const oracleId = resolveOracleIdSync(cardName);
-    if (oracleId) setListPickerCard({ cardName, oracleId });
+    if (oracleId) setListPickerCard({ cardName, oracleId, target });
   }, []);
   const currentDeck = useMemo<ParsedDeck>(() => ({
     ...deck,
@@ -519,6 +520,22 @@ export function useDeckBuilder({
       }));
     },
     [canIncrement, deck, markDirty],
+  );
+
+  const handleChangePrinting = useCallback(
+    ({ entry, section }: DeckCardTarget, finishIntent: FinishIntent | undefined, sourcePrinting = entry.sourcePrinting) => {
+      const replacement = { name: entry.name, count: 1, sourcePrinting, finishIntent };
+      const key = deckEntryKey(entry);
+      if (key === deckEntryKey(replacement) || !deck[section].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
+
+      markDirty();
+      setDeck((prev) => {
+        const rows = removeOneCopy(prev[section], entry);
+        if (rows === prev[section]) return prev;
+        return { ...prev, [section]: deduplicateEntries([...rows, replacement]) };
+      });
+    },
+    [deck, markDirty],
   );
 
   const handleMoveCard = useCallback(
@@ -1026,6 +1043,7 @@ export function useDeckBuilder({
     handleIncrementCard,
     canIncrement,
     handleMoveCard,
+    handleChangePrinting,
     handleImport,
     handleDeckNameChange,
     handleFormatChange,

@@ -264,6 +264,10 @@
     "restricted": "Ograniczona",
     "notLegal": "Niedozwolona"
   },
+  "finish": {
+    "label": "Wykończenie",
+    "normal": "Zwykłe"
+  },
   "contextMenu": {
     "chooseArt": "Wybierz grafikę…",
     "noAlternates": "Brak alternatywnych wydań",

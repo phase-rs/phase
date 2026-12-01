@@ -12,7 +12,7 @@ import type { GameFormat } from "../../adapter/types";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
-import { groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, type DeckGroup, type GroupMode } from "./deckGrouping";
+import { groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
 import { isMaybeboardPolicy, useSideboardPolicy } from "./useSideboardPolicy";
 
 interface DeckStackProps {
@@ -32,6 +32,7 @@ interface DeckStackProps {
   format?: GameFormat;
   /** Whether the main deck is sub-grouped by card type or by color. */
   groupMode: GroupMode;
+  onChangePrinting?: ChangeDeckCardPrinting;
   /** Stable deck surface restored after the nested printing picker closes. */
   pickerReturnFocusRef?: RefObject<HTMLElement | SVGElement | null>;
 }
@@ -181,7 +182,7 @@ function DeckStackCard({
   onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
   onRemoveCommander: (cardName: string) => void;
   onCardHover?: CardHoverHandler;
-  onContextMenu?: (cardName: string, x: number, y: number) => void;
+  onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
 }) {
   const { t } = useTranslation("deck-builder");
   const { src, isLoading, rungs, advanceFailedSource } = useCardImage(item.name, { size: "normal", sourcePrinting: item.sourcePrinting });
@@ -236,20 +237,17 @@ function DeckStackCard({
     onMoveCard(item, item.section);
   };
 
+  const menuTrigger = useDeckCardMenuTrigger(onContextMenu && ((x, y) => onContextMenu(item, x, y)));
+
   return (
     <div
       className={`relative ${onCardHover ? "cursor-pointer" : ""} ${className ?? ""}`}
       style={{ zIndex, width: CARD_WIDTH }}
       // Tap previews the card on touch; hover previews on mouse (guarded so the
       // touch-compat mouseleave can't tear down the overlay the tap just opened).
-      onClick={() => onCardHover?.(hoverInfo)}
+      onClick={() => { if (!menuTrigger.firedRef.current) onCardHover?.(hoverInfo); }}
       {...mouseHoverPreview(onCardHover, hoverInfo)}
-      onContextMenu={(e) => {
-        if (onContextMenu) {
-          e.preventDefault();
-          onContextMenu(item.name, e.clientX, e.clientY);
-        }
-      }}
+      {...menuTrigger.handlers}
     >
       <div
         className={`group relative overflow-hidden rounded-xl bg-black/35 shadow-[0_16px_36px_rgba(0,0,0,0.32)] ${
@@ -369,7 +367,7 @@ function DeckStackSectionLane({
   onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
   onRemoveCommander: (cardName: string) => void;
   onCardHover?: CardHoverHandler;
-  onContextMenu?: (cardName: string, x: number, y: number) => void;
+  onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
 }) {
   const { t } = useTranslation("deck-builder");
   const groups = useMemo(() => {
@@ -388,7 +386,7 @@ function DeckStackSectionLane({
         </span>
       </div>
 
-      {entries.length === 0 ? (
+      {groups.every((group) => group.entries.length === 0) ? (
         <div className="flex min-h-[180px] items-center justify-center rounded-[16px] border border-dashed border-white/10 bg-black/10 text-sm text-slate-500">
           {emptyLabel}
         </div>
@@ -455,6 +453,7 @@ export function DeckStack({
   onCardHover,
   format,
   groupMode,
+  onChangePrinting,
   pickerReturnFocusRef,
 }: DeckStackProps) {
   const { t } = useTranslation("deck-builder");
@@ -497,24 +496,29 @@ export function DeckStack({
     [sections.sideboard, isMaybeboard],
   );
 
-  const [contextMenu, setContextMenu] = useState<{ cardName: string; x: number; y: number } | null>(null);
-  const [pickerCard, setPickerCard] = useState<{ cardName: string; oracleId: string } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ item: DeckStackItem; x: number; y: number } | null>(null);
+  const [pickerCard, setPickerCard] = useState<{ cardName: string; oracleId: string; target?: DeckCardTarget } | null>(null);
 
-  const handleContextMenu = useCallback((cardName: string, x: number, y: number) => {
-    setContextMenu({ cardName, x, y });
+  const handleContextMenu = useCallback((item: DeckStackItem, x: number, y: number) => {
+    setContextMenu({ item, x, y });
   }, []);
 
-  const handleChooseArt = useCallback(() => {
+  const contextItem = contextMenu?.item;
+  const contextOracleId = contextItem && resolveOracleIdSync(contextItem.name);
+  const contextTarget = contextItem && contextItem.section !== "commander"
+    ? { entry: contextItem, section: contextItem.section } satisfies DeckCardTarget
+    : undefined;
+  const handleChooseArt = () => {
     if (!contextMenu) return;
-    const oracleId = resolveOracleIdSync(contextMenu.cardName);
+    const oracleId = resolveOracleIdSync(contextMenu.item.name);
     if (oracleId) {
-      setPickerCard({ cardName: contextMenu.cardName, oracleId });
+      setPickerCard({ cardName: contextMenu.item.name, oracleId, target: contextTarget });
     }
-  }, [contextMenu]);
+  };
 
   const handleClearOverride = useCallback(() => {
     if (!contextMenu) return;
-    const oracleId = resolveOracleIdSync(contextMenu.cardName);
+    const oracleId = resolveOracleIdSync(contextMenu.item.name);
     if (oracleId) clearArtOverride(oracleId);
   }, [contextMenu, clearArtOverride]);
 
@@ -592,9 +596,12 @@ export function DeckStack({
         <DeckCardContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          cardName={contextMenu.cardName}
-          hasOverride={!!artOverrides[resolveOracleIdSync(contextMenu.cardName) ?? ""]}
-          hasAlternates={hasAlternatePrintingsSync(resolveOracleIdSync(contextMenu.cardName) ?? "")}
+          cardName={contextMenu.item.name}
+          hasOverride={!!artOverrides[contextOracleId ?? ""]}
+          hasAlternates={hasAlternatePrintingsSync(contextOracleId ?? "")}
+          entry={contextTarget?.entry}
+          oracleId={contextOracleId}
+          onFinish={onChangePrinting && contextTarget && ((finish, source) => onChangePrinting(contextTarget, finish, source))}
           onChooseArt={handleChooseArt}
           onClearOverride={handleClearOverride}
           onClose={() => setContextMenu(null)}
@@ -605,6 +612,10 @@ export function DeckStack({
         <PrintingPickerModal
           cardName={pickerCard.cardName}
           oracleId={pickerCard.oracleId}
+          entry={pickerCard.target?.entry}
+          onApplyPrinting={onChangePrinting && pickerCard.target && ((finish, source) => {
+            if (pickerCard.target) onChangePrinting(pickerCard.target, finish, source);
+          })}
           onCardHover={onCardHover}
           onClose={() => setPickerCard(null)}
           returnFocusRef={pickerReturnFocusRef}

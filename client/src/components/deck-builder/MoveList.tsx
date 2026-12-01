@@ -32,7 +32,7 @@ export interface MoveListProps {
   /** Format-specific warning displayed below the title (e.g. "Sideboard
    *  exceeds 15-card limit"). */
   warning?: string;
-  onChooseArt?: (cardName: string, x: number, y: number) => void;
+  onChooseArt?: (entry: DeckEntry, section: "main" | "sideboard", x: number, y: number) => void;
   /** Forwarded to each row. See `CardEntryRowProps.onSetAsCommander`. */
   onSetAsCommander?: (entry: DeckEntry) => void;
   isCommanderEligible?: (name: string) => boolean;
@@ -41,7 +41,7 @@ export interface MoveListProps {
    *  See `CardEntryRowProps`. */
   density?: "comfortable" | "compact";
   /** Forwarded to each row's alternate-art badge. See `CardEntryRowProps`. */
-  onOpenArtPicker?: (name: string, launcher: HTMLButtonElement) => void;
+  onOpenArtPicker?: (entry: DeckEntry, section: "main" | "sideboard", launcher: HTMLButtonElement) => void;
   /** Forwarded to each row's move button as the destination label. See
    *  `CardEntryRowProps.moveTargetLabel`. */
   moveTargetLabel?: string;

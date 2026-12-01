@@ -264,6 +264,10 @@
     "restricted": "Eingeschränkt",
     "notLegal": "Nicht legal"
   },
+  "finish": {
+    "label": "Veredelung",
+    "normal": "Normal"
+  },
   "contextMenu": {
     "chooseArt": "Artwork wählen…",
     "noAlternates": "Keine alternativen Drucke",

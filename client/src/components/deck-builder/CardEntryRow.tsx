@@ -4,8 +4,10 @@ import { useTranslation } from "react-i18next";
 import type { DeckEntry } from "../../services/deckParser";
 import type { ParsedItem, UnsupportedCard } from "../../services/deckCompatibility";
 import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
+import { OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress";
 import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
+import { useDeckCardMenuTrigger } from "./deckGrouping";
 import { UnsupportedGapList } from "./UnsupportedGapList";
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -116,7 +118,7 @@ export interface CardEntryRowProps {
   canIncrement?: (name: string) => boolean;
   onCardHover?: CardHoverHandler;
   unsupported?: UnsupportedCard;
-  onChooseArt?: (cardName: string, x: number, y: number) => void;
+  onChooseArt?: (entry: DeckEntry, section: "main" | "sideboard", x: number, y: number) => void;
   /** When defined and the card is commander-eligible in the current format,
    *  renders a crown button that promotes the card to commander (add/partner
    *  /swap semantics handled by the parent). Only shown in main section. */
@@ -131,7 +133,7 @@ export interface CardEntryRowProps {
   /** When provided, the alternate-art (✦) badge becomes a tap target that
    *  opens the printing picker — the touch path for art selection (right-click
    *  context menus don't exist on touch). */
-  onOpenArtPicker?: (name: string, launcher: HTMLButtonElement) => void;
+  onOpenArtPicker?: (entry: DeckEntry, section: "main" | "sideboard", launcher: HTMLButtonElement) => void;
   /** Destination name shown on the move button (e.g. "Sideboard",
    *  "Maybeboard", "Main"). When provided, the move control renders as a
    *  labelled "→ {label}" pill so the move target is explicit on touch (where
@@ -186,6 +188,7 @@ export function CardEntryRow({
     : section === "main"
       ? t("card.moveToSideboard", { name: controlName })
       : t("card.moveToMain", { name: controlName });
+  const menuTrigger = useDeckCardMenuTrigger(onChooseArt && ((x, y) => onChooseArt(entry, section, x, y)));
   const moveControlSize = moveTargetLabel
     ? comfortable
       ? "h-9 px-2 text-xs lg:h-7"
@@ -196,19 +199,15 @@ export function CardEntryRow({
     <div data-card-name={entry.name.toLowerCase()}>
       <div
         className="group flex items-center justify-between py-0.5 text-sm"
-        onContextMenu={(e) => {
-          if (onChooseArt) {
-            e.preventDefault();
-            onChooseArt(entry.name, e.clientX, e.clientY);
-          }
-        }}
+        {...menuTrigger.handlers}
       >
         {/* Tapping the name previews the card — the touch path (hover above is
             mouse-only). The ✦ / ! badges stopPropagation so they keep their
             own actions. */}
         <span
           className={`${unsupported ? "text-amber-200/80" : "text-gray-300"} ${onCardHover ? "cursor-pointer" : ""}`}
-          onClick={() => onCardHover?.(hoverInfo)}
+          {...{ [OWNS_TAP_ATTRIBUTE]: "" }}
+          onClick={() => { if (!menuTrigger.firedRef.current) onCardHover?.(hoverInfo); }}
           {...mouseHoverPreview(onCardHover, hoverInfo)}
         >
           <span className="mr-1 text-gray-500">{entry.count}x</span>
@@ -227,7 +226,7 @@ export function CardEntryRow({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onOpenArtPicker(entry.name, e.currentTarget);
+                  onOpenArtPicker(entry, section, e.currentTarget);
                 }}
                 className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-sm bg-sky-500/60 text-[9px] leading-none text-sky-100 hover:bg-sky-500/80"
                 aria-label={t("card.chooseArtFor", { name: entry.name })}

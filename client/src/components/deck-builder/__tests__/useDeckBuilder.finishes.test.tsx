@@ -1,12 +1,14 @@
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../../constants/storage";
 import {
   installFifoWebLocks, resetSavedDeckLibraryForTests, uninstallWebLocks,
 } from "../../../test/helpers/webLocks";
-import { parseMtgaDeck } from "../../../services/deckParser";
+import { exportMtgaDeck, parseMtgaDeck } from "../../../services/deckParser";
 import { submitParsedDeck } from "../../../services/deckSubmission";
-import type { ScryfallCard } from "../../../services/scryfall";
+import type { PrintingEntry, ScryfallCard } from "../../../services/scryfall";
+import { DeckCardContextMenu } from "../DeckCardContextMenu";
+import { PrintingPickerModal } from "../PrintingPickerModal";
 import { useDeckBuilder } from "../useDeckBuilder";
 
 const mocks = vi.hoisted(() => ({
@@ -31,13 +33,16 @@ vi.mock("../../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../services/scryfall")>(),
   getCardPrintings: mocks.printings,
 }));
+vi.mock("../../../hooks/useCardImage", () => ({
+  useCardImage: () => ({ src: null, isLoading: false }),
+}));
 vi.mock("../../../hooks/useDeckCardData", () => ({
   useDeckCardData: () => ({ cardDataCache: mocks.cache, cacheCards: mocks.cacheCards }),
 }));
 vi.mock("../../../hooks/useDecks", () => ({ loadPreconDeckMap: async () => ({}) }));
 vi.mock("../../../hooks/useBracketEstimate", () => ({ useBracketEstimate: () => ({ estimate: null, unsupported: true }) }));
 vi.mock("../../../hooks/useDeckSignals", () => ({ useDeckSignals: () => ({ signals: null }) }));
-vi.mock("../../../services/deckCompatibility", () => ({ evaluateDeckCompatibility: async () => null }));
+vi.mock("../../../services/deckCompatibility", () => ({ evaluateDeckCompatibility: async () => { throw new Error("Engine unavailable in editor test"); } }));
 vi.mock("../../../services/engineRuntime", () => ({
   isCardCommanderEligibleForFormat: mocks.commanderEligible,
   commanderCandidates: async () => [],
@@ -52,6 +57,7 @@ beforeEach(async () => {
   installFifoWebLocks();
   mocks.commanderEligible.mockReset().mockResolvedValue(false);
   mocks.partners.mockReset().mockResolvedValue([]);
+  mocks.printings.mockReset();
 });
 afterEach(async () => {
   cleanup();
@@ -187,4 +193,83 @@ it.each([true, false])("consumes a positive row after async commander selection 
     ...(siblingSurvives ? [alternate, { ...deck.main[1], count: 1 }] : []),
     { name: commander, count: 1 },
   ]);
+});
+
+
+const witnessPrinting: PrintingEntry = {
+  id: "39704000-65d3-4d39-849e-a3b617376bbc", set: "cmm", set_name: "Commander Masters",
+  collector_number: "286", games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"],
+  released_at: "2023-08-04", border_color: "black", frame_effects: [], full_art: false, faces: [],
+};
+
+it("changes one CMM 286 copy from Normal to Foil and submits both finishes", async () => {
+  const name = "Eternal Witness";
+  mocks.printings.mockResolvedValueOnce([witnessPrinting]).mockResolvedValueOnce([witnessPrinting]);
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  act(() => result.current.handleImport(parseMtgaDeck(`Deck\n2 ${name} (CMM) 286`)));
+  const [entry] = result.current.deck.main;
+  const menu = render(<DeckCardContextMenu x={20} y={20} cardName={name} entry={entry}
+    oracleId="witness" hasAlternates hasOverride={false}
+    onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()}
+    onFinish={(finish, source) => result.current.handleChangePrinting({ entry, section: "main" }, finish, source)}
+  />);
+  expect(await screen.findByRole("menuitemradio", { name: "Normal" })).toBeChecked();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Foil" }));
+  menu.unmount();
+  expect(result.current.deck.main).toMatchObject([
+    { ...entry, count: 1 },
+    { ...entry, count: 1, finishIntent: "foil" },
+  ]);
+  expect(exportMtgaDeck(result.current.deck)).toContain(`1 ${name} (CMM) 286 *F*`);
+  const submitted = await submitParsedDeck(result.current.deck, { artChain: [], artOverrides: {} });
+  const art = { set_code: "cmm", collector_number: "286" };
+  expect(submitted.main_deck).toEqual([name, name]);
+  expect(submitted.printings).toEqual([
+    { section: "main_deck", name, count: 1, printing: art },
+    { section: "main_deck", name, count: 1, printing: { ...art, finish: { foil: "standard" } } },
+  ]);
+
+  const marked = result.current.deck.main[1];
+  act(() => result.current.handleChangePrinting({ entry: marked, section: "main" }, undefined));
+  expect(result.current.deck.main).toEqual([entry]);
+});
+
+it("saves and reopens the printing and finish selected in Choose Art for a sideboard copy", async () => {
+  const name = "Pearl Medallion";
+  const normal = {
+    ...witnessPrinting, id: "f256e868-92b5-4506-b409-9e1190b049dd", collector_number: "401",
+  };
+  const etched = {
+    ...normal, id: "33eec8c7-0391-4d9d-a388-d4bbd11abf03", collector_number: "612", finishes: ["etched"],
+  };
+  mocks.printings.mockResolvedValueOnce([normal, etched]);
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  act(() => {
+    result.current.handleImport(parseMtgaDeck(`Deck\n1 Forest\n\nSideboard\n2 ${name} (CMM) 401`));
+    result.current.handleDeckNameChange("Picker finish test");
+  });
+  const [entry] = result.current.deck.sideboard;
+  const onClose = vi.fn();
+  const picker = render(<PrintingPickerModal cardName={name} oracleId="19015380-1332-4960-8cc6-0732009525a2"
+    entry={entry} onClose={onClose}
+    onApplyPrinting={(finish, source) => result.current.handleChangePrinting({ entry, section: "sideboard" }, finish, source)}
+  />);
+  expect(await screen.findByRole("button", { name: "Normal" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: /#612/ }));
+  expect(screen.queryByRole("button", { name: "Foil" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Etched" }));
+  expect(onClose).toHaveBeenCalledOnce();
+  picker.unmount();
+  await act(async () => expect(await result.current.handleSave()).toBe("saved"));
+  act(() => result.current.handleImport({ main: [], sideboard: [] }));
+  await act(async () => expect(await result.current.handleLoad("Picker finish test")).toBe(true));
+  expect(result.current.deck.sideboard).toMatchObject([
+    { ...entry, count: 1 },
+    { name, count: 1, sourcePrinting: { setCode: "cmm", collectorNumber: "612" }, finishIntent: "etched" },
+  ]);
+  expect(exportMtgaDeck(result.current.deck)).toContain(`1 ${name} (CMM) 612 *E*`);
 });

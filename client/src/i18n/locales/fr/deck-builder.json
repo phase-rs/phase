@@ -264,6 +264,10 @@
     "restricted": "Restreint",
     "notLegal": "Non légal"
   },
+  "finish": {
+    "label": "Finition",
+    "normal": "Normale"
+  },
   "contextMenu": {
     "chooseArt": "Choisir l'illustration…",
     "noAlternates": "Aucune impression alternative",

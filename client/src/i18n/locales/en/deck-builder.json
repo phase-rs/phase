@@ -264,6 +264,10 @@
     "restricted": "Restricted",
     "notLegal": "Not Legal"
   },
+  "finish": {
+    "label": "Finish",
+    "normal": "Normal"
+  },
   "contextMenu": {
     "chooseArt": "Choose Art…",
     "noAlternates": "No alternate printings",
