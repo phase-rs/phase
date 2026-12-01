@@ -45,16 +45,6 @@ function zoneScale(baseScale: number, groupCount: number): number {
   return Math.max(MIN_ZONE_SCALE, baseScale / Math.sqrt(1 + excess * 0.2));
 }
 
-// A larger preference must not grow the opponent's middle band at the expense
-// of its creature lane. Split panes retain their existing miniature scale.
-const FOCUSED_OPPONENT_SCALE_STYLE: CSSProperties & Record<`--${string}`, string> = {
-  "--card-size-scale": "1",
-  "--card-w": "calc(var(--card-base) * var(--card-viewport-scale))",
-  "--card-h": "calc(var(--card-w) * 1.4)",
-  "--art-crop-w": "calc(var(--art-crop-base) * var(--art-crop-viewport-scale))",
-  "--art-crop-h": "calc(var(--art-crop-w) * 0.75)",
-};
-
 function zoneStyle(scale: number): React.CSSProperties {
   return {
     "--art-crop-w": `calc(var(--art-crop-base) * var(--card-size-scale) * ${scale})`,
@@ -351,6 +341,9 @@ export function PlayerArea({
   // Split panes get MORE row gap, not less — at a third-width the bands crowd
   // each other visually, so breathing room does the de-cluttering.
   const middleRowGap = "gap-2";
+  // Focused opponents keep preference-sized cards in one bounded viewport for
+  // every row above creatures. The HUD remains outside the scroller.
+  const constrainOpponentRows = isMirrored && !splitOverview;
   const middleRowClass = `flex min-h-0 min-w-0 items-stretch justify-between ${middleRowGap}`;
   // Drag-to-reorder is enabled only in the viewer's own area while editing; the
   // resulting order persists globally and applies to every area (incl. plain
@@ -449,17 +442,23 @@ export function PlayerArea({
         isEliminated ? "opacity-40 grayscale" : isPhasedOut ? "opacity-70" : ""
       }`}
       data-testid={`player-area-${playerId}`}
-      style={isMirrored && !splitOverview ? FOCUSED_OPPONENT_SCALE_STYLE : undefined}
       data-phased-out={isPhasedOut ? "true" : undefined}
     >
       <div
-        className={`flex min-w-0 flex-1 flex-col px-1 ${areaGap} ${verticalPlacement}`}
+        className={`flex min-w-0 flex-1 flex-col px-1 ${constrainOpponentRows ? "min-h-0 " : ""}${areaGap} ${verticalPlacement}`}
       >
         {isMirrored ? (
           <>
-            <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
-            <div className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
-              {middleRow}
+            {!constrainOpponentRows && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />}
+            <div className={`relative ${constrainOpponentRows ? `flex min-h-0 flex-col ${isCompactHeight ? "max-h-[40%]" : "max-h-[50%]"}` : isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
+              {constrainOpponentRows ? (
+                <div className="min-h-0 overflow-y-auto">
+                  <div className={`flex flex-col ${areaGap}`}>
+                    <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+                    {middleRow}
+                  </div>
+                </div>
+              ) : middleRow}
               {hudBand}
             </div>
             <div

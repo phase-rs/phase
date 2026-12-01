@@ -136,7 +136,7 @@
   --action-btn-right: 3.5rem;
   --game-edge-right: 0.75rem;
   --game-mobile-hand-lift: 0rem;
-  --game-player-row-height: min(calc(0.18 * (100dvh - var(--game-top-overlay-offset, 0px))), 150px);
+  --game-player-row-height: min(calc(0.18 * (100dvh - var(--game-top-overlay-offset, 0px))), calc(150px * var(--screen-scale)));
   --game-board-choice-bottom: calc(
     env(safe-area-inset-bottom) + var(--game-player-row-height) + var(--game-mobile-hand-lift) + 0.75rem
   );
