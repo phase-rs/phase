@@ -10,10 +10,12 @@ import init, {
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
 import type { CardPrinting, GameAction, GameObject, GameState } from "../../adapter/types";
 import { DeckCardContextMenu } from "../../components/deck-builder/DeckCardContextMenu";
+import { PrintingPickerModal } from "../../components/deck-builder/PrintingPickerModal";
 import { CardImage } from "../../components/card/CardImage";
+import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
-import type { PrintingEntry } from "../../services/scryfall";
+import { fetchCardImageByOracleId, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
 import type { VisualPackBackend } from "../../services/visualPacks/backend";
 import { encodeCandidateKey } from "../../services/visualPacks/candidateKeys";
 import { assetKey, catalogRoot, decodeCandidateKey, installedRevision, packId } from "../../services/visualPacks/types";
@@ -100,19 +102,41 @@ function exactRequested(id: string) {
 }
 const singletonName = "Seedship Agrarian";
 const singletonOracle = "003d9c17-5d5c-469f-ad87-d78faf55e025";
+const singletonId = "2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2";
+const palinchronName = "Palinchron";
+const palinchronOracle = "0023888e-7bec-43e0-8dee-d1a4eb94b372";
+const palinchronDigitalId = "ef772879-44aa-428d-8c12-50d38f8bac80";
+
+function imageUrl(id: string) {
+  return `https://cards.scryfall.io/normal/front/${id[0]}/${id[1]}/${id}.jpg`;
+}
+
+function canonicalEntry(name: string, oracleId: string, printingId: string) {
+  return {
+    ...oracleEntry, name, oracle_id: oracleId, face_names: [name.toLowerCase()],
+    faces: [{ normal: imageUrl(printingId) }],
+  };
+}
+
 function response(input: string) {
-  if (input.endsWith("/scryfall-printings-singletons.json")) {
+  if (new URL(input, document.baseURI).pathname.endsWith("/scryfall-printings-singletons.json")) {
     return Response.json({
-      [singletonOracle]: { set: "eoe", collector_number: "204", finishes: ["nonfoil", "foil"], games: ["paper", "arena", "mtgo"] },
+      [singletonOracle]: singletonPrinting, [palinchronOracle]: palinchronPaper,
     });
   }
   if (input.includes("scryfall-printings")) {
     return Response.json({
-      [forestOracle]: entries, [witnessOracle]: [witnessPrinting], [shelobOracle]: [shelobPrinting],
+      [forestOracle]: entries, [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
+      [palinchronOracle]: [palinchronDigital, palinchronPaper],
       [medallionOracle]: [medallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
     });
   }
-  if (input.includes("scryfall-data")) return Response.json({ [forestOracle]: oracleEntry, forest: oracleEntry });
+  if (input.includes("scryfall-data")) return Response.json({
+    [forestOracle]: oracleEntry, forest: oracleEntry,
+    [singletonOracle]: canonicalEntry(singletonName, singletonOracle, singletonId),
+    [palinchronOracle]: canonicalEntry(palinchronName, palinchronOracle, palinchronDigitalId),
+    [witnessOracle]: canonicalEntry(witnessName, witnessOracle, witnessPrinting.id),
+  });
   if (input.includes("card-data.json")) return Response.json({ forest });
   return new Response(null, { status: 404 });
 }
@@ -127,6 +151,41 @@ beforeAll(async () => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => response(String(input))));
   vi.stubGlobal("caches", { match: async (input: string) => response(input) });
   await getSharedAdapter().initialize();
+}, 60_000);
+
+it("reopens a saved singleton foil when the catalogs are served offline from cache", async () => {
+  await getSharedAdapter().warmCardDatabase();
+  expect(load_card_database(JSON.stringify(await realFinishCards(singletonName)))).toBe(3);
+  const name = "Saved EOE foil";
+  const storageKey = STORAGE_KEY_PREFIX + name;
+  const saved = parseMtgaDeck(`Deck\n1 ${singletonName} *F*`);
+  const urls = ["/scryfall-data.json", "/scryfall-printings.json", "/scryfall-printings-singletons.json"];
+  const onlineFetch = vi.mocked(fetch).getMockImplementation()!;
+  const cached = new Map(await Promise.all(urls.map(async (url) => [
+    url, await onlineFetch(url),
+  ] as const)));
+  expect([...cached.values()].every((value) => value.ok)).toBe(true);
+  localStorage.setItem(storageKey, JSON.stringify(saved));
+  useConnectivityStore.setState({ browserOnline: false });
+  const cacheHit = vi.fn((input: RequestInfo | URL): Response => {
+    const path = new URL(String(input), document.baseURI).pathname;
+    return cached.get(path)?.clone() ?? Response.error();
+  });
+  vi.mocked(fetch).mockImplementation(async (input) => cacheHit(input));
+  try {
+    const reopened = loadSavedDeck(name);
+    expect(reopened?.main).toEqual(saved.main);
+    const deck = await submitParsedDeck(reopened!, plain);
+    expect(cacheHit.mock.calls.some(([url]) => String(url).endsWith("/scryfall-printings-singletons.json"))).toBe(true);
+    expect(deck.printings).toEqual([{
+      name: singletonName, section: "main_deck", count: 1,
+      printing: { set_code: "eoe", collector_number: "204", finish: { foil: "standard" } },
+    }]);
+  } finally {
+    vi.mocked(fetch).mockImplementation(onlineFetch);
+    localStorage.removeItem(storageKey);
+    load_card_database(JSON.stringify({ forest }));
+  }
 }, 60_000);
 
 it("restores raw and trusted finish values on both objects and detached printing rows", async () => {
@@ -205,6 +264,24 @@ const witnessPrinting: PrintingEntry = {
   ...entries[0], id: "39704000-65d3-4d39-849e-a3b617376bbc",
   set: "cmm", set_name: "Commander Masters", collector_number: "286",
   games: ["paper"], finishes: ["foil", "nonfoil"],
+  faces: [{ normal: imageUrl("39704000-65d3-4d39-849e-a3b617376bbc") }],
+};
+const witnessAlternate: PrintingEntry = {
+  ...witnessPrinting, id: "f13553a6-d565-4c18-a60d-20021bc813e7",
+  set: "m3c", set_name: "Modern Horizons 3 Commander", collector_number: "227",
+  faces: [{ normal: imageUrl("f13553a6-d565-4c18-a60d-20021bc813e7") }],
+};
+const singletonPrinting: PrintingEntry = {
+  ...witnessPrinting, id: singletonId, set: "eoe", set_name: "Edge of Eternities", collector_number: "204",
+  faces: [{ normal: imageUrl(singletonId) }], games: ["paper", "arena", "mtgo"],
+};
+const palinchronDigital: PrintingEntry = {
+  ...witnessPrinting, id: palinchronDigitalId, set: "vma", set_name: "Vintage Masters", collector_number: "86",
+  games: ["mtgo"], faces: [{ normal: imageUrl(palinchronDigitalId) }],
+};
+const palinchronPaper: PrintingEntry = {
+  ...witnessPrinting, id: "5621db3f-a9e7-4350-9c6a-0ba04a628947",
+  set: "ulg", set_name: "Urza's Legacy", collector_number: "38",
 };
 const shelobName = "Shelob, Child of Ungoliant";
 const shelobOracle = "8372115d-c963-4a41-8759-72f7f6a8935a";
@@ -298,7 +375,7 @@ async function realFinishCards(...extraNames: string[]) {
   };
 }
 
-it("submits a real paper singleton from its menu and projects the foil in the opening hand", async () => {
+it("renders the foil on the loaded opening-hand image of a real paper singleton", async () => {
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
   expect(load_card_database(JSON.stringify(await realFinishCards(singletonName)))).toBe(3);
@@ -336,7 +413,98 @@ it("submits a real paper singleton from its menu and projects the foil in the op
     expect(initial.error).toBeUndefined();
     const state = get_game_state().state as GameState;
     const hand = state.players[0].hand.map((id) => state.objects[id]);
-    expect(hand.find((card) => card.name === singletonName)?.printing).toEqual(printing);
+    const card = hand.find((card) => card.name === singletonName)!;
+    expect(card.printing).toEqual(printing);
+    expect(await getCardPrintings(singletonOracle)).toEqual([]);
+
+    useConnectivityStore.setState({ forcedOffline: false });
+    render(<CardImage cardName={singletonName} {...imageProps(card)} />);
+    const loadedImages = new WeakSet<HTMLImageElement>();
+    await waitFor(() => {
+      const image = screen.getByRole<HTMLImageElement>("img", { name: singletonName });
+      expect(image).toHaveAttribute("src", imageUrl(singletonId));
+      if (!loadedImages.has(image)) {
+        loadedImages.add(image);
+        Object.defineProperties(image, {
+          complete: { value: true }, currentSrc: { value: image.src },
+          naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+          decode: { value: async () => {} },
+        });
+        fireEvent.load(image);
+      }
+      expect(image.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+    });
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it("keeps source-less Palinchron on VMA 86 without borrowing paper finishes from ULG 38", async () => {
+  await getSharedAdapter().warmCardDatabase();
+  expect(load_card_database(JSON.stringify(await realFinishCards(palinchronName)))).toBe(3);
+  try {
+    const parsed = parseMtgaDeck(`Deck\n1 ${palinchronName} *F*`);
+    expect(await fetchCardImageByOracleId(palinchronOracle, palinchronName)).toBe(imageUrl(palinchronDigitalId));
+    expect((await getCardPrintings(palinchronOracle)).map(({ set }) => set)).toEqual(["vma", "ulg"]);
+    await act(async () => {
+      render(<DeckCardContextMenu x={20} y={20} cardName={palinchronName} entry={parsed.main[0]}
+        oracleId={palinchronOracle} hasAlternates hasOverride={false}
+        onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()} onFinish={vi.fn()} />);
+    });
+    expect(screen.getByRole("menuitem", { name: "Choose Art…" })).toBeEnabled();
+    expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
+    const deck = await submitParsedDeck(parsed, plain);
+    expect(deck.main_deck).toEqual([palinchronName]);
+    expect(deck.printings).toBeUndefined();
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it.each(["menu", "picker"] as const)("submits one default-art Eternal Witness foil from the %s", async (control) => {
+  usePreferencesStore.setState({ artOverrides: {} });
+  await getSharedAdapter().warmCardDatabase();
+  expect(load_card_database(JSON.stringify(await realFinishCards()))).toBe(2);
+  try {
+    const parsed = parseMtgaDeck(`Deck\n2 ${witnessName}`);
+    const [entry] = parsed.main;
+    const onFinish = vi.fn<(finish: FinishIntent | undefined, source?: typeof entry.sourcePrinting) => void>();
+    const baselineArt = await fetchCardImageByOracleId(witnessOracle, witnessName);
+    expect(baselineArt).toBe(imageUrl(witnessPrinting.id));
+    expect((await submitParsedDeck(parsed, plain)).printings).toBeUndefined();
+    if (control === "menu") {
+      render(<DeckCardContextMenu x={20} y={20} cardName={witnessName} entry={entry}
+        oracleId={witnessOracle} hasAlternates hasOverride={false}
+        onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()} onFinish={onFinish} />);
+    } else {
+      render(<PrintingPickerModal cardName={witnessName} oracleId={witnessOracle} entry={entry}
+        onClose={vi.fn()} onApplyPrinting={onFinish} />);
+    }
+    fireEvent.click(await screen.findByRole(control === "menu" ? "menuitemradio" : "button", { name: "Foil" }));
+    expect(onFinish.mock.calls).toHaveLength(1);
+    const [finishIntent, source] = onFinish.mock.calls[0];
+    expect(finishIntent).toBe("foil");
+    expect(source).toBeUndefined();
+    expect(entry.sourcePrinting).toBeUndefined();
+    expect(usePreferencesStore.getState()).toMatchObject({
+      artChain: [], artOverrides: {},
+    });
+    const deck = await submitParsedDeck({
+      ...parsed, main: [{ ...entry, count: 1, finishIntent }, { ...entry, count: 1 }],
+    }, plain);
+    expect(deck.main_deck).toEqual([witnessName, witnessName]);
+    expect(deck.printings).toEqual([{
+      name: witnessName, section: "main_deck", count: 1,
+      printing: { set_code: "cmm", collector_number: "286", finish: { foil: "standard" } },
+    }]);
+    useConnectivityStore.setState({ forcedOffline: false });
+    const { result } = renderHook(() => useCardImage(witnessName, {
+      oracleId: witnessOracle, ownerPrinting: deck.printings?.[0].printing,
+    }));
+    await waitFor(() => {
+      expect(result.current.ownerFace?.printingId).toBe(witnessPrinting.id);
+      expect(result.current.src).toBe(baselineArt);
+    });
   } finally {
     load_card_database(JSON.stringify({ forest }));
   }

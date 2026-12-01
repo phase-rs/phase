@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useLongPress } from "../../hooks/useLongPress";
 import { selectSubmissionPrinting } from "../../services/artSelection";
-import { getCardPrintings, getSingletonFinishPrinting, type FinishPrintingEntry } from "../../services/scryfall";
+import { getCardPrintings, getCanonicalFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import type { DeckEntry, FinishIntent } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
@@ -192,39 +192,50 @@ export function printingSource(printing: FinishPrintingEntry): NonNullable<DeckE
   return { setCode: printing.set, collectorNumber: printing.collector_number };
 }
 
-export function useFinishPrinting(entry: DeckEntry | undefined, oracleId: string | null) {
+export function useFinishPrinting(
+  entry: DeckEntry | undefined,
+  oracleId: string | null,
+  pickerPrintings?: PrintingEntry[] | null,
+) {
   const [result, setResult] = useState<{ oracleId: string; printings: Awaited<ReturnType<typeof getCardPrintings>> }>();
-  const [singleton, setSingleton] = useState<{ oracleId: string; printing?: FinishPrintingEntry }>();
+  const [canonical, setCanonical] = useState<{ oracleId: string; printings: PrintingEntry[]; printing?: PrintingEntry }>();
   const artChain = usePreferencesStore((s) => s.artChain);
   const artOverrides = usePreferencesStore((s) => s.artOverrides);
   const needsPrinting = entry !== undefined && oracleId !== null;
+  const loadsPrintings = needsPrinting && pickerPrintings === undefined;
   useEffect(() => {
-    if (!needsPrinting || !oracleId) return;
+    if (!loadsPrintings || !oracleId) return;
     let active = true;
     const settle = (printings: Awaited<ReturnType<typeof getCardPrintings>>) => {
       if (active) setResult({ oracleId, printings });
     };
     void getCardPrintings(oracleId).then(settle, () => settle([]));
     return () => { active = false; };
-  }, [needsPrinting, oracleId]);
+  }, [loadsPrintings, oracleId]);
 
-  const printings = result?.oracleId === oracleId ? result.printings : undefined;
+  const printings = pickerPrintings === undefined
+    ? (result?.oracleId === oracleId ? result.printings : undefined)
+    : pickerPrintings;
   const art = entry && oracleId && printings
     ? selectSubmissionPrinting(oracleId, printings, artChain, artOverrides, entry.sourcePrinting)
     : undefined;
-  const needsSingleton = art === null && singleton?.oracleId !== oracleId;
+  const canonicalPrintings = art === null ? printings : undefined;
   useEffect(() => {
-    if (!needsSingleton || !oracleId) return;
+    if (!oracleId || !canonicalPrintings) return;
     let active = true;
-    void getSingletonFinishPrinting(oracleId).then((printing) => {
-      if (active) setSingleton({ oracleId, printing });
-    });
+    const settle = (printing?: PrintingEntry) => {
+      if (active) setCanonical({ oracleId, printings: canonicalPrintings, printing });
+    };
+    void getCanonicalFinishPrinting(oracleId, canonicalPrintings).then(settle, () => settle());
     return () => { active = false; };
-  }, [needsSingleton, oracleId]);
+  }, [canonicalPrintings, oracleId]);
 
+  const resolvedCanonical = canonical?.oracleId === oracleId && canonical?.printings === printings
+    ? canonical : undefined;
   return {
-    ready: !needsPrinting || art != null || (art === null && !needsSingleton),
-    printing: art ?? (art === null && singleton?.oracleId === oracleId ? singleton.printing : undefined),
+    art,
+    ready: !needsPrinting || art != null || (art === null && resolvedCanonical !== undefined),
+    printing: art ?? (art === null ? resolvedCanonical?.printing : undefined),
   };
 }
 

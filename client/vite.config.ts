@@ -459,8 +459,9 @@ export default defineConfig(({ mode }) => {
             // not a re-download — the cached copy serves instantly and
             // offline, mirroring the card-locale-sidecars reasoning. This keeps
             // the image-URL lookup layer (scryfall-data.json) available offline.
+            // Workbox requires a match at index zero for cross-origin requests.
             urlPattern:
-              /\/(scryfall-data|scryfall-printings|scryfall-token-images|scryfall-sets|card-names|card-data-meta|set-list|decks|draft-pools|coverage-data|coverage-summary)\.json$/,
+              /(?:^https:\/\/data\.phase-rs\.dev\/(?:staging\/)?|\/)(scryfall-data|scryfall-printings(?:-singletons)?|scryfall-token-images|scryfall-sets|card-names|card-data-meta|set-list|decks|draft-pools|coverage-data|coverage-summary)\.json$/,
             handler: "StaleWhileRevalidate",
             options: {
               cacheName: "data-json",

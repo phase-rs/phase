@@ -58,9 +58,33 @@ trap 'rm -f -- "$candidate" "$singleton_candidate"' EXIT
 # MOC get the same treatment for the Planechase panel's art choice.
 NON_PLAYABLE='["token","double_faced_token","emblem","art_series","vanguard","augment","host"]'
 
+PRINTING_ENTRY_JQ='def printing_entry:
+  . as $card |
+  {
+    id: .id,
+    set: .set,
+    set_name: .set_name,
+    collector_number: .collector_number,
+    finishes: (.finishes // []),
+    promo_types: (.promo_types // []),
+    games: (.games // []),
+    released_at: .released_at,
+    border_color: .border_color,
+    frame_effects: (.frame_effects // []),
+    full_art: (.full_art // false),
+    faces: (if .card_faces then
+      [.card_faces[] | {
+        normal: (.image_uris.normal // $card.image_uris.normal),
+        art_crop: (.image_uris.art_crop // $card.image_uris.art_crop)
+      }]
+    else
+      [{normal: .image_uris.normal, art_crop: .image_uris.art_crop}]
+    end)
+  };'
+
 if [ ! -f "$OUTPUT" ]; then
   echo "Generating $OUTPUT..."
-  jq -c --argjson exclude "$NON_PLAYABLE" '
+  jq -c --argjson exclude "$NON_PLAYABLE" "$PRINTING_ENTRY_JQ"'
   [.[] | . as $card |
     (.oracle_id // .card_faces[0].oracle_id) as $oracle_id |
     select($oracle_id != null) |
@@ -68,27 +92,7 @@ if [ ! -f "$OUTPUT" ]; then
     select(.set != "plst") |
     {
       oracle_id: $oracle_id,
-      entry: {
-        id: .id,
-        set: .set,
-        set_name: .set_name,
-        collector_number: .collector_number,
-        finishes: (.finishes // []),
-        promo_types: (.promo_types // []),
-        games: (.games // []),
-        released_at: .released_at,
-        border_color: .border_color,
-        frame_effects: (.frame_effects // []),
-        full_art: (.full_art // false),
-        faces: (if .card_faces then
-          [.card_faces[] | {
-            normal: (.image_uris.normal // $card.image_uris.normal),
-            art_crop: (.image_uris.art_crop // $card.image_uris.art_crop)
-          }]
-        else
-          [{normal: .image_uris.normal, art_crop: .image_uris.art_crop}]
-        end)
-      }
+      entry: ($card | printing_entry)
     }
   ] |
   group_by(.oracle_id) |
@@ -104,13 +108,13 @@ if [ ! -f "$OUTPUT" ]; then
 fi
 
 # Count distinct paper printings independently of the multiple-art catalog.
-# This file carries finish facts and printing keys only.
-jq -c --argjson exclude "$NON_PLAYABLE" '
+# Keep exact faces in this sidecar for owner-art admission.
+jq -c --argjson exclude "$NON_PLAYABLE" "$PRINTING_ENTRY_JQ"'
   [.[] |
     (.oracle_id // .card_faces[0].oracle_id) as $oracle_id |
     select($oracle_id != null and (.games | index("paper"))) |
     select(.layout as $l | $exclude | index($l) | not) |
-    {oracle_id: $oracle_id, set, collector_number, finishes, promo_types, games}
+    printing_entry + {oracle_id: $oracle_id}
   ] |
   group_by(.oracle_id) |
   map(unique_by([.set, .collector_number]) |

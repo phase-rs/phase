@@ -21,7 +21,7 @@ vi.mock("../../adapter/wasm-adapter", () => ({
 vi.mock("../scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: io.printings,
-  getSingletonFinishPrinting: async () => undefined,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
 vi.mock("../engineRuntime", () => ({ deckSupplyForFormat: io.supply }));
 

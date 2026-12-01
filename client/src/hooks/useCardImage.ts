@@ -11,6 +11,7 @@ import type { VisualCandidateGroup } from "../services/visualPacks/repository.ts
 import type { CardImageSource, ImageRungs } from "../services/visualPacks/types.ts";
 import { getEffectiveOffline, useEffectiveOffline } from "../stores/connectivityStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import type { SourcePrinting } from "./useLegacyCardImage.ts";
 import { nextImageSourceIndex } from "./imageSourceLadder.ts";
 import {
   BoundedCache,
@@ -54,6 +55,7 @@ interface OwnerInput {
   faceIndex: number;
   setCode: string;
   collectorNumber: string;
+  finishedPrinting?: SourcePrinting;
   size: ImageSize;
   language: string;
   offline: boolean;
@@ -103,9 +105,9 @@ function ownerExactGroups(id: string, faceIndex: number, language: string, size:
 }
 
 function admittedPrinting(authority: OwnerArtAuthority, input: OwnerInput) {
-  return authority.oracleId && authority.printings
-    ? matchSourcePrinting(authority.printings, input)
-    : null;
+  if (!authority.oracleId) return null;
+  return matchSourcePrinting(authority.printings ?? [], input)
+    ?? (authority.singleton ? matchSourcePrinting([authority.singleton], input) : null);
 }
 
 function presentationResult(
@@ -363,6 +365,7 @@ export function useCardImage(cardName: string, options?: UseCardImageOptions): C
         setCode,
         collectorNumber,
         catalogVersion,
+        owner.finish !== undefined,
         size,
         language,
         offline,
@@ -370,6 +373,7 @@ export function useCardImage(cardName: string, options?: UseCardImageOptions): C
       ]),
       cardName, oracleId, faceName,
       faceIndex, setCode, collectorNumber, size, language, offline,
+      finishedPrinting: owner.finish === undefined ? undefined : { setCode, collectorNumber },
     };
   }
   const overlay = useOwnerCardImageOverlay(input, ownerArt.reload);

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   commanderEligible: vi.fn(async (_name: string) => false),
   partners: vi.fn(async (..._args: unknown[]) => [] as string[]),
   printings: vi.fn(),
+  canonicalPrinting: vi.fn(),
   oracleId: "witness",
 }));
 
@@ -36,7 +37,7 @@ vi.mock("../../../adapter/wasm-adapter", () => ({
 vi.mock("../../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../services/scryfall")>(),
   getCardPrintings: mocks.printings,
-  getSingletonFinishPrinting: async () => undefined,
+  getCanonicalFinishPrinting: mocks.canonicalPrinting,
 }));
 vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: null, isLoading: false }),
@@ -63,6 +64,7 @@ beforeEach(async () => {
   mocks.commanderEligible.mockReset().mockResolvedValue(false);
   mocks.partners.mockReset().mockResolvedValue([]);
   mocks.printings.mockReset();
+  mocks.canonicalPrinting.mockReset().mockResolvedValue(undefined);
   mocks.oracleId = "witness";
   usePreferencesStore.setState({ artChain: [], artOverrides: {} });
 });
@@ -293,6 +295,42 @@ it.each([
   expect(submitted.printings).toEqual([{
     section: "main_deck", name: medallionName, count: 1,
     printing: { set_code: "cmm", collector_number: "401", finish: { foil: "standard" } },
+  }]);
+});
+
+it.each(["menu", "picker"] as const)("toggles one name-added default-art copy from the %s", async (control) => {
+  const name = "Eternal Witness";
+  mocks.printings.mockResolvedValue([witnessPrinting]);
+  mocks.canonicalPrinting.mockResolvedValue(witnessPrinting);
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  act(() => {
+    result.current.handleAddCard({ name } as ScryfallCard);
+    result.current.handleAddCard({ name } as ScryfallCard);
+  });
+  const [entry] = result.current.deck.main;
+  expect(entry).toEqual({ name, count: 2 });
+  const target = { entry, section: "main" as const };
+  if (control === "menu") {
+    render(<DeckCardContextMenu x={20} y={20} cardName={name} entry={entry}
+      oracleId={mocks.oracleId} hasAlternates hasOverride={false}
+      onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()}
+      onFinish={(finish) => result.current.handleChangePrinting(target, finish)} />);
+  } else {
+    render(<PrintingPickerModal cardName={name} oracleId={mocks.oracleId} entry={entry}
+      onClose={vi.fn()} onApplyPrinting={(finish, source) => result.current.handleChangePrinting(target, finish, source)} />);
+  }
+  fireEvent.click(await screen.findByRole(control === "menu" ? "menuitemradio" : "button", { name: "Foil" }));
+  expect(result.current.deck.main).toEqual([
+    { name, count: 1 }, { name, count: 1, finishIntent: "foil" },
+  ]);
+  expect(usePreferencesStore.getState()).toMatchObject({ artChain: [], artOverrides: {} });
+  const deck = await submitParsedDeck(result.current.deck);
+  expect(deck.main_deck).toEqual([name, name]);
+  expect(deck.printings).toEqual([{
+    section: "main_deck", name, count: 1,
+    printing: { set_code: "cmm", collector_number: "286", finish: { foil: "standard" } },
   }]);
 });
 

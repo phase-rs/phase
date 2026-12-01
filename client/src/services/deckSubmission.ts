@@ -8,7 +8,7 @@ import {
 } from "../stores/preferencesStore";
 import { selectSubmissionPrinting } from "./artSelection";
 import { expandParsedDeck, type ExpandedDeck, type FinishIntent, type ParsedDeck } from "./deckParser";
-import { getCardPrintings, getSingletonFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "./scryfall";
+import { getCardPrintings, getCanonicalFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "./scryfall";
 
 export type SubmissionArtSnapshot = Readonly<{
   artChain: ArtChainEntry[];
@@ -190,14 +190,14 @@ async function annotate<T extends SubmissionDeck>(
     await Promise.all(identities.values());
     if (expired()) return deck;
     const rows: CanonicalDeckPrinting[] = [];
-    const selected: { context: EntryContext; oracleId: string; art: PrintingEntry | null }[] = [];
+    const selected: { context: EntryContext; oracleId: string; printings: PrintingEntry[]; art: PrintingEntry | null }[] = [];
     for (const context of contexts) {
       const identity = await identities.get(context.name);
       if (!identity || !(context.count > 0)) continue;
       const art = selectSubmissionPrinting(
         identity.oracleId, identity.printings, snapshot.artChain, snapshot.artOverrides, context.source,
       );
-      selected.push({ context, oracleId: identity.oracleId, art });
+      selected.push({ context, ...identity, art });
       if (art) appendPrinting(rows, context, art);
     }
     if (expired()) return deck;
@@ -210,11 +210,11 @@ async function annotate<T extends SubmissionDeck>(
     if (printingPolicy === "art-only") return validatedBase;
 
     // Preserve validated art on timeout. Concurrent lookups share one catalog request.
-    const matches = await Promise.all(selected.map(async ({ context, oracleId, art }) => {
+    const matches = await Promise.all(selected.map(async ({ context, oracleId, printings, art }) => {
       const { section, source, finishIntent } = context;
       const canResolveFinish = section === "main_deck" || section === "sideboard" || section === "commander";
       const match = art ?? (canResolveFinish && (source || finishIntent)
-        ? await getSingletonFinishPrinting(oracleId)
+        ? await getCanonicalFinishPrinting(oracleId, printings)
         : undefined);
       return { context, art, match, canResolveFinish };
     }));

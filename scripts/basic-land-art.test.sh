@@ -235,6 +235,8 @@ if [[ $# -eq 2 ]]; then
   jq -e --arg id "$singleton" 'has($id) | not' "$dir/finish-index.json" >/dev/null
   jq -e --arg id "$singleton" '
     .[$id] | .set == "eoe" and .collector_number == "204"
+      and .id == "2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2"
+      and (.faces[0].normal | contains("/2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2.jpg"))
       and .finishes == ["nonfoil", "foil"] and (.games | index("paper")) != null
   ' "$dir/finish-index-singletons.json" >/dev/null
   jq -c 'map_values(map(del(.finishes, .promo_types, .games)))' "$dir/finish-index.json" > "$dir/art-only-index.json"

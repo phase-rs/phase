@@ -6,7 +6,7 @@ import { DeckCardContextMenu } from "../DeckCardContextMenu";
 vi.mock("../../../services/scryfall", async (original) => ({
   ...await original<typeof import("../../../services/scryfall")>(),
   getCardPrintings: vi.fn(),
-  getSingletonFinishPrinting: async () => undefined,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
 
 afterEach(cleanup);

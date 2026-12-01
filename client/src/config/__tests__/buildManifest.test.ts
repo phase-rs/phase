@@ -1,7 +1,10 @@
 // @vitest-environment node
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { loadConfigFromFile, type Plugin, type PluginOption } from "vite";
+import { loadConfigFromFile, resolveConfig, type Plugin, type PluginOption } from "vite";
+import type { VitePluginPWAAPI } from "vite-plugin-pwa";
 import { describe, expect, it, vi } from "vitest";
 
 const CLIENT = path.resolve(__dirname, "../../..");
@@ -72,3 +75,29 @@ describe("build manifest", () => {
     }
   });
 });
+
+it("emits an offline runtime route for the singleton printing catalog", async () => {
+  const outDir = await mkdtemp(path.join(tmpdir(), "phase-worker-test-"));
+  try {
+    const config = await resolveConfig({
+      root: CLIENT, logLevel: "silent", publicDir: false, build: { outDir },
+    }, "build", "production");
+    const pwa = config.plugins.find((plugin) => plugin.name === "vite-plugin-pwa");
+    const api = pwa?.api as VitePluginPWAAPI;
+    await api.generateSW();
+    const worker = await readFile(path.join(outDir, "sw.js"), "utf8");
+    const route = worker.match(/registerRoute\(\s*\/((?:\\.|[^/\\])+?)\/\s*,\s*new \w+\.StaleWhileRevalidate\(\{\s*["']?cacheName["']?\s*:\s*["']data-json["']/)?.[1];
+    expect(route).toBeDefined();
+    const pattern = new RegExp(route!);
+    expect(pattern.test("https://phase.rs/scryfall-printings.json")).toBe(true);
+    expect(pattern.test("https://phase.rs/scryfall-printings-singletons.json")).toBe(true);
+    // Workbox only accepts cross-origin RegExp matches that start at index zero.
+    for (const prefix of ["https://data.phase-rs.dev", "https://data.phase-rs.dev/staging"]) {
+      for (const catalog of ["scryfall-printings-singletons", "scryfall-printings", "scryfall-data"]) {
+        expect(pattern.exec(`${prefix}/${catalog}.json`)?.index).toBe(0);
+      }
+    }
+  } finally {
+    await rm(outDir, { recursive: true, force: true });
+  }
+}, 30_000);
