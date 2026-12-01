@@ -1344,3 +1344,93 @@ test("fifth review F1: crossing the menu preserves a held stack drag and saves t
   expect(saved.dx).toBe(expectedDrop.dx);
   expect(Math.abs(saved.dy - expectedDrop.dy)).toBeLessThan(0.05);
 });
+
+test("sixth review F1: menu-anchored short stack keeps screen position across both anchor axes", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 360 });
+  await loadBoard(page, { dock: "left", scale: 0.5, shockOnly: true, logPanelLastChoice: "closed" });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  await expect(done).toBeVisible();
+  const panel = page.getByTestId("stack-panel");
+  const widget = page.locator('[data-flex-zone="stackPanel"]');
+  await waitForStill(panel);
+  const start = await rectangle(panel);
+  const menu = await rectangle(page.locator("[data-game-menu-anchor]"));
+  const board = await rectangle(widget.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " contain-paint ")][1]'));
+  // Unlike the tall-window case, the menu must actually determine CSS top.
+  expect(Math.abs(start.y - menu.y - menu.height - 8)).toBeLessThan(1);
+  expect(menu.x + menu.width - start.x).toBeGreaterThan(10);
+  expect(start.x + start.width - menu.x).toBeGreaterThan(10);
+  expect(start.x + 80 - menu.x - menu.width).toBeGreaterThan(10);
+  expect(board.x + board.width - start.x - start.width - 96).toBeGreaterThan(10);
+  expect(start.y - board.y - 12).toBeGreaterThan(10);
+  expect(board.y + board.height - start.y - start.height - 12).toBeGreaterThan(10);
+  const cssAnchor = () => widget.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { x: Number.parseFloat(style.left), y: Number.parseFloat(style.top) };
+  });
+  const initialAnchor = await cssAnchor();
+  expect(await widget.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const matrix = new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform);
+    return {
+      dx: matrix.e, dy: matrix.f,
+      safe: ["top", "bottom", "left", "right"].map((edge) =>
+        Number.parseFloat(style.getPropertyValue(`--stack-safe-${edge}`)) || 0),
+    };
+  })).toEqual({ dx: 0, dy: 0, safe: [0, 0, 0, 0] });
+  const savedOffset = () => page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!)
+    .state.flexLayout.widgets.stackPanel as { dx: number; dy: number });
+  const heldError = (expectedX: number) => panel.evaluate(async (element, expected) => {
+    let error = 0;
+    for (let frame = 0; frame < 8; frame++) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      requestAnimationFrame(() => resolve());
+      await promise;
+      const box = element.getBoundingClientRect();
+      error = Math.max(error, Math.abs(box.x - expected.x), Math.abs(box.y - expected.y));
+    }
+    return error;
+  }, { x: expectedX, y: start.y });
+  const title = page.getByRole("button", { name: "Collapse stack panel", exact: true })
+    .locator("..").locator("..").getByText("Stack", { exact: true });
+  await hitTest(title);
+  const grab = await rectangle(title);
+  const pointer = { x: grab.x + grab.width / 2, y: grab.y + grab.height / 2 };
+  await page.mouse.move(pointer.x, pointer.y);
+  await page.mouse.down();
+  await page.mouse.move(pointer.x + 80, pointer.y);
+  const crossingError = await heldError(start.x + 80);
+  const clearedAnchor = await cssAnchor();
+  // Establish the causal anchor change before asserting its screen-space effect.
+  expect(initialAnchor.y - clearedAnchor.y).toBeGreaterThan(10);
+  expect(crossingError).toBeLessThan(1);
+  expect(await savedOffset()).toEqual({ dx: 0, dy: 0 });
+
+  // The same invariant must cover horizontal anchor changes, not just menu top.
+  await widget.evaluate((element) => element.style.setProperty("--stack-safe-left", "32px"));
+  const shiftedError = await heldError(start.x + 80);
+  const shiftedAnchor = await cssAnchor();
+  expect(shiftedAnchor.x - clearedAnchor.x).toBeGreaterThan(10);
+  expect(shiftedError).toBeLessThan(1);
+  await page.mouse.move(pointer.x + 96, pointer.y);
+  expect(await heldError(start.x + 96)).toBeLessThan(1);
+  expect(await savedOffset()).toEqual({ dx: 0, dy: 0 });
+  const dropAnchor = await cssAnchor();
+  const expectedDrop = { dx: Math.round(start.x + 96 - board.x - dropAnchor.x), dy: Math.round(start.y - board.y - dropAnchor.y) };
+  await page.mouse.up();
+  await expect.poll(savedOffset).toEqual(expectedDrop);
+  await done.click();
+  await expect(done).toHaveCount(0);
+  await waitForStill(panel);
+  const dropped = await rectangle(panel);
+  expect(Math.abs(dropped.x - start.x - 96)).toBeLessThan(1);
+  expect(Math.abs(dropped.y - start.y)).toBeLessThan(1);
+  expect(await savedOffset()).toEqual(expectedDrop);
+  await expectBoundedHeader(page);
+});

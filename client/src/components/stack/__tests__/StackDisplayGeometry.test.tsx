@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, render, renderHook, screen } from "@testing-library/react";
 
 import { StackDisplay } from "../StackDisplay.tsx";
-import { useDraggableWidget, type DraggableWidgetProps, type WidgetOffsetBounds } from "../../../hooks/useDraggableWidget.ts";
+import { useDraggableWidget, type DraggableTarget, type DraggableWidgetProps, type PanInfo, type WidgetOffsetBounds } from "../../../hooks/useDraggableWidget.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useTargetingPromptStore } from "../../../stores/targetingPromptStore.ts";
@@ -11,6 +11,13 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import type { StackEntry } from "../../../adapter/types.ts";
+
+function panInfo(x: number, y: number): PanInfo {
+  return {
+    offset: { x, y }, point: { x, y },
+    delta: { x: 0, y: 0 }, velocity: { x: 0, y: 0 },
+  };
+}
 
 // Isolate panel geometry from card rendering and animation clocks. The real
 // offset consumer still receives StackDisplay's bounds; no test-side clamp.
@@ -204,9 +211,10 @@ it("preserves a live gesture across bounds and preference changes, fits release,
   );
   const offset = () => ({ dx: result.current.x.get(), dy: result.current.y.get() });
   act(() => {
-    result.current.onDragStart();
+    result.current.onDragStart(new MouseEvent("mousedown"), panInfo(0, 0));
     result.current.x.set(80);
     result.current.y.set(-100);
+    result.current.onDrag!(new MouseEvent("mousemove"), panInfo(80, -100));
   });
   // A menu crossing changes a bound during the gesture. Assert the production
   // motion values immediately: Framer's next frame can hide saved-offset replay.
@@ -221,4 +229,97 @@ it("preserves a live gesture across bounds and preference changes, fits release,
   expect(usePreferencesStore.getState().flexLayout.widgets.stackPanel).toEqual({ dx: 80, dy: -90 });
   act(() => usePreferencesStore.getState().setFlexWidgetOffset("stackPanel", { dx: 60, dy: 80 }));
   expect(offset()).toEqual({ dx: 60, dy: 80 });
+});
+
+it("preserves screen position across both anchor axes, moves from the original grab, and fits the current drop", () => {
+  useUiStore.setState({ flexEditMode: true });
+  usePreferencesStore.getState().setFlexWidgetOffset("stackPanel", { dx: 60, dy: 80 });
+  const anchor = { x: 100, y: 200 };
+  const rendered = { dx: 60, dy: 80 };
+  const node = document.createElement("div");
+  node.style.transform = "matrix(1, 0, 0, 1, 60, 80)";
+  // Supply only browser geometry: rendered transform may lag live motion values.
+  vi.stubGlobal("DOMMatrixReadOnly", class {
+    e = rendered.dx;
+    f = rendered.dy;
+  });
+  vi.spyOn(node, "getBoundingClientRect").mockImplementation(() =>
+    new DOMRect(anchor.x + rendered.dx, anchor.y + rendered.dy, 200, 228));
+  const limits = { left: -200, right: 400, top: -200, bottom: 400 };
+  const { result, rerender } = renderHook(
+    ({ bounds }) => useDraggableWidget({ kind: "widget", key: "stackPanel" }, bounds),
+    { initialProps: { bounds: limits } },
+  );
+  result.current.ref.current = node;
+  const position = () => ({ x: anchor.x + result.current.x.get(), y: anchor.y + result.current.y.get() });
+  const pointer = (dx: number, dy: number) => act(() => {
+    // Framer writes its original, uncompensated translation before onDrag.
+    rendered.dx = 60 + dx;
+    rendered.dy = 80 + dy;
+    result.current.x.set(rendered.dx);
+    result.current.y.set(rendered.dy);
+    result.current.onDrag!(new MouseEvent("mousemove"), panInfo(dx, dy));
+  });
+  act(() => {
+    // Production ordering: first raw move/render, queued start, queued onDrag.
+    rendered.dx = 68;
+    result.current.x.set(68);
+    result.current.onDragStart(new MouseEvent("mousemove"), panInfo(8, 0));
+    result.current.onDrag!(new MouseEvent("mousemove"), panInfo(8, 0));
+  });
+  pointer(80, -20);
+  expect(position()).toEqual({ x: 240, y: 260 });
+  anchor.x += 40;
+  anchor.y -= 30;
+  // Same bounds: compensation must not depend on a translation-limit change.
+  rerender({ bounds: limits });
+  expect(position()).toEqual({ x: 240, y: 260 });
+  pointer(80, -20);
+  expect(position()).toEqual({ x: 240, y: 260 });
+  pointer(96, -8);
+  expect(position()).toEqual({ x: 256, y: 272 });
+  rerender({ bounds: { ...limits, right: 110, bottom: 96 } });
+  pointer(96, -8);
+  expect(position()).toEqual({ x: 256, y: 272 });
+  expect(usePreferencesStore.getState().flexLayout.widgets.stackPanel).toEqual({ dx: 60, dy: 80 });
+  act(() => result.current.onDragEnd());
+  expect(position()).toEqual({ x: 250, y: 266 });
+  expect(usePreferencesStore.getState().flexLayout.widgets.stackPanel).toEqual({ dx: 110, dy: 96 });
+  act(() => usePreferencesStore.getState().setFlexWidgetOffset("stackPanel", { dx: 60, dy: 80 }));
+  expect(position()).toEqual({ x: 200, y: 250 });
+});
+
+it.each([
+  { kind: "opponentHud", tableSize: "multiplayer" },
+  { kind: "opponentHud", tableSize: "oneVsOne" },
+  { kind: "widget", key: "playerHud" },
+  { kind: "widget", key: "opponentPiles" },
+  { kind: "widget", key: "playerPiles" },
+  { kind: "widget", key: "actionRail" },
+] satisfies DraggableTarget[])("retains unbounded drag/persistence for $kind $key $tableSize", (target) => {
+  useUiStore.setState({ flexEditMode: true });
+  const store = usePreferencesStore.getState();
+  const save = (offset: { dx: number; dy: number }) => target.kind === "widget"
+    ? store.setFlexWidgetOffset(target.key, offset)
+    : store.setFlexOpponentHudOffset(target.tableSize, offset);
+  save({ dx: 60, dy: 80 });
+  const { result } = renderHook(() => useDraggableWidget(target));
+  act(() => {
+    result.current.onDragStart(new MouseEvent("mousedown"), panInfo(0, 0));
+    result.current.x.set(83.4);
+    result.current.y.set(-90.6);
+    save({ dx: 20, dy: 30 });
+  });
+  expect({ dx: result.current.x.get(), dy: result.current.y.get() }).toEqual({ dx: 83.4, dy: -90.6 });
+  act(() => result.current.onDragEnd());
+  const layout = usePreferencesStore.getState().flexLayout;
+  expect(target.kind === "widget" ? layout.widgets[target.key] : layout.opponentHudByTableSize[target.tableSize])
+    .toEqual({ dx: 83, dy: -91 });
+  act(() => {
+    result.current.onDragStart(new MouseEvent("mousedown"), panInfo(0, 0));
+    result.current.x.set(10);
+    result.current.y.set(-10);
+  });
+  act(() => result.current.onDragEnd());
+  expect({ dx: result.current.x.get(), dy: result.current.y.get() }).toEqual({ dx: 0, dy: 0 });
 });
