@@ -930,14 +930,35 @@ fn parse_life_verb_remainder<'a>(
 
     let subject_predicate = format!(" {third_person} ");
     nom_on_lower(text, lower, |input| {
-        let (rest, _) = (
+        let (rest, (skipped, _)) = (
             take_until::<_, _, OracleError<'_>>(subject_predicate.as_str()),
             tag(subject_predicate.as_str()),
         )
             .parse(input)?;
+        // CR 608.2c fail-closed: a subject span containing its own life verb
+        // ("you lose 1 life and that opponent gains 1 life" — Game of Chaos's
+        // loss body) is a swallowed complete leg, not a subject. Yielding
+        // here would resolve the survivor against a defaulted subject while
+        // silently dropping the other half, so decline and let the clause
+        // report unsupported instead.
+        if life_verb_in_subject_span(&skipped.to_ascii_lowercase()) {
+            return Err(oracle_err(input));
+        }
         Ok((rest, ()))
     })
     .map(|(_, rest)| rest)
+}
+
+/// True when a would-be life-clause subject span contains a space-delimited
+/// life verb of its own — the Game of Chaos reversal signature. Legitimate
+/// subjects ("you", "each opponent", "that opponent", "target player") never
+/// carry verbs.
+fn life_verb_in_subject_span(skipped_lower: &str) -> bool {
+    // Pad so a leading verb still matches with boundary checks.
+    let padded = format!(" {skipped_lower} ");
+    [" lose ", " loses ", " gain ", " gains "]
+        .iter()
+        .any(|verb| padded.contains(verb))
 }
 
 /// CR 119.3 + CR 102.1: "gain 1 life for each player" (a/an/1) → the count of

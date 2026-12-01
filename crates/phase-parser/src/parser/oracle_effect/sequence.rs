@@ -12978,17 +12978,11 @@ mod tests {
     }
 
     #[test]
-    fn bare_and_keeps_coin_flip_branch_conjuncts_together() {
-        // CR 705: "If you win/lose the flip, A and B" gates BOTH conjuncts —
-        // splitting severs B from the branch and it resolves unconditionally
-        // (Sorcerer's Strongbox, Negative Zone Portal). The whole branch
-        // sentence stays one chunk so the flip fold consumes it entirely.
-        let chunks =
-            clause_texts("If you win the flip, sacrifice this artifact and draw three cards.");
-        assert_eq!(
-            chunks,
-            vec!["If you win the flip, sacrifice this artifact and draw three cards"]
-        );
+    fn bare_and_keeps_portal_lose_body_together() {
+        // CR 705.2 + CR 608.2c: Negative Zone Portal's lose sentence holds
+        // both conjuncts — splitting would sever the return from the branch
+        // and it would resolve unconditionally. (Win-side holding is pinned
+        // by coin_flip_outcome_sentence_stays_one_chunk.)
         let chunks =
             clause_texts("If you lose the flip, sacrifice ~ and return a card exiled with it at random to its owner's hand.");
         assert_eq!(

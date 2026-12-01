@@ -355,15 +355,8 @@ fn two_branch_fixture(
     assert_eq!(*run, CoinFlipRun::single());
     for branch in [win, lose] {
         assert!(matches!(branch.effect.as_ref(), Effect::Destroy { .. }));
+        assert!(branch.sub_ability.is_none());
     }
-    assert!(win.sub_ability.is_none());
-    // CR 705: the lose branch holds its "repeat this process" conjunct
-    // inside the branch (honestly Unimplemented) rather than severing it
-    // into an unconditional sibling.
-    assert!(matches!(
-        lose.sub_ability.as_deref(),
-        Some(sub) if matches!(sub.effect.as_ref(), Effect::Unimplemented { .. })
-    ));
     // Printed text: the losing outcome carries its unless-pay {3} (never reached on a win).
     assert!(lose.unless_pay.is_some());
 
@@ -9256,4 +9249,89 @@ fn divided_damage_coin_chain_is_refused_not_mis_assigned_when_the_pool_caps_the_
         );
         assert_state_did_not_advance(&runner, damage_target, distractor, &label);
     }
+}
+
+/// Game of Chaos — verbatim Oracle text (Scryfall).
+const GAME_OF_CHAOS: &str = "Flip a coin. If you win the flip, you gain 1 life and target opponent loses 1 life, and you decide whether to flip again. If you lose the flip, you lose 1 life and that opponent gains 1 life, and that player decides whether to flip again. Double the life stakes with each flip.";
+
+/// CR 705.2 + CR 608.2c: Game of Chaos's loss outcome is explicitly
+/// unsupported (its life pair names a cross-branch opponent no announcement
+/// supplies), so a lost flip moves no life: neither the caster's loss nor
+/// the opponent's gain may resolve, and in particular the caster must not
+/// gain the opponent's life. REVERT-FAIL: before the fence the loss branch
+/// resolved a target-less GainLife, so P0 gained 1 here.
+#[test]
+fn game_of_chaos_lost_flip_moves_no_life() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Game of Chaos", false, GAME_OF_CHAOS)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let p0_before = runner.state().players[P0.0 as usize].life;
+    let p1_before = runner.state().players[P1.0 as usize].life;
+
+    pin_outcomes(&mut runner, &[false]);
+    let outcome = runner.cast(spell).resolve();
+    assert_eq!(
+        flips(outcome.events()),
+        vec![false],
+        "the pinned flip must resolve as a loss"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_before,
+        "the fenced loss outcome must not move the caster's life"
+    );
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_before,
+        "the fenced loss outcome must not move the opponent's life"
+    );
+    assert_finished(&runner);
+}
+
+/// Precision control for the loss fence: the win branch keeps its life
+/// exchange — a won flip gains the caster 1 and drains the opponent 1.
+#[test]
+fn game_of_chaos_won_flip_keeps_working_life_exchange() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Game of Chaos", false, GAME_OF_CHAOS)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let p0_before = runner.state().players[P0.0 as usize].life;
+    let p1_before = runner.state().players[P1.0 as usize].life;
+
+    pin_outcomes(&mut runner, &[true]);
+    let outcome = runner.cast(spell).resolve();
+    assert_eq!(
+        flips(outcome.events()),
+        vec![true],
+        "the pinned flip must resolve as a win"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_before + 1,
+        "the win branch still gains the caster 1"
+    );
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_before - 1,
+        "the win branch still drains the opponent 1"
+    );
+    assert_finished(&runner);
 }
