@@ -11331,6 +11331,27 @@ fn prepare_zone_move_proposal(
 /// the library through the library authority without constructing a zone-change proposal
 /// or consulting replacements. Without a stated position it remains in place. The single
 /// authority for both movers (the legacy per-member mover and the staged consultation).
+/// CR 701.24b: Placing a found card within its own library is a synchronous
+/// reorder through the same authority as the zone movers.
+pub(crate) fn place_within_own_library(
+    state: &mut GameState,
+    member: ObjectIncarnationRef,
+    position: &LibraryPosition,
+    events: &mut Vec<GameEvent>,
+) -> Option<ZoneMoveCompletion> {
+    let object = state.objects.get(&member.object_id)?;
+    if object.incarnation != member.incarnation || object.zone != Zone::Library {
+        return None;
+    }
+    Some(library_to_library_completion(
+        state,
+        member.object_id,
+        member,
+        Some(position),
+        events,
+    ))
+}
+
 fn library_to_library_completion(
     state: &mut GameState,
     obj_id: ObjectId,

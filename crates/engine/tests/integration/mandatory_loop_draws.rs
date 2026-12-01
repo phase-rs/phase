@@ -3548,6 +3548,82 @@ fn a_proposal_without_end_shortened_at_the_current_place_gives_the_shortener_pri
     bolt_p0_then_draw(&mut runner);
 }
 
+/// CR 732.2b + CR 732.2a: an unmeasured predecessor WithoutEnd offer (headroom Unmeasured, empty
+/// period, no per_cycle) stores deliverable_capacity Some(0) upon declaring WithoutEnd.
+/// That zero-capacity proposal round-trips through checked restore (persisted game state),
+/// permits immediate shortening at place 0 where the shortener (P1) receives priority and can
+/// make a different choice (cast Lightning Bolt), while shortening at positive repetitions (>= 1)
+/// is refused because positive repetitions require proof (#10543).
+#[test]
+fn a_predecessor_without_end_proposal_round_trips_and_shortens_at_zero() {
+    let Some(mut runner) = at_a_without_end_offer() else {
+        return;
+    };
+    // Convert the live offer into an unmeasured predecessor WithoutEnd offer:
+    let WaitingFor::LoopShortcut {
+        schema,
+        certificate,
+        period,
+        ..
+    } = &mut runner.state_mut().waiting_for
+    else {
+        panic!("at an offer");
+    };
+    schema.headroom = engine::analysis::decision_template::RepresentableHeadroom::Unmeasured;
+    certificate.per_cycle = None;
+    *period = engine::game::period_confirm::ConfirmedPeriod::default();
+
+    // Declare WithoutEnd on this unmeasured offer
+    runner
+        .act(DECLARE_WITHOUT_END)
+        .expect("declare WithoutEnd succeeds");
+    let WaitingFor::RespondToShortcut { proposal, .. } = &runner.state().waiting_for else {
+        panic!("must enter RespondToShortcut");
+    };
+    assert_eq!(proposal.deliverable_capacity, Some(0));
+    assert_eq!(proposal.count, IterationCount::WithoutEnd);
+
+    // Shortening at a positive repetition (>= 1) is refused because positive repetitions require proof
+    let positive_shorten_err = runner.act(GameAction::RespondToShortcut {
+        response: ShortcutResponse::Shorten { at_iteration: 1 },
+    });
+    assert!(
+        positive_shorten_err.is_err(),
+        "shortening at 1 on an unproved zero-capacity WithoutEnd proposal must be refused"
+    );
+
+    // Round-trip through persistence: checked restore must succeed and admit Some(0)
+    let payload = serde_json::to_value(runner.state()).expect("serializes");
+    let restored_state =
+        serde_json::from_value::<engine::types::game_state::PersistedGameState>(payload)
+            .expect("persisted state decodes")
+            .into_game_state()
+            .expect("checked restore succeeds for zero-capacity WithoutEnd proposal");
+    let mut restored_runner = GameRunner::from_state(restored_state);
+
+    // Shortening at zero succeeds on the restored proposal
+    let shortened = restored_runner
+        .act(GameAction::RespondToShortcut {
+            response: ShortcutResponse::Shorten { at_iteration: 0 },
+        })
+        .expect("place 0 is admitted on the restored zero-capacity WithoutEnd proposal");
+
+    let state = restored_runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1),
+        "P1 receives priority after shortening at 0; got {:?}",
+        state.waiting_for
+    );
+    assert!(!shortened.events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged {
+            to: Zone::Battlefield,
+            ..
+        }
+    )));
+    bolt_p0_then_draw(&mut restored_runner);
+}
+
 /// CR 732.2b + CR 732.2c: shortened at a later place, the proposal performs the loop up to it
 /// and the shortener holds priority there.
 #[test]
@@ -4972,6 +5048,22 @@ fn a_shuffle_only_the_replay_draws_until_stack_empty_is_offered() {
 
 /// Banisher Priest against two Grizzly Bears, passed to P0's offer and declared without end: P1's
 /// response window over a proposal no count above zero is taken from.
+/// A responder window on a proposal WITHOUT END whose counted take performs: Wood Elves beside
+/// P1's Soul Warden. A proposal without end has no ending point, so its places run past the
+/// engine's budget — the one proposal shape whose published range does.
+#[allow(dead_code)]
+pub(crate) fn performing_without_end_window() -> Option<GameState> {
+    let leg = "wood elves beside P1's soul warden";
+    let board = Board {
+        soul_warden: Some(P1),
+        ..WOOD_ELVES
+    };
+    let offered = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60)?;
+    assert_out_offer(&offered, leg);
+    assert_counted_take_performs(offered.state(), leg);
+    Some(admitted(offered.state(), P0, DECLARE_WITHOUT_END, leg).0)
+}
+
 pub(crate) fn two_targets_without_end_window() -> Option<GameState> {
     let offered = run(TWO_TARGETS, LoopDetectionMode::Interactive, Drive::Pass, 60)?;
     assert_out_offer(&offered, "two targets");

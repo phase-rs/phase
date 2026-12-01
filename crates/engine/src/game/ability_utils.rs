@@ -2901,20 +2901,32 @@ pub(crate) fn declared_group_player_slot(
     root: &ResolvedAbility,
     group: crate::types::ability::ChosenGroupId,
 ) -> Option<Option<(usize, PlayerId)>> {
+    declared_group_player_slots(root, group).map(|slots| slots.into_iter().next())
+}
+
+/// All player slots announced by the first node tagged with `group`, in
+/// declared-slot order. A local declaration with no player slots returns an
+/// empty vector, while an absent declaration returns `None`.
+pub(crate) fn declared_group_player_slots(
+    root: &ResolvedAbility,
+    group: crate::types::ability::ChosenGroupId,
+) -> Option<Vec<(usize, PlayerId)>> {
     let mut found = None;
     walk_declared_slots(
         root,
         DeclaredNumbering::of(root),
         &mut |node, _, declared| {
             if found.is_none() && node.declares_chosen_group == Some(group) {
-                found = Some(declared.and_then(|declared| {
+                found = Some(
                     declared
-                        .slots()
-                        .find_map(|(position, slot)| match node.targets[position] {
+                        .into_iter()
+                        .flat_map(NodeDeclaredSlots::slots)
+                        .filter_map(|(position, slot)| match node.targets[position] {
                             TargetRef::Player(player) => Some((slot, player)),
                             TargetRef::Object(_) => None,
                         })
-                }));
+                        .collect(),
+                );
             }
         },
     );
@@ -31919,12 +31931,15 @@ mod tests {
             "a tagged node that announced no player"
         );
         assert_eq!(declared_group_player_slot(&root, g4), None, "no such group");
+        assert_eq!(declared_group_player_slots(&root, g3), Some(vec![]));
+        assert_eq!(declared_group_player_slots(&root, g4), None);
 
         // The tagged node's player P1 follows a head `A`; per shape the chain before it differs.
         let a = ObjectId(77);
         let head = || change_zone_head(Zone::Exile, vec![TargetRef::Object(a)]);
         let check = |label: &str, build: &dyn Fn(ResolvedAbility) -> ResolvedAbility| {
-            let declared = build(node(Some(g1), vec![p(1)]));
+            let targets = vec![p(1), o(2), p(2)];
+            let declared = build(node(Some(g1), targets.clone()));
             let (slot, player) = declared_group_player_slot(&declared, g1)
                 .flatten()
                 .unwrap_or_else(|| panic!("{label}: tagged node found"));
@@ -31934,13 +31949,15 @@ mod tests {
                 p(1),
                 "{label}: lookup slot is the engine's slot"
             );
-            let mut pruned = node(Some(g1), vec![p(1)]);
-            pruned.illegal_local_target_slots = vec![0];
+            let slots = declared_group_player_slots(&declared, g1).expect("local group");
+            assert_eq!(slots, vec![(slot, PlayerId(1)), (slot + 2, PlayerId(2))]);
+            let mut pruned = node(Some(g1), targets);
+            pruned.illegal_local_target_slots = vec![0, 2];
             let validated = build(pruned);
             assert_eq!(
                 illegal_declared_target_slots(&declared, &declared, &validated),
-                vec![slot],
-                "{label}: the stamp marks the lookup's slot when the player is pruned"
+                slots.into_iter().map(|(slot, _)| slot).collect::<Vec<_>>(),
+                "{label}: both player slots match the stamp when pruned"
             );
             let tagged_node =
                 std::iter::successors(Some(&declared), |node| node.sub_ability.as_deref())

@@ -3726,7 +3726,9 @@ use crate::types::ability::{
 use crate::types::keywords::{FlashbackCost, KeywordKind, WardCost};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, StepEndManaAction};
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::{CostModifyMode, ProhibitionScope, StaticMode};
+use crate::types::statics::{
+    CostModifyMode, ProhibitionScope, SearchProhibitionSubject, StaticMode,
+};
 use crate::types::triggers::{PlaneswalkRole, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -6436,6 +6438,7 @@ fn mindlock_orb_routes_to_static_search_prohibition() {
         r.statics[0].mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
@@ -8050,6 +8053,98 @@ fn blocked_wurms_beyond_first_pump_have_dynamic_quantity_no_warning() {
             other => panic!("expected Pump, got {other:?}"),
         }
     }
+}
+
+/// CR 608.2k + CR 509.1g: in an observer BecomesBlocked trigger ("Whenever a
+/// Hero you control becomes blocked"), "for each creature blocking it" counts
+/// the blockers of THAT Hero — the trigger event's subject — not the source.
+/// She-Hulk's count therefore binds `EventParentTarget`, resolved through the
+/// same event narrowing as the sibling "that Hero" target.
+#[test]
+fn she_hulk_blocking_count_binds_the_event_subject() {
+    // Verbatim She-Hulk, Wallbreaker (MTGJSON Oracle text).
+    let r = parse(
+        "Trample\nOther Heroes you control have trample.\nWhenever a Hero you control becomes blocked, put a +1/+1 counter on that Hero for each creature blocking it.",
+        "She-Hulk, Wallbreaker",
+        &[Keyword::Trample],
+        &["Creature"],
+        &["Gamma", "Hero"],
+    );
+    let trigger = r
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::BecomesBlocked)
+        .expect("BecomesBlocked trigger");
+    let execute = trigger.execute.as_ref().expect("trigger payload");
+    let Effect::PutCounter { count, target, .. } = execute.effect.as_ref() else {
+        panic!("payload head must be PutCounter, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        *target,
+        TargetFilter::ParentTarget,
+        "counter target is the event anaphor"
+    );
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    } = count
+    else {
+        panic!("count must be dynamic, got {count:?}");
+    };
+    let TargetFilter::Typed(properties) = filter else {
+        panic!("count filter must be typed, got {filter:?}");
+    };
+    assert!(
+        properties.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::CombatRelation {
+                relation: CombatRelation::BlockPairing {
+                    direction: BlockPairDirection::CandidateIsBlocker,
+                    ..
+                },
+                subject: CombatRelationSubject::EventParentTarget,
+            }
+        )),
+        "count binds blockers of the event subject, got {:?}",
+        properties.properties
+    );
+    assert!(
+        !properties
+            .properties
+            .iter()
+            .any(|prop| matches!(prop, FilterProp::BlockingSource)),
+        "must not read blockers of the source: {:?}",
+        properties.properties
+    );
+}
+
+/// Mirror guard: self BecomesBlocked triggers ("Whenever this creature
+/// becomes blocked …", Gang of Elk) keep the legacy source reading — source
+/// and event subject coincide there.
+#[test]
+fn gang_of_elk_blocking_count_stays_source_bound() {
+    // Verbatim Gang of Elk (MTGJSON Oracle text).
+    let r = parse(
+        "Whenever this creature becomes blocked, it gets +2/+2 until end of turn for each creature blocking it.",
+        "Gang of Elk",
+        &[],
+        &["Creature"],
+        &["Elk"],
+    );
+    let trigger = r
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::BecomesBlocked)
+        .expect("BecomesBlocked trigger");
+    let execute = trigger.execute.as_ref().expect("trigger payload");
+    let blob = format!("{execute:?}");
+    assert!(
+        blob.contains("BlockingSource"),
+        "self trigger keeps the source reading: {blob:.300}"
+    );
+    assert!(
+        !blob.contains("EventParentTarget"),
+        "self trigger needs no event subject: {blob:.300}"
+    );
 }
 
 /// CR 706.2 + CR 706.3b: "where X is the result" binds X to the preceding
@@ -16128,6 +16223,101 @@ fn cast_clause_splits_correctly() {
         ),
         "sub effect should be CastFromZone with without_paying, got {:?}",
         sub.effect,
+    );
+}
+
+/// CR 406.3: Scarlet Witch's "look at the top two cards of your library, then
+/// exile them face down" chains a conceal on the just-published exiled set.
+/// Concealment retains the controller's look. This test checks that the parsed
+/// cast instruction remains in the chain. Direct face-down exile with no look
+/// (Bomat Courier) chains nothing.
+#[test]
+fn scarlet_witch_look_then_exile_keeps_the_look() {
+    use crate::types::ability::PermissionGrantee;
+    use crate::types::triggers::TriggerMode;
+    // Verbatim Scarlet Witch, Chaotic Avenger (Scryfall).
+    let parsed = parse(
+        "Flying\nWhenever Scarlet Witch deals combat damage to a player, look at the top two cards of your library, then exile them face down. Then you may cast a Hero or noncreature spell from among cards exiled with Scarlet Witch without paying its mana cost.",
+        "Scarlet Witch, Chaotic Avenger",
+        &[Keyword::Flying],
+        &["Creature"],
+        &["Mutant", "Warlock", "Hero"],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::DamageDone)
+        .expect("combat-damage trigger");
+    let execute = trigger.execute.as_ref().expect("trigger payload");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ExileTop {
+                face_down: true,
+                ..
+            }
+        ),
+        "head exiles face down, got {:?}",
+        execute.effect
+    );
+    let conceal = execute
+        .sub_ability
+        .as_deref()
+        .expect("look conceal chained");
+    assert!(
+        matches!(
+            conceal.effect.as_ref(),
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { id },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            } if id == &TrackedSetId(0)
+        ),
+        "conceal binds the just-published set, got {:?}",
+        conceal.effect
+    );
+    let cast = conceal.sub_ability.as_deref().expect("cast tail");
+    assert!(
+        matches!(
+            cast.effect.as_ref(),
+            Effect::CastFromZone {
+                without_paying_mana_cost: true,
+                ..
+            }
+        ),
+        "tail casts without paying, got {:?}",
+        cast.effect
+    );
+
+    // Verbatim Bomat Courier (Scryfall): direct face-down exile with no look —
+    // reminder "(You can't look at it.)" — chains no conceal.
+    let parsed = parse(
+        "Haste\nWhenever this creature attacks, exile the top card of your library face down. (You can't look at it.)\n{R}, Discard your hand, Sacrifice this creature: Put all cards exiled with this creature into their owners' hands.",
+        "Bomat Courier",
+        &[Keyword::Haste],
+        &["Artifact", "Creature"],
+        &["Construct"],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Attacks)
+        .expect("attacks trigger");
+    let execute = trigger.execute.as_ref().expect("trigger payload");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ExileTop {
+                face_down: true,
+                ..
+            }
+        ),
+        "head exiles face down, got {:?}",
+        execute.effect
+    );
+    assert!(
+        execute.sub_ability.is_none(),
+        "no look happened, so no conceal: got {:?}",
+        execute.sub_ability
     );
 }
 
