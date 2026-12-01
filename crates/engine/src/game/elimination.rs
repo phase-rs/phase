@@ -447,6 +447,33 @@ impl ObjectDeparture {
     }
 }
 
+/// CR 800.1 + CR 104.1: true when a game that began with two players has ended
+/// through player elimination, so CR 800.4a departure cleanup does not run and
+/// every object (including a resolving spell or ability) stays where it stood
+/// when the duel ended.
+pub(crate) fn preserves_terminal_duel_board(state: &GameState) -> bool {
+    state.game_end.is_some() && !state.eliminated_players.is_empty() && state.players.len() <= 2
+}
+
+/// CR 104.1 + CR 405.2 + CR 608.2g + CR 107.3a + CR 800.4:
+/// A resolving stack entry that can still be projected back onto the terminal
+/// duel stack once its execution carrier retires.
+pub(crate) fn resolving_entry_is_restorable_to_stack(
+    state: &GameState,
+    entry: &crate::types::game_state::StackEntry,
+) -> bool {
+    match entry.kind {
+        crate::types::game_state::StackEntryKind::Spell { .. } => state
+            .objects
+            .get(&entry.id)
+            .is_some_and(|obj| obj.zone == Zone::Stack),
+        crate::types::game_state::StackEntryKind::ActivatedAbility { .. }
+        | crate::types::game_state::StackEntryKind::TriggeredAbility { .. }
+        | crate::types::game_state::StackEntryKind::KeywordAction { .. } => true,
+        crate::types::game_state::StackEntryKind::CombatDamage { .. } => false,
+    }
+}
+
 /// What a departure leaves owed to its caller: the surviving resolution's tail
 /// (CR 117.2e), and, on a route where the caller collects, the look-back
 /// collection of the departure's own triggers.
@@ -3318,6 +3345,7 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
         return;
     }
     let resolving_entry = state.resolving_stack_entry.clone();
+    let resolving_firing = state.resolving_trigger_firing;
     let resolving_metadata = state.resolving_stack_metadata.clone();
     // The parked work goes with its carrier: a parked frame can name a return-result
     // occurrence that the carrier's retirement clears, so neither may outlive the other.
@@ -3334,39 +3362,56 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
         state,
         crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
     );
-    // CR 104.1 + CR 405.2 + CR 608.2g + CR 107.3a + CR 800.4: Restore the
-    // resolving entry (spell or ability) to its pre-resolution position on
-    // `state.stack` (below any spells cast during its resolution) together
-    // with its `StackPaidSnapshot` (for spells) so the terminal board view
-    // matches the stack at the moment the duel ended.
+    // CR 104.1 + CR 109.1 + CR 405.2 + CR 608.2g + CR 608.2n + CR 107.3a + CR 800.4:
+    // Restore the resolving entry (spell or ability) to its pre-resolution
+    // position on `state.stack` (below any spells cast during its resolution)
+    // together with its `StackPaidSnapshot` (for spells) and trigger event batch
+    // (for batched triggers) so the terminal board view matches the stack at the
+    // moment the duel ended.
     if let Some(entry) = resolving_entry {
-        let is_spell_on_stack = matches!(
-            entry.kind,
-            crate::types::game_state::StackEntryKind::Spell { .. }
-        ) && state
-            .objects
-            .get(&entry.id)
-            .is_some_and(|obj| obj.zone == Zone::Stack);
-        let is_ability_on_stack = matches!(
-            entry.kind,
-            crate::types::game_state::StackEntryKind::ActivatedAbility { .. }
-                | crate::types::game_state::StackEntryKind::TriggeredAbility { .. }
-                | crate::types::game_state::StackEntryKind::KeywordAction { .. }
-        );
-        if (is_spell_on_stack || is_ability_on_stack)
-            && !state.eliminated_players.is_empty()
-            && state.players.len() <= 2
+        if resolving_entry_is_restorable_to_stack(state, &entry)
+            && preserves_terminal_duel_board(state)
             && !state.stack.iter().any(|e| e.id == entry.id)
         {
             let entry_id = entry.id;
+            let is_triggered = matches!(
+                entry.kind,
+                crate::types::game_state::StackEntryKind::TriggeredAbility { .. }
+            );
             let insert_index = resolving_metadata
                 .as_ref()
                 .map_or(state.stack.len(), |meta| {
                     meta.stack_index.min(state.stack.len())
                 });
             state.stack.insert(insert_index, entry);
-            if let Some(paid_facts) = resolving_metadata.and_then(|meta| meta.paid_facts) {
-                state.stack_paid_facts.insert(entry_id, paid_facts);
+            if is_triggered {
+                // `finish_resolving_stack_entry` above already settled any
+                // `ReceiptEligible` delayed-trigger receipt via
+                // `record_delayed_terminal(..., Eliminated)`. Record the
+                // corresponding non-receipt firing carrier on the display-only
+                // terminal stack row so `PersistedGameState` round-trips
+                // without re-arming a retired receipt or requiring a cleared
+                // prior-turn journal root.
+                let terminal_firing = match resolving_firing {
+                    Some(crate::types::identifiers::TriggerFiring::ReceiptEligible(_))
+                    | Some(crate::types::identifiers::TriggerFiring::LegacyDelayed) => {
+                        crate::types::identifiers::TriggerFiring::LegacyDelayed
+                    }
+                    _ => crate::types::identifiers::TriggerFiring::Ordinary,
+                };
+                state
+                    .stack_trigger_firings
+                    .insert(entry_id, terminal_firing);
+            }
+            if let Some(meta) = resolving_metadata {
+                if let Some(paid_facts) = meta.paid_facts {
+                    state.stack_paid_facts.insert(entry_id, paid_facts);
+                }
+                if let Some(trigger_event_batch) = meta.trigger_event_batch {
+                    state
+                        .stack_trigger_event_batches
+                        .insert(entry_id, trigger_event_batch);
+                }
             }
         }
     }

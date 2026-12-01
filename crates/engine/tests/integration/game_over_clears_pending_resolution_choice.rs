@@ -1937,8 +1937,17 @@ fn conceding_inside_a_cascaded_casts_paused_sacrifice_retires_the_cast() {
     concede(&mut runner, P1);
 
     assert_finished_game_retired_its_resolution(&runner, Some(P0));
-    // CR 104.1: nothing moves.
-    assert_eq!(runner.state().stack.len(), 2);
+    // CR 104.1 + CR 109.1 + CR 405.2 + CR 608.2g + CR 608.2n: nothing moves, and
+    // the resolving cascade trigger is preserved between Violent Outburst and the
+    // cascaded Village Rites cast during its resolution.
+    assert_eq!(runner.state().stack.len(), 3);
+    assert_eq!(runner.state().stack[0].id, outburst);
+    assert!(matches!(
+        runner.state().stack[1].kind,
+        engine::types::game_state::StackEntryKind::TriggeredAbility { source_id, .. }
+            if source_id == outburst
+    ));
+    assert_eq!(runner.state().stack[2].id, rites);
     assert_eq!(runner.state().objects[&outburst].zone, Zone::Stack);
     assert!(announced_spell_on_stack(runner.state(), rites));
     assert_eq!(runner.state().objects[&rites].zone, Zone::Exile);

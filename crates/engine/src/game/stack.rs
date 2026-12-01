@@ -2585,12 +2585,14 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // abort, resolve, or park this popped triggered ability.
     begin_resolving_stack_entry(state, entry.clone(), trigger_firing)
         .expect("the carrier slot was checked empty before popping");
-    // CR 405.2 + CR 107.3a: preserve the popped entry's stack position and paid
-    // facts on the resolution carrier so a duel-ending interruption can restore
-    // it below any CR 608.2g spells cast during its resolution.
+    // CR 405.2 + CR 107.3a: preserve the popped entry's stack position, paid
+    // facts, and trigger event batch on the resolution carrier so a duel-ending
+    // interruption can restore it below any CR 608.2g spells cast during its
+    // resolution.
     state.resolving_stack_metadata = Some(crate::types::game_state::ResolvingStackMetadata {
         stack_index,
         paid_facts: paid_snapshot.clone(),
+        trigger_event_batch: trigger_event_batch.clone(),
     });
 
     // CR 113.3b: Activated keyword abilities (Equip / Crew / Saddle / Station)
@@ -2601,6 +2603,12 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // fizzle / permanent-spell pipeline below.
     if let StackEntryKind::KeywordAction { action } = entry.kind {
         resolve_keyword_action(state, entry.controller, action, events);
+        // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: if the keyword action
+        // ended a duel via elimination, keep its carrier installed so
+        // `retire_finished_game_resolution` restores it onto the terminal stack.
+        if super::elimination::preserves_terminal_duel_board(state) {
+            return 1;
+        }
         events.push(GameEvent::StackResolved {
             object_id: entry.id,
         });
@@ -3021,29 +3029,21 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         }
     }
 
-    // CR 104.1 + CR 800.4: "A game ends immediately when a player wins, when the
-    // game is a draw, or when the game is restarted." In a two-player game,
-    // when a player's loss or win ends the duel, every object stays where it was
+    // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: "A game ends immediately when
+    // a player wins, when the game is a draw, or when the game is restarted." In
+    // a two-player game, when a player's loss or win ends the duel, every object
+    // (including spells and abilities on the stack, CR 109.1) stays where it was
     // when the game ended (CR 800.1 + CR 104.2a / CR 104.3a / CR 104.4a). The
-    // rest of the resolution never runs: the spell is not put into a graveyard
-    // (CR 608.2n), no permanent enters (CR 608.3), and no on-resolution hook
-    // arms. A resolving spell keeps its carrier in place for
-    // `retire_finished_game_resolution` to restore to the terminal stack view;
-    // an ability has no stack-resident card to restore, so settle its carrier
-    // here without emitting post-GameOver events.
-    if state.game_end.is_some() && !state.eliminated_players.is_empty() && state.players.len() <= 2
-    {
+    // rest of the resolution never runs: a spell is not put into a graveyard and
+    // an ability is not removed from the stack (CR 608.2n), no permanent enters
+    // (CR 608.3), and no on-resolution hook arms. Both spells and abilities keep
+    // their carrier installed so `retire_finished_game_resolution` retires their
+    // execution state and restores their display row to the terminal stack view.
+    if super::elimination::preserves_terminal_duel_board(state) {
         state.current_trigger_event = None;
         state.current_trigger_events.clear();
         state.current_trigger_match_count = None;
         state.die_result_this_resolution = None;
-        if !is_spell {
-            finish_resolving_stack_entry(
-                state,
-                super::lifecycle::DelayedTerminalDisposition::Eliminated,
-            );
-            state.resolution_source_relatch = None;
-        }
         return 1;
     }
 
@@ -11422,7 +11422,9 @@ mod tests {
             let mut steps = Vec::new();
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 let consumed = resolve_next_committed(state, &mut events);
                 steps.push(consumed);
@@ -11444,7 +11446,9 @@ mod tests {
         fn resolve_to_empty_sequential_with_events(state: &mut GameState) -> Vec<GameEvent> {
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 resolve_top(state, &mut events);
                 triggers::process_triggers(state, &events);

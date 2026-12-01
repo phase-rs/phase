@@ -22302,14 +22302,133 @@ impl GameState {
             return Err(PersistedRestoreError::UnsupportedStackObject(reason));
         }
 
-        // CR 405.2 + CR 107.3a: a persisted state with a resolving stack entry
-        // must have its resolution metadata (stack index, paid facts) to be
-        // restorable at the terminal boundary. Saves from v0.137.0 and earlier
-        // lack this field and cannot be resumed correctly.
-        if self.resolving_stack_entry.is_some() && self.resolving_stack_metadata.is_none() {
+        Ok(())
+    }
+
+    /// CR 405.2 + CR 107.3a + CR 800.1: When restoring a legacy persisted state
+    /// (v0.137.0 or earlier) that carries a live `resolving_stack_entry`
+    /// without `resolving_stack_metadata`, recover the metadata where the
+    /// persisted record uniquely establishes it, or refuse when stack order or
+    /// paid facts cannot be proved.
+    ///
+    /// - Multiplayer games (`players.len() > 2`, CR 800.1) run CR 800.4a
+    ///   departure rather than duel terminal stack restoration, so the
+    ///   metadata is never read.
+    /// - A resolving spell whose card has already left `Zone::Stack` is not
+    ///   restorable to the terminal stack, so the metadata is never read.
+    /// - In a duel (`players.len() <= 2`) with a non-empty `state.stack`, the
+    ///   resolving entry's position relative to the remaining entries (below
+    ///   per CR 405.5 vs above per CR 608.2g) is unrecoverable -> refuse.
+    /// - In a duel with an empty `state.stack`, `stack_index` is uniquely `0`,
+    ///   and paid facts are reconstructed from the spell entry + stack object
+    ///   whenever no unpersisted cost flag could be lost.
+    fn recover_or_refuse_legacy_resolving_stack_metadata(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        if self.resolving_stack_metadata.is_some() {
+            return Ok(());
+        }
+        let Some(entry) = self.resolving_stack_entry.as_ref() else {
+            return Ok(());
+        };
+        if self.players.len() > 2 {
+            return Ok(());
+        }
+        if !crate::game::elimination::resolving_entry_is_restorable_to_stack(self, entry) {
+            return Ok(());
+        }
+        if !self.stack.is_empty() {
             return Err(PersistedRestoreError::MissingResolutionMetadata);
         }
 
+        let (paid_facts, trigger_event_batch) = match &entry.kind {
+            StackEntryKind::Spell {
+                ability,
+                casting_variant,
+                actual_mana_spent,
+                ..
+            } => {
+                let obj = self
+                    .objects
+                    .get(&entry.id)
+                    .ok_or(PersistedRestoreError::MissingResolutionMetadata)?;
+                // A permanent spell with `ability: None` drops `ability.context.additional_cost_paid`
+                // on finalization; if the card declares an additional cost or casting option
+                // without a counted payment stamp on the object, whether it was paid cannot
+                // be proved from the legacy record.
+                if ability.is_none()
+                    && (obj.additional_cost.is_some() || !obj.casting_options.is_empty())
+                    && obj.additional_cost_payment_count == 0
+                    && obj.kickers_paid.is_empty()
+                {
+                    return Err(PersistedRestoreError::MissingResolutionMetadata);
+                }
+                let x_value = ability
+                    .as_ref()
+                    .and_then(|a| a.chosen_x)
+                    .or(obj.cost_x_paid);
+                let distinct_colors_spent = obj.colors_spent_to_cast.distinct_colors() as u32;
+                let kickers_paid = ability
+                    .as_ref()
+                    .map(|a| a.context.kickers_paid.len())
+                    .unwrap_or(obj.kickers_paid.len());
+                let additional_cost_payment_count = obj.additional_cost_payment_count.max(
+                    ability
+                        .as_ref()
+                        .map(|a| a.context.additional_cost_payment_count)
+                        .unwrap_or(0),
+                );
+                let additional_cost_payments = if !obj.additional_cost_payments.is_empty() {
+                    obj.additional_cost_payments.clone()
+                } else {
+                    ability
+                        .as_ref()
+                        .map(|a| a.context.additional_cost_payments.clone())
+                        .unwrap_or_default()
+                };
+                let additional_cost_paid = ability
+                    .as_ref()
+                    .is_some_and(|a| a.context.additional_cost_paid)
+                    || additional_cost_payment_count > 0
+                    || kickers_paid > 0;
+                let convoked_creatures = obj.convoked_creatures.len();
+                let has_cast_record = obj.cast_from_zone.is_some()
+                    || *actual_mana_spent > 0
+                    || x_value.is_some()
+                    || distinct_colors_spent > 0
+                    || kickers_paid > 0
+                    || additional_cost_paid
+                    || *casting_variant != CastingVariant::Normal
+                    || convoked_creatures > 0;
+                let snapshot = has_cast_record.then_some(StackPaidSnapshot {
+                    actual_mana_spent: *actual_mana_spent,
+                    x_value,
+                    distinct_colors_spent,
+                    kickers_paid,
+                    additional_cost_payment_count,
+                    additional_cost_payments,
+                    additional_cost_paid,
+                    casting_variant: *casting_variant,
+                    cast_transformed: false,
+                    convoked_creatures,
+                });
+                (snapshot, None)
+            }
+            StackEntryKind::TriggeredAbility { .. } => {
+                let batch = (!self.current_trigger_events.is_empty())
+                    .then(|| self.current_trigger_events.clone());
+                (None, batch)
+            }
+            StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => (None, None),
+        };
+
+        self.resolving_stack_metadata = Some(ResolvingStackMetadata {
+            stack_index: 0,
+            paid_facts,
+            trigger_event_batch,
+        });
         Ok(())
     }
 
@@ -22916,6 +23035,19 @@ impl PersistedGameState {
         // dispatch handle at the persistence boundary, wherever it sits in the
         // typed frame stack or within one PostReplacement frame's drain stack.
         state.refuse_ownerless_post_replacement_dispatch()?;
+        // CR 405.2 + CR 107.3a: recover unambiguous resolution metadata for
+        // legacy saves or refuse when duel stack order / paid facts cannot be
+        // proved, on both the primary state and any staged recovery checkpoint.
+        state.recover_or_refuse_legacy_resolving_stack_metadata()?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            checkpoint
+                .state
+                .recover_or_refuse_legacy_resolving_stack_metadata()?;
+        }
         Ok(PreparedPersistedGameState {
             state,
             finalization,
@@ -28986,14 +29118,17 @@ pub struct StackPaidSnapshot {
     pub convoked_creatures: usize,
 }
 
-/// CR 405.2 + CR 107.3a: Position and paid-cost snapshot carried off `state.stack`
-/// when `stack::resolve_top` pops an entry into `resolving_stack_entry`.
+/// CR 405.2 + CR 107.3a: Position, paid-cost snapshot, and trigger event batch
+/// carried off `state.stack` when `stack::resolve_top` pops an entry into
+/// `resolving_stack_entry`.
 ///
 /// Paired with `resolving_stack_entry` (installed on pop in `stack::resolve_top`
 /// and cleared by `stack::finish_resolving_stack_entry`). When a duel ends before
-/// a resolving spell finishes (CR 104.1), `elimination::retire_finished_game_resolution`
-/// restores the entry at `stack_index` (keeping CR 608.2g spells cast during its
-/// resolution above it) and restores `paid_facts` into `state.stack_paid_facts`.
+/// a resolving spell or ability finishes (CR 104.1),
+/// `elimination::retire_finished_game_resolution` restores the entry at
+/// `stack_index` (keeping CR 608.2g spells cast during its resolution above it),
+/// restores `paid_facts` into `state.stack_paid_facts`, and restores
+/// `trigger_event_batch` into `state.stack_trigger_event_batches`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ResolvingStackMetadata {
     /// Zero-based index in `state.stack` from which the entry was popped (0 = bottom).
@@ -29001,6 +29136,9 @@ pub(crate) struct ResolvingStackMetadata {
     /// Paid-cost snapshot removed from `state.stack_paid_facts` on pop (CR 107.3a).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_facts: Option<StackPaidSnapshot>,
+    /// Trigger event batch removed from `state.stack_trigger_event_batches` on pop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_event_batch: Option<Vec<GameEvent>>,
 }
 
 /// CR 603.2: Maintained index from `TriggerEventKey` to the candidate set of

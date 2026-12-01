@@ -934,3 +934,252 @@ fn concession_during_invoke_calamity_free_cast_window_keeps_stack_order_and_paid
         )
     }));
 }
+
+fn setup_invoke_calamity_free_cast_window(
+    num_players: u8,
+) -> (
+    engine::game::scenario::GameRunner,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+    engine::types::game_state::StackPaidSnapshot,
+) {
+    let mut scenario = if num_players == 2 {
+        GameScenario::new()
+    } else {
+        GameScenario::new_n_player(num_players, 42)
+    };
+    scenario.at_phase(Phase::PreCombatMain);
+    let invoke = scenario
+        .add_spell_to_hand_from_oracle(P0, "Invoke Calamity", true, INVOKE_CALAMITY_TEXT)
+        .with_mana_cost(ManaCost::generic(1))
+        .id();
+    let divination = scenario
+        .add_spell_to_graveyard(P0, "Divination", false)
+        .with_mana_cost(ManaCost::generic(3))
+        .from_oracle_text("Draw two cards.")
+        .id();
+    let opt = scenario
+        .add_spell_to_hand(P0, "Opt", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Blue],
+            generic: 0,
+        })
+        .from_oracle_text(
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.) Draw a card.",
+        )
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+
+    let mut runner = scenario.build();
+    let invoke_card_id = runner.state().objects[&invoke].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: invoke,
+            card_id: invoke_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("casting Invoke Calamity must succeed");
+    let invoke_paid_before = runner.state().stack_paid_facts[&invoke].clone();
+    for _ in 0..num_players {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            kind: CastOfferKind::FreeCastWindow { .. },
+            ..
+        }
+    ));
+    (runner, invoke, divination, opt, invoke_paid_before)
+}
+
+fn strip_resolving_stack_metadata_as_v0137(
+    state: &engine::types::game_state::GameState,
+) -> engine::types::game_state::PersistedGameState {
+    let persisted = engine::types::game_state::PersistedGameState::capture(state.clone());
+    let mut value = serde_json::to_value(&persisted).expect("serialize persisted state");
+    fn strip_key(val: &mut serde_json::Value) {
+        match val {
+            serde_json::Value::Object(map) => {
+                map.remove("resolving_stack_metadata");
+                for child in map.values_mut() {
+                    strip_key(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for child in items {
+                    strip_key(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    strip_key(&mut value);
+    serde_json::from_value(value)
+        .expect("v0.137.0 payload without resolving_stack_metadata decodes")
+}
+
+/// CR 405.2 + CR 608.2g + CR 107.3a: A v0.137.0 save captured at Invoke
+/// Calamity's second free-cast offer (after free-casting Divination onto
+/// `state.stack`) lacks `resolving_stack_metadata`. Because `state.stack` is
+/// non-empty in a duel, the engine cannot recover Invoke Calamity's stack
+/// position relative to Divination and refuses restore explicitly.
+#[test]
+fn legacy_v0137_invoke_calamity_save_with_nonempty_stack_is_refused_at_restore() {
+    let (mut runner, _invoke, divination, opt, _paid) = setup_invoke_calamity_free_cast_window(2);
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("P0 free-casts Divination");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            kind: CastOfferKind::FreeCastWindow {
+                ref candidates,
+                remaining_casts: Some(1),
+                ..
+            },
+            ..
+        } if candidates.contains(&opt)
+    ));
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let legacy_persisted = strip_resolving_stack_metadata_as_v0137(runner.state());
+    let err = legacy_persisted
+        .into_game_state()
+        .expect_err("v0.137.0 duel save with non-empty stack and missing metadata must be refused");
+    assert!(
+        matches!(
+            err,
+            engine::types::game_state::PersistedRestoreError::MissingResolutionMetadata
+        ),
+        "expected MissingResolutionMetadata, got {err:?}"
+    );
+}
+
+/// CR 405.2 + CR 608.2g + CR 107.3a: A current-format save captured at Invoke
+/// Calamity's second free-cast offer carries `resolving_stack_metadata`,
+/// round-trips through checked restore, and produces Divination above Invoke
+/// Calamity with its original paid facts when P1 concedes.
+#[test]
+fn current_format_invoke_calamity_save_round_trip_preserves_stack_order_and_paid_facts() {
+    let (mut runner, invoke, divination, _opt, invoke_paid_before) =
+        setup_invoke_calamity_free_cast_window(2);
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("P0 free-casts Divination");
+
+    let json = serde_json::to_string(&engine::types::game_state::PersistedGameState::capture(
+        runner.state().clone(),
+    ))
+    .expect("serialize current-format save");
+    let restored = serde_json::from_str::<engine::types::game_state::PersistedGameState>(&json)
+        .expect("decode current-format save")
+        .into_game_state()
+        .expect("current-format save passes checked restore");
+
+    let mut resumed = engine::game::scenario::GameRunner::from_state(restored);
+    resumed
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes after restore");
+
+    let state = resumed.state();
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(
+        state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![invoke, divination]
+    );
+    assert_eq!(
+        state.stack_paid_facts.get(&invoke),
+        Some(&invoke_paid_before)
+    );
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(
+        views
+            .stack_display_groups
+            .iter()
+            .map(|g| g.representative)
+            .collect::<Vec<_>>(),
+        vec![invoke, divination]
+    );
+    assert!(views.stack_entry_details[&invoke].paid.iter().any(|fact| {
+        matches!(
+            fact,
+            engine::game::derived_views::StackPaidFactView::ManaSpent { amount: 1 }
+        )
+    }));
+}
+
+/// CR 405.2 + CR 608.2g + CR 107.3a: A v0.137.0 duel save paused on an EMPTY
+/// stack (before free-casting Divination) uniquely establishes `stack_index = 0`
+/// and Invoke Calamity's paid facts from the spell entry and stack object.
+/// Checked restore recovers the metadata; free-casting Divination and conceding
+/// then preserves `[Invoke Calamity, Divination]` and the original paid facts.
+#[test]
+fn legacy_v0137_invoke_calamity_save_with_empty_stack_recovers_metadata_and_paid_facts() {
+    let (runner, invoke, divination, _opt, invoke_paid_before) =
+        setup_invoke_calamity_free_cast_window(2);
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: stack is empty before the first free cast"
+    );
+
+    let legacy_persisted = strip_resolving_stack_metadata_as_v0137(runner.state());
+    let restored = legacy_persisted
+        .into_game_state()
+        .expect("empty-stack legacy duel save must recover metadata cleanly");
+
+    let mut resumed = engine::game::scenario::GameRunner::from_state(restored);
+    resumed
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("P0 free-casts Divination after restore");
+    resumed
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes during the second window");
+
+    let state = resumed.state();
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(
+        state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![invoke, divination]
+    );
+    assert_eq!(
+        state.stack_paid_facts.get(&invoke),
+        Some(&invoke_paid_before)
+    );
+}
+
+/// CR 800.1 + CR 800.4a: A v0.137.0 multiplayer save (`players.len() > 2`) with
+/// a non-empty stack and no `resolving_stack_metadata` still restores cleanly
+/// because multiplayer games use CR 800.4a departure rather than duel terminal
+/// stack restoration.
+#[test]
+fn legacy_v0137_three_player_save_with_nonempty_stack_still_restores() {
+    let (mut runner, _invoke, divination, _opt, _paid) = setup_invoke_calamity_free_cast_window(3);
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("P0 free-casts Divination in 3-player game");
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let legacy_persisted = strip_resolving_stack_metadata_as_v0137(runner.state());
+    legacy_persisted
+        .into_game_state()
+        .expect("multiplayer legacy save must restore without duel resolution metadata");
+}
