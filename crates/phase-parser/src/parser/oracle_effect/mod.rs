@@ -48,21 +48,21 @@ pub(super) use lower::{
 use lower::{
     absorb_trailing_rounding_suffix, apply_where_x_ability_expression,
     apply_where_x_quantity_expression, compute_sentence_leading_duration, compute_sentence_where_x,
-    consolidate_die_and_coin_defs, extract_deal_damage_multi_target,
-    extract_double_counter_multi_target, extract_put_counter_multi_target,
-    extract_remove_counter_multi_target, extract_switch_pt_multi_target,
-    instruction_spine_is_continuation, is_token_creating_effect,
+    consolidate_die_and_coin_defs, definition_targets_self_source,
+    extract_deal_damage_multi_target, extract_double_counter_multi_target,
+    extract_put_counter_multi_target, extract_remove_counter_multi_target,
+    extract_switch_pt_multi_target, instruction_spine_is_continuation, is_token_creating_effect,
     parse_contextual_bare_card_aggregate, parse_damage_player_scope,
     parse_for_each_opponent_target_fanout_clause, rebind_clause_recipients_with,
     rebind_decline_body_recipient, rebind_subject_only_body_recipient,
-    scan_until_next_same_source_exile_invalidation, split_difference_repeat_suffix,
-    strip_any_number_quantifier, strip_each_player_subject, strip_each_scope_who_cant_subject,
-    strip_each_scope_who_didnt_verb_filter_this_way_subject, strip_each_scope_who_does_subject,
-    strip_each_scope_who_doesnt_subject, strip_for_each_opponent_who_doesnt, strip_for_each_prefix,
-    strip_for_each_repeat_suffix, strip_leading_duration, strip_leading_quantifier,
-    strip_leading_return_destination_ext, strip_leading_sequence_connector,
-    strip_optional_effect_prefix, strip_player_scope_subject, strip_redundant_flip_win_quantifier,
-    strip_repeat_count_suffix, strip_return_destination_ext,
+    rewrite_else_parent_target_to_self_ref, scan_until_next_same_source_exile_invalidation,
+    split_difference_repeat_suffix, strip_any_number_quantifier, strip_each_player_subject,
+    strip_each_scope_who_cant_subject, strip_each_scope_who_didnt_verb_filter_this_way_subject,
+    strip_each_scope_who_does_subject, strip_each_scope_who_doesnt_subject,
+    strip_for_each_opponent_who_doesnt, strip_for_each_prefix, strip_for_each_repeat_suffix,
+    strip_leading_duration, strip_leading_quantifier, strip_leading_return_destination_ext,
+    strip_leading_sequence_connector, strip_optional_effect_prefix, strip_player_scope_subject,
+    strip_redundant_flip_win_quantifier, strip_repeat_count_suffix, strip_return_destination_ext,
     strip_return_destination_ext_with_remainder, strip_temporal_prefix, strip_temporal_suffix,
     strip_terminal_where_x, trim_dangling_target_word, try_parse_damage,
     try_parse_damage_with_remainder, try_parse_distribute_counters, try_parse_distribute_damage,
@@ -134,10 +134,10 @@ use crate::types::ability::{
     AbilityTag, AggregateFunction, AttachCardinality, AttachSelection, AttackSubject,
     BounceSelection, CardPlayMode, CardTypeSetSource, CastFromZoneDriver, CastMechanism,
     CastPermissionConstraint, CastingPermission, ChoiceType, ChooseFromZoneConstraint,
-    ChooseOneOfKind, Chooser, ChosenGroupId, CoinFlipRun, CombatDamageScope, CombatHistoryScope,
-    Comparator, ConjureCard, ConjureSource, ContinuousEffectOnset, ContinuousModification,
-    ControlWindow, ControllerRef, CopyChooseScope, CopyRetargetPermission, CopyScale,
-    DamageModification, DamageSource, DelayedTriggerCondition, DelayedTriggerLifetime,
+    ChooseOneOfKind, Chooser, ChosenGroupId, CoinFlipResult, CoinFlipRun, CombatDamageScope,
+    CombatHistoryScope, Comparator, ConjureCard, ConjureSource, ContinuousEffectOnset,
+    ContinuousModification, ControlWindow, ControllerRef, CopyChooseScope, CopyRetargetPermission,
+    CopyScale, DamageModification, DamageSource, DelayedTriggerCondition, DelayedTriggerLifetime,
     DelayedTriggerPlayerBinding, DieResultBranch, DigRestOrder, Duration, EachDamageRecipient,
     Effect, EffectOutcomeSignal, EffectScope, ExtraPhaseRecipient, FilterProp, GameRestriction,
     GuardReading, GuessSubject, InstructionJoin, IntensityScope, IterationKindBinding,
@@ -3952,7 +3952,6 @@ fn try_parse_when_next_spell_or_activate_disjunction(
 /// value" are snapshotted to `Fixed` at delayed-trigger creation by the
 /// `CreateDelayedTrigger` resolver (CR 603.7c).
 fn build_reflexive_coin_flip_trigger(is_win: bool, inner: AbilityDefinition) -> ParsedEffectClause {
-    use crate::types::ability::CoinFlipResult;
     use crate::types::triggers::TriggerMode;
 
     let mut trigger_def = crate::types::ability::TriggerDefinition::new(TriggerMode::FlippedCoin);
@@ -14547,7 +14546,7 @@ fn parse_effect_clause_inner_with_damage_context(
     // CR 705: "If you win/lose the flip, [effect]" — coin flip branch.
     // Returns a single-flip `FlipCoins` with the appropriate branch filled in.
     // consolidate_die_and_coin_defs merges these into the preceding `FlipCoins`.
-    if let Some((is_win, effect_text)) = imperative::try_parse_coin_flip_branch(text) {
+    if let Some((result, effect_text)) = imperative::try_parse_coin_flip_branch(text) {
         let branch_def = {
             // CR 608.2c: a branch-local player choice indexes after the choices
             // already made earlier in this resolution (same seam as the chunk fold).
@@ -14560,23 +14559,18 @@ fn parse_effect_clause_inner_with_damage_context(
             );
             lower_effect_chain_ir(&ir)
         };
-        return if is_win {
-            parsed_clause(Effect::FlipCoins {
-                flips: CoinFlipRun::single(),
-                win_effect: Some(Box::new(branch_def)),
-                lose_effect: None,
-                // CR 705.2: branch-only flip stub; `consolidate_die_and_coin_defs`
-                // merges it into the preceding flip, which carries the flipper.
-                flipper: TargetFilter::Controller,
-            })
-        } else {
-            parsed_clause(Effect::FlipCoins {
-                flips: CoinFlipRun::single(),
-                win_effect: None,
-                lose_effect: Some(Box::new(branch_def)),
-                flipper: TargetFilter::Controller,
-            })
+        let (win_effect, lose_effect) = match result {
+            CoinFlipResult::Won => (Some(Box::new(branch_def)), None),
+            CoinFlipResult::Lost => (None, Some(Box::new(branch_def))),
         };
+        return parsed_clause(Effect::FlipCoins {
+            flips: CoinFlipRun::single(),
+            win_effect,
+            lose_effect,
+            // CR 705.2: branch-only flip stub; `consolidate_die_and_coin_defs`
+            // merges it into the preceding flip, which carries the flipper.
+            flipper: TargetFilter::Controller,
+        });
     }
 
     if let Some((duration, rest)) = strip_leading_duration(text) {
@@ -54028,9 +54022,9 @@ fn parse_effect_chain_ir_body(
             }
         }
 
-        if let Some((is_win, effect_text)) = imperative::try_parse_coin_flip_branch(normalized_text)
+        if let Some((result, effect_text)) = imperative::try_parse_coin_flip_branch(normalized_text)
         {
-            let branch_def = {
+            let mut branch_def = {
                 // CR 608.2c: this fold precedes chunk_ctx's chosen-player
                 // seeding. Carry the enclosing choice into the nested parse,
                 // restoring the caller's scope when that one parse returns.
@@ -54058,22 +54052,49 @@ fn parse_effect_chain_ir_body(
                 };
                 lower_effect_chain_ir(&ir)
             };
+            // CR 608.2c + CR 705.2: the outcomes of one flip are mutually exclusive
+            // branches, like an "If …, A on it. Otherwise, B it." pair. When the
+            // outcome printed just before this one acted on the source, this
+            // outcome's bare "it" names that same source (Frenetic Sliver: "If you win
+            // the flip, exile this permanent … If you lose the flip, sacrifice it.").
+            // The nested parse defaulted that "it" to `ParentTarget`, which resolves
+            // against the ability's empty target list, so bind it through the
+            // else-branch anaphor authority Repeat Offender's "Otherwise, suspect it"
+            // uses. A bare "Flip a coin." carries no outcome, so an outcome never
+            // binds through a separate, earlier flip.
+            let previous_outcome_acts_on_source = builder
+                .clauses()
+                .iter()
+                .rev()
+                .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))
+                .is_some_and(|clause| {
+                    let Effect::FlipCoins {
+                        win_effect,
+                        lose_effect,
+                        ..
+                    } = &clause.parsed.effect
+                    else {
+                        return false;
+                    };
+                    win_effect
+                        .iter()
+                        .chain(lose_effect.iter())
+                        .any(|outcome| definition_targets_self_source(outcome))
+                });
+            if previous_outcome_acts_on_source {
+                rewrite_else_parent_target_to_self_ref(&mut branch_def);
+            }
+            let (win_effect, lose_effect) = match result {
+                CoinFlipResult::Won => (Some(Box::new(branch_def)), None),
+                CoinFlipResult::Lost => (None, Some(Box::new(branch_def))),
+            };
             // CR 705.2: branch-only flip stub; the flipper rides the preceding
             // bare flip and is preserved by `consolidate_die_and_coin_defs`.
-            let flip_effect = if is_win {
-                Effect::FlipCoins {
-                    flips: CoinFlipRun::single(),
-                    win_effect: Some(Box::new(branch_def)),
-                    lose_effect: None,
-                    flipper: TargetFilter::Controller,
-                }
-            } else {
-                Effect::FlipCoins {
-                    flips: CoinFlipRun::single(),
-                    win_effect: None,
-                    lose_effect: Some(Box::new(branch_def)),
-                    flipper: TargetFilter::Controller,
-                }
+            let flip_effect = Effect::FlipCoins {
+                flips: CoinFlipRun::single(),
+                win_effect,
+                lose_effect,
+                flipper: TargetFilter::Controller,
             };
             builder
                 .clause(
@@ -54277,6 +54298,34 @@ fn parse_effect_chain_ir_body(
         // CR 608.2c + CR 701.23a + CR 701.20a: a revealing search's reveal-outcome guard.
         let (condition, text) = if condition.is_none() {
             match search_result_reveal_guard(&text, builder.clauses(), ctx) {
+                Some((cond, body)) => (Some(cond), body),
+                None => (None, text),
+            }
+        } else {
+            (condition, text)
+        };
+        // CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening "If
+        // <this object> is <zone>, …" gates its resolution on the source
+        // incarnation it was activated from (Frenetic Sliver, Durkwood Tracker).
+        // Admitted only for the first instruction of a fresh `Activated` body
+        // (in printed cards, an ability root): there no earlier instruction of
+        // this resolution can have moved the source, so the activation-epoch
+        // reading is exact.
+        // `enclosing_damage_context == None` marks a fresh body: printed and
+        // granted activated abilities, and also die-table rows, mana-spend trigger
+        // bodies and the cost-text fallback, none of which opens with a
+        // source-zone "if" on a printed card; nested chain bodies get `Some`.
+        // `ResolvedChainRoot` is not required: that proof exists for
+        // gates that read the gated instruction's own target, which the
+        // parent/sub hand-off can misread, while a source-zone gate reads the
+        // ability's source, identical on parent and sub.
+        let (condition, text) = if condition.is_none()
+            && kind == AbilityKind::Activated
+            && enclosing_damage_context.is_none()
+            && builder.clauses().is_empty()
+            && ctx.body_scope == BodyScope::WholeAbility
+        {
+            match conditions::strip_activated_head_source_zone_gate(&text) {
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }
