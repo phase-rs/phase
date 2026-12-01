@@ -9303,9 +9303,9 @@ fn a_recorded_take_of_the_dina_drain_keeps_its_first_and_last_repetition() {
 
 /// CR 732.2a + CR 119.3: the real Dina/Conqueror drain near the life limit (#10543). With P0
 /// at `i32::MAX - 2` on the offer frame and opponents holding enough life for 30 repetitions,
-/// the offer bounds declaration at the two gains that land exactly below the cap (the engine's
-/// `repetition_budget`); declaring three is refused, and taking two completes and lands P0 on
-/// `i32::MAX`.
+/// the offer's exact-gain sizing (the engine's `repetition_budget`) bounds declaration at the two
+/// gains that land in full at or below the cap; declaring three exceeds the offer's capacity and
+/// is handed back, and taking two completes and lands P0 on `i32::MAX`.
 #[test]
 fn a_recorded_take_of_the_dina_drain_near_the_life_limit_is_bounded_and_lands_on_max() {
     let mut state = restore_dump(&gunzip_dump(include_bytes!(
@@ -14191,11 +14191,12 @@ fn a_mixed_stash_settles_its_unobserved_axis_through_public_submit() {
 
 // The poison half of `#10543` has NO offer-level fixture on this board shape, and that is a
 // property of the rules rather than of the test: a seat holding `u32::MAX` poison counters has
-// already lost by CR 704.5c, so the only way to keep it in the game is a `CantLoseTheGame` static
-// — and `live_mandatory_loop_winner` refuses any faller that cannot lose (CR 104.3b), which is
-// exactly the seat a poison-dripping loop makes a faller. A driver reaching `LoopShortcut` on
-// this board would have to be measuring something other than the poison headroom. The
-// frame-based authority is pinned where it IS reachable: `analysis::headroom`'s
+// already lost by CR 704.5c, so the only way to keep it in the game is a `CantLoseTheGame` effect,
+// which takes precedence by CR 101.2 whether it comes from a permanent's static ability or from a
+// resolved spell such as Angel's Grace — and `live_mandatory_loop_winner` refuses any faller that
+// cannot lose, which is exactly the seat a poison-dripping loop makes a faller. A driver reaching
+// `LoopShortcut` on this board would have to be measuring something other than the poison
+// headroom. The frame-based authority is pinned where it IS reachable: `analysis::headroom`'s
 // `a_frame_measured_poison_increment_is_bounded_at_the_counter_width`, whose below-limit arm is
 // the reach guard.
 

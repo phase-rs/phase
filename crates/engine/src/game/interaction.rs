@@ -4243,10 +4243,11 @@ fn loop_shortcut_projection(
             if schema.deliverable_capacity == 0 {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
-            // CR 704.5a + CR 732.2a: a count past the crossing the offer proved names repetitions
-            // after the game has ended — the response range stops there too
-            // (`ShortcutProposal::shortening_places`) — so the picker stops there. A zero
-            // crossing bounds nothing a picker could show and is left to the capacity guard.
+            // CR 732.2a: a count past the repetition at which the offer's game-ending outcome
+            // lands (`win_kind_at`) names repetitions after the game has ended — the response
+            // range stops there too (`ShortcutProposal::shortening_places`) — so the picker stops
+            // there. A zero `win_kind_at` bounds nothing a picker could show and is left to the
+            // capacity guard.
             let max = schema.deliverable_capacity.min(MAX_SHORTCUT_CYCLES).min(
                 certificate
                     .win_kind_at

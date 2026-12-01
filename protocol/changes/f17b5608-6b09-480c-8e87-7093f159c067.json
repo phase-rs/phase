@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "ShortcutDecisionSchema gains headroom (RepresentableHeadroom; a schema without it decodes Unmeasured and its Ring offer takes no count); shortcut and shortcutReply response specs gain the engine-projected outcome; a fixed ShortcutProposal is bound to its proved crossing at declare and at checked restore (#10543)"
+  "reason": "ShortcutDecisionSchema gains headroom (RepresentableHeadroom; a schema without it decodes Unmeasured, and a restored fixed offer with Unmeasured headroom and no confirmed period or per-cycle signature is retired to priority); ShortcutProposal gains deliverable_capacity, and checked restore refuses a proposal that carries no proved capacity; shortcut and shortcutReply response specs gain the engine-projected outcome (#10543)"
 }

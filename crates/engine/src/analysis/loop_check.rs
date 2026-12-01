@@ -340,11 +340,11 @@ pub struct ShortcutProposal {
     /// How the loop wins (from the certificate) — display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub win_kind: Option<WinKind>,
-    /// The count `win_kind` is decided at, copied off the certificate: the repetition of the
-    /// CR 704.5a / CR 704.5c crossing the offer proved, where it proved one. A fixed count past it
-    /// names repetitions after the game has ended, so [`ShortcutProposal::shortening_places`]
-    /// admits only places before it, and [`outcome_at_ending`] states a game-ending outcome only
-    /// for a count that reaches it.
+    /// The count `win_kind` is decided at, copied off the certificate: the repetition at which the
+    /// offer's game-ending outcome lands (any `win_kind` for which [`WinKind::ends_the_game`]
+    /// holds), where the offer proved one. A fixed count past it names repetitions after the game
+    /// has ended, so [`ShortcutProposal::shortening_places`] admits only places before it, and
+    /// [`outcome_at_ending`] states a game-ending outcome only for a count that reaches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub win_kind_at: Option<u32>,
     /// PR-7 Phase 4b: an optional CR 732.2a decision template pinning the loop's
@@ -441,9 +441,9 @@ impl ShortcutProposal {
     /// `contains` refuses every place against it, zero included.
     pub fn shortening_places(&self) -> std::ops::RangeInclusive<u32> {
         let places = match self.count {
-            // CR 704.5a + CR 732.2b: the sequence ends at its count or at the proved crossing,
-            // whichever comes first — the drive ends the game at the crossing — so a place at or
-            // past either names nothing inside it.
+            // CR 732.2b: the sequence ends at its count or at the repetition where the offer's
+            // game-ending outcome lands (`win_kind_at`), whichever comes first — the drive ends
+            // the game there — so a place at or past either names nothing inside it.
             IterationCount::Fixed(iterations) => self
                 .win_kind_at
                 .map_or(iterations, |crossing| iterations.min(crossing))
