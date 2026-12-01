@@ -17029,10 +17029,10 @@ mod tests {
     /// line mirrors Thousand-Faced Shadow (the only printed "enters from your
     /// hand" head in Magic — self-head where the probe is an observer); the
     /// instead lines mirror Rumor Gatherer (trigger body with a trailing
-    /// instead tail; closest compositional match). No printed twin was
-    /// identified for the entry or for-each-player shapes — they remain as
-    /// synthetic grammar boundaries for the same whenever-plus-bare-and
-    /// composition.
+    /// instead tail; closest compositional match). The singular-entry line is
+    /// verbatim Thunder of Unity II and III. The synthetic per-player line
+    /// combines that chapter body with Benediction of Moons' 'You gain 1 life
+    /// for each player.'
     #[test]
     fn delayed_entry_life_bodies_stay_whole() {
         for kept in [
