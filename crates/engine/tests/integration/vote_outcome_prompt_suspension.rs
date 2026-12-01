@@ -13,6 +13,10 @@
 //! CR 101.4 + CR 608.2e: the players' choices for each instruction are made in
 //! turn order starting with the active player (Sail's rulings: "players decide
 //! and announce in turn order, starting with the active player").
+//! Known deviation, not asserted here: CR 101.4 then has the chosen actions
+//! happen simultaneously, but the engine's per-seat legs apply each seat's
+//! answer before the next seat is asked. These tests therefore check zones only
+//! after the last choice, so they hold for either delivery order.
 //! CR 603.2 + CR 603.3: "whenever players finish voting" abilities wait until
 //! the vote's spell finishes resolving.
 //!
@@ -684,7 +688,6 @@ fn sail_into_the_west_a_conceding_embark_chooser_passes_the_choice_on() {
         &[(P0, "embark"), (P1, "embark"), (P2, "return")],
     );
     answer_embark(&mut runner, P0, true);
-    assert_eq!(hand(&runner, P0).len(), 7, "P0 drew seven before P1 left");
     assert_embark_prompt(&runner, P1);
 
     concede(&mut runner, P1);
@@ -801,11 +804,6 @@ fn sail_into_the_west_a_conceding_return_chooser_passes_the_choice_on() {
         &[(P0, "return"), (P1, "return"), (P2, "embark")],
     );
     answer_zone_choice(&mut runner, P0, yards[0][..2].to_vec());
-    assert_eq!(
-        sorted(hand(&runner, P0)),
-        sorted(yards[0][..2].to_vec()),
-        "P0's return was applied before P1 left"
-    );
     assert_zone_prompt(&runner, P1);
 
     concede(&mut runner, P1);

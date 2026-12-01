@@ -16210,8 +16210,11 @@ impl ResolutionProgress {
     /// A parked player choice outranks queued work, which outranks completion.
     fn combined_with(self, other: Self) -> Self {
         match (self, other) {
-            (Self::Waiting, _) | (_, Self::Waiting) => Self::Waiting,
-            (Self::Queued, _) | (_, Self::Queued) => Self::Queued,
+            (Self::Waiting, Self::Complete | Self::Queued | Self::Waiting)
+            | (Self::Complete | Self::Queued, Self::Waiting) => Self::Waiting,
+            (Self::Queued, Self::Complete | Self::Queued) | (Self::Complete, Self::Queued) => {
+                Self::Queued
+            }
             (Self::Complete, Self::Complete) => Self::Complete,
         }
     }
