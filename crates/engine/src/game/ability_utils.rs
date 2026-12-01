@@ -12523,9 +12523,8 @@ pub struct RetargetSlotBinding {
     pub(crate) enforcement: SlotEnforcement,
     pub current: TargetRef,
     /// CR 115.3: slots sharing a run id are ONE instance of "target" and may not
-    /// receive the same object twice. MIRRORS `collect_target_slot_specs`'
-    /// `TargetInstanceId` allocation exactly — one shared id per `multi_target`
-    /// run, a distinct id per paired-subject slot. `None` = its own instance.
+    /// receive the same object twice. Uniform multi-target runs and per-player
+    /// fanouts each share one run id. `None` = its own instance.
     pub run: Option<usize>,
 }
 
@@ -12585,7 +12584,9 @@ fn emit_node(
         return;
     }
     if per_player_target_fanout_population(node).is_some() {
-        emit_fanout_objects(node, path, &positions, bindings);
+        let run = *next_run;
+        *next_run += 1;
+        emit_fanout_objects(node, path, &positions, bindings, run);
         return;
     }
     let binding = |slot: usize, enforcement, run| RetargetSlotBinding {
@@ -12636,15 +12637,15 @@ fn emit_node(
     }
 }
 
-/// CR 115.7a + CR 115.9a: a per-opponent fanout's object targets, each at its
-/// own stored address and checked against "that player controls" for the
-/// opponent its preceding player binder names. The binders are the iteration,
-/// not targets, so none is offered.
+/// CR 115.3 + CR 115.7a: a fanout's object positions share one instance of
+/// "target". Each position has its own address and a filter bound to the
+/// preceding player binder, which is omitted from the retarget choices.
 fn emit_fanout_objects(
     node: &ResolvedAbility,
     path: &[ChainStep],
     positions: &[usize],
     bindings: &mut Vec<RetargetSlotBinding>,
+    run: usize,
 ) {
     for &slot in positions {
         let Some(TargetRef::Player(bound)) = node.targets[..slot]
@@ -12666,7 +12667,7 @@ fn emit_fanout_objects(
             },
             enforcement: SlotEnforcement::Filtered(filter),
             current: node.targets[slot].clone(),
-            run: None,
+            run: Some(run),
         });
     }
 }

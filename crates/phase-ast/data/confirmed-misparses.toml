@@ -2457,6 +2457,7 @@ face = [
   { key = "varchild, betrayer of kjeldor", class = "wrong_object", clauses = ["Survivors your opponents control can't block", "and they can't attack you or planeswalkers you control."] },
   { key = "vastwood animist", class = "extra_effect", clauses = ["It's still a land."] },
   { key = "vault 101: birthday party", class = "wrong_zone", clauses = ["II, III — You may put an Aura or Equipment card from your hand or graveyard onto the battlefield."] },
+  { key = "vault 13: dweller's journey", class = "wrong_count", clauses = ["Return two cards exiled with this Saga to the battlefield under their owners' control and put the rest on the bottom of their owners' libraries."] },
   { key = "vault 21: house gambit", class = "dropped_qualifier", clauses = ["III — Reveal up to five nonland cards from your hand.", "For each of those cards that has the same mana value as another card revealed this way, create a Treasure token."] },
   { key = "vectis gloves", class = "missing_effect", clauses = ["and has artifact landwalk."] },
   { key = "vedalken humiliator", class = "condition_wrong", clauses = ["Metalcraft — Whenever this creature attacks, if you control three or more artifacts, creatures your opponents control lose all abilities and have base power and toughness 1/1 until end of turn."] },

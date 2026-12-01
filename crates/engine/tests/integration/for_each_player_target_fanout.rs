@@ -252,6 +252,23 @@ fn enter_nils_end_step(scenario: GameScenario) -> GameRunner {
     runner
 }
 
+#[test]
+fn nils_fixture_announces_one_creature_slot_per_player() {
+    let mut scenario = table(3, Phase::PostCombatMain);
+    let db = shared_card_db().expect("printed card fixture");
+    let nils = scenario.add_real_card(P0, NILS, Zone::Battlefield, db);
+    let creatures = [P0, P1, P2].map(|player| bear(&mut scenario, player));
+    let runner = enter_nils_end_step(scenario);
+    assert_slots(
+        &runner,
+        &[
+            (P0, &[nils, creatures[0]]),
+            (P1, &[creatures[1]]),
+            (P2, &[creatures[2]]),
+        ],
+    );
+}
+
 fn setup_nils(
     empty_middle: bool,
     response: Option<&str>,
@@ -486,6 +503,15 @@ fn nils_deflecting_swat_keeps_the_announced_seat_binding() {
     assert!(slot_pools[2].contains(&TargetRef::Object(replacement)));
     assert!(!slot_pools[2].contains(&TargetRef::Object(nils)));
     assert!(!slot_pools[2].contains(&TargetRef::Object(ids[2])));
+    assert!(slot_pools[0].contains(&TargetRef::Object(ids[2])));
+    assert!(
+        runner
+            .act(GameAction::RetargetSpell {
+                new_targets: vec![Some(TargetRef::Object(ids[2])), None, None],
+            })
+            .is_err(),
+        "Swat must reject choosing a creature already kept in another seat's slot",
+    );
     assert!(runner
         .act(GameAction::RetargetSpell {
             new_targets: vec![None, None, Some(TargetRef::Object(nils))],
@@ -614,9 +640,12 @@ fn helvault_returning_as_a_new_saga_does_not_rearm_the_old_chapter() {
     assert!(runner.state().stack.iter().any(|entry| entry.id == chapter));
     choose_seats(&mut runner, &[(P0, None), (P1, None)]);
     let events = complete(&mut runner);
-    assert!(events.iter().any(
-        |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == chapter)
-    ));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::SagaChapterAbilityResolved { saga: context, chapter: 1, .. }
+            if context.identity.reference.object_id == saga
+                && context.identity.reference.incarnation == incarnation
+    )));
     assert_no_exile(&runner, creatures, &events);
 }
 
@@ -696,6 +725,7 @@ fn vault_13_exiles_nothing_if_removed_in_response() {
     let (mut runner, saga, remove, creatures) = saga_table(VAULT_13, "Disenchant");
     let choices = vault_13_announce(&mut runner, saga, creatures);
     let chapter = targets(&runner, saga).0;
+    let incarnation = runner.state().objects[&saga].incarnation;
     runner.cast(remove).target_object(saga).commit();
     for _ in 0..16 {
         if runner.state().objects[&saga].zone == Zone::Graveyard {
@@ -706,6 +736,12 @@ fn vault_13_exiles_nothing_if_removed_in_response() {
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
     assert!(runner.state().stack.iter().any(|entry| entry.id == chapter));
     let events = complete(&mut runner);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::SagaChapterAbilityResolved { saga: context, chapter: 1, .. }
+            if context.identity.reference.object_id == saga
+                && context.identity.reference.incarnation == incarnation
+    )));
     assert_no_exile(&runner, choices, &events);
 }
 
