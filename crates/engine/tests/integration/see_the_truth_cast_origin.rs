@@ -23,7 +23,7 @@ use engine::game::zones::create_object;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -196,7 +196,10 @@ fn see_the_truth_graveyard_flashback_cast_keeps_all_three() {
     let sentinel = add_library_creature(&mut runner, "Deep Sentinel");
     add_mana(&mut runner, ManaType::Blue, 2);
 
-    let outcome = runner.cast(spell_id).resolve();
+    let outcome = runner
+        .cast(spell_id)
+        .casting_variant(CastingVariant::Flashback)
+        .resolve();
     let looked_at = match outcome.final_waiting_for() {
         WaitingFor::DigChoice {
             player,
