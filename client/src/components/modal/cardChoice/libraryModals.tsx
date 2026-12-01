@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { motion, Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -47,16 +47,47 @@ function ReorderCardItem({
 }) {
   const { t } = useTranslation("game");
   const dragControls = useDragControls();
+  const rowRef = useRef<HTMLDivElement>(null);
+  const moveControlsRef = useRef<HTMLDivElement>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const target = restoreFocus.current;
+    restoreFocus.current = null;
+    target?.focus();
+  });
+  const rememberFocus = () => {
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLElement) || !rowRef.current?.contains(focused)) return;
+    // Move buttons may disable at an endpoint; toggles stay enabled and retain
+    // their own focus after the kept/rest suffix relocates the keyed row.
+    restoreFocus.current = moveControlsRef.current?.contains(focused)
+      ? rowRef.current
+      : focused;
+  };
+  const moveCard = (to: number) => {
+    if (!canMove(index, to)) return;
+    // Restore after commit: native disabling and keyed DOM relocation can blur.
+    rememberFocus();
+    move(index, to);
+  };
   return (
     <Reorder.Item
       as="div"
+      ref={rowRef}
+      role="group"
+      aria-label={cardName}
+      tabIndex={-1}
       value={id}
       dragListener={false}
       dragControls={dragControls}
+      onClickCapture={() => {
+        if (document.activeElement?.closest("button")) rememberFocus();
+      }}
       onPointerDown={(event) => {
         // Like PlayerArea's MiddleRowCell, start drag through React rather
         // than Framer's native listener. Buttons never start a drag session.
         if (event.target instanceof Element && event.target.closest("button")) return;
+        if (!canMove(index, index - 1) && !canMove(index, index + 1)) return;
         dragControls.start(event);
       }}
       style={{ touchAction: "pan-y" }}
@@ -65,20 +96,20 @@ function ReorderCardItem({
       onKeyDown={(event) => {
         if (event.key === "ArrowLeft") {
           event.preventDefault();
-          move(index, index - 1);
+          moveCard(index - 1);
         } else if (event.key === "ArrowRight") {
           event.preventDefault();
-          move(index, index + 1);
+          moveCard(index + 1);
         }
       }}
     >
       {children}
-      <div className="flex items-center gap-1">
+      <div ref={moveControlsRef} className="flex items-center gap-1">
         <button
           type="button"
           aria-label={t("cardChoice.reorder.moveEarlier", { card: cardName, position: index + 1 })}
           disabled={!canMove(index, index - 1)}
-          onClick={() => move(index, index - 1)}
+          onClick={() => moveCard(index - 1)}
           className="flex h-11 min-w-11 items-center justify-center rounded bg-slate-700/80 px-2 text-sm font-bold text-white transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-30"
         >
           {"←"}
@@ -87,7 +118,7 @@ function ReorderCardItem({
           type="button"
           aria-label={t("cardChoice.reorder.moveLater", { card: cardName, position: index + 1 })}
           disabled={!canMove(index, index + 1)}
-          onClick={() => move(index, index + 1)}
+          onClick={() => moveCard(index + 1)}
           className="flex h-11 min-w-11 items-center justify-center rounded bg-slate-700/80 px-2 text-sm font-bold text-white transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-30"
         >
           {"→"}
@@ -124,13 +155,33 @@ export function ReorderableTopChoice({
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
 
   const toggleRest = useCallback((id: ObjectId) => {
-    setRestSet((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+    const next = new Set(restSet);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setRestSet(next);
+    // SelectCards carries only kept order. Display the omitted cards in the
+    // original prompt order that the resolver uses, even after top reordering.
+    setOrder((current) => [
+      ...current.filter((card) => !next.has(card)),
+      ...cards.filter((card) => next.has(card)),
+    ]);
+  }, [cards, restSet, setOrder]);
+
+  const canMoveKept = useCallback(
+    (from: number, to: number) =>
+      canMove(from, to) && !restSet.has(order[from]) && !restSet.has(order[to]),
+    [canMove, order, restSet],
+  );
+  const moveKept = useCallback((from: number, to: number) => {
+    if (canMoveKept(from, to)) move(from, to);
+  }, [canMoveKept, move]);
+  const handleReorder = useCallback((next: ObjectId[]) => {
+    // Drag permutations must leave the unsubmitted rest suffix untouched too.
+    if (next.some((id, index) =>
+      (restSet.has(id) || restSet.has(order[index])) && id !== order[index],
+    )) return;
+    setOrder(next);
+  }, [order, restSet, setOrder]);
 
   const handleConfirm = useCallback(() => {
     const keep = order.filter((id) => !restSet.has(id));
@@ -169,7 +220,7 @@ export function ReorderableTopChoice({
           as="div"
           axis="x"
           values={order}
-          onReorder={setOrder}
+          onReorder={handleReorder}
           layoutScroll
           className="mx-auto flex w-max items-center gap-2 px-1 py-2 lg:gap-3"
         >
@@ -184,8 +235,8 @@ export function ReorderableTopChoice({
               id={id}
               index={index}
               cardName={obj.name}
-              move={move}
-              canMove={canMove}
+              move={moveKept}
+              canMove={canMoveKept}
             >
               <div
                 className={`relative rounded-lg ring-2 transition ${

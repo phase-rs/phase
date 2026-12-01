@@ -88,8 +88,8 @@ describe("RevealUntilBottomOrderModal", () => {
     expect(screen.getByText(/Put 2 revealed cards on the bottom of your library/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Move Lightning Bolt at position 1 later" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Move Counterspell at position 2 earlier" })).toBeEnabled();
-    expect(screen.getByLabelText(/Lightning Bolt/i, { selector: ":not(button)" })).toBeInTheDocument();
-    expect(screen.getByLabelText(/Counterspell/i, { selector: ":not(button)" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Lightning Bolt" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Counterspell" })).toBeInTheDocument();
 
     const confirmButton = screen.getByRole("button", { name: /Done|Confirm/i });
     fireEvent.click(confirmButton);

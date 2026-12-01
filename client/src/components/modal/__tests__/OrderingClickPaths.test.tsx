@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import type * as FramerMotion from "framer-motion";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,11 +46,20 @@ vi.mock("framer-motion", async (importOriginal) => {
   return { ...actual, Reorder: { Group, Item } };
 });
 
-// Display fixtures only: no card abilities or engine resolution are simulated.
+// Display fixtures with real printed text; no engine resolution is simulated.
 const cards = [
-  gameObjectFactory.instant().inLibrary().withId(10).named("Lightning Bolt").withCost(["Red"]).build(),
-  gameObjectFactory.instant().inLibrary().withId(11).named("Counterspell").withCost(["Blue", "Blue"]).build(),
-  gameObjectFactory.instant().inLibrary().withId(12).named("Giant Growth").withCost(["Green"]).build(),
+  gameObjectFactory.instant().inLibrary().withId(10).named("Lightning Bolt").withCost(["Red"])
+    .params({ abilities: [{ description: "Lightning Bolt deals 3 damage to any target." }] }).build(),
+  gameObjectFactory.instant().inLibrary().withId(11).named("Counterspell").withCost(["Blue", "Blue"])
+    .params({ abilities: [{ description: "Counter target spell." }] }).build(),
+  gameObjectFactory.instant().inLibrary().withId(12).named("Giant Growth").withCost(["Green"])
+    .params({ abilities: [{ description: "Target creature gets +3/+3 until end of turn." }] }).build(),
+];
+const lands = [
+  gameObjectFactory.land().inLibrary().withId(10).named("Island")
+    .params({ abilities: [{ description: "({T}: Add {U}.)" }] }).build(),
+  gameObjectFactory.land().inLibrary().withId(11).named("Mountain")
+    .params({ abilities: [{ description: "({T}: Add {R}.)" }] }).build(),
 ];
 const ids = cards.map((card) => card.id);
 const scry: WaitingFor = { type: "ScryChoice", data: { player: 0, cards: ids } };
@@ -118,7 +127,7 @@ async function pointerPress(target: HTMLElement, pointerType: string) {
 
 function mount(waitingFor: WaitingFor, displayCards = cards) {
   const state = gameStateFactory
-    .withPlayers(playerFactory.withId(0).withLibrary(...ids).build(), 1)
+    .withPlayers(playerFactory.withId(0).withLibrary(...displayCards.map((card) => card.id)).build(), 1)
     .withObjects(...displayCards)
     .waitingFor(waitingFor)
     .build();
@@ -164,7 +173,8 @@ afterEach(() => {
 describe("library ordering click paths", () => {
   it.each(orderingPrompts)("$name distinguishes duplicate names by current strip position after moves", ({ prompt }) => {
     const duplicates = ids.map((id) =>
-      gameObjectFactory.instant().inLibrary().withId(id).named("Island").build(),
+      gameObjectFactory.land().inLibrary().withId(id).named("Island")
+        .params({ abilities: [{ description: "({T}: Add {U}.)" }] }).build(),
     );
     mount(prompt, duplicates);
     for (const position of [1, 2, 3]) {
@@ -205,10 +215,69 @@ describe("library ordering click paths", () => {
   ])("$name keeps the rest selection attached to the card through reordering", ({ prompt }) => {
     mount(prompt);
     fireEvent.click(screen.getByRole("button", { name: "Move Giant Growth at position 3 earlier" }));
-    // The first toggle still belongs to Lightning Bolt after this move.
+    // Moving Lightning Bolt to rest leaves only the submitted kept prefix movable.
     fireEvent.click(screen.getAllByRole("button", { name: prompt.type === "ScryChoice" ? "Top" : "Keep" })[0]);
-    fireEvent.click(screen.getByRole("button", { name: "Move Counterspell at position 3 earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Counterspell at position 2 earlier" }));
     confirm([11, 12]);
+  });
+
+  it.each([{ name: "Scry" }, { name: "Surveil" }, { name: "Planar" }])(
+    "$name two-card rest choices offer no order that Confirm discards",
+    ({ name }) => {
+      const landIds = lands.map((card) => card.id);
+      const prompt: WaitingFor = name === "Planar"
+        ? { type: "ArrangePlanarDeckTopChoice", data: { player: 0, cards: landIds, keep_on_top: 0 } }
+        : { type: name === "Scry" ? "ScryChoice" : "SurveilChoice", data: { player: 0, cards: landIds } };
+      mount(prompt, lands);
+      fireEvent.click(screen.getByRole("button", { name: "Move Island at position 1 later" }));
+      if (name !== "Planar") {
+        confirm([11, 10]);
+        dispatchMock.mockClear();
+      }
+      const keepLabel = name === "Surveil" ? "Keep" : "Top";
+      for (const toggle of screen.getAllByRole("button", { name: keepLabel })) {
+        fireEvent.click(toggle);
+      }
+
+      const assertFixedRest = () => {
+        for (const [card, position] of [["Island", 1], ["Mountain", 2]] as const) {
+          for (const direction of ["earlier", "later"]) {
+            const button = screen.getByRole("button", {
+              name: `Move ${card} at position ${position} ${direction}`,
+            });
+            expect(button).toBeDisabled();
+            fireEvent.click(button);
+          }
+        }
+      };
+      assertFixedRest();
+      const restToggle = screen.getAllByRole("button", { name: name === "Surveil" ? "Graveyard" : "Bottom" })[1];
+      fireEvent.keyDown(restToggle, { key: "ArrowLeft" });
+      act(() => {
+        if (!latestOnReorder) throw new Error("Missing Reorder.Group drag handler");
+        latestOnReorder([11, 10]);
+      });
+      assertFixedRest();
+      confirm([]);
+    },
+  );
+
+  it("Scry fences a single kept card and re-enables only submitted top ordering", () => {
+    mount({ type: "ScryChoice", data: { player: 0, cards: [10, 11] } }, lands);
+    fireEvent.click(screen.getAllByRole("button", { name: "Top" })[0]);
+    expect(screen.getByRole("button", { name: "Move Mountain at position 1 later" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Island at position 2 earlier" })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Top" }), { key: "ArrowRight" });
+    act(() => {
+      if (!latestOnReorder) throw new Error("Missing Reorder.Group drag handler");
+      latestOnReorder([10, 11]);
+    });
+    confirm([11]);
+    dispatchMock.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Bottom" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Island at position 2 earlier" }));
+    confirm([10, 11]);
   });
 
   it("Planar enforces its exact keep count after clicks and selection changes", () => {
@@ -216,7 +285,7 @@ describe("library ordering click paths", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     expect(dispatchMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getAllByRole("button", { name: "Top" })[0]);
-    fireEvent.click(screen.getByRole("button", { name: "Move Giant Growth at position 3 earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Giant Growth at position 2 earlier" }));
     confirm([12, 11]);
   });
 
@@ -229,19 +298,86 @@ describe("library ordering click paths", () => {
     confirm([11, 10, 12]);
   });
 
-  it.each(orderingPrompts)("$name arrow keys move in both directions from the focused control", ({ prompt }) => {
+  it.each([
+    { name: "Scry", prompt: scry, keep: "Top", rest: "Bottom" },
+    { name: "Surveil", prompt: surveil, keep: "Keep", rest: "Graveyard" },
+    { name: "Planar", prompt: {
+      type: "ArrangePlanarDeckTopChoice",
+      data: { player: 0, cards: ids, keep_on_top: 2 },
+    } satisfies WaitingFor, keep: "Top", rest: "Bottom" },
+  ])("$name restores the focused rest toggle after canonicalizing its row", ({ prompt, keep, rest }) => {
     mount(prompt);
-    const earlier = screen.getByRole("button", { name: "Move Counterspell at position 2 earlier" });
-    earlier.focus();
-    fireEvent.keyDown(earlier, { key: "ArrowLeft" });
-    expect(dispatchMock).not.toHaveBeenCalled();
+    const row = screen.getByRole("group", { name: "Lightning Bolt" });
+    const toggle = within(row).getByRole("button", { name: keep });
+    const strip = row.parentElement!;
+    const appendChild = strip.appendChild.bind(strip);
+    // Happy DOM preserves focus when appending an existing node. Model native
+    // relocation blur here; the Playwright spec exercises the browser itself.
+    const relocation = vi.spyOn(strip, "appendChild").mockImplementation(<T extends Node,>(node: T): T => {
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && node.contains(focused)) focused.blur();
+      return appendChild(node);
+    });
+    try {
+      toggle.focus();
+      // The click a keyboard activation generates; Happy DOM has no native
+      // Space-to-click default action.
+      fireEvent.click(document.activeElement!);
+      expect(toggle).toHaveAccessibleName(rest);
+      expect(strip.lastElementChild).toBe(row);
+      expect(toggle).toHaveFocus();
+      expect(within(row).getByRole("button", {
+        name: "Move Lightning Bolt at position 3 earlier",
+      })).toBeDisabled();
+      confirm([11, 12]);
+    } finally {
+      relocation.mockRestore();
+    }
+  });
+
+  it.each(orderingPrompts.flatMap(({ name, prompt }) => [
+    { name, prompt, endpoint: "first", control: "earlier", key: "ArrowLeft", reverse: "ArrowRight", position: 1 },
+    { name, prompt, endpoint: "last", control: "later", key: "ArrowRight", reverse: "ArrowLeft", position: 3 },
+  ]))("$name retains focus on the moved card at the $endpoint endpoint and immediately reverses",
+    ({ prompt, control, key, reverse, position }) => {
+      mount(prompt);
+      const button = screen.getByRole("button", { name: `Move Counterspell at position 2 ${control}` });
+      const row = screen.getByRole("group", { name: "Counterspell" });
+      button.focus();
+      fireEvent.keyDown(button, { key });
+      expect(button).toBeDisabled();
+      expect(row).toHaveFocus();
+      expect(button).toHaveAccessibleName(`Move Counterspell at position ${position} ${control}`);
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      // No Tab and no explicit refocus: the next key goes to the active element.
+      fireEvent.keyDown(document.activeElement!, { key: reverse });
+      expect(row).toHaveFocus();
+      confirm([10, 11, 12]);
+    },
+  );
+
+  it.each(orderingPrompts)("$name focused move-button clicks retain a reversible keyboard target", ({ prompt }) => {
+    mount(prompt);
+    const button = screen.getByRole("button", { name: "Move Counterspell at position 2 earlier" });
+    button.focus();
+    fireEvent.click(button);
+    expect(screen.getByRole("group", { name: "Counterspell" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    confirm([10, 11, 12]);
+  });
+
+  it.each(orderingPrompts)("$name body clicks cannot steal focus from another card's move", ({ prompt }) => {
+    mount(prompt);
+    const bodyClickedRow = screen.getByRole("group", { name: "Giant Growth" });
+    bodyClickedRow.focus();
+    fireEvent.click(bodyClickedRow);
+
+    const button = screen.getByRole("button", { name: "Move Counterspell at position 2 earlier" });
+    button.focus();
+    fireEvent.click(button);
+    expect(screen.getByRole("group", { name: "Counterspell" })).toHaveFocus();
     confirm([11, 10, 12]);
-    dispatchMock.mockClear();
-    const later = screen.getByRole("button", { name: "Move Counterspell at position 1 later" });
-    later.focus();
-    fireEvent.keyDown(later, { key: "ArrowRight" });
-    fireEvent.keyDown(later, { key: "ArrowRight" });
-    confirm([10, 12, 11]);
   });
 
   it.each(orderingPrompts)("$name disables endpoint buttons and ignores keyboard moves past either endpoint", ({ prompt }) => {
