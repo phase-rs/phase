@@ -434,7 +434,8 @@ fn horde_creature_controllers<'a>(
 /// Per-seat census of phased-in creatures controlled by Horde seats: one
 /// sparse entry per Horde-seat controller with at least one such creature.
 /// This is the published form of the creature clause of
-/// [`horde_is_defeated`] — the defeat-clock renders only from
+/// [`horde_is_defeated`] in classic Horde games (boss stages decide defeat by
+/// seat elimination instead) — the defeat-clock renders only from
 /// `HordeView::creature_counts`, which this populates — and both it and the
 /// defeat check fold the same [`horde_creature_controllers`] iterator, so the
 /// two can never disagree.
@@ -3373,8 +3374,9 @@ mod tests {
     /// Census/defeat single-predicate: `horde_creature_counts` and
     /// `horde_is_defeated` fold the same [`horde_creature_controllers`]
     /// iterator, so `defeated == (all libraries empty && census empty)` on
-    /// every board — including phased-out-only (CR 702.26b), non-creature, and
-    /// two-seat split boards.
+    /// every classic Horde board (boss stages decide defeat by seat
+    /// elimination) — including phased-out-only (CR 702.26b), non-creature,
+    /// and two-seat split boards.
     ///
     /// Revert guard: re-inlining a divergent predicate in either function
     /// breaks the biconditional on the phased-out (S5), non-creature (S6), or

@@ -2555,10 +2555,14 @@ pub fn derive_filtered_views(
 /// order; Bosses are the deployed set (`boss::bosses_in_command_zone`). Valid
 /// on filtered state: seats are public topology and deployed Bosses are
 /// face-up command-zone objects, so viewer redaction preserves everything this
-/// reads. The creature census is valid on filtered state too: the viewer
-/// filter preserves battlefield controller/phase_status/card_types (the
-/// `card_types` clearing in `visibility.rs` is Command-zone-only), so the
-/// census reads the same inputs it would on authoritative state.
+/// reads. The creature census reads the public battlefield characteristics
+/// (controller/phase_status/card_types) of the viewer's delivered snapshot,
+/// which the viewer filter preserves (the `card_types` clearing in
+/// `visibility.rs` is Command-zone-only). That snapshot can carry
+/// viewer-specific staged payment state: the authorized payer receives the
+/// staged battlefield and other viewers the canonical base
+/// (`payment_transaction.rs`), so each census counts the board its viewer is
+/// shown.
 fn horde_view(state: &GameState) -> HordeView {
     let horde_seats = crate::game::horde::horde_seats(state);
     let hero_player_ids = state
