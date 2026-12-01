@@ -34,14 +34,15 @@ use crate::types::ability::{
     CostPaidObjectSnapshot, CounterKindDomain, DamageInstructionResult, DetachedRemainder,
     Duration, EachDamageRecipient, Effect, EffectError, EffectKind, EffectOutcomeSignal,
     EffectResolutionResult, EffectScope, ExtraPhaseRecipient, FilterProp, ForEachCategoryAction,
-    ForwardedResultContext, LibraryShuffleMode, ManaProduction, NameStickerSet, ObjectProperty,
-    ObjectScope, ObjectSelectionCardinality, OpponentMayScope, PlayerFilter, PlayerRelation,
-    PlayerScope, PossessionAxis, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility, RevealUntilDisposition,
-    SacrificeCost, SacrificeRequirement, SharedQuality, SharedQualityRelation, SiblingCondition,
-    SpellContext, StaticDefinition, SubAbilityLink, TapStateChange, TargetChoiceTiming,
-    TargetDamageSourceBinding, TargetFilter, TargetReadOrigin, TargetRef, ThisWayCause,
-    TrackedAnaphorSource, TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneRef,
+    ForwardedResultContext, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
+    ObjectProperty, ObjectScope, ObjectSelectionCardinality, OpponentMayScope, PlayerFilter,
+    PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtValue, QuantityExpr,
+    QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility,
+    RevealUntilDisposition, SacrificeCost, SacrificeRequirement, SearchSelectionConstraint,
+    SharedQuality, SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition,
+    SubAbilityLink, TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter,
+    TargetReadOrigin, TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneRef,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
@@ -57,8 +58,8 @@ use crate::types::game_state::{
     PendingSacrificeProvenance, RepeatIterationChoice, RepeatIterationMovement,
     RepeatProcessRequest, RepeatUntilIterationWitness, RepeatUntilStopWitness,
     ResolutionOptionalPaymentOption, ResolutionPaymentOrigin, ReturnResultOccurrenceId,
-    SeatCreatedTokens, TrackedMemberOrigin, WaitingFor, ZoneChangeRecord,
-    ZoneOpponentChooserPurpose,
+    ScopedLibrarySearchCompletion, SeatCreatedTokens, TrackedMemberOrigin, WaitingFor,
+    ZoneChangeRecord, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{
     DamageDeliveryOwnerId, DiscardFrameId, ObjectId, ObjectIncarnationRef, TrackedSetId,
@@ -81,6 +82,7 @@ pub mod add_target_replacement;
 pub mod additional_phase;
 pub mod amass;
 pub mod animate;
+mod arrange_library_top;
 pub mod arrange_planar_deck;
 pub mod attach;
 pub mod attractions;
@@ -659,7 +661,7 @@ pub fn matches_player_scope(
                     // `ResolvedAbility` (for `ability.targets`), which this
                     // generic scope predicate does not carry; the player_scope
                     // driver routes it through `speed_effects::players_for_filter`.
-                    PlayerFilter::TargetPlayer => false,
+                    PlayerFilter::TargetPlayer | PlayerFilter::DeclaredPlayers { .. } => false,
                     // CR 108.3 + CR 109.4: the parent-object-target OWNER anchor
                     // likewise requires `ability.targets` to resolve via
                     // `ability_utils::parent_target_owner`. Resolved in
@@ -6378,7 +6380,11 @@ pub(crate) fn apply_parent_chain_context(
         object_player_assignment: std::mem::take(&mut child.context.object_player_assignment),
         ..SpellContext::default()
     };
+    let child_resolving_controller = child.context.resolving_controller;
     child.context = parent.context.clone();
+    // Unscoped handoffs can lead into an already-bound player iteration.
+    child.context.resolving_controller =
+        child_resolving_controller.or(child.context.resolving_controller);
     child.context.settled_damage_guards = child_settled_guards;
     child.context.parked_damage_batch = child_parked_batch;
     child.context.face_down_in_exile |= child_face_down_in_exile;
@@ -6784,6 +6790,7 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
             | WaitingFor::ScryChoice { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
@@ -7245,6 +7252,7 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::ChaosEnsues
@@ -7893,6 +7901,7 @@ impl MovedObjectsSource {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -8381,6 +8390,7 @@ fn effect_may_name_moved_objects(effect: &Effect, source: MovedObjectsSource) ->
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -8701,6 +8711,7 @@ fn node_with_entry_modifications(
         | Effect::Amass { .. }
         | Effect::ApplyPostReplacementDamage { .. }
         | Effect::ApplySticker { .. }
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::AssembleContraptionOnSprocket { .. }
         | Effect::AssembleContraptions { .. }
@@ -11305,6 +11316,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -12623,6 +12635,7 @@ fn effect_fields_read_filter_population(
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::ChaosEnsues
@@ -15189,6 +15202,7 @@ fn scope_keeps_scoped_whole_hand_shuffle_local(scope: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. }
         // Turn/combat ledgers.
         | PlayerFilter::OpponentLostLife
@@ -15541,6 +15555,60 @@ pub fn split_player_scope_chain(
     let tail = detach_after_player_scope_local_chain(&mut scoped, scope, false);
     scoped.detached_remainder = detached_remainder_verdict(tail.as_deref());
     (scoped, tail)
+}
+
+/// CR 101.4 + CR 701.24b: collect the choices for this search chain before
+/// shuffling the unselected cards and placing each searcher's find.
+fn shuffle_then_place_completion(ability: &ResolvedAbility) -> Option<LibraryPosition> {
+    use scoped_library_search::{has_no_resolution_riders, has_no_resolution_riders_beyond_chain};
+
+    let Effect::SearchLibrary {
+        filter,
+        source_zones,
+        count: QuantityExpr::Fixed { value: 1 },
+        reveal: false,
+        target_player: None,
+        selection_constraint: SearchSelectionConstraint::None,
+        split: None,
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let shuffle = ability.sub_ability.as_deref()?;
+    let placement = shuffle.sub_ability.as_deref()?;
+    let plain_continuation = |node: &ResolvedAbility| {
+        node.targets.is_empty()
+            && node.multi_target.is_none()
+            && node.starting_with.is_none()
+            && node
+                .player_scope
+                .as_ref()
+                .is_none_or(|scope| ability.player_scope.as_ref() == Some(scope))
+    };
+    (source_zones.as_slice() == [Zone::Library]
+        && *filter == TargetFilter::Typed(TypedFilter::card())
+        && has_no_resolution_riders_beyond_chain(ability)
+        && matches!(
+            shuffle.effect,
+            Effect::Shuffle {
+                target: TargetFilter::Controller | TargetFilter::ScopedPlayer
+            }
+        )
+        && shuffle.sub_link == SubAbilityLink::ContinuationStep
+        && has_no_resolution_riders_beyond_chain(shuffle)
+        && plain_continuation(shuffle)
+        && matches!(
+            placement.effect,
+            Effect::PutAtLibraryPosition {
+                target: TargetFilter::ParentTarget | TargetFilter::Any,
+                count: QuantityExpr::Fixed { value: 1 },
+                position: LibraryPosition::Top,
+                arranger: None,
+            }
+        )
+        && has_no_resolution_riders(placement)
+        && plain_continuation(placement))
+    .then_some(LibraryPosition::Top)
 }
 
 /// CR 608.2e + CR 603.10d: whether `effect` changes control of an object, i.e.
@@ -17095,6 +17163,7 @@ fn resolve_legacy_effect(
             venture::resolve_venture_into(state, ability, *dungeon, events)
         }
         Effect::TakeTheInitiative => venture::resolve_take_initiative(state, ability, events),
+        Effect::ArrangeLibraryTop { .. } => arrange_library_top::resolve(state, ability),
         Effect::ArrangePlanarDeckTop { .. } => arrange_planar_deck::resolve(state, ability, events),
         Effect::Planeswalk => planeswalk::resolve(state, ability, events),
         Effect::AbandonScheme => abandon_scheme::resolve(state, ability, events),
@@ -18210,6 +18279,7 @@ fn player_filter_references_tracked_set(filter: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => false,
         // CR 608.2c: ControlsCount carries a TargetFilter and a QuantityExpr
         // (count) that can reference the chain's tracked set. Recurse into both,
@@ -21930,6 +22000,12 @@ fn optional_effect_infeasibility(
 /// The instruction-level arms of [`optional_effect_is_infeasible`].
 fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
     match &ability.effect {
+        // CR 101.2 + CR 608.2d: declining a prohibited search also skips its
+        // optional delivery and shuffle.
+        Effect::SearchLibrary { .. } => {
+            let effective = hydrate_event_context_targets(state, ability);
+            search_library::optional_search_is_infeasible(state, effective.as_ref())
+        }
         Effect::PutSticker { .. } => stickers::optional_is_infeasible(state, ability),
         Effect::PutChosenCounter {
             target,
@@ -25536,7 +25612,7 @@ fn scoped_player_sacrifice_ability(
 ) -> ResolvedAbility {
     let mut scoped = template.clone();
     scoped.set_original_controller_recursive(original_controller);
-    scoped.set_controller_recursive(player);
+    scoped.bind_resolution_actor_recursive(player);
     scoped.set_scoped_player_recursive(player);
     scoped
 }
@@ -26883,7 +26959,7 @@ pub(crate) fn drain_pending_discard_batch(
             // Refurbished Familiar and Aclazotz, Deepest Betrayal.
             state.cost_payment_failed_flag = false;
             scoped.set_original_controller_recursive(fan_out.original_controller);
-            scoped.set_controller_recursive(*pid);
+            scoped.bind_resolution_actor_recursive(*pid);
             scoped.set_scoped_player_recursive(*pid);
             resolve_ability_chain(state, &scoped, events, 1)?;
             if state.waiting_for == initial_waiting_for {
@@ -26918,7 +26994,7 @@ pub(crate) fn drain_pending_discard_batch(
             for &remaining_pid in fan_out.remaining_players[i + 1..].iter().rev() {
                 let mut remaining_scoped = (*fan_out.scoped_template).clone();
                 remaining_scoped.set_original_controller_recursive(fan_out.original_controller);
-                remaining_scoped.set_controller_recursive(remaining_pid);
+                remaining_scoped.bind_resolution_actor_recursive(remaining_pid);
                 remaining_scoped.set_scoped_player_recursive(remaining_pid);
                 remaining_scoped.sub_link = SubAbilityLink::SequentialSibling;
                 if let Some(prev) = tail {
@@ -29222,6 +29298,7 @@ fn resolve_chain_body(
         // preserved by the scoped simultaneous-search completion.
         let wheel = shared_library_wheel_split(state, ability, scope);
         let ability = wheel.as_ref().unwrap_or(ability);
+        let shuffle_then_place = shuffle_then_place_completion(ability);
         let scoped_search_delivery_is_safe =
             scoped_library_search::has_only_detachable_shuffle_tail(ability);
         let (mut scoped_template, mut after_scope) = split_player_scope_chain(ability, scope);
@@ -29306,15 +29383,27 @@ fn resolve_chain_body(
             return Ok(progress);
         }
 
-        if scoped_search_delivery_is_safe
-            && scoped_library_search::supports_simultaneous_delivery(&scoped_template)
+        if shuffle_then_place.is_some()
+            || (scoped_search_delivery_is_safe
+                && scoped_library_search::supports_simultaneous_delivery(&scoped_template))
         {
+            let completion = if let Some(position) = shuffle_then_place {
+                debug_assert!(after_scope.as_deref().is_some_and(|tail| {
+                    matches!(tail.effect, Effect::PutAtLibraryPosition { .. })
+                        && tail.sub_ability.is_none()
+                }));
+                after_scope = None;
+                ScopedLibrarySearchCompletion::ShuffleThenPlace { position }
+            } else {
+                ScopedLibrarySearchCompletion::Deliver
+            };
             let (_, search_progress) =
                 LegacyEffectBoundary::run(state, &scoped_template, |state, _| {
-                    scoped_library_search::start(
+                    scoped_library_search::start_with_completion(
                         state,
                         &scoped_template,
                         &matching_players,
+                        completion,
                         after_scope,
                         events,
                     )
@@ -30116,6 +30205,8 @@ fn resolve_chain_body(
     // empty-library no-op publishes the empty reveal and the `Dig` missing
     // reason that later "it"/revealed-card instructions read, which the decline
     // path would skip.
+    let auto_decline_prohibited_search =
+        ability.optional_for.is_none() && matches!(&ability.effect, Effect::SearchLibrary { .. });
     let auto_decline_infeasible_optional = matches!(
         &ability.effect,
         Effect::CastFromZone { .. }
@@ -30166,6 +30257,7 @@ fn resolve_chain_body(
     // its "If you do" rider stays gated.
     if optional_is_infeasible
         && (auto_decline_infeasible_optional
+            || auto_decline_prohibited_search
             || auto_decline_short_sacrifice
             || host_effect_impossible
             || optional_infeasibility == Some(OptionalInfeasibility::Conjunction))
@@ -34328,7 +34420,8 @@ pub(crate) fn player_scope_members(
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::AnyOf { .. }
-        | PlayerFilter::TargetPlayer => {
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. } => {
             // CR 608.2c + CR 109.4 + CR 608.2h: these anchors are all
             // ability-target references — the `AllExcept` exclude anchor and the
             // direct `ParentObjectTargetController` / `ParentObjectTargetOwner`
@@ -34371,7 +34464,7 @@ pub(crate) fn bind_scoped_seat(
 ) -> ResolvedAbility {
     let mut bound = template.clone();
     bound.set_original_controller_recursive(controller);
-    bound.set_controller_recursive(seat);
+    bound.bind_resolution_actor_recursive(seat);
     bound.set_scoped_player_recursive(seat);
     bound
 }
@@ -37103,6 +37196,7 @@ fn scoped_player_matches_filter(
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ControlsCount { .. }
         | PlayerFilter::TrackedSetPossessor { .. }
         | PlayerFilter::PlayerAttribute { .. } => false,

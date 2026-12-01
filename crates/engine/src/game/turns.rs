@@ -654,6 +654,28 @@ fn complete_end_combat_teardown(state: &mut GameState) {
     state
         .pending_damage_replacements
         .retain(|r| !matches!(r.expiry, Some(RestrictionExpiry::EndOfCombat)));
+    // CR 603.7b + CR 511.2: "this combat" delayed triggers end with the
+    // combat that created them (Love on the Battlefield), so a later same-turn
+    // extra combat cannot refire them. Covers both end-of-combat callers
+    // through this single teardown authority, mirroring the cleanup purge.
+    let (expired, survivors): (Vec<_>, Vec<_>) = std::mem::take(&mut state.delayed_triggers)
+        .into_iter()
+        .partition(|trigger| {
+            matches!(
+                trigger.condition,
+                DelayedTriggerCondition::WheneverEvent {
+                    expiry: WheneverEventExpiry::EndOfCombat,
+                    ..
+                }
+            )
+        });
+    state.delayed_triggers = survivors;
+    for trigger in expired {
+        super::lifecycle::record_delayed_terminal(
+            trigger.provenance.firing(),
+            super::lifecycle::DelayedTerminalDisposition::CleanupExpired,
+        );
+    }
     // CR 511.2: "this combat" game restrictions expire with every other
     // combat-scoped effect (unit 3b: Champions of Minas Tirith's decline
     // restriction is the first producer). One line covers both end-of-combat
@@ -1263,6 +1285,9 @@ pub(super) fn drain_pending_phase_transition_progress(
                     // registration that creates the stash, so on current code the only
                     // bound-less stash is one deserialized from a save written before the
                     // bound was tracked.
+                    //
+                    // Life gained at the collapse stops at the `i32` limit rather than
+                    // failing, so no live total narrows the agreed count.
                     max: state
                         .pending_materialization_count
                         .get(&controller)
