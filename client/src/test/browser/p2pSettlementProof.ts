@@ -638,8 +638,9 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     }
     const premature = ((await hostChannel.getSentMessages()) as P2PMessage[])
       .filter((frame) => frame.type === "terminal_result");
-    // At REVIEWED_HEAD this drain durably accepts the ambient terminal and
-    // rejects the applied command before its correlated publication can run.
+    // The earlier implementation can accept a premature terminal before the
+    // command is answered. In the closing-read case, the guest can reject it
+    // while its cached board is still nonterminal, leaving this wait pending.
     if (premature.length > 0) await callGuest("waitTerminal");
     const statusBeforeFinalPublication = (await callGuest<GuestReport>("report")).outcome.status;
     const zeroCountResults: Array<{ kind: string; events: number; logEntries: number }> = [];
