@@ -367,7 +367,7 @@ fn emblem_untaps_controller_permanents_during_opponent_untap_step() {
     );
 }
 
-/// CR 504.1 + CR 101.4 + CR 113.6: During each opponent's draw step, the active
+/// CR 504.1 + CR 121.2c + CR 113.6: During each opponent's draw step, the active
 /// player draws for their turn, and then the emblem's controller draws a card as
 /// part of the draw step turn-based action without using the stack.
 #[test]
@@ -441,7 +441,7 @@ fn advance_to_phase_and_turn(
     }
 }
 
-/// CR 504.1 + CR 101.4 + CR 800.1: In multiplayer games, the emblem triggers only
+/// CR 504.1 + CR 121.2c + CR 800.1: In multiplayer games, the emblem grants an additional draw only
 /// during opponents' draw steps, follows APNAP order, and does not draw extra cards
 /// during the emblem controller's own draw step.
 #[test]

@@ -3301,7 +3301,7 @@ pub fn execute_draw(state: &mut GameState, events: &mut Vec<GameEvent>) -> Optio
                 .extend(super::players::teammates(state, state.active_player));
         }
 
-        // CR 504.1 + CR 101.4 + CR 113.6: Continuous statics granting draws during
+        // CR 504.1 + CR 121.2c + CR 805.6a + CR 113.6: Continuous statics granting draws during
         // an opponent's draw step (Teferi, Who Slows the Sunset emblem).
         // Evaluated in APNAP order after the active team's turn-based draws.
         let active_player = state.active_player;
