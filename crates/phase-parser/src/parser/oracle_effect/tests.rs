@@ -113638,6 +113638,8 @@ fn nahiri_ultimate_haste_binds_the_found_card() {
 
 #[test]
 fn promoted_non_return_clears_delayed_entry_antecedent() {
+    // Synthetic fixture: no printed card inserts a draw between this return and its
+    // entry-controller guard. Phelia, Exuberant Shepherd is the closest printed example.
     let text = "Exile target creature. At the beginning of the next end step, return that card to the battlefield under its owner's control, then draw a card. If it entered under your control, put a +1/+1 counter on it.";
     let ir = parse_effect_chain_ir(text, AbilityKind::Spell, &mut ParseContext::default());
     let arrival_rider = ir
