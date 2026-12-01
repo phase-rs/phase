@@ -296,6 +296,10 @@ fn heroic_sacrifice_draw_nests_inside_the_delayed_payload() {
 /// plural head batches, "from your hand" binds origin Hand, and an "instead"
 /// the payload cannot model raises an honest swallow warning instead of
 /// resolving a conjunct immediately.
+/// Printed analogues: the plural case mirrors Raven's Warning II (one-or-more
+/// head with a bare-and payload, covered verbatim below); no printed twin was
+/// identified for the from-hand or instead shapes, so those Probes remain as
+/// synthetic boundaries for origin binding and honest-swallow composition.
 #[test]
 fn whenever_delayed_bodies_lower_end_to_end() {
     let parsed = parse(
@@ -331,13 +335,24 @@ fn whenever_delayed_bodies_lower_end_to_end() {
         &["Instant"],
         &[],
     );
-    let Effect::CreateDelayedTrigger { condition, .. } = parsed.abilities[0].effect.as_ref() else {
+    assert_eq!(parsed.abilities.len(), 1);
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = parsed.abilities[0].effect.as_ref()
+    else {
         panic!("from-hand head must be one delayed trigger");
     };
     let DelayedTriggerCondition::WheneverEvent { trigger, .. } = condition else {
         panic!("expected WheneverEvent, got {condition:?}");
     };
     assert_eq!(trigger.origin, Some(Zone::Hand));
+    assert!(matches!(effect.effect.as_ref(), Effect::LoseLife { .. }));
+    let gain = effect
+        .sub_ability
+        .as_deref()
+        .expect("gain nested in payload");
+    assert!(matches!(gain.effect.as_ref(), Effect::GainLife { .. }));
+    assert!(parsed.abilities[0].sub_ability.is_none());
 
     let parsed = parse(
         "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life instead.",
@@ -345,6 +360,15 @@ fn whenever_delayed_bodies_lower_end_to_end() {
         &[],
         &["Instant"],
         &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    let Effect::CreateDelayedTrigger { effect, .. } = parsed.abilities[0].effect.as_ref() else {
+        panic!("instead head must be one delayed trigger");
+    };
+    assert!(
+        matches!(effect.effect.as_ref(), Effect::LoseLife { .. }),
+        "kept conjunct heads the payload, got {:?}",
+        effect.effect
     );
     assert!(
         parsed.parse_warnings.iter().any(|warning| matches!(
@@ -355,6 +379,74 @@ fn whenever_delayed_bodies_lower_end_to_end() {
         "unmodeled instead must warn, got {:?}",
         parsed.parse_warnings
     );
+    assert!(parsed.abilities[0].sub_ability.is_none());
+}
+
+/// CR 603.7b + CR 608.2c: the printed Bloodsky Massacre chapter II keeps its
+/// bare-and payload whole through production Saga chapter parsing — draw and
+/// lose nest inside the watcher instead of splitting into siblings.
+#[test]
+fn bloodsky_massacre_ii_draw_and_lose_stay_in_the_watcher() {
+    let parsed = parse(
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a 2/3 red Demon Berserker creature token with menace.\nII — Whenever a Berserker attacks this turn, you draw a card and you lose 1 life.\nIII — Add {R} for each Berserker you control. Until end of turn, you don't lose this mana as steps and phases end.",
+        "The Bloodsky Massacre",
+        &[],
+        &["Enchantment"],
+        &["Saga"],
+    );
+    let chapter = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.counter_filter.as_ref().and_then(|f| f.threshold) == Some(2))
+        .expect("chapter II trigger");
+    let root = chapter.execute.as_deref().expect("chapter effect");
+    let Effect::CreateDelayedTrigger { effect, .. } = root.effect.as_ref() else {
+        panic!("chapter II must be a watcher, got {:?}", root.effect);
+    };
+    assert!(
+        matches!(effect.effect.as_ref(), Effect::Draw { .. }),
+        "draw heads the payload, got {:?}",
+        effect.effect
+    );
+    let lose = effect
+        .sub_ability
+        .as_deref()
+        .expect("lose nested in payload");
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::LoseLife { .. }),
+        "lose tails the payload, got {:?}",
+        lose.effect
+    );
+    assert!(root.sub_ability.is_none(), "no split sibling");
+}
+
+/// CR 603.7b + CR 608.2c: the printed Raven's Warning chapter II keeps its
+/// bare-and payload whole through production Saga chapter parsing — the look
+/// and the draw nest inside the watcher instead of splitting into siblings.
+#[test]
+fn ravens_warning_ii_look_and_draw_stay_in_the_watcher() {
+    let parsed = parse(
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a 1/1 blue Bird creature token with flying. You gain 2 life.\nII — Whenever one or more creatures you control with flying deal combat damage to a player this turn, look at that player's hand and draw a card.\nIII — You may put a card you own from outside the game on top of your library.",
+        "The Raven's Warning",
+        &[],
+        &["Enchantment"],
+        &["Saga"],
+    );
+    let chapter = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.counter_filter.as_ref().and_then(|f| f.threshold) == Some(2))
+        .expect("chapter II trigger");
+    let root = chapter.execute.as_deref().expect("chapter effect");
+    let Effect::CreateDelayedTrigger { effect, .. } = root.effect.as_ref() else {
+        panic!("chapter II must be a watcher, got {:?}", root.effect);
+    };
+    assert!(
+        effect.sub_ability.is_some(),
+        "the payload nests instead of splitting, got {:?}",
+        effect.effect
+    );
+    assert!(root.sub_ability.is_none(), "no split sibling");
 }
 
 // Printed Oracle text and metadata verified against MTGJSON AtomicCards.
