@@ -454,11 +454,14 @@ fn a4_sacrifice_prompt_still_rechecks_its_frozen_zone() {
     );
 }
 
-/// CR 405.2 + CR 603.3 + CR 608.2g + CR 104.1: `codie_turn14.json.gz` is a
-/// legacy two-player save paused mid-resolution of Codie's delayed trigger
+/// CR 405.2 + CR 603.3 + CR 104.1: `codie_turn14.json.gz` is a legacy
+/// two-player save paused mid-resolution of Codie's delayed trigger
 /// (`ObjectId(220)`, triggered by casting Approach of the Second Sun
-/// `ObjectId(53)`) after free-casting Magic Damper (`ObjectId(76)`) onto the
-/// stack during resolution. Checked restore recovers `stack_index = 1`, so
+/// `ObjectId(53)`) after the legacy engine free-cast Magic Damper
+/// (`ObjectId(76)`) onto the stack during resolution. That cast timing was a
+/// bug in the engine that wrote the save (Codie's ruling: "The last card
+/// exiled is not cast immediately"); this test preserves the order the save
+/// recorded for save compatibility. Checked restore recovers `stack_index = 1`, so
 /// conceding immediately places Codie's trigger between Approach of the Second
 /// Sun (below) and Magic Damper (above) in both engine state and board
 /// projection.
@@ -484,7 +487,7 @@ fn a5_codie_turn14_concession_preserves_exact_terminal_stack_order() {
     assert_eq!(
         state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
         vec![ObjectId(53), ObjectId(220), ObjectId(76)],
-        "CR 405.2 + CR 603.3 + CR 608.2g: Codie trigger sits above Approach (53) and below Magic Damper (76)"
+        "CR 405.2 + CR 603.3: the recorded legacy order puts Codie trigger above Approach (53) and below Magic Damper (76)"
     );
 
     let views = engine::game::derived_views::derive_views(state, None);
