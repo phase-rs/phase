@@ -2192,7 +2192,12 @@ fn conceding_during_abundance_delivers_remaining_emblem_draw() {
             "reach: P1's emblem draw is the current paused draw-step entry"
         );
         assert!(
-            runner.state().pending_draw_step_teams.iter().flatten().any(|p| *p == P2),
+            runner
+                .state()
+                .pending_draw_step_teams
+                .iter()
+                .flatten()
+                .any(|p| *p == P2),
             "reach: P2's emblem draw must remain queued behind P1's Abundance choice"
         );
 
@@ -2217,7 +2222,12 @@ fn conceding_during_abundance_delivers_remaining_emblem_draw() {
             "reach: P1's accepted Abundance choice must not advance the draw-step queue"
         );
         assert!(
-            runner.state().pending_draw_step_teams.iter().flatten().any(|p| *p == P2),
+            runner
+                .state()
+                .pending_draw_step_teams
+                .iter()
+                .flatten()
+                .any(|p| *p == P2),
             "reach: P2's emblem draw must remain queued while P1 answers Abundance"
         );
 
@@ -2244,7 +2254,12 @@ fn conceding_during_abundance_delivers_remaining_emblem_draw() {
                 "reach: P1's reveal-until bottom-order choice must not advance the draw-step queue"
             );
             assert!(
-                runner.state().pending_draw_step_teams.iter().flatten().any(|p| *p == P2),
+                runner
+                    .state()
+                    .pending_draw_step_teams
+                    .iter()
+                    .flatten()
+                    .any(|p| *p == P2),
                 "reach: P2's emblem draw must remain queued during P1's bottom-order choice"
             );
         }
@@ -2434,7 +2449,7 @@ fn archenemy_primary_hero_decides_draw_order_for_teammate_emblems() {
     }
 }
 
-/// CR 121.4 + CR 614.11 + CR 104.3b + CR 104.4a: an empty-library turn-based
+/// CR 121.4 + CR 614.6 + CR 614.11 + CR 104.4a: an empty-library turn-based
 /// draw that has a pending replacement choice does not lose the game until a
 /// player would receive priority. If P1's Teferi emblem draw during P0's draw
 /// step is replaced by P1's Abundance, both players' empty-library draw attempts
@@ -2530,7 +2545,7 @@ fn teferi_emblem_abundance_empty_library_draw_settles_at_priority() {
                     runner.state().waiting_for,
                     WaitingFor::GameOver { winner: Some(winner) } if winner == P1
                 ),
-                "CR 121.4 + CR 104.3b + CR 614.11: accepting Abundance substitute means only P0 loses; got {:?}",
+                "CR 121.4 + CR 614.6 + CR 614.11: accepting Abundance substitute means only P0 loses; got {:?}",
                 runner.state().waiting_for
             );
         } else {

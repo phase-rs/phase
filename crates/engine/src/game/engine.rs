@@ -3386,12 +3386,13 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     // CR 117.2e + CR 121.4: one further exclusion is
     // a parked unless payment of draws: a draw from an empty library loses at the
     // next priority, after the payment's later replacement prompts.
-    // CR 121.4 + CR 614.11 + CR 704.3: a turn-based draw-step draw and its
-    // replacement choices are still an attempt to draw. An empty-library loss
+    // CR 121.4 + CR 614.11 + CR 704.3: a turn-based draw-step draw from an
+    // empty library can still be replaced, and a replaced draw never happens
+    // (CR 614.6). An empty-library loss
     // is checked only when a player would receive priority, after the draw
     // step's draws and their replacement choices have settled. This includes
     // draw-step statics such as Teferi's emblem, whose replacement choices may
-    // still let the drawing player avoid the loss (e.g. Abundance, CR 104.4a).
+    // still let the drawing player avoid the loss (e.g. Abundance).
     // CR 510.2 + CR 704.3: a parked combat damage batch is not a point where a
     // player would receive priority; its state-based actions are checked once it
     // completes.
