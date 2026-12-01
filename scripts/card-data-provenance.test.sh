@@ -177,4 +177,119 @@ else
   echo "note: skipping block O (no data/mtgjson/AtomicCards.json to compare against)"
 fi
 
-echo "card-data provenance H-O matrix: ok"
+# P: provenance that cannot identify an unfiltered export cannot certify
+# completeness. Fresh oracle-gen output carries the attestation; a filtered
+# export with its matching legacy sidecar (two hashes, no attestation —
+# the pre-attestation producer wrote these for filtered runs) fails, as
+# does a complete export whose sidecar lost the attestation. Both fail
+# before the corpus comparison, so no real corpus is needed.
+[[ "$(jq -r '.unfiltered' "$tmpdir/override/card-data.provenance.json")" == "true" ]]
+[[ "$(jq -r '.unfiltered' "$tmpdir/default/output/card-data.provenance.json")" == "true" ]]
+jq -n --arg source "$hash_a" \
+  --arg data "$(sha256 "$tmpdir/filtered-stdout/card-data.json")" \
+  '{source_corpus_sha256: $source, card_data_sha256: $data}' \
+  >"$tmpdir/filtered-stdout/card-data.provenance.json"
+if python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
+  --export-path "$tmpdir/filtered-stdout/card-data.json" \
+  >"$tmpdir/filtered-stdout/legacy.out" 2>"$tmpdir/filtered-stdout/legacy.err"; then
+  echo "expected coverage-only to reject a legacy filtered pair" >&2
+  exit 1
+fi
+grep -Fq 'CARD_DATA_PROVENANCE_MISMATCH' "$tmpdir/filtered-stdout/legacy.err"
+grep -Fq 'attest an unfiltered export' "$tmpdir/filtered-stdout/legacy.err"
+mkdir -p "$tmpdir/stripped"
+cp "$tmpdir/default/output/card-data.json" "$tmpdir/stripped/card-data.json"
+jq 'del(.unfiltered)' "$tmpdir/default/output/card-data.provenance.json" \
+  >"$tmpdir/stripped/card-data.provenance.json"
+if python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
+  --export-path "$tmpdir/stripped/card-data.json" \
+  >"$tmpdir/stripped/checker.out" 2>"$tmpdir/stripped/checker.err"; then
+  echo "expected coverage-only to reject an unattested sidecar" >&2
+  exit 1
+fi
+grep -Fq 'CARD_DATA_PROVENANCE_MISMATCH' "$tmpdir/stripped/checker.err"
+grep -Fq 'attest an unfiltered export' "$tmpdir/stripped/checker.err"
+
+# Q-S share one complete export generated from the local corpus, so the
+# corpus is held constant while the CLI distinguishes green, a named
+# missing row, and an export digest mismatch. The fixture must stay
+# byte-identical throughout: coverage-only never writes.
+if [[ -f "$ROOT_DIR/data/mtgjson/AtomicCards.json" ]]; then
+  mkdir -p "$tmpdir/complete"
+  "$ORACLE_GEN_BIN" "$ROOT_DIR/data" \
+    --output "$tmpdir/complete/card-data.json" \
+    --provenance-out "$tmpdir/complete/card-data.provenance.json" >/dev/null
+  [[ "$(jq -r '.unfiltered' "$tmpdir/complete/card-data.provenance.json")" == "true" ]]
+  fixture_snapshot() {
+    (cd "$ROOT_DIR" && find crates/engine/tests/fixtures/integration_cards \
+      -type f -exec shasum -a 256 {} + | sort) >"$1"
+  }
+  fixture_snapshot "$tmpdir/fixture.sha"
+  fixture_unchanged() {
+    fixture_snapshot "$tmpdir/fixture.now"
+    cmp -s "$tmpdir/fixture.sha" "$tmpdir/fixture.now"
+  }
+
+  # Q: a matching complete export greens.
+  python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
+    --export-path "$tmpdir/complete/card-data.json" \
+    >"$tmpdir/complete/checker.out" 2>"$tmpdir/complete/checker.err"
+  grep -Fq 'covers all ' "$tmpdir/complete/checker.out"
+  fixture_unchanged \
+    || { echo "coverage-only green run modified the fixture" >&2; exit 1; }
+
+  # R: removing one exported referenced row names it without writing shards.
+  cp -r "$ROOT_DIR/crates/engine/tests/fixtures/integration_cards" \
+    "$tmpdir/fixture-backup"
+  grep -v -F '{"key":"proud wildbonder"' \
+    "$ROOT_DIR/crates/engine/tests/fixtures/integration_cards/p.jsonl" \
+    >"$tmpdir/p.jsonl"
+  cat "$tmpdir/p.jsonl" \
+    >"$ROOT_DIR/crates/engine/tests/fixtures/integration_cards/p.jsonl"
+  set +e
+  python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
+    --export-path "$tmpdir/complete/card-data.json" \
+    >"$tmpdir/complete/stale.out" 2>"$tmpdir/complete/stale.err"
+  stale_code=$?
+  set -e
+  cp "$tmpdir/fixture-backup/p.jsonl" \
+    "$ROOT_DIR/crates/engine/tests/fixtures/integration_cards/p.jsonl"
+  fixture_unchanged \
+    || { echo "coverage-only stale run modified the fixture" >&2; exit 1; }
+  [[ "$stale_code" != 0 ]] \
+    || { echo "expected coverage-only to name the removed row" >&2; exit 1; }
+  grep -Fq 'proud wildbonder' "$tmpdir/complete/stale.err"
+
+  # S: changed export bytes with the same sidecar are a digest mismatch,
+  # not a silent acceptance. The digest is checked after the corpus, so
+  # this outcome also proves the corpus matched.
+  mkdir -p "$tmpdir/flipped"
+  cp "$tmpdir/complete/card-data.json" "$tmpdir/flipped/card-data.json"
+  cp "$tmpdir/complete/card-data.provenance.json" \
+    "$tmpdir/flipped/card-data.provenance.json"
+  python3 - "$tmpdir/flipped/card-data.json" <<'EOF'
+import json
+import sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+    export = json.load(handle)
+key = next(iter(export))
+export[key]["mana_cost"] = "flipped"
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(export, handle)
+EOF
+  if python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
+    --export-path "$tmpdir/flipped/card-data.json" \
+    >"$tmpdir/flipped/checker.out" 2>"$tmpdir/flipped/checker.err"; then
+    echo "expected coverage-only to reject flipped export bytes" >&2
+    exit 1
+  fi
+  grep -Fq 'CARD_DATA_PROVENANCE_MISMATCH' "$tmpdir/flipped/checker.err"
+  grep -Fq 'exact card-data.json bytes' "$tmpdir/flipped/checker.err"
+  fixture_unchanged \
+    || { echo "coverage-only mismatch run modified the fixture" >&2; exit 1; }
+else
+  echo "note: skipping blocks Q-S (no data/mtgjson/AtomicCards.json to generate from)"
+fi
+
+echo "card-data provenance H-S matrix: ok"

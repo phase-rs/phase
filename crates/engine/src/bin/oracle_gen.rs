@@ -1470,8 +1470,9 @@ fn main() {
     }
 
     // A filtered export is not a complete catalog, so it cannot carry
-    // provenance: consumers (coverage-report, gen-test-fixture.py
-    // --coverage-only) treat a valid sidecar as certified complete output.
+    // provenance: completeness consumers (gen-test-fixture.py
+    // --coverage-only) treat an attested sidecar as certified complete
+    // output, and only unfiltered runs may write one.
     if !filter_names.is_empty() && provenance_out.is_some() {
         eprintln!("Error: --filter and --provenance-out are mutually exclusive");
         process::exit(2);
@@ -1821,9 +1822,13 @@ fn main() {
         None => None,
     };
     if let Some(path) = provenance_path {
+        // Every path that reaches this write is unfiltered: explicit
+        // --provenance-out with --filter failed above, and filtered runs
+        // skip the implicit sidecar. The attestation is therefore literal.
         let provenance = CardDataProvenance {
             source_corpus_sha256,
             card_data_sha256: sha256_bytes(&card_data_bytes),
+            unfiltered: true,
         };
         provenance.write_atomic(&path).unwrap_or_else(|error| {
             eprintln!("Error writing {}: {error}", path.display());

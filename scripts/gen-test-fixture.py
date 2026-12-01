@@ -22,9 +22,11 @@ Re-run after adding a test that references a new card:
 A coverage-only check verifies the scan-set axis against a sets-less export,
 such as the one the card-data-gate CI job builds. It is available for manual
 use; wiring it into CI is proposed on issue #11545. The mode requires the
-export's provenance sidecar beside the export, with digests matching the local
-MTGJSON corpus and the exact export bytes; filtered exports have no valid
-sidecar and are refused. Complete exports of any vintage are accepted (fixture
+export's provenance sidecar beside the export, attesting an unfiltered run,
+with digests matching the local MTGJSON corpus and the exact export bytes;
+filtered exports have no valid sidecar and are refused, as are sidecars that
+predate unfiltered-export attestation (rebuild the export with the current
+pipeline). Complete attested exports of any vintage are accepted (fixture
 keys newer than the export are out of scope for that run). Value comparison is
 skipped in that mode because a sets-less export lacks sets-derived fields
 (rarities, metadata) that a full local export stamps:
@@ -180,7 +182,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def load_export(export_path: Path) -> dict[str, object]:
+def load_export(export_path: Path) -> tuple[dict[str, object], bytes]:
+    """Read the export once; callers hash and parse these same bytes.
+
+    Coverage-only validates the export against its provenance sidecar, so
+    the bytes it hashes must be the bytes it parsed: a second read could
+    observe a regenerated export and validate bytes the selection never saw.
+    """
     if not export_path.exists():
         try:
             shown: object = export_path.resolve().relative_to(REPO_ROOT)
@@ -190,7 +198,8 @@ def load_export(export_path: Path) -> dict[str, object]:
             f"error: {shown} not found — run the "
             "card-data pipeline first (Tilt `card-data` resource)."
         )
-    export = json.loads(export_path.read_text(encoding="utf-8"))
+    export_bytes = export_path.read_bytes()
+    export = json.loads(export_bytes.decode("utf-8"))
     if (
         not isinstance(export, dict)
         or not export
@@ -204,10 +213,10 @@ def load_export(export_path: Path) -> dict[str, object]:
             f"error: {export_path} is not a card-data export "
             "(expected a non-empty object mapping card names to card records)"
         )
-    return export
+    return export, export_bytes
 
 
-def require_coverage_export_provenance(export_path: Path) -> None:
+def require_coverage_export_provenance(export_path: Path, export_bytes: bytes) -> None:
     """Require pipeline identity for the coverage-only export.
 
     Coverage-only skips value comparison, so a green result must otherwise
@@ -216,11 +225,16 @@ def require_coverage_export_provenance(export_path: Path) -> None:
     membership in the fixture cannot prove completeness (nor can its absence
     disprove it, since a complete export may predate fixture keys). The
     export's provenance sidecar identifies both the input catalog and the
-    exact output bytes; oracle-gen refuses to write one for filtered runs.
+    exact output bytes and attests the export is unfiltered; oracle-gen
+    refuses to write one for filtered runs. Sidecars predating the
+    attestation cannot certify completeness (legacy filtered runs carried
+    matching hashes), so they are refused with a rebuild diagnostic.
     Mirror coverage_report's fail-closed codes: the sidecar must sit beside
-    the export under its pipeline name, both hashes must be well-formed, the
-    corpus hash must match the local MTGJSON input, and the output hash must
-    match the export bytes.
+    the export under its pipeline name, both hashes must be well-formed, it
+    must attest an unfiltered export, the corpus hash must match the local
+    MTGJSON input, and the output hash must match the exact bytes the
+    checker parsed (passed in, never re-read: a concurrent regeneration
+    must not split parsing from validation).
     """
     sidecar = export_path.parent / PROVENANCE_SIDECAR_NAME
     try:
@@ -240,6 +254,7 @@ def require_coverage_export_provenance(export_path: Path) -> None:
         source_hash = provenance["source_corpus_sha256"]
         data_hash = provenance["card_data_sha256"]
     except (ValueError, KeyError, TypeError):
+        provenance = {}
         source_hash = data_hash = None
     if (
         not isinstance(source_hash, str)
@@ -250,6 +265,14 @@ def require_coverage_export_provenance(export_path: Path) -> None:
         sys.exit(
             f"error: CARD_DATA_PROVENANCE_MISMATCH: {sidecar} is not a "
             f"well-formed provenance sidecar"
+        )
+    if provenance.get("unfiltered") is not True:
+        sys.exit(
+            f"error: CARD_DATA_PROVENANCE_MISMATCH: {sidecar} does not "
+            f"attest an unfiltered export (sidecars predating "
+            f"unfiltered-export attestation cannot certify completeness, "
+            f"including any for filtered exports) — rebuild the export "
+            f"with the current card-data pipeline"
         )
     try:
         corpus_bytes = MTGJSON_CORPUS_PATH.read_bytes()
@@ -269,7 +292,7 @@ def require_coverage_export_provenance(export_path: Path) -> None:
             f"describe the local MTGJSON corpus — rebuild the export after a "
             f"corpus refresh"
         )
-    if hashlib.sha256(export_path.read_bytes()).hexdigest() != data_hash:
+    if hashlib.sha256(export_bytes).hexdigest() != data_hash:
         sys.exit(
             f"error: CARD_DATA_PROVENANCE_MISMATCH: {sidecar} does not "
             f"describe the exact {export_path.name} bytes"
@@ -285,7 +308,7 @@ def main() -> int:
             "(--check, --coverage-only); regeneration always reads the full local export"
         )
     export_path = args.export_path if args.export_path is not None else EXPORT_PATH
-    export = load_export(export_path)
+    export, export_bytes = load_export(export_path)
 
     referenced = referenced_card_keys(export) | corpus_card_keys(export)
     export_referenced = referenced - PARSER_BACKED_FIXTURE_CARDS
@@ -315,7 +338,7 @@ def main() -> int:
     coverage_only = args.coverage_only
     if check:
         if coverage_only:
-            require_coverage_export_provenance(export_path)
+            require_coverage_export_provenance(export_path, export_bytes)
         if not FIXTURE_DIR.is_dir():
             sys.exit("error: fixture missing — run `python3 scripts/gen-test-fixture.py`")
         current_shards = fixture_shards.read_shards(FIXTURE_DIR)
