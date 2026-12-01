@@ -6034,7 +6034,7 @@ fn commit_deferred_spell_taps_and_energy(
     let mut energy = std::mem::take(&mut pending.unpaid_replicate_energy);
     while energy > 0 {
         let amount = i32::try_from(energy).unwrap_or(i32::MAX);
-        debit_cast_energy(state, player, amount, events);
+        debit_cast_energy(state, player, amount, events)?;
         energy -= amount as u32;
     }
     Ok(())
@@ -6152,17 +6152,17 @@ fn debit_cast_energy(
     player: PlayerId,
     amount: i32,
     events: &mut Vec<GameEvent>,
-) {
+) -> Result<(), EngineError> {
     let delta = -amount;
     if amount > 0 {
-        state
-            .resolve_and_apply_player_edit(
-                player,
-                crate::types::resolved_commands::ResolvedPlayerEdit::Energy { delta },
-            )
-            .expect("preflighted cast energy payment must apply");
+        super::effects::life::apply_final_player_resource_edit(
+            state,
+            player,
+            crate::types::resolved_commands::ResolvedPlayerEdit::Energy { delta },
+        )?;
     }
     events.push(GameEvent::EnergyChanged { player, delta });
+    Ok(())
 }
 fn validate_deferred_spell_sacrifices_at_commit(
     state: &GameState,
@@ -14412,7 +14412,7 @@ fn pay_additional_cost_with_source(
             if energy.saturating_sub(pending.unpaid_replicate_energy) < amount {
                 return Err(EngineError::ActionNotAllowed("Not enough energy".into()));
             }
-            debit_cast_energy(state, player, amount as i32, events);
+            debit_cast_energy(state, player, amount as i32, events)?;
         }
         AbilityCost::Waterbend { cost: wb_cost } => {
             let split = DeclaredManaSplit {

@@ -19352,6 +19352,61 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
     Ok(())
 }
 
+/// CR 732.2a: an offer restored from a predecessor save that carries unmeasured headroom and
+/// no proved crossing or confirmed period can take no positive count and proves no predictable
+/// outcome. Retire it to ordinary priority rather than prompting the player with an undeclarable
+/// offer.
+pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
+    if let WaitingFor::LoopShortcut {
+        proposer,
+        schema,
+        certificate,
+        period,
+        ..
+    } = &state.waiting_for
+    {
+        if schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+            && certificate.per_cycle.is_none()
+            && period.is_empty()
+            && schema.iteration_count
+                != crate::analysis::decision_template::IterationCount::WithoutEnd
+        {
+            state.waiting_for = WaitingFor::Priority { player: *proposer };
+        }
+    }
+}
+
+/// Re-derives, on restore, the maximum an already-parked `WaitingFor::PayAmountChoice` publishes
+/// wherever that maximum is an engine capacity rather than a rules bound, so a prompt written by
+/// a predecessor never shows a number its own reducer refuses:
+///
+/// * CR 107.14: `PayableResource::Energy` — what one checked payment can remove
+///   (`effects::life::max_representable_energy_spend`), the bound the prompt's mint and the
+///   submit-time guard in `engine_resolution_choices` share. A predecessor minted the bare
+///   reserve, which the guard refuses past the per-turn tally's room.
+///
+/// Only ever narrows, and `min` follows `max` down so the published range stays non-empty.
+pub fn normalize_parked_pay_amount_max(state: &mut GameState) {
+    let bound = match &state.waiting_for {
+        WaitingFor::PayAmountChoice {
+            player,
+            resource: PayableResource::Energy,
+            ..
+        } => state
+            .players
+            .iter()
+            .find(|candidate| candidate.id == *player)
+            .map(crate::game::effects::life::max_representable_energy_spend),
+        _ => None,
+    };
+    if let (Some(bound), WaitingFor::PayAmountChoice { min, max, .. }) =
+        (bound, &mut state.waiting_for)
+    {
+        *max = (*max).min(bound);
+        *min = (*min).min(*max);
+    }
+}
+
 /// CR 608.2c + CR 616.1: Checks that serialized instruction-result owners
 /// still name live resolving roots across replacement choices.
 /// A parked batch is necessarily unsettled; its completion is published only
@@ -21618,6 +21673,25 @@ fn delayed_trigger_install_command_mut(
 /// the budget belongs here; and an ABSENT capacity key decodes to the budget through its own
 /// `#[serde(default)]`, while a save written in the pre-split shape has its single legacy count
 /// mapped onto both fields by `migrate_legacy_shortcut_repetition_bound` before serde runs.
+/// CR 732.2a: a pending proposal states "a specified number of times" the loop repeats, and
+/// the count an accept may drive is the capacity its declaration PROVED
+/// (`ShortcutProposal::deliverable_capacity`). A saved proposal that carries no capacity — written
+/// before the field existed — or one outside `1..=MAX_SHORTCUT_CYCLES` states no proof, and
+/// reading the absence as the engine budget would let an accept drive a count the declaration
+/// never measured. The load fails closed instead.
+fn reject_unproved_shortcut_proposal(
+    proposal: &crate::analysis::loop_check::ShortcutProposal,
+) -> Result<(), String> {
+    if proposal.effective_deliverable_capacity().is_none() {
+        return Err(format!(
+            "persisted RespondToShortcut proposal states deliverable_capacity {:?}, which proves \
+             no count CR 732.2a admits an accept to drive",
+            proposal.deliverable_capacity
+        ));
+    }
+    Ok(())
+}
+
 fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
     if let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for {
         if schema.deliverable_capacity == 0 {
@@ -21627,6 +21701,9 @@ fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
                     .to_string(),
             );
         }
+    }
+    if let WaitingFor::RespondToShortcut { proposal, .. } = &state.waiting_for {
+        reject_unproved_shortcut_proposal(proposal)?;
     }
     Ok(())
 }
@@ -35991,6 +36068,8 @@ impl GameStateDecode {
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
+        normalize_parked_pay_amount_max(&mut state);
+        normalize_restored_loop_shortcut_offer(&mut state);
         // The PERSISTED half of the projection gate; `decode` below carries the other.
         // See the pairing comment there for why one site is not enough.
         reject_viewer_projection_as_authority(&state)?;
@@ -36037,6 +36116,8 @@ impl GameStateDecode {
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
+        normalize_parked_pay_amount_max(&mut state);
+        normalize_restored_loop_shortcut_offer(&mut state);
         // NO viewer-projection guard here, deliberately. This is the TRANSPORT decode
         // path as much as a restore path: `ServerMessage::GameStarted { state, .. }`
         // (`server-core/src/protocol.rs`) carries a `filter_state_for_viewer` projection
@@ -53329,6 +53410,7 @@ mod tests {
             leading_aims: Vec::new(),
             counted_take,
             period: Default::default(),
+            deliverable_capacity: Some(0),
         };
         let proposed = serde_json::to_value(proposal(unperformable)).unwrap();
         assert_eq!(
