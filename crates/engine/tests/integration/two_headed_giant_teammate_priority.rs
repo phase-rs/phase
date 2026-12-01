@@ -3014,12 +3014,12 @@ fn rotated_window_evaluates_phase_stops_and_low_use_on_team_turn() {
         ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
         "SkipLowUse must skip the End-step window on the own team turn"
     );
-    // Reach-guard: the same window in Standard mode holds via
-    // own-castability, proving the Bolt window is meaningful.
+    // Reach-guard: the same window in Standard mode holds (post-fix via
+    // own-castability, at BASE via #4388), proving the Bolt window is meaningful.
     runner.state_mut().priority_passing_modes.remove(&P1);
     let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
     assert!(
         !ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
-        "reach: Standard mode must hold the Bolt window via own-castability"
+        "reach: Standard mode must hold the Bolt window"
     );
 }
