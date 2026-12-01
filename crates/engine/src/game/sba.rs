@@ -1317,7 +1317,7 @@ fn perform_creature_deaths(
         *any_performed = true;
         return;
     }
-    // CR 701.19b: an unpausable death needs no retained owner.
+    // Scalar path: a death no replacement can pause needs no retained batch owner.
     let mut performed_ids = Vec::new();
     for &death in to_die {
         let id = death.object_id();
