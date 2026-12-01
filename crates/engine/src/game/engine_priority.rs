@@ -610,8 +610,8 @@ fn run_post_action_pipeline_core(
                     &unclaimed_sba,
                 );
                 // Fold the SBA delayed claims into the pass-local accumulator now so an
-                // intervening `check_exile_returns` pass cannot drop them before line 791's
-                // paused-exit delayed scan runs (CR 603.2c).
+                // intervening `check_exile_returns` pass cannot drop them before the
+                // `paused_exit_owns_delayed` scan below runs (CR 603.2c).
                 consumed_trigger_events.extend(std::mem::take(
                     &mut state.consumed_before_priority_trigger_events,
                 ));
