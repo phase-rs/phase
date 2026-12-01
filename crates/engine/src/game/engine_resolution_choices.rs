@@ -12687,16 +12687,17 @@ pub(crate) fn run_batch_completion(
                 grants,
                 after_scope,
             } => {
-                // CR 101.4 + CR 701.23i + CR 616.1: the parked batch has finally
-                // delivered every selected card. The searched-this-way shuffle tail
-                // may now resolve; a failure here would mean corrupted serialized
-                // engine state because the completion is created only by the typed
-                // scoped-search protocol above.
+                // CR 101.4 + CR 701.23i + CR 616.1: The delivery batch has
+                // settled. Complete any remaining library placement or run the
+                // once-after-all-searches tail.
                 for searcher in &search_keys {
                     state.active_library_searches.remove(searcher);
                     state.active_search_decision_controls.remove(searcher);
                 }
-                state.pending_scoped_library_search = None;
+                let phase = state
+                    .pending_scoped_library_search
+                    .take()
+                    .map(|pending| pending.phase);
                 for (identity, grant) in grants {
                     if state
                         .objects
@@ -12714,10 +12715,28 @@ pub(crate) fn run_batch_completion(
                         );
                     }
                 }
+                let kind =
+                    if let Some(crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+                        search_keys,
+                        placement: Some(placement),
+                    }) = phase
+                    {
+                        effects::scoped_library_search::shuffle_then_place(
+                            state,
+                            &search_keys,
+                            placement,
+                            events,
+                        )
+                        .expect("scoped library search shuffle and placement must resolve");
+                        EffectKind::PutAtLibraryPosition
+                    } else {
+                        EffectKind::ChangeZone
+                    };
                 effects::scoped_library_search::finish_delivery_tail(
                     state,
                     player,
                     source_id,
+                    kind,
                     after_scope,
                     events,
                 )
@@ -12958,7 +12977,7 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::proposed_event::ReplacementId;
     use crate::types::replacements::ReplacementEvent;
-    use crate::types::statics::{ProhibitionScope, StaticMode};
+    use crate::types::statics::{ProhibitionScope, SearchProhibitionSubject, StaticMode};
     use crate::types::zones::EtbTapState;
 
     use crate::game::scenario::{GameScenario, P0};
@@ -15478,6 +15497,7 @@ mod tests {
             .static_definitions
             .push(StaticDefinition::new(StaticMode::CantSearchLibrary {
                 cause: ProhibitionScope::Opponents,
+                subject: SearchProhibitionSubject::Searcher,
             }));
         let graveyard_card = create_object(
             &mut muzzled,
@@ -15602,6 +15622,7 @@ mod tests {
             .static_definitions
             .push(StaticDefinition::new(StaticMode::CantSearchLibrary {
                 cause: ProhibitionScope::Opponents,
+                subject: SearchProhibitionSubject::Searcher,
             }));
 
         effects::scoped_library_search::start(

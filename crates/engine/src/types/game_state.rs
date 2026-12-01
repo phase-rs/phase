@@ -8044,14 +8044,38 @@ impl PendingPlayerScopeReveal {
 /// player's local candidates and local-X quantity.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PendingScopedLibrarySearch {
-    /// Search + parent-target delivery template, with the outer player scope
-    /// removed by the resolution driver.
+    /// Search and continuation template, with the outer player scope removed
+    /// by the resolution driver.
     pub ability: Box<ResolvedAbility>,
     pub phase: ScopedLibrarySearchPhase,
+    #[serde(skip_serializing_if = "ScopedLibrarySearchCompletion::is_deliver")]
+    pub completion: ScopedLibrarySearchCompletion,
     /// The once-after-all-searches tail (Natural Balance's searched-this-way
     /// shuffle). It is carried through a replacement-paused batch delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_scope: Option<Box<ResolvedAbility>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScopedLibrarySearchCompletion {
+    #[default]
+    Deliver,
+    ShuffleThenPlace {
+        position: LibraryPosition,
+    },
+}
+
+impl ScopedLibrarySearchCompletion {
+    fn is_deliver(&self) -> bool {
+        matches!(self, Self::Deliver)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopedShufflePlacement {
+    pub position: LibraryPosition,
+    pub survivors: Vec<(PlayerId, ObjectIncarnationRef)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -8074,6 +8098,8 @@ pub enum ScopedLibrarySearchPhase {
     },
     Delivering {
         search_keys: Vec<PlayerId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<ScopedShufflePlacement>,
     },
 }
 
@@ -8081,6 +8107,8 @@ pub enum ScopedLibrarySearchPhase {
 struct PendingScopedLibrarySearchWire {
     ability: Box<ResolvedAbility>,
     phase: ScopedLibrarySearchPhase,
+    #[serde(default)]
+    completion: ScopedLibrarySearchCompletion,
     #[serde(default)]
     after_scope: Option<Box<ResolvedAbility>>,
 }
@@ -8262,8 +8290,29 @@ impl<'de> Deserialize<'de> for PendingScopedLibrarySearch {
                             && !selected.contains(&player)
                     })
             }
-            ScopedLibrarySearchPhase::Delivering { search_keys } => {
-                search_keys.iter().copied().collect::<BTreeSet<_>>().len() == search_keys.len()
+            ScopedLibrarySearchPhase::Delivering {
+                search_keys,
+                placement,
+            } => {
+                let keys: BTreeSet<_> = search_keys.iter().copied().collect();
+                keys.len() == search_keys.len()
+                    && match (&wire.completion, placement) {
+                        (ScopedLibrarySearchCompletion::Deliver, None) => true,
+                        (
+                            ScopedLibrarySearchCompletion::ShuffleThenPlace { position },
+                            Some(placement),
+                        ) => {
+                            let mut searchers = BTreeSet::new();
+                            // Two searchers can independently find the same card
+                            // in a shared library. Validate each row by searcher.
+                            position == &placement.position
+                                && placement.survivors.iter().all(|(searcher, _)| {
+                                    keys.contains(searcher) && searchers.insert(*searcher)
+                                })
+                        }
+                        (ScopedLibrarySearchCompletion::Deliver, Some(_))
+                        | (ScopedLibrarySearchCompletion::ShuffleThenPlace { .. }, None) => false,
+                    }
             }
         };
         if !valid {
@@ -8274,6 +8323,7 @@ impl<'de> Deserialize<'de> for PendingScopedLibrarySearch {
         Ok(Self {
             ability: wire.ability,
             phase: wire.phase,
+            completion: wire.completion,
             after_scope: wire.after_scope,
         })
     }
@@ -58829,6 +58879,7 @@ mod tests {
         let first = ObjectIncarnationRef::of(ObjectId(10), 1);
         let second = ObjectIncarnationRef::of(ObjectId(20), 2);
         PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Shuffle {
                     target: TargetFilter::Controller,
@@ -76954,6 +77005,7 @@ mod restored_exact_attack_authority_tests {
                 // A scoped library search's own ability.
                 15 => {
                     state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+                        completion: Default::default(),
                         ability: node.clone(),
                         phase: ScopedLibrarySearchPhase::CollectAcceptance {
                             remaining_players: vec![],

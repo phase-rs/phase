@@ -10542,6 +10542,7 @@ mod tests {
         // scoped flag differs, so a green here cannot come from anything else.
         let (mut scoped, ids) = single_card_search_state();
         scoped.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Draw {
                     count: QuantityExpr::Fixed { value: 1 },
