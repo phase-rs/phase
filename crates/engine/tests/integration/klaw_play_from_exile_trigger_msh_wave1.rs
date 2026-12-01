@@ -414,7 +414,7 @@ fn ensure_p0_priority(runner: &mut GameRunner) {
         runner.state().waiting_for
     );
     assert!(runner.state().stack.is_empty());
-    let phase = runner.state().phase.clone();
+    let phase = runner.state().phase;
     runner.act(GameAction::PassPriority).expect("pass to P0");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
@@ -994,9 +994,9 @@ fn klaw_permission_lingers_into_later_turns() {
 
 /// T-K8 (SHAPE): verbatim Klaw parses to DamageDone/CombatOnly/SelfRef/Player
 /// + ExileTop{TriggeringPlayer, 1, Top, face-down} + Grant{PlayFromExile
-/// {Permanent, Play, AnyType}, TrackedSet0} with zero Unimplemented, and the
-/// PlayCard trigger stays intact. Guards the runtime tests' input shape: if
-/// the parser moved, the green runtime tests below would prove the wrong text.
+///   {Permanent, Play, AnyType}, TrackedSet0} with zero Unimplemented, and the
+///   PlayCard trigger stays intact. Guards the runtime tests' input shape: if
+///   the parser moved, the green runtime tests below would prove the wrong text.
 #[test]
 fn klaw_combat_trigger_parses_to_damage_done_exile_top_grant_shape() {
     let parsed = parse_oracle_text(

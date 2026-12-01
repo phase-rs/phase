@@ -465,7 +465,7 @@ fn can_play_land(runner: &GameRunner, id: ObjectId) -> bool {
 /// `legal_actions` is scoped to the priority holder — hand priority to P0. At
 /// most two passes (3 seats) with an empty stack; the phase must not move.
 fn ensure_p0_priority(runner: &mut GameRunner) {
-    let phase = runner.state().phase.clone();
+    let phase = runner.state().phase;
     for _ in 0..2 {
         if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0) {
             break;
