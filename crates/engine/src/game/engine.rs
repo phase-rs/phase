@@ -3386,6 +3386,12 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     // CR 117.2e + CR 121.4: one further exclusion is
     // a parked unless payment of draws: a draw from an empty library loses at the
     // next priority, after the payment's later replacement prompts.
+    // CR 121.4 + CR 614.11 + CR 704.3: a turn-based draw-step draw and its
+    // replacement choices are still an attempt to draw. An empty-library loss
+    // is checked only when a player would receive priority, after the draw
+    // step's draws and their replacement choices have settled. This includes
+    // draw-step statics such as Teferi's emblem, whose replacement choices may
+    // still let the drawing player avoid the loss (e.g. Abundance, CR 104.4a).
     // CR 510.2 + CR 704.3: a parked combat damage batch is not a point where a
     // player would receive priority; its state-based actions are checked once it
     // completes.
@@ -3396,10 +3402,21 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     let choosing_players = (state.resolving_stack_entry.is_some()
         && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
     .then(|| state.waiting_for.acting_players());
+    let draw_step_draw_pending = state.phase == crate::types::phase::Phase::Draw
+        && (state.active_draw_sequence().is_some()
+            || !state.pending_team_draw_step.is_empty()
+            || !state.pending_draw_step_teams.is_empty()
+            || state.pending_replacement.as_ref().is_some_and(|p| {
+                matches!(
+                    p.proposed,
+                    crate::types::proposed_event::ProposedEvent::Draw { .. }
+                )
+            }));
     if sba::has_pending_player_loss_sba(state, choosing_players.as_deref())
         && !state.withholds_priority()
         && !engine_payment_choices::draw_payment_is_parked(state)
         && !state.combat_damage_batch_parked()
+        && !draw_step_draw_pending
     {
         // CR 117.2e: the loss may cancel the current pause of a resolution
         // that is still under way (its chooser left). This net applies the

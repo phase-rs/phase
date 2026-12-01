@@ -1368,6 +1368,9 @@ fn emblem_draw_waits_for_active_players_resumed_replacement_draws() {
 /// opponent's untap step via Teferi's emblem must untap normally and retain its
 /// wind counter; during its own controller's untap step, Freyalise's Winds
 /// replaces the untap by removing all wind counters and keeping it tapped.
+/// Winds is controlled by P1 while the emblem and affected Plains are controlled
+/// by P0, so the test distinguishes "its controller's" (the affected permanent's
+/// controller) from the replacement source's controller.
 #[test]
 fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
     let db = crate::support::shared_card_db().expect("integration card fixture must load");
@@ -1375,7 +1378,7 @@ fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
     scenario.at_phase(Phase::PreCombatMain);
 
     let teferi = scenario.add_real_card(P0, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
-    scenario.add_real_card(P0, "Freyalise's Winds", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Freyalise's Winds", Zone::Battlefield, db);
     let plains = scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
     for _ in 0..4 {
         scenario.add_real_card(P0, "Plains", Zone::Library, db);
@@ -1389,7 +1392,7 @@ fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
     let minus_seven = teferi_minus_seven_index(&runner, teferi);
     runner.activate(teferi, minus_seven).resolve();
 
-    // P0 taps Plains for mana; Freyalise's Winds triggers and puts a wind counter on it.
+    // P0 taps Plains for mana; P1's Freyalise's Winds triggers and puts a wind counter on it.
     apply(
         runner.state_mut(),
         P0,
@@ -1418,13 +1421,14 @@ fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
     );
 
     // Advance to P1's upkeep: Teferi's emblem untaps Plains during P1's untap
-    // step, which is NOT Plains's controller's untap step.
+    // step, which is NOT Plains's controller's untap step. Even though P1
+    // controls Freyalise's Winds, the replacement must not apply.
     advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P1);
     assert_eq!(runner.state().active_player, P1);
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert!(
         !runner.state().objects[&plains].tapped,
-        "CR 502.3 + CR 614.1a: Plains must untap during opponent's untap step via Teferi's emblem"
+        "CR 502.3 + CR 614.1a: Plains must untap during opponent's untap step via Teferi's emblem, even when the opponent controls Freyalise's Winds"
     );
     assert_eq!(
         runner.state().objects[&plains]
@@ -1460,13 +1464,14 @@ fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
         "reach: Plains now carries 2 wind counters"
     );
 
-    // During P0's own untap step, Freyalise's Winds MUST replace the untap.
+    // During P0's own untap step, Freyalise's Winds MUST replace the untap
+    // even though P1 controls Winds, because it is Plains's controller's untap step.
     advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
     assert_eq!(runner.state().active_player, P0);
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert!(
         runner.state().objects[&plains].tapped,
-        "CR 614.1a: Freyalise's Winds must replace Plains's untap during P0's own untap step"
+        "CR 614.1a: Freyalise's Winds must replace Plains's untap during P0's own untap step even when P1 controls Winds"
     );
     assert_eq!(
         runner.state().objects[&plains]
@@ -2181,6 +2186,15 @@ fn conceding_during_abundance_delivers_remaining_emblem_draw() {
             "reach: P1's emblem draw must offer Abundance; got {:?}",
             runner.state().waiting_for
         );
+        assert_eq!(
+            runner.state().pending_team_draw_step.len(),
+            1,
+            "reach: P1's emblem draw is the current paused draw-step entry"
+        );
+        assert!(
+            runner.state().pending_draw_step_teams.iter().flatten().any(|p| *p == P2),
+            "reach: P2's emblem draw must remain queued behind P1's Abundance choice"
+        );
 
         // P1 accepts Abundance (consumes pending_replacement and opens NamedChoice).
         apply(
@@ -2196,6 +2210,15 @@ fn conceding_during_abundance_delivers_remaining_emblem_draw() {
             ),
             "reach: Abundance must open land/nonland NamedChoice for P1; got {:?}",
             runner.state().waiting_for
+        );
+        assert_eq!(
+            runner.state().pending_team_draw_step.len(),
+            1,
+            "reach: P1's accepted Abundance choice must not advance the draw-step queue"
+        );
+        assert!(
+            runner.state().pending_draw_step_teams.iter().flatten().any(|p| *p == P2),
+            "reach: P2's emblem draw must remain queued while P1 answers Abundance"
         );
 
         if concede_at_bottom_order {
@@ -2214,6 +2237,15 @@ fn conceding_during_abundance_delivers_remaining_emblem_draw() {
                 ),
                 "reach: Abundance must open RevealUntilBottomOrder for P1's two Bear misses; got {:?}",
                 runner.state().waiting_for
+            );
+            assert_eq!(
+                runner.state().pending_team_draw_step.len(),
+                1,
+                "reach: P1's reveal-until bottom-order choice must not advance the draw-step queue"
+            );
+            assert!(
+                runner.state().pending_draw_step_teams.iter().flatten().any(|p| *p == P2),
+                "reach: P2's emblem draw must remain queued during P1's bottom-order choice"
             );
         }
 
@@ -2399,5 +2431,124 @@ fn archenemy_primary_hero_decides_draw_order_for_teammate_emblems() {
             runner.state().waiting_for,
             WaitingFor::Priority { player } if player == P0
         ));
+    }
+}
+
+/// CR 121.4 + CR 614.11 + CR 104.3b + CR 104.4a: an empty-library turn-based
+/// draw that has a pending replacement choice does not lose the game until a
+/// player would receive priority. If P1's Teferi emblem draw during P0's draw
+/// step is replaced by P1's Abundance, both players' empty-library draw attempts
+/// must be settled together: declining Abundance means both drew from empty
+/// libraries and the game is a draw; accepting and completing the substitute
+/// means only P0 attempted a normal draw and P1 wins.
+#[test]
+fn teferi_emblem_abundance_empty_library_draw_settles_at_priority() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+
+    for accept_abundance in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let teferi =
+            scenario.add_real_card(P1, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
+        // P1 draws one card on its own draw step before resolving −7.
+        scenario.add_real_card(P1, "Plains", Zone::Library, db);
+
+        let mut runner = scenario.build();
+        set_teferi_loyalty(&mut runner, teferi, 7);
+
+        // Advance to P1's draw step; decline Abundance so P1 draws its last card.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P1);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player, .. } if player == P1
+        ) {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::ChooseReplacement { index: 1 },
+            )
+            .expect("P1 declines Abundance on P1 draw step");
+        }
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::PreCombatMain, P1);
+        let minus_seven = teferi_minus_seven_index(&runner, teferi);
+        runner.activate(teferi, minus_seven).resolve();
+        assert!(
+            runner.state().players[P0.0 as usize].library.is_empty(),
+            "reach: P0 library is empty"
+        );
+        assert!(
+            runner.state().players[P1.0 as usize].library.is_empty(),
+            "reach: P1 library is empty"
+        );
+
+        // Advance to P0's draw step. P0 attempts to draw from an empty library
+        // (CR 121.4). P1's emblem then attempts a draw, but Abundance replaces
+        // it and opens a choice. The game must not end while that choice is
+        // pending because CR 121.4 / CR 614.11 / CR 704.3 defer the loss until
+        // a player would receive priority after the draw settles.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
+        let _draw_events =
+            advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P0);
+
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player, .. } if player == P1
+            ),
+            "CR 121.4 + CR 614.11: P1 must receive Abundance choice before empty-library losses are checked; got {:?}",
+            runner.state().waiting_for
+        );
+        assert!(
+            !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
+            "the game must not end while P1's Abundance replacement choice is pending"
+        );
+        assert!(
+            runner.state().players[P0.0 as usize].drew_from_empty_library,
+            "reach: P0 must have attempted the normal empty-library draw"
+        );
+
+        if accept_abundance {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::ChooseReplacement { index: 0 },
+            )
+            .expect("P1 accepts Abundance");
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::ChooseOption {
+                    choice: "Land".to_string(),
+                },
+            )
+            .expect("P1 chooses Land for Abundance on an empty library");
+
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::GameOver { winner: Some(winner) } if winner == P1
+                ),
+                "CR 121.4 + CR 104.3b + CR 614.11: accepting Abundance substitute means only P0 loses; got {:?}",
+                runner.state().waiting_for
+            );
+        } else {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::ChooseReplacement { index: 1 },
+            )
+            .expect("P1 declines Abundance");
+
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::GameOver { winner: None }
+                ),
+                "CR 121.4 + CR 104.4a: both players attempted empty-library draws, game must be a draw; got {:?}",
+                runner.state().waiting_for
+            );
+        }
     }
 }
