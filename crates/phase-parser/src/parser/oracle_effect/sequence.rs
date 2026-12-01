@@ -7821,8 +7821,10 @@ pub(super) fn apply_clause_continuation(
             // down" — the looking player keeps the look. The rewrite above
             // erased the Dig look step, so chain the conceal that re-binds it
             // to the just-published exiled set; without it visibility redacts
-            // the cards from their own controller and a trailing "cast from
-            // among them" cannot choose. Face-up exile needs nothing (public).
+            // the cards from their own controller. Scope: look access only.
+            // Whether a trailing "cast from among them" can select and cast
+            // during resolution (CR 608.2g) is a separate, still-open engine
+            // defect, not claimed here. Face-up exile needs nothing (public).
             // The grantee is the recorded exiler — the controller in the
             // usual shape, the performing subject when one is named (Vulcan
             // Mind-Meld's "Target opponent looks … then exiles it").

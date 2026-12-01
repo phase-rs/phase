@@ -6,8 +6,10 @@
 //! CR 406.3: a player instructed to look at cards and then exile them face down
 //! may continue to look at them. The look-then-exile fold keeps the
 //! controller's look via a conceal on the just-published exiled set — without
-//! it the cards are redacted even from their controller and the trailing "cast
-//! from among them" cannot choose.
+//! it the cards are redacted even from their controller. Scope: look access
+//! only. This test declines the trailing cast offer; accepted-cast
+//! resolution-time selection (one eligible spell onto the stack during
+//! resolution, CR 608.2g) is a separate pre-existing defect, still open.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
