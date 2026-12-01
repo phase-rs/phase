@@ -392,29 +392,34 @@ test.describe("immovable library cards on touch screens", () => {
     try {
       await forest.scrollIntoViewIfNeeded();
       await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeLessThan(5);
-      const stripBox = await strip.boundingBox();
-      const hiddenPlains = await plains.boundingBox();
-      if (!stripBox || !hiddenPlains) throw new Error("Scry strip has no overflow geometry");
-      // Pixel margins here are measured from the strip itself: padding, fonts
-      // and scrollbars differ between runners.
-      expect(hiddenPlains.x + hiddenPlains.width).toBeGreaterThan(stripBox.x + stripBox.width + 1);
-      // A real pan covers a good share of the measured overflow. The strip's
-      // own scroll offset is read, because an outer scroller may move too.
+      // How far a row sticks out past the strip, both rectangles read in one
+      // frame. Padding, fonts and scrollbars differ between runners, so each
+      // swipe is compared with its own starting position.
+      const clippedPast = (row: Locator, side: "left" | "right") => row.evaluate((element, edge) => {
+        const outer = element.parentElement?.parentElement;
+        if (!outer) throw new Error("Scry row has no strip");
+        const own = element.getBoundingClientRect();
+        const band = outer.getBoundingClientRect();
+        return edge === "right" ? own.right - band.right : band.left - own.left;
+      }, side);
+      const offset = () => strip.evaluate((element) => element.scrollLeft);
+      const plainsClip = await clippedPast(plains, "right");
+      expect(plainsClip).toBeGreaterThan(1);
+      const forwardStart = await offset();
       await swipe(forest, "left");
-      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeGreaterThan(overflow / 4);
-      await expect(plains).toBeInViewport();
+      await expect.poll(async () => await offset() - forwardStart).toBeGreaterThan(overflow / 4);
+      await expect.poll(() => clippedPast(plains, "right")).toBeLessThan(plainsClip - 1);
       await assertArrangement();
 
       // The omitted cards are immovable too. Pan back from a Bottom card,
       // rather than testing only the single kept card's gesture policy.
       await plains.scrollIntoViewIfNeeded();
-      const atEnd = await strip.evaluate((element) => element.scrollLeft);
-      const clippedForest = await forest.boundingBox();
-      if (!clippedForest) throw new Error("Kept card has no geometry");
-      expect(clippedForest.x).toBeLessThan(stripBox.x - 1);
+      const forestClip = await clippedPast(forest, "left");
+      expect(forestClip).toBeGreaterThan(1);
+      const reverseStart = await offset();
       await swipe(plains, "right");
-      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeLessThan(atEnd - overflow / 4);
-      await expect(forest).toBeInViewport();
+      await expect.poll(async () => reverseStart - await offset()).toBeGreaterThan(overflow / 4);
+      await expect.poll(() => clippedPast(forest, "left")).toBeLessThan(forestClip - 1);
       await assertArrangement();
     } finally {
       await touch.detach();
