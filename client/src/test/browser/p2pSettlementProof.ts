@@ -36,6 +36,8 @@ class BinaryConnection extends FakeDataConnection {
   dropNextCompletion = false;
   readonly droppedCompletions: Array<{ requestId: number | undefined; revision: number | undefined }> = [];
   readonly relayedFrames: Array<{ type: P2PMessage["type"]; envelope: number }> = [];
+  holdCompletionAcks = false;
+  readonly heldCompletionAcks: Array<{ bytes: number[]; revision: number; completedRequestId: number }> = [];
   private forwardQueue: Promise<void> = Promise.resolve();
 
   override send(data: unknown): void {
@@ -47,6 +49,12 @@ class BinaryConnection extends FakeDataConnection {
     // production state ACKs must remain free to bypass pending game work.
     this.forwardQueue = this.forwardQueue.then(async () => {
       const message = await decodeWireMessage(data);
+      if (this.holdCompletionAcks && message.type === "state_ack" && message.completedRequestId !== undefined) {
+        this.heldCompletionAcks.push({
+          bytes: Array.from(data), revision: message.revision, completedRequestId: message.completedRequestId,
+        });
+        return;
+      }
       if (this.dropNextCompletion && message.type === "state_update"
         && (message.requestId !== undefined || message.completedRequestId !== undefined)) {
         this.dropNextCompletion = false;
@@ -176,6 +184,13 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
     },
     waitTerminal: () => terminal.promise,
     waitTerminalAttempt: () => terminalAttempt.promise,
+    holdCompletionAcks: () => { channel.holdCompletionAcks = true; },
+    heldCompletionAcks: () => channel.heldCompletionAcks.map(({ revision, completedRequestId }) => ({ revision, completedRequestId })),
+    releaseCompletionAcks: async () => {
+      channel.holdCompletionAcks = false;
+      const relay = Reflect.get(globalThis, "relaySettlementBytes") as (bytes: number[]) => Promise<void>;
+      for (const { bytes } of channel.heldCompletionAcks.splice(0)) await relay(bytes);
+    },
     finalBoardCommitment: async () => p2pFinalStateCommitment(await guest.getState()),
     phaseStops: async () => (await guest.getState()).phase_stops?.[1] ?? [],
     retainedTerminal: (key: P2PTerminalResult["key"]) => loadP2PTerminalResult(key),
@@ -271,15 +286,11 @@ async function runQueuedPreferenceProof(
     releaseClosingRead.resolve();
     await Promise.all([hostPass, preference]);
     await callGuest("waitSubmission");
-    // The final board can be delivered before its completion ACK returns.
-    // If the new barrier deferred the first terminal, drive the real sweep
-    // after draining that ACK, then lose the statement as in the original case.
+    // Healthy completion ACKs drive terminal delivery; do not supply progress
+    // from the test. Only the deliberately lost statement needs the sweep.
     await callGuest("drain");
     await until(() => !delivery.settlementEchoes.has(1));
-    if (!((await hostChannel.getSentMessages()) as P2PMessage[]).some((frame) => frame.type === "terminal_result")) {
-      delivery.queueLaggingRedeliveries();
-      await delivery.deliveryQueue;
-    }
+    await delivery.deliveryQueue;
     const beforeRecovery = [...await hostChannel.getSentMessages()] as P2PMessage[];
     const firstTerminal = beforeRecovery.find((frame) => frame.type === "terminal_result");
     requirePremise(firstTerminal?.type === "terminal_result" && hostChannel.droppedTerminals === 1, "only the first production terminal statement was dropped");
@@ -462,10 +473,7 @@ async function runGuestPreferenceProof(
     // the reviewed code can leave that promise pending after a rejected terminal.
     await callGuest("drain");
     if (!dropReply) await until(() => !delivery.settlementEchoes.has(1));
-    // Preserve the earlier lost-terminal schedules even if the terminal now
-    // needs a sweep after the completion ACK crosses the browser boundary.
-    if (!dropReply && !((await hostChannel.getSentMessages()) as P2PMessage[]).some((frame) => frame.type === "terminal_result")) {
-      delivery.queueLaggingRedeliveries();
+    if (!dropReply) {
       await delivery.deliveryQueue;
       await hostChannel.getSentMessages();
       await callGuest("drain");
@@ -502,12 +510,9 @@ async function runGuestPreferenceProof(
       if (recovered.outcome.status === "resolved") {
         await until(() => !delivery.settlementEchoes.has(1));
       }
-      // If the ACK arrived after the recovery send's terminal check, the next
-      // production sweep delivers the terminal. No completion is fabricated.
-      if (!((await hostChannel.getSentMessages()) as P2PMessage[]).some((frame) => frame.type === "terminal_result")) {
-        delivery.queueLaggingRedeliveries();
-        await delivery.deliveryQueue;
-      }
+      // The recovered completion's ACK must drive the deferred statement.
+      // A second sweep here would mask the missing production wake-up.
+      await delivery.deliveryQueue;
     }
     const frames = (await hostChannel.getSentMessages()) as P2PMessage[];
     const statements = frames.filter((frame) => frame.type === "terminal_result");
@@ -579,7 +584,7 @@ async function runGuestPreferenceProof(
   }
 }
 
-async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | GuestPreferencePoint) {
+async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | "completion-ack-host-exit" | GuestPreferencePoint) {
   const hostChannel = channel;
   const guest = {
     submitAction: (action: GameAction, actor: number) => callGuest<SubmitResult>("submitAction", [action, actor]),
@@ -667,11 +672,30 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     await hostChannel.getSentMessages();
     hostChannel.sent.length = 0;
     const passEvents: GameEvent[] = [];
+    const hostExit = point === "completion-ack-host-exit";
+    const delivery = host as unknown as {
+      deliveryQueue: Promise<void>;
+      redeliveryTimer: number | null;
+      settlementIngress: Map<number, unknown>;
+      settlementEchoes: Map<number, { requestId: number; revision: number }>;
+      issuedTerminalResults: Map<number, P2PTerminalResult>;
+      terminalResultReceipts: Set<number>;
+      disposed: boolean;
+    };
+    if (hostExit) {
+      // No periodic recovery is possible in this schedule. Both the first
+      // statement and the receipt must be driven by real protocol events.
+      window.clearInterval(delivery.redeliveryTimer ?? undefined);
+      delivery.redeliveryTimer = null;
+      await callGuest("holdCompletionAcks");
+    }
+    let hostTerminalEmitted = false;
     host.onEvent((event) => {
       if (event.type === "stateChanged") passEvents.push(...event.events);
+      if (event.type === "terminalResult") hostTerminalEmitted = true;
     });
 
-    let holdAmbient = point !== "after-pass";
+    let holdAmbient = point !== "after-pass" && !hostExit;
     let holdGuestProjection = false;
     wasm.getViewerTransitionSnapshot = async (...args) => {
       if (point !== "closing-read" && holdAmbient) {
@@ -694,7 +718,7 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       return originalSnapshot();
     };
     let ambient: Promise<SubmitResult> | null = null;
-    if (point !== "after-pass") {
+    if (holdAmbient) {
       ambient = host.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 0);
       await ambientEntered.promise;
       const unchanged = (await originalSnapshot()).state;
@@ -780,17 +804,62 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     releaseGuestProjection.resolve();
     await callGuest("waitSubmission");
     await callGuest("drain");
-    // Observe production ACK retirement before explicitly scheduling recovery.
-    const delivery = host as unknown as {
-      queueLaggingRedeliveries(): void;
-      deliveryQueue: Promise<void>;
-      settlementEchoes: Map<number, unknown>;
-    };
-    await until(() => !delivery.settlementEchoes.has(1));
-    if (!((await hostChannel.getSentMessages()) as P2PMessage[]).some((frame) => frame.type === "terminal_result")) {
-      delivery.queueLaggingRedeliveries();
+    await until(() => !delivery.settlementEchoes.has(1) || hostExit);
+    await delivery.deliveryQueue;
+    const hostExitReport = hostExit ? await (async () => {
+      await hostChannel.getSentMessages();
+      const held = await callGuest<Array<{ revision: number; completedRequestId: number }>>("heldCompletionAcks");
+      const settled = await callGuest<GuestReport>("report");
+      const echo = delivery.settlementEchoes.get(1);
+      const issued = delivery.issuedTerminalResults.get(1);
+      const initialFrames = (await hostChannel.getSentMessages()) as P2PMessage[];
+      requirePremise(issued && echo && settled.requestId !== undefined, "the committed terminal is deferred behind the finishing command's retained echo");
+      requirePremise(hostTerminalEmitted && !delivery.settlementIngress.has(1), "the host has emitted its terminal and no publication ingress remains");
+      requirePremise(initialFrames.every((frame) => frame.type !== "terminal_result"), "the initial terminal check deferred before the held ACK arrived");
+      requirePremise(held.length === 1 && held[0].completedRequestId === echo.requestId && held[0].revision === issued.revision, "exactly the finishing reply's real completion ACK is delayed");
+      requirePremise(settled.outcome.status === "resolved" && settled.completions === 1, "the finishing reply reached the guest and resolved exactly once before its ACK");
+      requirePremise(await callGuest<string>("finalBoardCommitment") === issued.finalStateCommitment, "the guest already holds the committed final board");
+      await callGuest("releaseCompletionAcks");
+      await until(() => !delivery.settlementEchoes.has(1));
       await delivery.deliveryQueue;
-    }
+      await hostChannel.getSentMessages();
+      await callGuest("drain");
+      const afterAck = await callGuest<GuestReport>("report");
+      const retainedTerminal = await callGuest<P2PTerminalResult | null>("retainedTerminal", [issued.key]);
+      const echoRetired = !delivery.settlementEchoes.has(1);
+      const periodicRecoveryDisabled = delivery.redeliveryTimer === null;
+      const hostAcknowledged = delivery.terminalResultReceipts.has(1);
+      const exit = gate();
+      const button = document.createElement("button");
+      button.textContent = "Return to Menu";
+      button.onclick = () => {
+        // Same production teardown as navigation unmounting the game provider.
+        // Keep the proof document alive only to return the observations.
+        host.dispose();
+        history.replaceState(null, "", "/?view=menu");
+        document.body.textContent = "Menu";
+        exit.resolve();
+      };
+      document.body.append(button);
+      Reflect.set(globalThis, "settlementHostExitReady", true);
+      await exit.promise;
+      return {
+        heldAcks: held,
+        initialTerminalDeferred: true,
+        hostTerminalEmitted,
+        completionsBeforeAck: settled.completions,
+        echoRetired,
+        completionAcks: afterAck.stateAcks.filter((ack) => ack.completedRequestId === settled.requestId).length,
+        completions: afterAck.completions,
+        issuedTerminal: issued,
+        retainedTerminal,
+        acceptedTerminals: afterAck.acceptedTerminals,
+        receipts: afterAck.receipts,
+        hostAcknowledged,
+        hostDisposed: delivery.disposed && !hostChannel.open,
+        periodicRecoveryDisabled,
+      };
+    })() : null;
     // waitSubmission drains the submitting peer's handler and publication.
     // A missing terminal must fail an assertion, not hang this proof.
     const frames = (await hostChannel.getSentMessages()) as P2PMessage[];
@@ -810,6 +879,7 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       passEvents,
       laterPreference,
       recovery: null,
+      hostExit: hostExitReport,
       zeroCountResults,
       zeroCountPublications,
       answerRevision: answer?.type === "state_update" ? answer.revision : null,

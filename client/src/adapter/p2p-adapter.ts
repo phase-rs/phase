@@ -4004,7 +4004,7 @@ export class P2PHostAdapter implements EngineAdapter {
   ): Promise<boolean> {
     // A browser command can still owe its queued publication OR its completion
     // ACK. Channel acceptance cannot prove the guest decoded the reply; keep
-    // the session alive until recordGuestAck retires its echo. The sweep retries.
+    // the session alive until recordGuestAck retires its echo and queues delivery.
     if (!this.nativeBridge && (
       this.settlementIngress.get(recipient)?.session === session
       || this.settlementEchoes.get(recipient)?.session === session
@@ -4015,6 +4015,29 @@ export class P2PHostAdapter implements EngineAdapter {
       this.terminalReceiptSessions.delete(session);
     }
     return accepted;
+  }
+
+  /** Resume a browser terminal when the last session-bound completion retires.
+   * Reuse the delivery FIFO and frozen recipient handoff; the sweep is only
+   * recovery for lost replies/statements, not progress after a healthy ACK. */
+  private scheduleTerminalDelivery(pid: PlayerId, session: PeerSession): void {
+    if (
+      this.nativeBridge
+      || this.terminalResult === null
+      || this.terminalResultReceipts.has(pid)
+      || this.guestSessions.get(pid) !== session
+      || this.settlementIngress.get(pid)?.session === session
+      || this.settlementEchoes.get(pid)?.session === session
+    ) return;
+    void this.enqueueDelivery(async () => {
+      // An ACK can race the initial fan-out before its terminal check. If that
+      // send already proceeded, leave receipt/loss recovery to the sweep.
+      if (
+        this.guestSessions.get(pid) !== session
+        || this.terminalReceiptSessions.get(session) === pid
+      ) return;
+      await this.redeliverGuestState(pid);
+    });
   }
 
   private recordTerminalReceipt(recipient: PlayerId, sourceSession: PeerSession, result: P2PTerminalResult): void {
@@ -4067,6 +4090,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private abandonSettlementEcho(ingress: SettlementIngress | null): void {
     if (ingress && this.settlementIngress.get(ingress.pid) === ingress) {
       this.settlementIngress.delete(ingress.pid);
+      this.scheduleTerminalDelivery(ingress.pid, ingress.session);
     }
   }
 
@@ -4296,7 +4320,10 @@ export class P2PHostAdapter implements EngineAdapter {
       && echo.session === this.guestSessions.get(pid)
       && capped >= echo.revision
       && completedRequestId === echo.requestId
-    ) this.settlementEchoes.delete(pid);
+    ) {
+      this.settlementEchoes.delete(pid);
+      this.scheduleTerminalDelivery(pid, echo.session);
+    }
   }
 
   private scheduleTerminalReconnectCompletion(pid: PlayerId, session: PeerSession): void {
@@ -5143,11 +5170,11 @@ export class P2PHostAdapter implements EngineAdapter {
           // guard meaningful for P2P.
           transition = await this.applyBrowserAction(msg.action, pid);
         } catch (err) {
-          this.abandonSettlementEcho(ingress);
           // The engine refused the action: nothing applied, so this — and only
           // this — is an action failure the guest must hear about.
           // Reply to the submitting session even if the seat has reconnected.
-          void this.send(session, actionFailureFrame(err, requestId));
+          await this.send(session, actionFailureFrame(err, requestId));
+          this.abandonSettlementEcho(ingress);
           break;
         }
         if (this.nativeBridge) {
@@ -5155,8 +5182,8 @@ export class P2PHostAdapter implements EngineAdapter {
           if (revision !== undefined) {
             this.claimSettlementEcho(ingress, revision);
           } else {
-            this.abandonSettlementEcho(ingress);
             await this.send(session, { type: "action_noop", requestId });
+            this.abandonSettlementEcho(ingress);
             break;
           }
         }
@@ -5166,8 +5193,8 @@ export class P2PHostAdapter implements EngineAdapter {
         // screen then disagrees with the authoritative engine (#7924).
         try {
           if (isZeroCountDebugCreate(msg.action)) {
-            this.abandonSettlementEcho(ingress);
             await this.send(session, { type: "action_noop", requestId });
+            this.abandonSettlementEcho(ingress);
             break;
           }
           // Host screen first, then the guests (see `publishHostSnapshot`).
@@ -5205,8 +5232,8 @@ export class P2PHostAdapter implements EngineAdapter {
             ? this.nativeBridge.submitInteraction(msg.submission, pid)
             : this.wasm.submitInteraction(msg.submission, pid));
         } catch (err) {
+          await this.send(session, actionFailureFrame(err, requestId));
           this.abandonSettlementEcho(ingress);
-          void this.send(session, actionFailureFrame(err, requestId));
           break;
         }
         if (this.nativeBridge) {
@@ -5214,8 +5241,8 @@ export class P2PHostAdapter implements EngineAdapter {
           if (revision !== undefined) {
             this.claimSettlementEcho(ingress, revision);
           } else {
-            this.abandonSettlementEcho(ingress);
             await this.send(session, { type: "action_noop", requestId });
+            this.abandonSettlementEcho(ingress);
             break;
           }
         }
