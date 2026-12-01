@@ -19407,6 +19407,26 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.multi_target = multi_target;
             clause
         }
+        // CR 115.6 + CR 122.8: "put its counters on up to one target …"
+        // (Heroic Sacrifice, Scolding Administrator) announces a
+        // zero-inclusive recipient slot. Without the stamp the trigger would
+        // demand a recipient and strand a chained conjunct (Heroic's draw).
+        // Mirrors the RemoveCounter arm above: a bare `Effect` cannot express
+        // the slot, only `ParsedEffectClause` can.
+        ImperativeFamilyAst::ZoneCounter(
+            ast @ ZoneCounterImperativeAst::MoveCounters {
+                multi_target: Some(_),
+                ..
+            },
+        ) => {
+            let multi_target = match &ast {
+                ZoneCounterImperativeAst::MoveCounters { multi_target, .. } => multi_target.clone(),
+                _ => None,
+            };
+            let mut clause = parsed_clause(lower_zone_counter_ast(ast));
+            clause.multi_target = multi_target;
+            clause
+        }
         // CR 115.1c + CR 601.2c: "Choose target X and target Y" — two
         // independent target slots. Lowered to a primary `Effect::TargetOnly`
         // (slot A) with a chained `TargetOnly` sub_ability (slot B). At
@@ -20054,6 +20074,28 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.multi_target = Some(multi_target);
             clause
         }
+        // CR 406.3: the fused subject look-then-exile ("Target opponent looks
+        // at the top card of your library, then exiles it face down", Vulcan
+        // Mind-Meld) keeps the looker's look via a conceal on the
+        // just-published set, mirroring the Dig-rewrite path. The grantee is
+        // the recorded exiler (the named subject here).
+        ImperativeFamilyAst::Structured(ImperativeAst::SearchCreation(
+            ast @ SearchCreationImperativeAst::ExileTopLookedAt {
+                face_down: true, ..
+            },
+        )) => {
+            let mut clause = parsed_clause(lower_search_and_creation_ast(ast));
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::HideawayConceal {
+                    target: TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                    grantee: Some(crate::types::ability::PermissionGrantee::ObjectExiler),
+                },
+            )));
+            clause
+        }
         // All other arms produce a bare Effect with no sub_ability chain.
         other => parsed_clause(lower_imperative_family_effect(other)),
     }
@@ -20671,6 +20713,7 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 target,
             },
             _rem,
+            multi_target,
         )) = super::counter::try_parse_move_counters(lower, text, ctx)
         {
             return Some(Ok(ZoneCounterImperativeAst::MoveCounters {
@@ -20680,6 +20723,7 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 mode,
                 selection,
                 target,
+                multi_target,
             }));
         }
         // CR 122.1: Multi-typed counter list ("put a flying counter, a first
@@ -20834,6 +20878,10 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 mode,
                 selection,
                 target,
+                // The "move … from … onto …" grammar names a required
+                // recipient; only the "put its counters on …" path above
+                // carries a recipient quantifier.
+                multi_target: None,
             }));
         }
     }
@@ -21034,6 +21082,7 @@ pub(super) fn lower_zone_counter_ast(ast: ZoneCounterImperativeAst) -> Effect {
             mode,
             selection,
             target,
+            multi_target: _,
         } => Effect::MoveCounters {
             source,
             counter_type,
