@@ -1518,6 +1518,14 @@
     }
   },
   "cardChoice": {
+    "libraryArrangement": {
+      "title": "Arrange library cards",
+      "subtitle": "Move cards between piles and order each pile from first to last.",
+      "library": "Library of {{player}}",
+      "moveEarlier": "Move earlier",
+      "moveToTop": "Move to top",
+      "moveToBottom": "Move to bottom"
+    },
     "eachPlayerCopyChosen": {
       "singleTitle": "Choose a creature to copy",
       "singlePrompt": "The creature you choose is copied.",

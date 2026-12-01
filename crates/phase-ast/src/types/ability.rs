@@ -12271,6 +12271,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::ChaosEnsues
@@ -17318,6 +17319,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -17632,6 +17634,7 @@ pub fn indicated_action_commit(effect: &Effect) -> IndicatedActionCommit {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::ChaosEnsues
@@ -26130,12 +26133,12 @@ pub enum Effect {
         /// (the overwhelming majority of tutors). God-Pharaoh's-Gift-class cards
         /// (Gate to the Afterlife, Dark Supplicant, Say Its Name, Boonweaver
         /// Giant, Mishra) search graveyard + hand + library. The trailing "If you
-        /// search your library this way, shuffle" is the effect's own Shuffle
-        /// sub-ability and is always reached in the multi-zone case because
-        /// Library is in the set. CR 701.23 + CR 609.3: a `CantSearchLibrary`
-        /// muzzle suppresses only the library component — the other zones are
-        /// still searched, and the per-turn "searched a library" tracking fires
-        /// only when Library is actually among the searched zones.
+        /// search your library this way, shuffle" is a `Shuffle` sub-ability gated on
+        /// `ScopedPlayerMatches { PerformedActionThisWay { Controller, SearchedLibrary } }`:
+        /// it runs only when Library was actually searched. CR 701.23 + CR 609.3: a
+        /// `CantSearchLibrary` muzzle suppresses only the library component — the other
+        /// zones are still searched, and the per-turn "searched a library" tracking
+        /// fires only when Library is actually among the searched zones.
         #[serde(
             default = "default_search_zones",
             skip_serializing_if = "is_default_search_zones"
@@ -27186,6 +27189,13 @@ pub enum Effect {
     /// CR 726.1 + CR 726.2: Take the initiative. Grants the initiative
     /// designation and triggers venture into Undercity.
     TakeTheInitiative,
+    /// CR 701.20e + CR 401.4 + CR 101.1: The looking player privately sees the top
+    /// cards and chooses both pile orders under the instruction's "in any order"
+    /// wording, which overrides the default owner choice.
+    ArrangeLibraryTop {
+        count: QuantityExpr,
+        holder: TargetFilter,
+    },
     /// CR 901.15 + CR 701.22a analogue: Look at the top N cards of the planar
     /// deck, then put the chosen cards on top in any order with the rest on the
     /// bottom in any order (Susan Foreman: "put one on the bottom … and the
@@ -33341,6 +33351,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -33597,6 +33608,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -33897,6 +33909,9 @@ impl Effect {
             // context ref, so the targeting subject is the declared player.
             Effect::ExileTop { player, actor, .. } if player.is_context_ref() => {
                 Some(actor.declared_target().unwrap_or(player))
+            }
+            Effect::ArrangeLibraryTop { holder, .. } => {
+                (!matches!(holder, TargetFilter::PlayerMatching { .. })).then_some(holder)
             }
             Effect::Dig { player, .. }
             | Effect::ExileTop { player, .. }
@@ -34520,6 +34535,9 @@ impl Effect {
                 if player.is_context_ref() && actor.declared_target().is_some() =>
             {
                 actor.declared_target_mut()
+            }
+            Effect::ArrangeLibraryTop { holder, .. } => {
+                (!matches!(holder, TargetFilter::PlayerMatching { .. })).then_some(holder)
             }
             Effect::Dig { player, .. }
             | Effect::ExileTop { player, .. }
@@ -35165,6 +35183,7 @@ impl Effect {
             // CR 901.15 here: that is the "Single Planar Deck Option", the
             // shared-deck variant, and it states nothing about the deck's zone.)
             Effect::ArrangePlanarDeckTop { .. } => false,
+            Effect::ArrangeLibraryTop { .. } => true,
 
             // CR 701.51b + CR 717.2: the Attraction deck exists in the command
             // zone, not a library.
@@ -35589,6 +35608,7 @@ impl Effect {
             | Effect::ApplyPostReplacementDamage { .. }
             | Effect::ResumeDamageBatch { .. }
             | Effect::ApplySticker { .. }
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::AssembleContraptionOnSprocket { .. }
             | Effect::AssembleContraptions { .. }
@@ -36225,6 +36245,7 @@ macro_rules! define_effect_quantity_walk {
                     visit_library_position(position, f);
                 }
             }
+            Effect::ArrangeLibraryTop { count, .. } => f(count),
             Effect::ArrangePlanarDeckTop {
                 count, keep_on_top, ..
             } => {
@@ -36799,6 +36820,7 @@ macro_rules! define_nested_definition_walk {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37171,6 +37193,7 @@ impl Effect {
             | Effect::SolveCase
             | Effect::Specialize
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37448,6 +37471,7 @@ impl Effect {
             | Effect::SolveCase
             | Effect::Specialize
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37634,6 +37658,7 @@ pub fn effect_variant_name(effect: &Effect) -> &str {
         Effect::VentureIntoDungeon => "VentureIntoDungeon",
         Effect::VentureInto { .. } => "VentureInto",
         Effect::TakeTheInitiative => "TakeTheInitiative",
+        Effect::ArrangeLibraryTop { .. } => "ArrangeLibraryTop",
         Effect::ArrangePlanarDeckTop { .. } => "ArrangePlanarDeckTop",
         Effect::Planeswalk => "Planeswalk",
         Effect::AbandonScheme => "AbandonScheme",
@@ -37898,6 +37923,7 @@ pub enum EffectKind {
     VentureIntoDungeon,
     VentureInto,
     TakeTheInitiative,
+    ArrangeLibraryTop,
     ArrangePlanarDeckTop,
     Planeswalk,
     AbandonScheme,
@@ -38182,6 +38208,7 @@ impl From<&Effect> for EffectKind {
             Effect::VentureIntoDungeon => EffectKind::VentureIntoDungeon,
             Effect::VentureInto { .. } => EffectKind::VentureInto,
             Effect::TakeTheInitiative => EffectKind::TakeTheInitiative,
+            Effect::ArrangeLibraryTop { .. } => EffectKind::ArrangeLibraryTop,
             Effect::ArrangePlanarDeckTop { .. } => EffectKind::ArrangePlanarDeckTop,
             Effect::Planeswalk => EffectKind::Planeswalk,
             Effect::AbandonScheme => EffectKind::AbandonScheme,
@@ -41747,6 +41774,24 @@ impl AbilityCondition {
                 signal: EffectOutcomeSignal::OptionalEffectPerformed
             }
         )
+    }
+
+    /// CR 608.2c: does this condition, or any condition it composes, read the player actions
+    /// an earlier instruction of the same chain performed ("if you search your library this
+    /// way")? One authority: the shared [`Self::any_filter_grammar`] walk, which already recurses
+    /// the `Not` / `ConditionInstead` / `And` / `Or` wrappers and the `AnyOf` / `AllExcept`
+    /// player filters the evaluator recurses through (it may also see one nested in a compared
+    /// quantity, which only stamps more often).
+    pub fn reads_performed_action_this_way(&self) -> bool {
+        self.any_filter_grammar(&|node| {
+            matches!(
+                node,
+                FilterGrammarNode::Player(PlayerFilter::PerformedActionThisWay {
+                    relation: _,
+                    action: _
+                })
+            )
+        })
     }
 
     /// CR 608.2d + CR 101.4: `Not(OptionalEffectPerformed)` — the "if no one
@@ -50409,6 +50454,18 @@ mod tests {
             "non-default distinctness must serialize, got {json}"
         );
         assert_eq!(serde_json::from_str::<ChoiceType>(&json).unwrap(), distinct);
+    }
+
+    #[test]
+    fn damage_target_filter_creature_only_serde_bare_string() {
+        // CreatureOnly is a unit variant serializing as a bare string "CreatureOnly".
+        let filter = DamageTargetFilter::CreatureOnly;
+        let json = serde_json::to_string(&filter).unwrap();
+        assert_eq!(json, r#""CreatureOnly""#);
+        assert_eq!(
+            serde_json::from_str::<DamageTargetFilter>(&json).unwrap(),
+            filter
+        );
     }
 
     /// CR 106.6: `ManaSpendRestriction::is_coverage_supported` must classify each
