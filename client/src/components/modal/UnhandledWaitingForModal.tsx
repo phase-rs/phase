@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -45,6 +45,7 @@ export function UnhandledWaitingForModal({
   const waitingFor = useGameStore((s) => s.gameState?.waiting_for);
   const canAct = useCanActForWaitingState();
   const [copied, setCopied] = useState(false);
+  const titleId = useId();
 
   // Only surface when the local player is the actor — otherwise the prompt
   // is in flight to another seat and the wait is legitimate.
@@ -70,8 +71,13 @@ export function UnhandledWaitingForModal({
       data-unhandled-waiting-for={waitingFor.type}
     >
       <div className="absolute inset-0 bg-black/80" />
-      <div className="relative z-10 max-w-lg rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-amber-700/60">
-        <h2 className="mb-3 text-xl font-bold text-white">{t("unhandledWaitingFor.title")}</h2>
+      <div
+        className="relative z-10 max-w-lg rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-amber-700/60"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
+        <h2 id={titleId} className="mb-3 text-xl font-bold text-white">{t("unhandledWaitingFor.title")}</h2>
         <p className="mb-4 text-sm text-gray-300">
           {t("unhandledWaitingFor.body")}
         </p>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Trans, useTranslation } from "react-i18next";
 
@@ -43,6 +43,7 @@ export function DisconnectChoiceDialog({
   onDismiss,
 }: DisconnectChoiceDialogProps) {
   const { t } = useTranslation("game");
+  const titleId = useId();
   const [secondsRemaining, setSecondsRemaining] = useState(
     Math.ceil(gracePeriodMs / 1000),
   );
@@ -78,12 +79,15 @@ export function DisconnectChoiceDialog({
           />
           <motion.div
             className="relative z-10 w-96 rounded-xl bg-gray-900 p-6 text-center shadow-2xl ring-1 ring-gray-700"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
             initial={{ opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.9 }}
             transition={{ type: "spring", stiffness: 300, damping: 25 }}
           >
-            <h2 className="mb-2 text-xl font-bold text-white">
+            <h2 id={titleId} className="mb-2 text-xl font-bold text-white">
               {t("disconnectDialog.title", { name: playerLabel })}
             </h2>
             <p className="mb-6 text-sm text-gray-400">

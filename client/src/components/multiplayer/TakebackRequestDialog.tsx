@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -29,6 +30,7 @@ export function TakebackRequestDialog({
   onCancel,
 }: TakebackRequestDialogProps) {
   const { t } = useTranslation("multiplayer");
+  const titleId = useId();
   return (
     <AnimatePresence>
       {isOpen && (
@@ -41,6 +43,9 @@ export function TakebackRequestDialog({
           />
           <motion.div
             className="relative z-10 w-96 rounded-xl bg-gray-900 p-6 text-center shadow-2xl ring-1 ring-gray-700"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
             initial={{ opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.9 }}
@@ -48,7 +53,7 @@ export function TakebackRequestDialog({
           >
             {isOwnRequest ? (
               <>
-                <h2 className="mb-2 text-xl font-bold text-white">
+                <h2 id={titleId} className="mb-2 text-xl font-bold text-white">
                   {t("takebackDialog.ownTitle")}
                 </h2>
                 <p className="mb-6 text-sm text-gray-400">{t("takebackDialog.ownMessage")}</p>
@@ -63,7 +68,7 @@ export function TakebackRequestDialog({
               </>
             ) : (
               <>
-                <h2 className="mb-2 text-xl font-bold text-white">
+                <h2 id={titleId} className="mb-2 text-xl font-bold text-white">
                   {t("takebackDialog.requestedTitle", { name: requesterName })}
                 </h2>
                 <p className="mb-6 text-sm text-gray-400">
