@@ -21273,10 +21273,28 @@ pub(super) fn try_parse_attack_if_able(
         // Ruhan sequence ("choose an opponent at random. Ruhan attacks that
         // player this combat if able") does not reach this arm: the choice
         // parser sets a ChosenPlayer scope that the clause loop carries into
-        // the next sentence, so it takes the explicit-scope arm above. Any
-        // other non-triggering scope takes the same legacy binding — no card
-        // of this shape carries one today, and the parse must not fail for it.
-        None | Some(_) => TargetFilter::Typed(
+        // the next sentence, so it takes the explicit-scope arm above. The
+        // remaining scopes are enumerated explicitly (no wildcard) so a
+        // future ControllerRef variant forces a binding decision here; each
+        // takes the same legacy binding today — no card of this shape
+        // carries one, and the parse must not fail for it.
+        None
+        | Some(
+            ControllerRef::You
+            | ControllerRef::Opponent
+            | ControllerRef::ScopedPlayer
+            | ControllerRef::TargetPlayer
+            | ControllerRef::TargetOpponent
+            | ControllerRef::ParentTargetController
+            | ControllerRef::EventTargetController
+            | ControllerRef::ParentTargetOwner
+            | ControllerRef::DefendingPlayer { .. }
+            | ControllerRef::DeclaredPlayer { .. }
+            | ControllerRef::SourceChosenPlayer
+            | ControllerRef::EnchantedPlayer
+            | ControllerRef::ActivePlayer
+            | ControllerRef::SpecificPlayer { .. },
+        ) => TargetFilter::Typed(
             TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
         ),
     };
