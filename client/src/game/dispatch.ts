@@ -291,6 +291,9 @@ function waitingForActorMatches(
   // queued action for e.g. a flashback sacrifice-cost PayCost prompt gets
   // dropped as "stale" purely because the controller's id doesn't match the
   // controlled seat's id (#6431).
+  if (waitingFor.type === "LibraryTopArrangement") {
+    return waitingFor.data.chooser === actor || gameState?.priority_player === actor;
+  }
   if ("player" in fields) {
     return fields.player === actor || gameState?.priority_player === actor;
   }

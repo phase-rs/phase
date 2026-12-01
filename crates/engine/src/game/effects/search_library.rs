@@ -18,7 +18,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectIncarnationRef;
 use crate::types::player::PlayerId;
-use crate::types::statics::StaticMode;
+use crate::types::statics::{SearchProhibitionSubject, StaticMode};
 use crate::types::zones::Zone;
 
 /// CR 701.23a: Resolve `SearchLibrary.target_player` to the library owner's
@@ -113,29 +113,30 @@ fn searcher_is_library_owner(target_player: &TargetFilter) -> bool {
     )
 }
 
-/// CR 701.23 + CR 609.3: Check if any active CantSearchLibrary static on the battlefield
-/// muzzles the source of this search. `ability.controller` is the player who controls
-/// the spell/ability that would cause the search (the "cause"). If muzzled, the search
-/// is treated as an impossible action and produces no game-state change (CR 609.3).
-///
-/// E.g., Ashiok, Dream Render: `"Spells and abilities your opponents control can't cause
-/// their controller to search their library."` — cause=Opponents means the Ashiok
-/// controller's opponents' spells/abilities are muzzled.
-///
-/// NOTE: Ashiok's Oracle is grammatically "cause **their controller** to search **their**
-/// library" — both pronouns bind to the cause's controller (i.e., self-search only).
-/// The current implementation muzzles ALL searches caused by an opponent regardless of
-/// the searching player, which is a minor over-block for the rare case of an opponent's
-/// effect searching a non-controller's library (e.g., Splinter targeting). Most printed
-/// search effects are self-searches where the distinction does not matter. Tightening
-/// this to require `searcher == cause_controller` is tracked as a follow-up refinement.
-fn is_search_muzzled(state: &GameState, cause_controller: crate::types::player::PlayerId) -> bool {
+/// CR 701.23 + CR 101.2 + CR 609.3: A prohibited library search is
+/// impossible. The cause-controller form binds both pronouns in
+/// "their controller to search their library" to the cause's controller.
+fn is_library_search_prohibited(
+    state: &GameState,
+    searcher: PlayerId,
+    library_owner: PlayerId,
+    cause_controller: PlayerId,
+) -> bool {
     // CR 702.26b + CR 604.1: Functioning gate owned by `battlefield_active_statics`.
     for (bf_obj, def) in crate::game::functioning_abilities::battlefield_active_statics(state) {
-        let StaticMode::CantSearchLibrary { ref cause } = def.mode else {
+        let StaticMode::CantSearchLibrary { ref cause, subject } = def.mode else {
             continue;
         };
-        if prohibition_scope_matches_player(cause, cause_controller, bf_obj.id, state) {
+        let scoped_player = match subject {
+            SearchProhibitionSubject::Searcher => searcher,
+            SearchProhibitionSubject::CauseController
+                if searcher == cause_controller && library_owner == cause_controller =>
+            {
+                cause_controller
+            }
+            SearchProhibitionSubject::CauseController => continue,
+        };
+        if prohibition_scope_matches_player(cause, scoped_player, bf_obj.id, state) {
             return true;
         }
     }
@@ -648,6 +649,54 @@ fn continue_search_ordering(
     search_ordering_outcomes(state, next, disposition)
 }
 
+/// Bind the search's participants and apply the same prohibition for an
+/// optional offer and for execution.
+fn search_participants(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_player: Option<&TargetFilter>,
+    source_zones: &[Zone],
+) -> Option<(PlayerId, PlayerId, bool)> {
+    let searched_zone_owner = match target_player {
+        // CR 608.2b: a declared player with no legal referent has no library to search.
+        Some(filter) if filter.names_one_player() => {
+            super::resolve_player_for_context_ref(state, ability, filter)?
+        }
+        Some(filter) if super::declared_player_slot_is_empty(state, ability, filter) => {
+            return None;
+        }
+        Some(filter) => resolve_library_owner(state, ability, filter),
+        None => ability.controller,
+    };
+    let searcher = match target_player {
+        Some(filter) if searcher_is_library_owner(filter) => searched_zone_owner,
+        _ => ability.controller,
+    };
+    let cause_controller = ability
+        .context
+        .resolving_controller
+        .unwrap_or(ability.controller);
+    let library_prohibited = source_zones.contains(&Zone::Library)
+        && is_library_search_prohibited(state, searcher, searched_zone_owner, cause_controller);
+    Some((searcher, searched_zone_owner, library_prohibited))
+}
+
+pub(super) fn optional_search_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let Effect::SearchLibrary {
+        target_player,
+        source_zones,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    search_participants(state, ability, target_player.as_ref(), source_zones).is_none_or(
+        |(_, _, library_prohibited)| {
+            library_prohibited && source_zones.iter().all(|zone| *zone == Zone::Library)
+        },
+    )
+}
+
 /// CR 701.23a + CR 701.23i: compute one effective search from immutable game
 /// state. Scoped/APNAP preparation calls this for every participant against the
 /// same snapshot and commits the complete group only after all preparations
@@ -685,33 +734,19 @@ pub(crate) fn prepare_effective_search(
                 ))
             }
         };
-    let library_muzzled = is_search_muzzled(state, ability.controller);
+    let Some((searcher, searched_zone_owner, library_prohibited)) =
+        search_participants(state, ability, target_player.as_ref(), &source_zones)
+    else {
+        return Ok(None);
+    };
     let effective_zones: Vec<_> = source_zones
         .into_iter()
-        .filter(|zone| !(library_muzzled && *zone == Zone::Library))
+        .filter(|zone| !(library_prohibited && *zone == Zone::Library))
         .collect();
     if effective_zones.is_empty() {
         return Ok(None);
     }
     let searched_library = effective_zones.contains(&Zone::Library);
-    let searched_zone_owner = match target_player.as_ref() {
-        // CR 608.2b: a declared player with no legal referent has no library to search.
-        Some(filter) if filter.names_one_player() => {
-            let Some(player) = super::resolve_player_for_context_ref(state, ability, filter) else {
-                return Ok(None);
-            };
-            player
-        }
-        Some(filter) if super::declared_player_slot_is_empty(state, ability, filter) => {
-            return Ok(None);
-        }
-        Some(filter) => resolve_library_owner(state, ability, filter),
-        None => ability.controller,
-    };
-    let searcher = match target_player.as_ref() {
-        Some(filter) if searcher_is_library_owner(filter) => searched_zone_owner,
-        _ => ability.controller,
-    };
     let owner = state
         .players
         .iter()
@@ -1688,7 +1723,12 @@ mod tests {
     #[test]
     fn muzzled_mixed_zone_search_drops_library_provenance() {
         let mut state = GameState::new_two_player(42);
-        add_cant_search_library_permanent(&mut state, PlayerId(1), ProhibitionScope::Opponents);
+        add_cant_search_library_permanent(
+            &mut state,
+            PlayerId(1),
+            ProhibitionScope::Opponents,
+            SearchProhibitionSubject::CauseController,
+        );
         let gy = create_object(
             &mut state,
             CardId(10),
@@ -3487,6 +3527,7 @@ mod tests {
         state: &mut GameState,
         controller: PlayerId,
         cause: ProhibitionScope,
+        subject: SearchProhibitionSubject,
     ) -> ObjectId {
         let id = create_object(
             state,
@@ -3501,6 +3542,7 @@ mod tests {
         obj.static_definitions
             .push(StaticDefinition::new(StaticMode::CantSearchLibrary {
                 cause,
+                subject,
             }));
         id
     }
@@ -3511,7 +3553,12 @@ mod tests {
         // spell/ability resolving into a search is muzzled: no library inspection,
         // no turn-flag mutation, no SearchChoice state transition.
         let mut state = GameState::new_two_player(42);
-        add_cant_search_library_permanent(&mut state, PlayerId(0), ProhibitionScope::Opponents);
+        add_cant_search_library_permanent(
+            &mut state,
+            PlayerId(0),
+            ProhibitionScope::Opponents,
+            SearchProhibitionSubject::CauseController,
+        );
 
         // P1 library contains searchable creatures.
         let _bear = add_library_creature(&mut state, 1, PlayerId(1), "Bear");
@@ -3571,7 +3618,12 @@ mod tests {
     #[test]
     fn muzzled_mixed_search_keeps_hand_knowledge_without_library_provenance() {
         let mut state = GameState::new_two_player(42);
-        add_cant_search_library_permanent(&mut state, PlayerId(1), ProhibitionScope::Opponents);
+        add_cant_search_library_permanent(
+            &mut state,
+            PlayerId(1),
+            ProhibitionScope::Opponents,
+            SearchProhibitionSubject::CauseController,
+        );
         let hand_match = create_object(
             &mut state,
             CardId(81),
@@ -3716,6 +3768,7 @@ mod tests {
         add_library_creature(&mut state, 87, PlayerId(0), "Target");
         let ability = make_search_ability(TargetFilter::Any, 1);
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ability.clone()),
             phase: ScopedLibrarySearchPhase::CollectAcceptance {
                 remaining_players: Vec::new(),
@@ -3747,7 +3800,12 @@ mod tests {
         // CR 701.23: Ashiok's static is `cause = Opponents`. Its own controller's
         // searches are not muzzled.
         let mut state = GameState::new_two_player(42);
-        add_cant_search_library_permanent(&mut state, PlayerId(0), ProhibitionScope::Opponents);
+        add_cant_search_library_permanent(
+            &mut state,
+            PlayerId(0),
+            ProhibitionScope::Opponents,
+            SearchProhibitionSubject::CauseController,
+        );
 
         let _bear = add_library_creature(&mut state, 1, PlayerId(0), "Bear");
 
@@ -3787,7 +3845,12 @@ mod tests {
         // CR 701.23: "Your opponents can't search libraries." — cause=Opponents
         // muzzles an opponent's own library search (Mindlock Orb opponent variant).
         let mut state = GameState::new_two_player(42);
-        add_cant_search_library_permanent(&mut state, PlayerId(0), ProhibitionScope::Opponents);
+        add_cant_search_library_permanent(
+            &mut state,
+            PlayerId(0),
+            ProhibitionScope::Opponents,
+            SearchProhibitionSubject::Searcher,
+        );
 
         let _bear = add_library_creature(&mut state, 1, PlayerId(1), "Bear");
 

@@ -454,6 +454,7 @@
     "playerTarget": "{{name}}（プレイヤー — ライフ{{life}}）",
     "playerTargetProjected": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}}）",
     "playerTargetLethal": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}} · 致死）",
+    "hordeTarget": "{{name}}（Horde — 残り{{library}}枚）",
     "planeswalkerTarget": "{{name}}（プレインズウォーカー）",
     "battleTarget": "{{name}}（バトル）",
     "you": "あなた",
@@ -499,7 +500,11 @@
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "libraryLabel": "CARDS",
-    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
+    "libraryTooltip": "Hordeにライフ総量はなく、ダメージは代わりにライブラリーを切削する。Hordeはライブラリーが空でクリーチャーをコントロールしていないときに敗北する（このデッキ：残り{{library}}枚、クリーチャー{{creatures}}体）。",
+    "creaturesLeft_one": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_few": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_many": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_other": "残り{{count}}体のクリーチャー"
   },
   "phaseStop": {
     "untapLabel": "アンタップ・ステップ",
@@ -1601,9 +1606,11 @@
       "badgeTop": "上から{{order}}番目",
       "badgeBottom": "一番下",
       "hintSplit": "ドラッグして並べ替え · 緑のカードは一番上（左端が最上）、灰色のカードは一番下に置く",
-      "moveEarlier": "{{card}}を前に移動",
-      "moveLater": "{{card}}を後ろに移動",
       "hintSplitOrderOnly": "ドラッグまたは矢印ボタンで各グループ内の順番を変更 · 一番上に置くカードは別のプレイヤーが選択済み"
+    },
+    "reorder": {
+      "moveEarlier": "{{position}}番目の{{card}}を前に移動",
+      "moveLater": "{{position}}番目の{{card}}を後ろに移動"
     },
     "surveil": {
       "title": "諜報",
@@ -2015,9 +2022,15 @@
       "title": "残りを一番下に並べる",
       "subtitle_one": "公開したカード{{count}}枚をあなたのライブラリーの一番下に置く",
       "subtitle_other": "公開したカード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
-      "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる",
-      "moveLeft": "左へ移動",
-      "moveRight": "右へ移動"
+      "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる"
+    },
+    "libraryArrangement": {
+      "title": "ライブラリーのカードを並べ替える",
+      "subtitle": "カードを束の間で移動し、それぞれの束を最初から最後まで並べ替えてください。",
+      "library": "{{player}}のライブラリー",
+      "moveEarlier": "前へ移動",
+      "moveToTop": "一番上へ",
+      "moveToBottom": "一番下へ"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2222,6 +2235,10 @@
   "entryController": {
     "title": "戦場に出る際のコントローラーを選択",
     "subtitle": "このパーマネントが戦場に出る際にコントロールする対戦相手を選択"
+  },
+  "drawStepOrder": {
+    "title": "ドロー順を選択",
+    "subtitle": "このドローステップで次にカードを引くチームメイトを選択"
   },
   "replacementDecisionOrder": {
     "title": "先に行う選択を選ぶ",

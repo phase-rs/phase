@@ -840,6 +840,9 @@ pub(crate) fn eliminate_players(
         {
             super::turns::abandon_phase_begin_choice(state, phase);
         }
+        // CR 104.1: nor are draw-step queues owed to a finished game.
+        state.pending_team_draw_step.clear();
+        state.pending_draw_step_teams.clear();
         state.waiting_for = WaitingFor::GameOver { winner };
     } else {
         // CR 800.4a + CR 701.21a: the replacement settlement below can resume a
@@ -1021,6 +1024,14 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 800.4a: The departed holders' libraries no longer take part.
+        if let WaitingFor::LibraryTopArrangement { chooser, sets } = &mut state.waiting_for {
+            sets.retain(|set| !leaving_set.contains(&set.holder));
+            if sets.is_empty() {
+                state.waiting_for = WaitingFor::Priority { player: *chooser };
+                resume = DepartureResume::ResolutionTail;
+            }
+        }
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
         // its resolution's tail owed; the caller resumes it and settles the action.
         if simultaneous_unless == DepartureResume::ResolutionTail {
@@ -1215,6 +1226,35 @@ pub(crate) fn eliminate_players(
                     _ => None,
                 };
                 state.waiting_for = owed.unwrap_or(WaitingFor::Priority { player: next });
+            }
+        }
+
+        // CR 104.3a + CR 121.2c + CR 121.2d + CR 805.6a: if a departing player
+        // abandoned an interactive draw-step substitute (such as Abundance's
+        // land/nonland or bottom-order prompt after accepting its replacement),
+        // there is no pending replacement record to settle. Retire their
+        // abandoned front draw and continue the draw-step queue so remaining
+        // players/teams still draw before draw-step priority is granted to the
+        // active player (CR 504.2 + CR 117.3a + CR 800.4j).
+        if state.phase == crate::types::phase::Phase::Draw
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && !state.pending_team_draw_step.is_empty()
+            && state.resolution_stack.is_empty()
+            && state.pending_replacement.is_none()
+        {
+            state.waiting_for = WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            };
+            let draw_event_start = events.len();
+            if let Some(wf) = super::turns::continue_draw_step_queue(state, events) {
+                state.waiting_for = wf;
+            } else if departure_triggers == DepartureTriggers::CollectedByDeparture {
+                super::triggers::collect_unclaimed_triggers_into_deferred(
+                    state,
+                    events,
+                    draw_event_start,
+                    None,
+                );
             }
         }
 
@@ -1483,6 +1523,50 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 player,
                 candidates: super::topology::turn_representatives(state),
             };
+        }
+        // CR 121.2d + CR 800.4a + CR 805.2: drop departed seats from a pending
+        // team draw-step order prompt; re-derive the deciding representative
+        // from the living team (`normalize_shared_turn_recipient`) so the team's
+        // primary player retains authority. If fewer than two candidates remain,
+        // finalize the team's order and continue draining the draw step.
+        WaitingFor::ChooseDrawStepOrder {
+            player: _,
+            candidates,
+            ordered,
+        } => {
+            let alive_candidates: Vec<PlayerId> = candidates
+                .into_iter()
+                .filter(|&p| players::is_alive(state, p))
+                .collect();
+            let alive_ordered: Vec<PlayerId> = ordered
+                .into_iter()
+                .filter(|&p| players::is_alive(state, p))
+                .collect();
+            if alive_candidates.len() >= 2 {
+                let next_player =
+                    super::topology::normalize_shared_turn_recipient(state, alive_candidates[0]);
+                state.waiting_for = WaitingFor::ChooseDrawStepOrder {
+                    player: next_player,
+                    candidates: alive_candidates,
+                    ordered: alive_ordered,
+                };
+            } else {
+                let mut final_order = alive_ordered;
+                final_order.extend(alive_candidates);
+                let group = if !state.pending_draw_step_teams.is_empty() {
+                    state.pending_draw_step_teams.remove(0)
+                } else {
+                    final_order.clone()
+                };
+                state.pending_team_draw_step =
+                    super::turns::expand_ordered_draw_group(&final_order, &group);
+                state.waiting_for = WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                };
+                if let Some(wf) = super::turns::advance_draw_step_groups(state, events) {
+                    state.waiting_for = wf;
+                }
+            }
         }
         WaitingFor::OpeningHandBottomCards { pending, reason } => {
             let alive: Vec<_> = pending
@@ -2296,8 +2380,19 @@ fn do_eliminate(
                     *current_player = None;
                 }
             }
-            crate::types::game_state::ScopedLibrarySearchPhase::Delivering { search_keys } => {
+            crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+                search_keys,
+                placement,
+            } => {
                 search_keys.retain(|searcher| *searcher != player);
+                if let Some(placement) = placement {
+                    // CR 800.4a: Drop the departed searcher's placement. A
+                    // remaining searcher can still place a live card they found
+                    // in the shared pile.
+                    placement
+                        .survivors
+                        .retain(|(searcher, _)| *searcher != player);
+                }
             }
         }
     }
@@ -2799,6 +2894,10 @@ fn abandon_source_bound_resolution_prompt(
                         .as_ref()
                         .is_some_and(|source| source.prompt.controller == player)
             }
+            WaitingFor::LibraryTopArrangement { chooser, .. }
+            | WaitingFor::RevealUntilBottomOrder {
+                player: chooser, ..
+            } => *chooser == player,
             WaitingFor::OpponentGuess {
                 player: guesser,
                 source,
@@ -2954,6 +3053,9 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // `waiting_for`. The recorded result stands; its `GameEvent::GameOver` was already
     // emitted by `end_game`.
     if let Some(GameEnd { winner }) = state.game_end {
+        // CR 104.1: nor are draw-step queues owed to a finished game.
+        state.pending_team_draw_step.clear();
+        state.pending_draw_step_teams.clear();
         state.waiting_for = WaitingFor::GameOver { winner };
         return;
     }
@@ -4547,8 +4649,10 @@ mod tests {
         );
         state.pending_scoped_library_search =
             Some(crate::types::game_state::PendingScopedLibrarySearch {
+                completion: Default::default(),
                 ability: Box::new(ability),
                 phase: crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+                    placement: None,
                     search_keys: vec![PlayerId(0), PlayerId(1), PlayerId(2)],
                 },
                 after_scope: None,
@@ -4575,9 +4679,9 @@ mod tests {
         );
 
         let phase_keys = match &state.pending_scoped_library_search.as_ref().unwrap().phase {
-            crate::types::game_state::ScopedLibrarySearchPhase::Delivering { search_keys } => {
-                search_keys
-            }
+            crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+                search_keys, ..
+            } => search_keys,
             _ => panic!("delivery phase must remain parked"),
         };
         assert_eq!(phase_keys, &vec![PlayerId(0), PlayerId(2)]);
@@ -4595,6 +4699,133 @@ mod tests {
             _ => panic!("scoped completion must remain parked"),
         };
         assert_eq!(resume_keys, &vec![PlayerId(0), PlayerId(2)]);
+    }
+
+    #[test]
+    fn scoped_shuffle_placement_prunes_departed_survivor_before_resume() {
+        use crate::game::game_object::ObjectIncarnationRefExt;
+        use crate::types::ability::LibraryPosition;
+        use crate::types::events::PlayerActionKind;
+        use crate::types::game_state::{
+            BatchCompletion, LibrarySearchDeliveryResume, PendingScopedLibrarySearch,
+            ScopedLibrarySearchCompletion, ScopedLibrarySearchPhase, ScopedShufflePlacement,
+        };
+        use crate::types::identifiers::{CardId, ObjectIncarnationRef};
+
+        let mut state = setup_three_player();
+        let search_keys = vec![PlayerId(1), PlayerId(2)];
+        let survivors: Vec<_> = search_keys
+            .iter()
+            .map(|&searcher| {
+                crate::game::zones::create_object(
+                    &mut state,
+                    CardId(1),
+                    searcher,
+                    "Other card".into(),
+                    Zone::Library,
+                );
+                let found = crate::game::zones::create_object(
+                    &mut state,
+                    CardId(2),
+                    searcher,
+                    "Found card".into(),
+                    Zone::Library,
+                );
+                (
+                    searcher,
+                    ObjectIncarnationRef::from_object(&state.objects[&found]),
+                )
+            })
+            .collect();
+        let source_id = ObjectId(902);
+        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            ability: Box::new(ResolvedAbility::new(
+                Effect::Shuffle {
+                    target: crate::types::ability::TargetFilter::Controller,
+                },
+                Vec::new(),
+                source_id,
+                PlayerId(0),
+            )),
+            completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
+                position: LibraryPosition::Top,
+            },
+            phase: ScopedLibrarySearchPhase::Delivering {
+                search_keys: search_keys.clone(),
+                placement: Some(ScopedShufflePlacement {
+                    position: LibraryPosition::Top,
+                    survivors: survivors.clone(),
+                }),
+            },
+            after_scope: None,
+        });
+        let mut batch = pending_search_found_zone_delivery(ObjectId(77));
+        batch.completion = Some(BatchCompletion::LibrarySearchDeliverySettled {
+            resume: LibrarySearchDeliveryResume::Scoped {
+                player: PlayerId(0),
+                source_id,
+                search_keys,
+                grants: Vec::new(),
+                after_scope: None,
+            },
+        });
+        state.push_batch_delivery(batch);
+
+        eliminate_player(
+            &mut state,
+            PlayerId(2),
+            LossReason::Conceded,
+            &mut Vec::new(),
+        );
+
+        let ScopedLibrarySearchPhase::Delivering {
+            search_keys,
+            placement: Some(placement),
+        } = &state.pending_scoped_library_search.as_ref().unwrap().phase
+        else {
+            panic!("scoped placement must remain parked");
+        };
+        assert_eq!(search_keys, &[PlayerId(1)]);
+        assert_eq!(placement.survivors, survivors[..1]);
+        let completion = state
+            .take_active_batch_delivery()
+            .unwrap()
+            .unwrap()
+            .completion
+            .unwrap();
+        assert!(matches!(
+            &completion,
+            BatchCompletion::LibrarySearchDeliverySettled {
+                resume: LibrarySearchDeliveryResume::Scoped { search_keys, .. }
+            } if search_keys == &[PlayerId(1)]
+        ));
+
+        let mut events = Vec::new();
+        assert!(matches!(
+            crate::game::engine_resolution_choices::run_batch_completion(
+                &mut state,
+                completion,
+                &mut events
+            ),
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        ));
+        let shuffles: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::PlayerPerformedAction {
+                    player_id,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                } => Some(*player_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shuffles, vec![PlayerId(1)]);
+        assert_eq!(
+            state.library_of(PlayerId(1)).front(),
+            Some(&survivors[0].1.object_id)
+        );
+        assert!(state.pending_scoped_library_search.is_none());
     }
 
     // --- 2-player elimination (immediate GameOver) ---
