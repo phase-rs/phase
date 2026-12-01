@@ -14,6 +14,7 @@ import {
 } from "../../test/factories/gameObjectFactory";
 import {
   buildCopyTargetSlot,
+  buildFormatConfig,
   buildGameState,
   buildGameStateWithoutSeatOrder,
   buildPendingCast,
@@ -46,6 +47,7 @@ import {
   isFaceDownExileCardVisibleToViewer,
   isOneOnOne,
   isSplitBoardActive,
+  isTeammateSeat,
   resolveMultiplayerBoardLayout,
   resolveFocusedOpponent,
   resolvePileSeat,
@@ -1727,5 +1729,48 @@ describe("shared pile resolution", () => {
     const exiled = buildGameObject({ id: 301, zone: "Exile", owner: 1 });
     expect(getZoneViewerPile(shared, exiled)).toEqual({ zone: "exile", playerId: 1 });
     expect(getZoneViewerPile(shared, buildGameObject({ id: 1, zone: "Hand", owner: 1 }))).toBeNull();
+  });
+});
+
+describe("isTeammateSeat", () => {
+  const twoHeadedGiant = () =>
+    buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+    });
+
+  it("pairs adjacent seats in Two-Headed Giant", () => {
+    const state = twoHeadedGiant();
+    expect(isTeammateSeat(state, 0, 1)).toBe(true);
+    expect(isTeammateSeat(state, 1, 0)).toBe(true);
+    expect(isTeammateSeat(state, 2, 3)).toBe(true);
+    expect(isTeammateSeat(state, 0, 2)).toBe(false);
+    expect(isTeammateSeat(state, 1, 3)).toBe(false);
+    expect(isTeammateSeat(state, 0, 3)).toBe(false);
+  });
+
+  it("pairs adjacent seats in Two-Headed Giant Commander", () => {
+    const state = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      format_config: buildFormatConfig({ format: "TwoHeadedGiantCommander", team_based: true }),
+    });
+    expect(isTeammateSeat(state, 0, 1)).toBe(true);
+    expect(isTeammateSeat(state, 2, 3)).toBe(true);
+    expect(isTeammateSeat(state, 1, 2)).toBe(false);
+  });
+
+  it("never pairs a seat with itself", () => {
+    const state = twoHeadedGiant();
+    expect(isTeammateSeat(state, 0, 0)).toBe(false);
+    expect(isTeammateSeat(state, 2, 2)).toBe(false);
+  });
+
+  it("has no teammates outside team formats", () => {
+    const duel = buildGameState({
+      players: buildPlayers([0, 1]),
+      format_config: buildFormatConfig({ format: "Commander", team_based: false }),
+    });
+    expect(isTeammateSeat(duel, 0, 1)).toBe(false);
+    expect(isTeammateSeat(null, 0, 1)).toBe(false);
   });
 });

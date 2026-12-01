@@ -3,14 +3,14 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
-import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import { usePlayerDesignations } from "../../hooks/usePlayerDesignations.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useHordeDeckMeta } from "../../hooks/useHordeDeckMeta.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
-import { getWaitingForPlayerChoiceIds } from "../../viewmodel/gameStateView.ts";
+import { getWaitingForPlayerChoiceIds, isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import {
   CityBlessingBadge,
@@ -62,6 +62,10 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   const isValidPlayerTarget =
     canActForWaitingState && getWaitingForPlayerChoiceIds(waitingFor).includes(playerId);
   const isTheirTurn = gameState?.active_player === playerId;
+  // Team display shares legacy OpponentHud's authority (`isTeammateSeat`,
+  // perspective seat included) so both views agree in every state.
+  const localPlayerId = usePerspectivePlayerId();
+  const isTeammate = isTeammateSeat(gameState, localPlayerId, playerId);
   const isUnderAttack = gameState?.combat?.attackers.some(
     (attacker) => attacker.attack_target.type === "Player" && attacker.attack_target.data === playerId,
   ) ?? false;
@@ -91,10 +95,16 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   const activeTurnChrome = isTheirTurn
     ? "border-rose-300/70 bg-rose-950/58 shadow-[0_10px_26px_rgba(244,63,94,0.28)] after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-rose-300 after:shadow-[0_0_10px_rgba(251,113,133,0.95)]"
     : "";
+  // Teammate chrome stays subordinate to the turn and targeting accents,
+  // mirroring legacy OpponentTab's precedence (turn/target beat ally).
+  const allyChrome =
+    isTeammate && !isTheirTurn && !isValidPlayerTarget
+      ? "border-emerald-400/40 bg-emerald-950/25"
+      : "";
 
   return (
     <div
-      className={`relative z-10 flex min-w-0 items-center justify-end rounded-sm border border-white/8 bg-slate-950/64 shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${activeTurnChrome} ${rootTargetChrome} ${
+      className={`relative z-10 flex min-w-0 items-center justify-end rounded-sm border border-white/8 bg-slate-950/64 shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${activeTurnChrome} ${allyChrome} ${rootTargetChrome} ${
         isValidPlayerTarget ? "ring-1 ring-cyan-300/55" : ""
       }`}
       data-testid={`opponent-seat-header-${playerId}`}
@@ -160,6 +170,11 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
           >
             {label}
           </span>
+          {isTeammate ? (
+            <span className="shrink-0 rounded-sm border border-emerald-300/50 bg-emerald-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-emerald-200">
+              {t("opponentHud.ally")}
+            </span>
+          ) : null}
           {isOnline && (
             <span
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${disconnected ? "bg-red-500" : "bg-emerald-400"}`}

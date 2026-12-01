@@ -77,6 +77,24 @@ export function isOneOnOne(gameState: GameState | null): boolean {
 }
 
 /**
+ * Whether two seats are teammates — the single client-side team-membership
+ * authority for display (ally tags, teammate chrome). Only the 2HG family
+ * sets `team_based` (Archenemy/Horde deliberately read `false`), so this is
+ * the engine's FixedTeams pairing: adjacent seat pairs (0+1 team A, 2+3
+ * team B). A seat is never its own teammate; non-team formats (and missing
+ * state) have no teammates.
+ */
+export function isTeammateSeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b) return false;
+  if (!(gameState.format_config?.team_based ?? false)) return false;
+  return Math.floor(a / 2) === Math.floor(b / 2);
+}
+
+/**
  * Resolves the display layout without mutating the persisted raw preference.
  * Two-player games always use the focused presentation. For multiplayer,
  * `auto` selects focused on mobile and split elsewhere; explicit choices are

@@ -264,4 +264,49 @@ describe("OpponentSeatHeader", () => {
       expect(dispatch).not.toHaveBeenCalled();
     });
   });
+
+  describe("teammate indicator", () => {
+    function teamGameState(waitingFor: WaitingFor) {
+      return {
+        ...createGameState(waitingFor),
+        format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+      };
+    }
+
+    it("tags a 2HG teammate with the Ally pill and emerald chrome", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      // The local seat is 0 in this file's harness, so seat 1 is its teammate.
+      expect(screen.getByText("Ally")).toBeInTheDocument();
+      // Reach guard: the tag annotates the name, it does not replace it.
+      expect(screen.getByText("Opp 2")).toBeInTheDocument();
+      expect(screen.getByTestId("opponent-seat-header-1").className).toContain(
+        "border-emerald-400/40",
+      );
+    });
+
+    it("tags nothing on the opposing team", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={2} />);
+
+      expect(screen.queryByText("Ally")).not.toBeInTheDocument();
+      expect(screen.getByTestId("opponent-seat-header-2").className).not.toContain(
+        "border-emerald-400/40",
+      );
+    });
+
+    it("tags nothing outside team formats", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({ gameState: createGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      expect(screen.queryByText("Ally")).not.toBeInTheDocument();
+    });
+  });
 });
