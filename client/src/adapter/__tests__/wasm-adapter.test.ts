@@ -1488,10 +1488,11 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     vi.clearAllMocks();
   });
 
-  it("forwards the engine-owned snapshot through the worker boundary", async () => {
+  it.each([undefined, 0, 2])("forwards the engine-owned snapshot through the worker boundary (normal total=%s)", async (normalTotal) => {
     const rawState = buildGameState({ turn_number: 4, phase: "PreCombatMain" });
+    const derived = normalTotal === undefined ? {} : { combat_damage_normal_total: normalTotal };
     const snapshot = {
-      state: { state: rawState, derived: {} },
+      state: { state: rawState, derived: { ...derived } },
       actions: [],
       autoPassRecommended: false,
       events: viewerTransitionEvents,
@@ -1508,7 +1509,7 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     );
     expect(result.events).toEqual(viewerTransitionEvents);
     expect(result.state).toMatchObject(rawState);
-    expect(result.state.derived).toEqual({});
+    expect(result.state.derived).toEqual(derived);
   });
 
   it("uses the same typed boundary on the main-thread fallback", async () => {
