@@ -1,6 +1,9 @@
 //! Issue #11473: Loop shortcut not offered for two Scute Swarms when their landfall triggers are
 //! ordered differently from the prompt's listing.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::database::card_db::CardDatabase;
@@ -81,7 +84,149 @@ fn settle<F: Fn(&[PendingTriggerSummary], &GameState) -> Vec<usize>>(
                     .act(GameAction::ChooseBranch { index: untap })
                     .expect("choose untap");
             }
-            other => panic!("unhandled prompt: {other:?}"),
+            WaitingFor::ResolveAllConsent { .. }
+            | WaitingFor::ResolveAllReady { .. }
+            | WaitingFor::MeldPairChoice { .. }
+            | WaitingFor::MeldAttackTargetChoice { .. }
+            | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::MulliganDecision { .. }
+            | WaitingFor::OpeningHandBottomCards { .. }
+            | WaitingFor::ManaPayment { .. }
+            | WaitingFor::ManaSourceSelection { .. }
+            | WaitingFor::AssistChoosePlayer { .. }
+            | WaitingFor::AssistPayment { .. }
+            | WaitingFor::ChooseXValue { .. }
+            | WaitingFor::DeclareAttackers { .. }
+            | WaitingFor::DeclareBlockers { .. }
+            | WaitingFor::UntapChoice { .. }
+            | WaitingFor::ChooseUntapSubset { .. }
+            | WaitingFor::ExertChoice { .. }
+            | WaitingFor::EnlistChoice { .. }
+            | WaitingFor::GameOver { .. }
+            | WaitingFor::ReplacementChoice { .. }
+            | WaitingFor::ReplacementDecisionOrder { .. }
+            | WaitingFor::EntryControllerChoice { .. }
+            | WaitingFor::CopyTargetChoice { .. }
+            | WaitingFor::ExploreChoice { .. }
+            | WaitingFor::ReturnAsAuraTarget { .. }
+            | WaitingFor::ChooseTokenHost { .. }
+            | WaitingFor::EquipTarget { .. }
+            | WaitingFor::CrewVehicle { .. }
+            | WaitingFor::StationTarget { .. }
+            | WaitingFor::SaddleMount { .. }
+            | WaitingFor::ScryChoice { .. }
+            | WaitingFor::RippleRevealChoice { .. }
+            | WaitingFor::RippleBottomOrder { .. }
+            | WaitingFor::RevealUntilBottomOrder { .. }
+            | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+            | WaitingFor::RedistributeLifeTotals { .. }
+            | WaitingFor::CoinFlipKeepChoice { .. }
+            | WaitingFor::DieKeepChoice { .. }
+            | WaitingFor::DigChoice { .. }
+            | WaitingFor::DigRestSplitChoice { .. }
+            | WaitingFor::SurveilChoice { .. }
+            | WaitingFor::RevealChoice { .. }
+            | WaitingFor::SearchChoice { .. }
+            | WaitingFor::SearchPartitionChoice { .. }
+            | WaitingFor::OutsideGameChoice { .. }
+            | WaitingFor::ChooseFromZoneChoice { .. }
+            | WaitingFor::BeholdChoice { .. }
+            | WaitingFor::EmpowerJaceChoice { .. }
+            | WaitingFor::MemberOrderChoice { .. }
+            | WaitingFor::ConniveDiscard { .. }
+            | WaitingFor::DiscardChoice { .. }
+            | WaitingFor::HeroEventChoice { .. }
+            | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+            | WaitingFor::LearnChoice { .. }
+            | WaitingFor::ManifestDreadChoice { .. }
+            | WaitingFor::BetweenGamesSideboard { .. }
+            | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+            | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::NamedChoice { .. }
+            | WaitingFor::OpponentGuess { .. }
+            | WaitingFor::SpellbookDraft { .. }
+            | WaitingFor::DamageSourceChoice { .. }
+            | WaitingFor::ModeChoice { .. }
+            | WaitingFor::DiscardToHandSize { .. }
+            | WaitingFor::OptionalCostChoice { .. }
+            | WaitingFor::ChooseGiftRecipient { .. }
+            | WaitingFor::SpliceOffer { .. }
+            | WaitingFor::DefilerPayment { .. }
+            | WaitingFor::OrderCostReductions { .. }
+            | WaitingFor::CastOffer { .. }
+            | WaitingFor::ModalFaceChoice { .. }
+            | WaitingFor::AlternativeCastChoice { .. }
+            | WaitingFor::MutateMergeChoice { .. }
+            | WaitingFor::CipherEncodeChoice { .. }
+            | WaitingFor::CastingVariantChoice { .. }
+            | WaitingFor::ChoosePermanentTypeSlot { .. }
+            | WaitingFor::MultiTargetSelection { .. }
+            | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+            | WaitingFor::PairChoice { .. }
+            | WaitingFor::TributeChoice { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::OpponentMayChoice { .. }
+            | WaitingFor::RespondToShortcut { .. }
+            | WaitingFor::PrecastCopyShortcutOffer { .. }
+            | WaitingFor::RespondToPrecastCopyShortcut { .. }
+            | WaitingFor::UnlessPayment { .. }
+            | WaitingFor::UnlessPaymentChooseCost { .. }
+            | WaitingFor::WardDiscardChoice { .. }
+            | WaitingFor::UnlessBlightChoice { .. }
+            | WaitingFor::WardSacrificeChoice { .. }
+            | WaitingFor::UnlessBounceChoice { .. }
+            | WaitingFor::ChooseRingBearer { .. }
+            | WaitingFor::ChooseRoomDoor { .. }
+            | WaitingFor::ChooseDungeon { .. }
+            | WaitingFor::ChooseDungeonRoom { .. }
+            | WaitingFor::SpecializeColor { .. }
+            | WaitingFor::PayCost { .. }
+            | WaitingFor::ActivationCostOneOfChoice { .. }
+            | WaitingFor::CostTypeChoice { .. }
+            | WaitingFor::BlightChoice { .. }
+            | WaitingFor::PayManaAbilityMana { .. }
+            | WaitingFor::ManaAbilityManaPayment { .. }
+            | WaitingFor::ChooseManaColor { .. }
+            | WaitingFor::CollectEvidenceChoice { .. }
+            | WaitingFor::HarmonizeTapChoice { .. }
+            | WaitingFor::RevealUntilKeptChoice { .. }
+            | WaitingFor::RepeatDecision { .. }
+            | WaitingFor::TopOrBottomChoice { .. }
+            | WaitingFor::PopulateChoice { .. }
+            | WaitingFor::ClashChooseOpponent { .. }
+            | WaitingFor::ChooseFromZoneOpponentChooser { .. }
+            | WaitingFor::ChooseAnnouncingOpponent { .. }
+            | WaitingFor::ClashCardPlacement { .. }
+            | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::VoteChoice { .. }
+            | WaitingFor::SeparatePilesChooseOpponent { .. }
+            | WaitingFor::SeparatePilesPartition { .. }
+            | WaitingFor::SeparatePilesChoice { .. }
+            | WaitingFor::SecretAgendaChoice { .. }
+            | WaitingFor::CompanionReveal { .. }
+            | WaitingFor::ChooseLegend { .. }
+            | WaitingFor::CommanderZoneChoice { .. }
+            | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::ProliferateChoice { .. }
+            | WaitingFor::TimeTravelChoice { .. }
+            | WaitingFor::ChooseObjectsSelection { .. }
+            | WaitingFor::CategoryChoice { .. }
+            | WaitingFor::EachPlayerCopyChosenSelection { .. }
+            | WaitingFor::KeepWithinTotalPowerChoice { .. }
+            | WaitingFor::KeepExactPermanentsChoice { .. }
+            | WaitingFor::CopyRetarget { .. }
+            | WaitingFor::AssignCombatDamage { .. }
+            | WaitingFor::AssignBlockerDamage { .. }
+            | WaitingFor::DistributeAmong { .. }
+            | WaitingFor::MoveCountersDistribution { .. }
+            | WaitingFor::RemoveCountersChoice { .. }
+            | WaitingFor::PayAmountChoice { .. }
+            | WaitingFor::RetargetChoice { .. }
+            | WaitingFor::CombatTaxPayment { .. }
+            | WaitingFor::PhyrexianPayment { .. } => {
+                panic!("unhandled prompt: {:?}", runner.state().waiting_for);
+            }
         }
     }
     panic!("repetition did not settle");
@@ -183,45 +328,148 @@ fn named_on_battlefield(state: &GameState, name: &str) -> usize {
         .count()
 }
 
+/// The source id of each trigger `events` resolved, in order, with `None` at each resolution of
+/// `marker`'s ability, which begins a repetition.
+fn resolutions(events: &[GameEvent], marker: ObjectId) -> Vec<Option<ObjectId>> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::EffectResolved { source_id, .. } if *source_id == marker => Some(None),
+            GameEvent::EffectResolved { source_id, .. } => Some(Some(*source_id)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 603.3b + CR 732.2a: the two original Scute Swarms keep their submitted relative resolution
+/// order in every repetition the accepted shortcut performs. Stack order is bottom-to-top in the
+/// submitted action, so resolution order is the reverse of the submitted action order.
+fn assert_original_scute_resolution_order_preserved(
+    events: &[GameEvent],
+    marker: ObjectId,
+    expected_resolution_order: &[ObjectId; 2],
+) {
+    let performed = resolutions(events, marker);
+    let each: Vec<&[Option<ObjectId>]> = performed.split(Option::is_none).skip(1).collect();
+    assert!(
+        !each.is_empty(),
+        "no repetitions found in events: {performed:?}"
+    );
+    for repetition in each {
+        let scute_ids: Vec<ObjectId> = repetition
+            .iter()
+            .filter_map(|source| match source {
+                Some(id)
+                    if *id == expected_resolution_order[0]
+                        || *id == expected_resolution_order[1] =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            scute_ids,
+            expected_resolution_order.to_vec(),
+            "original Scute Swarms resolved out of submitted order in repetition: {repetition:?}"
+        );
+    }
+}
+
 #[test]
 fn two_scute_swarms_prompt_order_offers_shortcut() {
-    let Some(db) = shared_card_db() else { return };
-    let mut board = two_scute_board(|triggers, _| (0..triggers.len()).collect(), db);
+    let db =
+        shared_card_db().expect("card database must be available for the Scute Swarm regression");
+    let submitted = Rc::new(RefCell::new(None::<[ObjectId; 2]>));
+    let submitted_capture = Rc::clone(&submitted);
+    let mut board = two_scute_board(
+        move |triggers, _| {
+            let scute_ids: Vec<ObjectId> = triggers
+                .iter()
+                .filter(|t| t.source_name == "Scute Swarm")
+                .map(|t| t.source_id)
+                .collect();
+            if scute_ids.len() == 2 {
+                *submitted_capture.borrow_mut() = Some([scute_ids[0], scute_ids[1]]);
+            }
+            (0..triggers.len()).collect()
+        },
+        db,
+    );
     let offered = repetition(&mut board.runner, board.gardener, 0, &board.answers);
     assert!(offered, "loop shortcut should be offered for prompt order");
+    let submitted_scutes = submitted
+        .borrow()
+        .expect("should have captured Scute trigger order");
+    let expected_resolution_order = [submitted_scutes[1], submitted_scutes[0]];
     let (before_scutes, n) = (
         named_on_battlefield(board.runner.state(), "Scute Swarm"),
         offered_count(board.runner.state()),
     );
-    let _events = take(&mut board.runner, n);
+    let events = take(&mut board.runner, n);
     let after_scutes = named_on_battlefield(board.runner.state(), "Scute Swarm");
     assert_eq!(after_scutes, before_scutes * 2usize.pow(n));
+    assert_original_scute_resolution_order_preserved(
+        &events,
+        board.gardener,
+        &expected_resolution_order,
+    );
 }
 
 #[test]
 fn two_scute_swarms_reversed_scute_orderings_offer_shortcut() {
-    let Some(db) = shared_card_db() else { return };
-    // Test reversed order: [3, 2, 1, 0]
-    let mut board = two_scute_board(|triggers, _| (0..triggers.len()).rev().collect(), db);
+    let db =
+        shared_card_db().expect("card database must be available for the Scute Swarm regression");
+    let submitted = Rc::new(RefCell::new(None::<[ObjectId; 2]>));
+    let submitted_capture = Rc::clone(&submitted);
+    let mut board = two_scute_board(
+        move |triggers, _| {
+            let order: Vec<usize> = (0..triggers.len()).rev().collect();
+            let scute_ids: Vec<ObjectId> = order
+                .iter()
+                .filter_map(|&i| {
+                    let t = &triggers[i];
+                    (t.source_name == "Scute Swarm").then_some(t.source_id)
+                })
+                .collect();
+            if scute_ids.len() == 2 {
+                *submitted_capture.borrow_mut() = Some([scute_ids[0], scute_ids[1]]);
+            }
+            order
+        },
+        db,
+    );
     let offered = repetition(&mut board.runner, board.gardener, 0, &board.answers);
     assert!(
         offered,
         "loop shortcut should be offered for reversed order"
     );
+    let submitted_scutes = submitted
+        .borrow()
+        .expect("should have captured Scute trigger order");
+    let expected_resolution_order = [submitted_scutes[1], submitted_scutes[0]];
     let (before_scutes, n) = (
         named_on_battlefield(board.runner.state(), "Scute Swarm"),
         offered_count(board.runner.state()),
     );
-    let _events = take(&mut board.runner, n);
+    let events = take(&mut board.runner, n);
     let after_scutes = named_on_battlefield(board.runner.state(), "Scute Swarm");
     assert_eq!(after_scutes, before_scutes * 2usize.pow(n));
+    assert_original_scute_resolution_order_preserved(
+        &events,
+        board.gardener,
+        &expected_resolution_order,
+    );
 }
 
 #[test]
 fn two_scute_swarms_swapped_scutes_offers_shortcut() {
-    let Some(db) = shared_card_db() else { return };
+    let db =
+        shared_card_db().expect("card database must be available for the Scute Swarm regression");
+    let submitted = Rc::new(RefCell::new(None::<[ObjectId; 2]>));
+    let submitted_capture = Rc::clone(&submitted);
     let mut board = two_scute_board(
-        |triggers, _| {
+        move |triggers, _| {
             let scute_indices: Vec<usize> = triggers
                 .iter()
                 .enumerate()
@@ -235,6 +483,14 @@ fn two_scute_swarms_swapped_scutes_offers_shortcut() {
             );
             let mut order: Vec<usize> = (0..triggers.len()).collect();
             order.swap(scute_indices[0], scute_indices[1]);
+            let scute_ids: Vec<ObjectId> = order
+                .iter()
+                .filter_map(|&i| {
+                    let t = &triggers[i];
+                    (t.source_name == "Scute Swarm").then_some(t.source_id)
+                })
+                .collect();
+            *submitted_capture.borrow_mut() = Some([scute_ids[0], scute_ids[1]]);
             order
         },
         db,
@@ -244,11 +500,20 @@ fn two_scute_swarms_swapped_scutes_offers_shortcut() {
         offered,
         "loop shortcut should be offered for swapped Scute Swarms"
     );
+    let submitted_scutes = submitted
+        .borrow()
+        .expect("should have captured Scute trigger order");
+    let expected_resolution_order = [submitted_scutes[1], submitted_scutes[0]];
     let (before_scutes, n) = (
         named_on_battlefield(board.runner.state(), "Scute Swarm"),
         offered_count(board.runner.state()),
     );
-    let _events = take(&mut board.runner, n);
+    let events = take(&mut board.runner, n);
     let after_scutes = named_on_battlefield(board.runner.state(), "Scute Swarm");
     assert_eq!(after_scutes, before_scutes * 2usize.pow(n));
+    assert_original_scute_resolution_order_preserved(
+        &events,
+        board.gardener,
+        &expected_resolution_order,
+    );
 }
