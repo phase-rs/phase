@@ -547,17 +547,19 @@ fn try_decline_short_direct_optional_sacrifice(
         return Ok(DepartureSettlement::NotSettled);
     };
     let ability = Box::new(root.clone());
+    let Some(frame) = state
+        .take_active_ability_continuation()
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
     let PendingContinuation {
         trigger_context,
         trigger_firing,
         return_result_occurrence,
         replacement_action,
         ..
-    } = state
-        .take_active_ability_continuation()
-        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
-        .expect("proved sole active sacrifice continuation")
-        .pending;
+    } = frame.pending;
     let (trigger_event, trigger_events, trigger_match_count) = match trigger_context {
         Some(ResolvingTriggerContext {
             event,

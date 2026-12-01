@@ -40,6 +40,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{AbilityCondition, Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -1607,9 +1608,10 @@ fn give_pendant(runner: &mut GameRunner, pendant: ObjectId, recipient: PlayerId)
     assert_gift(runner, pendant, P2, recipient);
 }
 
-fn exchange_creatures(
+fn exchange_and_destroy_outgoing_creature(
     runner: &mut GameRunner,
     switcheroo: ObjectId,
+    bolt: ObjectId,
     p2_creature: ObjectId,
     p0_creature: ObjectId,
 ) {
@@ -1628,6 +1630,27 @@ fn exchange_creatures(
         .expect("P2 pays for Switcheroo and exchanges the two creatures");
     assert_gift(runner, p2_creature, P2, P0);
     assert_gift(runner, p0_creature, P0, P2);
+
+    // CR 704.5g + CR 800.4a: destroy the outgoing Bear now, or it would
+    // return to P0's control when P2 leaves and keep the picker payable.
+    // P1 casts the instant so P2's automatic payments cannot spend its red mana.
+    advance_picker_scenario(
+        runner,
+        |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            )
+        },
+        None,
+    );
+    runner
+        .cast(bolt)
+        .target_object(p0_creature)
+        .try_resolve()
+        .expect("P1 bolts the Bear now controlled by P2");
+    assert_eq!(runner.state().objects[&p0_creature].zone, Zone::Graveyard);
+    return_to_cast_priority(runner, P2);
 }
 
 fn assert_gift(runner: &GameRunner, id: ObjectId, owner: PlayerId, controller: PlayerId) {
@@ -1636,6 +1659,18 @@ fn assert_gift(runner: &GameRunner, id: ObjectId, owner: PlayerId, controller: P
         (object.zone, object.owner, object.controller),
         (Zone::Battlefield, owner, controller)
     );
+}
+
+fn p0_battlefield_count(runner: &GameRunner, includes: impl Fn(&[CoreType]) -> bool) -> usize {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let object = &state.objects[*id];
+            object.controller == P0 && includes(&object.card_types.core_types)
+        })
+        .count()
 }
 
 fn read_ahead(runner: &mut GameRunner, saga: ObjectId, chapter: &str) {
@@ -1691,6 +1726,7 @@ fn accept_picker(runner: &mut GameRunner, actor: PlayerId, count: usize, expecte
         panic!("expected exact sacrifice picker: {:?}", state.waiting_for);
     };
     assert_eq!((*player, *actual_count), (actor, count));
+    assert!(cards.len() > *actual_count, "live pool required a picker");
     let mut cards = cards.clone();
     cards.sort_unstable();
     let mut expected = expected.to_vec();
@@ -1741,7 +1777,8 @@ fn sacrifice_picker_concession(
     assert!(state.players[P2.0 as usize].is_eliminated);
     assert!(state.game_end.is_none(), "P0 and P1 are still in the game");
     for id in departing_objects {
-        // CR 800.4a: these leave with their owner, not by sacrifice.
+        // CR 800.4a: these leave the game with their owner, not by sacrifice.
+        // The engine models that removal using its exile zone.
         assert!(!state.battlefield.contains(id) && state.exile.contains(id));
     }
     assert!(!result.events.iter().any(|event| matches!(
@@ -1907,22 +1944,33 @@ fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
             .iter()
             .map(|_| {
                 let spell = scenario.add_real_card(P2, "Switcheroo", Zone::Hand, db);
+                let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+                scenario.add_basic_land(P1, ManaColor::Red);
                 let outgoing = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-                (spell, outgoing)
+                (spell, bolt, outgoing)
             })
             .collect();
         add_islands(&mut scenario, exchanges.len() * 5);
         let mut runner = scenario.build();
         advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
-        for (&gift, (spell, outgoing)) in gifts.iter().zip(exchanges) {
-            exchange_creatures(&mut runner, spell, gift, outgoing);
+        for (&gift, (spell, bolt, outgoing)) in gifts.iter().zip(exchanges) {
+            exchange_and_destroy_outgoing_creature(&mut runner, spell, bolt, gift, outgoing);
         }
         if let Some(saga) = saga {
             advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
             read_ahead(&mut runner, saga, "1");
         }
         reach_picker_offer(&mut runner, P0, None);
-        accept_picker(&mut runner, P0, 1, &gifts);
+        let count = 1;
+        accept_picker(&mut runner, P0, count, &gifts);
+        // For Nightmare, counting all P0 permanents is a stronger check:
+        // there must not be any permanent left, even of an ineligible type.
+        let pool_count = |runner: &GameRunner| {
+            p0_battlefield_count(runner, |types| {
+                nightmare.is_some() || types.contains(&CoreType::Creature)
+            })
+        };
+        assert!(pool_count(&runner) > count);
         let state = runner.state();
         let root = state
             .resolving_stack_entry
@@ -1946,8 +1994,12 @@ fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
         );
 
         sacrifice_picker_concession(&mut runner, &gifts, &gifts);
-        // The admit_positive_scoped_tail_controller_picker mutant bypasses
-        // chooser and rider checks: both rows then lose the key and picker.
+        assert!(
+            pool_count(&runner) < count,
+            "no live creature or permanent can replace the gifts"
+        );
+        // With a short pool, admitting a controller picker with only a
+        // positive scoped rider would wrongly consume the key and picker.
         assert_picker_non_interference(&runner, &wait);
         assert_eq!(
             (
@@ -1966,14 +2018,16 @@ fn mandatory_sacrifice_after_accepted_payment_is_not_retracted() {
     let db = shared_card_db().expect("curated printed cards");
     let mut scenario = three_players();
     add_islands(&mut scenario, 8);
+    scenario.add_basic_land(P1, ManaColor::Red);
     let mountains: [_; 3] = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Red));
     let shaman = scenario.add_real_card(P2, "Dreamshaper Shaman", Zone::Battlefield, db);
     let switcheroo = scenario.add_real_card(P2, "Switcheroo", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
     let outgoing = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let pendant = scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db);
     let mut runner = scenario.build();
     advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
-    exchange_creatures(&mut runner, switcheroo, shaman, outgoing);
+    exchange_and_destroy_outgoing_creature(&mut runner, switcheroo, bolt, shaman, outgoing);
     give_pendant(&mut runner, pendant, P0);
     reach_picker_offer(&mut runner, P0, None);
     assert_eq!(runner.state().phase, Phase::End);
@@ -1982,7 +2036,12 @@ fn mandatory_sacrifice_after_accepted_payment_is_not_retracted() {
         .iter()
         .all(|id| !runner.state().objects[id].tapped));
     let candidates = [shaman, pendant];
-    accept_picker(&mut runner, P0, 1, &candidates);
+    let count = 1;
+    accept_picker(&mut runner, P0, count, &candidates);
+    let pool_count = |runner: &GameRunner| {
+        p0_battlefield_count(runner, |types| !types.contains(&CoreType::Land))
+    };
+    assert!(pool_count(&runner) > count);
     assert!(
         mountains.iter().all(|id| runner.state().objects[id].tapped),
         "accepted {{2}}{{R}} was paid"
@@ -2008,6 +2067,12 @@ fn mandatory_sacrifice_after_accepted_payment_is_not_retracted() {
     let wait = state.waiting_for.clone();
 
     sacrifice_picker_concession(&mut runner, &candidates, &candidates);
+    assert!(
+        pool_count(&runner) < count,
+        "no live nonland can replace the gifts"
+    );
+    // Treating the accepted payment's mandatory sacrifice as a new optional
+    // decision would consume its key and picker even though the pool is short.
     assert_picker_non_interference(&runner, &wait);
 }
 

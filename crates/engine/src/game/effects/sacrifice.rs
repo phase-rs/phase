@@ -1,8 +1,8 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
-    ControllerRef, Effect, EffectError, EffectKind, EffectResolutionResult, QuantityExpr,
-    ResolvedAbility, TargetFilter, TargetRef, ThisWayCause,
+    ControllerRef, Effect, EffectError, EffectKind, EffectResolutionResult, FilterProp,
+    QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, PendingPlayerScopeSacrificeCompletion, WaitingFor};
@@ -182,7 +182,7 @@ pub(in crate::game) fn direct_optional_sacrifice_is_admitted(
         || !typed
             .properties
             .iter()
-            .all(|property| matches!(property, crate::types::ability::FilterProp::NonToken))
+            .all(|property| matches!(property, FilterProp::NonToken))
         || !sacrifice_filter_is_battlefield_population(target)
         || sacrifice_filter_names_bound_object(target)
         || !crate::game::ability_utils::node_has_stack_target_declaration(root)
