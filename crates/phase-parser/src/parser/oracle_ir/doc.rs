@@ -1423,7 +1423,7 @@ fn stamp_effect_printed_slot(effect: &mut Effect, slot: usize, kind: PrintedItem
         Effect::VentureIntoDungeon => {}
         Effect::VentureInto { .. } => {}
         Effect::TakeTheInitiative => {}
-        Effect::ArrangePlanarDeckTop { .. } => {}
+        Effect::ArrangeLibraryTop { .. } | Effect::ArrangePlanarDeckTop { .. } => {}
         Effect::Planeswalk => {}
         Effect::AbandonScheme => {}
         Effect::SetSchemeInMotion { .. } => {}
