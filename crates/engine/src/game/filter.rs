@@ -4227,6 +4227,12 @@ pub(crate) fn rebind_declared_groups_in_condition(
         AbilityCondition::WasStartingPlayer { controller } => {
             rebind_declared_groups_in_controller(controller, resolve);
         }
+        AbilityCondition::ZoneChangedThisWay { filter, arrival_controller, .. } => {
+            rebind_declared_groups(filter, resolve);
+            if let Some(controller) = arrival_controller {
+                rebind_declared_groups_in_controller(controller, resolve);
+            }
+        }
         AbilityCondition::ObjectsShareQuality {
             subject, reference, ..
         } => {
@@ -4254,7 +4260,6 @@ pub(crate) fn rebind_declared_groups_in_condition(
         | AbilityCondition::ZoneChangeObjectMatchesFilter { filter, .. }
         | AbilityCondition::ControllerControlsMatching { filter }
         | AbilityCondition::ControllerControlledMatchingAsCast { filter }
-        | AbilityCondition::ZoneChangedThisWay { filter, .. }
         | AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
             rebind_declared_groups(filter, resolve);
         }

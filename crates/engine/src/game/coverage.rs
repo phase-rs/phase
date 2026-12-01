@@ -5315,10 +5315,21 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination,
-        } => match destination {
-            Some(zone) => format!("{} was put into {zone:?} this way", fmt_target(filter)),
-            None => format!("{} changed zones this way", fmt_target(filter)),
-        },
+            arrival_controller,
+        } => {
+            if let Some(controller) = arrival_controller {
+                format!(
+                    "{} entered with controller matching ({})",
+                    fmt_target(filter),
+                    fmt_controller(controller)
+                )
+            } else {
+                match destination {
+                    Some(zone) => format!("{} was put into {zone:?} this way", fmt_target(filter)),
+                    None => format!("{} changed zones this way", fmt_target(filter)),
+                }
+            }
+        }
         AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
             format!("cost-paid object is {}", fmt_target(filter))
         }
@@ -28543,6 +28554,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 AbilityCondition::ZoneChangedThisWay {
                     filter: TargetFilter::Any,
                     destination: None,
+                    arrival_controller: None,
                 },
                 "ZoneChangedThisWay",
             ),

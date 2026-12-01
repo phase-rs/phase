@@ -1525,6 +1525,15 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
+    resolve_with_arrivals(state, ability, events, &mut None)
+}
+
+pub(super) fn resolve_with_arrivals(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    arrivals: &mut Option<Vec<crate::types::ability::BattlefieldArrival>>,
+) -> Result<Option<EffectResolutionResult>, EffectError> {
     let events_before = events.len();
     let (
         origin,
@@ -2448,6 +2457,13 @@ pub fn resolve(
                     &crate::types::game_state::ChangeZoneCountPolicy::TargetedArrivals { selected },
                     dest_zone,
                 );
+                if let Some(arrivals) = arrivals {
+                    *arrivals = settled
+                        .records
+                        .iter()
+                        .filter_map(crate::types::game_state::battlefield_arrival_from_record)
+                        .collect();
+                }
                 state.last_effect_count = Some(settled.policy_count);
                 if state
                     .active_change_zone_frame()
@@ -2684,6 +2700,11 @@ pub fn resolve(
         source_id: ability.source_id,
         subject: None,
     });
+
+    if let Some(arrivals) = arrivals {
+        *arrivals =
+            crate::types::game_state::selected_battlefield_arrivals(&logical_zone_change_group);
+    }
 
     Ok(completed_result(count_selected_zone_arrivals(
         &events[events_before..],
@@ -5286,6 +5307,7 @@ mod tests {
             condition: Box::new(AbilityCondition::ZoneChangedThisWay {
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Exile),
+                arrival_controller: None,
             }),
         });
         ridered.sub_ability = Some(Box::new(rider));

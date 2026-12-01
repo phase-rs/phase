@@ -4724,12 +4724,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 // step") would not have its `origin: Exile` stamped, so the
                 // resolver's referent-zone guard would erroneously suppress the
                 // recall even when the card is still in exile.
-                let prev_zone: Option<Zone> = match prev_eff {
-                    Effect::ChangeZone { destination, .. }
-                    | Effect::ChangeZoneAll { destination, .. } => Some(*destination),
-                    Effect::ExileTop { .. } => Some(Zone::Exile),
-                    _ => None,
-                };
+                let prev_zone = super::delayed_return_origin_from_prior_effect(prev_eff);
                 for current in &mut current_defs {
                     let decline_inferred_return = defs.last().is_some_and(|prev| {
                         prev.optional
@@ -5448,7 +5443,33 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // Temporal Pilgrim -12 follow-up), so no object target is announced.
     refuse_unsupported_target_opponent_choice(&mut result);
 
+    bind_arrival_controller_guards(&mut result, false);
     history_transport.finish(result)
+}
+
+/// CR 608.2c: install forwarding only once the preceding instruction and its rider
+/// are adjacent in the assembled chain, including inside a relocated delayed payload.
+fn bind_arrival_controller_guards(def: &mut AbilityDefinition, has_producer: bool) {
+    if super::is_arrival_controller_guard(def.condition.as_ref()) && !has_producer {
+        *def.effect = Effect::unimplemented(
+            "entry controller condition",
+            "The preceding instruction does not supply an entry result.",
+        );
+    }
+    if let Effect::CreateDelayedTrigger { effect, .. } = def.effect.as_mut() {
+        bind_arrival_controller_guards(effect, false);
+    }
+    if let Some(other) = def.else_ability.as_mut() {
+        bind_arrival_controller_guards(other, false);
+    }
+    if let Some(sub) = def.sub_ability.as_mut() {
+        let forwards = super::battlefield_return_subject(&def.effect).is_some()
+            && super::is_arrival_controller_guard(sub.condition.as_ref());
+        if forwards {
+            def.forward_result = true;
+        }
+        bind_arrival_controller_guards(sub, forwards);
+    }
 }
 
 fn refuse_unsupported_target_opponent_choice(def: &mut AbilityDefinition) {

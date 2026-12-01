@@ -1655,7 +1655,6 @@ face = [
   { key = "petrified hamlet", class = "dropped_qualifier", clauses = ["When this land enters, choose a land card name."] },
   { key = "phantasmal form", class = "missing_effect", clauses = ["and become blue Illusions in addition to their other colors and types."] },
   { key = "phantom steed", class = "wrong_object", clauses = ["Whenever this creature attacks, create a tapped and attacking token that's a copy of the exiled card, except it's an Illusion in addition to its other types."] },
-  { key = "phelia, exuberant shepherd", class = "condition_wrong", clauses = ["If it entered under your control, put a +1/+1 counter on Phelia."] },
   { key = "phila, unsealed", class = "condition_wrong", clauses = ["If the Mirrans won the Unknown event on February 17th, 2023, Phila, Unsealed is also a Rebel with \"You can't get poison counters,\" and has \"{W}{U}{B}{R}{G}: Exile target artifact.\"", "If the Phyrexians won that event, Phila is also a Phyrexian with \"Other Phyrexians you control get +1/+1 and gain Toxic 1.\""] },
   { key = "phyrexian furnace", class = "target_wrong", clauses = ["{T}: Exile the bottom card of target player's graveyard."] },
   { key = "phyrexian harvester", class = "wrong_count", clauses = ["Whenever Phyrexian Harvester is dealt damage, seek that many nonland cards."] },

@@ -8786,7 +8786,7 @@ pub(super) fn handle_resolution_choice(
                         )
                         .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
                     }
-                    effects::settle_forwarded_zone_result(state, &logical_zone_change_group);
+                    effects::settle_forwarded_zone_result(state, &logical_zone_change_group, None);
                 }
                 EffectKind::Tap => {
                     for &card_id in &chosen {
