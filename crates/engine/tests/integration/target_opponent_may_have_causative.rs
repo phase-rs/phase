@@ -38,11 +38,12 @@ use engine::game::coverage::card_face_gaps;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AbilityCondition, Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
@@ -1512,6 +1513,502 @@ fn rakdos_end_step_stale_acceptance_after_a_concession_sacrifices_nothing_and_dr
         state.game_end.is_none(),
         "two players remain, so the game is not over"
     );
+}
+
+// ── Departure while an accepted sacrifice picker is open ────────────────────
+
+const ACCEPTED_SACRIFICE: (PlayerId, PlayerActionKind) =
+    (P0, PlayerActionKind::AcceptedOptionalEffect);
+
+fn advance_picker_scenario(
+    runner: &mut GameRunner,
+    until: impl Fn(&GameRunner) -> bool,
+    target: Option<TargetRef>,
+) {
+    for _ in 0..256 {
+        if until(runner) {
+            return;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                GameAction::ChooseTarget {
+                    target: Some(target.clone().expect("target expected for this route")),
+                }
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            wait => panic!("unexpected wait driving sacrifice scenario: {wait:?}"),
+        };
+        runner.act(action).expect("advance using a public action");
+    }
+    panic!(
+        "did not reach the requested turn or prompt: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn idle_main(runner: &GameRunner, seat: PlayerId) -> bool {
+    let state = runner.state();
+    state.active_player == seat
+        && state.phase == Phase::PreCombatMain
+        && state.stack.is_empty()
+        && matches!(state.waiting_for, WaitingFor::Priority { player } if player == seat)
+}
+
+fn return_to_cast_priority(runner: &mut GameRunner, caster: PlayerId) {
+    advance_picker_scenario(
+        runner,
+        |runner| {
+            runner.state().stack.is_empty()
+                && matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == caster)
+        },
+        None,
+    );
+}
+
+fn add_islands(scenario: &mut GameScenario, count: usize) {
+    for _ in 0..count {
+        scenario.add_basic_land(P2, ManaColor::Blue);
+    }
+}
+
+fn give_pendant(runner: &mut GameRunner, pendant: ObjectId, recipient: PlayerId) {
+    assert!(idle_main(runner, P2));
+    announce_cast(runner, pendant);
+    advance_picker_scenario(
+        runner,
+        |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::EntryControllerChoice { .. }
+            )
+        },
+        None,
+    );
+    let WaitingFor::EntryControllerChoice { player, candidates } = &runner.state().waiting_for
+    else {
+        unreachable!("advanced to entry-controller choice");
+    };
+    assert_eq!(*player, P2);
+    assert!(candidates.contains(&recipient));
+    // CR 614.12a: make the printed Pendant's as-enters choice before it enters.
+    runner
+        .act(GameAction::ChooseEntryController {
+            opponent: recipient,
+        })
+        .expect("give the entering Pendant to the chosen opponent");
+    return_to_cast_priority(runner, P2);
+    assert_gift(runner, pendant, P2, recipient);
+}
+
+fn exchange_creatures(
+    runner: &mut GameRunner,
+    switcheroo: ObjectId,
+    p2_creature: ObjectId,
+    p0_creature: ObjectId,
+) {
+    assert!(idle_main(runner, P2));
+    assert_gift(runner, p2_creature, P2, P2);
+    assert_gift(runner, p0_creature, P0, P0);
+
+    // Donate's player recipient has no announcement slot (see
+    // give_control_player_recipient_is_an_unbound_recipient_gap).
+    // CR 701.12b: each player gains control of the other's announced creature.
+    // Ownership does not change.
+    runner
+        .cast(switcheroo)
+        .target_objects(&[p2_creature, p0_creature])
+        .try_resolve()
+        .expect("P2 pays for Switcheroo and exchanges the two creatures");
+    assert_gift(runner, p2_creature, P2, P0);
+    assert_gift(runner, p0_creature, P0, P2);
+}
+
+fn assert_gift(runner: &GameRunner, id: ObjectId, owner: PlayerId, controller: PlayerId) {
+    let object = &runner.state().objects[&id];
+    assert_eq!(
+        (object.zone, object.owner, object.controller),
+        (Zone::Battlefield, owner, controller)
+    );
+}
+
+fn read_ahead(runner: &mut GameRunner, saga: ObjectId, chapter: &str) {
+    announce_cast(runner, saga);
+    advance_picker_scenario(
+        runner,
+        |runner| matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
+        None,
+    );
+    // CR 714.3b: the chapter is chosen as the Saga enters.
+    runner
+        .act(GameAction::ChooseOption {
+            choice: chapter.to_owned(),
+        })
+        .expect("choose the printed chapter");
+}
+
+fn reach_picker_offer(runner: &mut GameRunner, actor: PlayerId, target: Option<TargetRef>) {
+    advance_picker_scenario(
+        runner,
+        |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            )
+        },
+        target,
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player, .. } if player == actor
+    ));
+    assert!(!runner.state().players[actor.0 as usize].is_eliminated);
+}
+
+fn accept_picker(runner: &mut GameRunner, actor: PlayerId, count: usize, expected: &[ObjectId]) {
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the live optional effect");
+    let state = runner.state();
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count: actual_count,
+        effect_kind: EffectKind::Sacrifice,
+        zone: Zone::Battlefield,
+        up_to: false,
+        performed_by: None,
+        is_cost_payment: false,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("expected exact sacrifice picker: {:?}", state.waiting_for);
+    };
+    assert_eq!((*player, *actual_count), (actor, count));
+    let mut cards = cards.clone();
+    cards.sort_unstable();
+    let mut expected = expected.to_vec();
+    expected.sort_unstable();
+    assert_eq!(cards, expected);
+    assert!(state.pending_player_scope_sacrifice_choice.is_none());
+    assert!(state.player_actions_this_way.contains(&ACCEPTED_SACRIFICE));
+    assert!(
+        state
+            .active_ability_continuation()
+            .unwrap()
+            .chain
+            .context
+            .optional_effect_performed
+    );
+}
+
+fn assert_negative_picker_root(runner: &GameRunner, source: ObjectId) {
+    let state = runner.state();
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .expect("resolving trigger");
+    let StackEntryKind::TriggeredAbility { ability: root, .. } = &entry.kind else {
+        panic!("a triggered ability owns the picker");
+    };
+    assert_eq!(entry.source_id, source);
+    assert!(root.optional && matches!(root.effect, Effect::Sacrifice { .. }));
+    assert_eq!(root.targets, [TargetRef::Player(P1)]);
+    assert!(state
+        .active_ability_continuation()
+        .unwrap()
+        .chain
+        .condition
+        .as_ref()
+        .is_some_and(AbilityCondition::is_not_optional_effect_performed));
+}
+
+fn sacrifice_picker_concession(
+    runner: &mut GameRunner,
+    departing_objects: &[ObjectId],
+    candidates: &[ObjectId],
+) -> Vec<GameEvent> {
+    let result = runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes without the chooser submitting a selection");
+    let state = runner.state();
+    assert!(state.players[P2.0 as usize].is_eliminated);
+    assert!(state.game_end.is_none(), "P0 and P1 are still in the game");
+    for id in departing_objects {
+        // CR 800.4a: these leave with their owner, not by sacrifice.
+        assert!(!state.battlefield.contains(id) && state.exile.contains(id));
+    }
+    assert!(!result.events.iter().any(|event| matches!(
+        event, GameEvent::PermanentSacrificed { object_id, .. } if candidates.contains(object_id)
+    )));
+    result.events
+}
+
+fn assert_picker_completed(runner: &GameRunner) {
+    let state = runner.state();
+    assert!(!state.player_actions_this_way.contains(&ACCEPTED_SACRIFICE));
+    assert!(state.pending_player_scope_sacrifice_choice.is_none());
+    assert!(state.stack.is_empty());
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+#[test]
+fn braids_iii_picker_departure_declines() {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut scenario = three_players();
+    add_islands(&mut scenario, 6);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let saga = scenario.add_real_card(P0, "Braids's Frightful Return", Zone::Hand, db);
+    let pendants: [_; 2] = std::array::from_fn(|_| {
+        scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db)
+    });
+    let mut runner = scenario.build();
+    advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
+    for pendant in pendants {
+        give_pendant(&mut runner, pendant, P1);
+    }
+    advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
+    read_ahead(&mut runner, saga, "3");
+    reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
+    accept_picker(&mut runner, P1, 1, &pendants);
+    assert_negative_picker_root(&runner, saga);
+
+    let (p1_life, p0_hand) = (runner.life(P1), hand_len(&runner, P0));
+    sacrifice_picker_concession(&mut runner, &pendants, &pendants);
+    assert_eq!(
+        runner.life(P1),
+        p1_life - 2,
+        "Braids III's decline names P1"
+    );
+    assert_eq!(hand_len(&runner, P0), p0_hand + 1);
+    assert_picker_completed(&runner);
+    // CR 714.4: the finished last chapter costs P0 the Saga, not a Pendant.
+    assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
+}
+
+#[test]
+fn rakdos_end_step_picker_departure_declines() {
+    let db = shared_card_db().expect("curated printed cards");
+    for observer in [None, Some("Sheoldred, the Apocalypse")] {
+        let mut scenario = three_players();
+        add_islands(&mut scenario, 6);
+        for _ in 0..if observer.is_some() { 9 } else { 5 } {
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let rakdos = scenario.add_real_card(P0, "Rakdos, Patron of Chaos", Zone::Hand, db);
+        let sheoldred = observer.map(|card| scenario.add_real_card(P0, card, Zone::Hand, db));
+        let survivor = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let pendants: [_; 2] = std::array::from_fn(|_| {
+            scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db)
+        });
+        let mut runner = scenario.build();
+        advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
+        for pendant in pendants {
+            give_pendant(&mut runner, pendant, P1);
+        }
+        advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
+        announce_cast(&mut runner, rakdos);
+        return_to_cast_priority(&mut runner, P0);
+        if let Some(sheoldred) = sheoldred {
+            announce_cast(&mut runner, sheoldred);
+            return_to_cast_priority(&mut runner, P0);
+            assert_gift(&runner, sheoldred, P0, P0);
+        }
+        reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
+        assert_eq!(runner.state().phase, Phase::End);
+        let candidates = [pendants[0], pendants[1], survivor];
+        accept_picker(&mut runner, P1, 2, &candidates);
+        assert_negative_picker_root(&runner, rakdos);
+
+        let (p0_life, p1_life, p0_hand) = (runner.life(P0), runner.life(P1), hand_len(&runner, P0));
+        let events = sacrifice_picker_concession(&mut runner, &pendants, &candidates);
+        assert_gift(&runner, survivor, P1, P1);
+        assert_eq!(runner.life(P1), p1_life);
+        assert_eq!(hand_len(&runner, P0), p0_hand + 2);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::CardDrawn { player_id: P0, .. }))
+                .count(),
+            2
+        );
+        if let Some(sheoldred) = sheoldred {
+            // CR 603.3b: submit any ordering through the ordinary public choice.
+            if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("order draw triggers");
+            }
+            let stack = &runner.state().stack;
+            assert_eq!(stack.len(), 2, "exactly one observer per Rakdos draw");
+            assert!(stack.iter().all(|entry| entry.source_id == sheoldred
+                && entry.controller == P0
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })));
+            return_to_cast_priority(&mut runner, P0);
+            assert_eq!(runner.life(P0), p0_life + 4);
+            assert_eq!(hand_len(&runner, P0), p0_hand + 2, "no further draws");
+        }
+        assert_picker_completed(&runner);
+    }
+}
+
+fn assert_picker_non_interference(runner: &GameRunner, before: &WaitingFor) {
+    let state = runner.state();
+    assert_eq!(
+        &state.waiting_for, before,
+        "only the departure's sweep affected the picker"
+    );
+    assert!(state.player_actions_this_way.contains(&ACCEPTED_SACRIFICE));
+    assert!(
+        state
+            .active_ability_continuation()
+            .unwrap()
+            .chain
+            .context
+            .optional_effect_performed
+    );
+}
+
+#[test]
+fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
+    let db = shared_card_db().expect("curated printed cards");
+    for nightmare in [None, Some("Braids, Arisen Nightmare")] {
+        let mut scenario = three_players();
+        let saga = if nightmare.is_none() {
+            for _ in 0..3 {
+                scenario.add_basic_land(P0, ManaColor::Black);
+            }
+            Some(scenario.add_real_card(P0, "Braids's Frightful Return", Zone::Hand, db))
+        } else {
+            // No P0 lands: Nightmare's optional cost includes lands.
+            None
+        };
+        let mut gifts = (0..2)
+            .map(|_| scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db))
+            .collect::<Vec<_>>();
+        if let Some(nightmare) = nightmare {
+            gifts.push(scenario.add_real_card(P2, nightmare, Zone::Battlefield, db));
+        }
+        let exchanges: Vec<_> = gifts
+            .iter()
+            .map(|_| {
+                let spell = scenario.add_real_card(P2, "Switcheroo", Zone::Hand, db);
+                let outgoing = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+                (spell, outgoing)
+            })
+            .collect();
+        add_islands(&mut scenario, exchanges.len() * 5);
+        let mut runner = scenario.build();
+        advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
+        for (&gift, (spell, outgoing)) in gifts.iter().zip(exchanges) {
+            exchange_creatures(&mut runner, spell, gift, outgoing);
+        }
+        if let Some(saga) = saga {
+            advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
+            read_ahead(&mut runner, saga, "1");
+        }
+        reach_picker_offer(&mut runner, P0, None);
+        accept_picker(&mut runner, P0, 1, &gifts);
+        let state = runner.state();
+        let root = state
+            .resolving_stack_entry
+            .as_ref()
+            .and_then(|entry| entry.ability())
+            .unwrap();
+        assert!(root.optional && matches!(root.effect, Effect::Sacrifice { .. }));
+        assert!(root.targets.is_empty(), "the controller is not a target");
+        let tail = &state.active_ability_continuation().unwrap().chain;
+        assert!(tail.player_scope.is_some());
+        assert!(tail
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::is_optional_effect_performed));
+        let wait = state.waiting_for.clone();
+        let before = (
+            runner.life(P0),
+            runner.life(P1),
+            hand_len(&runner, P0),
+            hand_len(&runner, P1),
+        );
+
+        sacrifice_picker_concession(&mut runner, &gifts, &gifts);
+        // The admit_positive_scoped_tail_controller_picker mutant bypasses
+        // chooser and rider checks: both rows then lose the key and picker.
+        assert_picker_non_interference(&runner, &wait);
+        assert_eq!(
+            (
+                runner.life(P0),
+                runner.life(P1),
+                hand_len(&runner, P0),
+                hand_len(&runner, P1)
+            ),
+            before
+        );
+    }
+}
+
+#[test]
+fn mandatory_sacrifice_after_accepted_payment_is_not_retracted() {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut scenario = three_players();
+    add_islands(&mut scenario, 8);
+    let mountains: [_; 3] = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Red));
+    let shaman = scenario.add_real_card(P2, "Dreamshaper Shaman", Zone::Battlefield, db);
+    let switcheroo = scenario.add_real_card(P2, "Switcheroo", Zone::Hand, db);
+    let outgoing = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let pendant = scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db);
+    let mut runner = scenario.build();
+    advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
+    exchange_creatures(&mut runner, switcheroo, shaman, outgoing);
+    give_pendant(&mut runner, pendant, P0);
+    reach_picker_offer(&mut runner, P0, None);
+    assert_eq!(runner.state().phase, Phase::End);
+    assert_eq!(runner.state().active_player, P0);
+    assert!(mountains
+        .iter()
+        .all(|id| !runner.state().objects[id].tapped));
+    let candidates = [shaman, pendant];
+    accept_picker(&mut runner, P0, 1, &candidates);
+    assert!(
+        mountains.iter().all(|id| runner.state().objects[id].tapped),
+        "accepted {{2}}{{R}} was paid"
+    );
+    let state = runner.state();
+    let root = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .unwrap();
+    assert!(root.optional && matches!(root.effect, Effect::PayCost { .. }));
+    let sacrifice = root
+        .sub_ability
+        .as_deref()
+        .expect("mandatory payment suffix");
+    assert!(!sacrifice.optional && matches!(sacrifice.effect, Effect::Sacrifice { .. }));
+    let tail = &state.active_ability_continuation().unwrap().chain;
+    assert!(matches!(tail.effect, Effect::RevealUntil { .. }));
+    assert!(tail
+        .condition
+        .as_ref()
+        .is_some_and(AbilityCondition::is_optional_effect_performed));
+    let wait = state.waiting_for.clone();
+
+    sacrifice_picker_concession(&mut runner, &candidates, &candidates);
+    assert_picker_non_interference(&runner, &wait);
 }
 
 // ── Minn, Wily Illusionist ────────────────────────────────────────────────

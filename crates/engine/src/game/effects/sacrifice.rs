@@ -140,6 +140,75 @@ fn resolve_sacrifice_scope(
     }
 }
 
+/// CR 115.1d + CR 608.2h: admit only the saved, announced-player producer of
+/// an exact picker. Its fixed count is the one the prompt already advertised.
+pub(in crate::game) fn direct_optional_sacrifice_is_admitted(
+    state: &GameState,
+    root: &ResolvedAbility,
+) -> bool {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        count: advertised_count,
+        source_id,
+        effect_kind: EffectKind::Sacrifice,
+        zone: Zone::Battlefield,
+        up_to: false,
+        is_cost_payment: false,
+        performed_by: None,
+        ..
+    } = &state.waiting_for
+    else {
+        return false;
+    };
+    let Effect::Sacrifice { target, count, .. } = &root.effect else {
+        return false;
+    };
+    let (TargetFilter::Typed(typed), Some(QuantityExpr::Fixed { value })) =
+        (target, count.count_expr())
+    else {
+        return false;
+    };
+    let [TargetRef::Player(announced)] = root.targets.as_slice() else {
+        return false;
+    };
+    if !root.optional
+        || root.source_id != *source_id
+        || *advertised_count == 0
+        || usize::try_from(*value) != Ok(*advertised_count)
+        || !matches!(
+            typed.controller,
+            Some(ControllerRef::TargetOpponent | ControllerRef::TargetPlayer)
+        )
+        || !typed
+            .properties
+            .iter()
+            .all(|property| matches!(property, crate::types::ability::FilterProp::NonToken))
+        || !sacrifice_filter_is_battlefield_population(target)
+        || sacrifice_filter_names_bound_object(target)
+        || !crate::game::ability_utils::node_has_stack_target_declaration(root)
+        || *announced != *player
+    {
+        return false;
+    }
+
+    // The offer must read this announcement, not fall back to a controller or
+    // an arbitrary opponent. The picker and the sacrifice resolver must agree.
+    match root.optional_player.as_ref() {
+        Some(TargetFilter::Player) => {}
+        Some(TargetFilter::Opponent)
+            if root
+                .context
+                .announcing_opponent
+                .is_none_or(|seat| seat == *player)
+                && crate::game::players::is_opponent(state, root.controller, *player) => {}
+        _ => return false,
+    }
+    crate::game::players::is_alive(state, *player)
+        && crate::game::players::is_alive(state, root.controller)
+        && super::optional_prompt_player(state, root) == Some(*player)
+        && resolve_sacrifice_scope(state, root, target).as_slice() == [*player]
+}
+
 fn sacrifice_controller_scope(filter: &TargetFilter) -> Option<ControllerRef> {
     crate::game::effects::target_filter_controller_scope(filter)
 }
