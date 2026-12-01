@@ -993,9 +993,19 @@ fn check_display_copy_counts_after_copier_leaves(
             .map(Vec::len),
         Some(0)
     );
-    let mut runner = GameRunner::from_state(
+    let runner = GameRunner::from_state(
         try_restore(save(runner.state())).expect("restore the initial copy-order prompt"),
     );
+    finish_display_copy_counts_after_copier_leaves(runner, display, bolt, shock, copies_per_spell);
+}
+
+fn finish_display_copy_counts_after_copier_leaves(
+    mut runner: GameRunner,
+    display: ObjectId,
+    bolt: ObjectId,
+    shock: ObjectId,
+    copies_per_spell: usize,
+) {
     let mut events = runner
         .act(GameAction::Concede { player_id: P1 })
         .expect("P1 concedes at the initial copy-order prompt")
@@ -1115,4 +1125,32 @@ fn restore_rejects_staged_copy_identity_collisions() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn restore_rejects_impossible_staged_spell_copy_base_count() {
+    let (runner, display, bolt, shock) = commandeered_display_at_copy_order(Some(P1));
+    let saved = save(runner.state());
+    let mut malformed = saved.clone();
+    let base_counts = malformed["state"]["resolution_frames"]["frames"]
+        .as_array_mut()
+        .expect("serialized resolution frames")
+        .iter_mut()
+        .find_map(|frame| frame["data"]["spell_copy_base_counts"].as_array_mut())
+        .expect("serialized spell-copy base counts");
+    assert_eq!(base_counts.len(), 2);
+    assert_eq!(base_counts[0][1], serde_json::json!(1));
+    base_counts[0][1] = serde_json::json!(usize::MAX);
+    let Err(error) = serde_json::from_value::<PersistedGameState>(malformed) else {
+        panic!("reject the impossible copy count while decoding the save");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("invalid staged spell-copy base counts"),
+        "{error}"
+    );
+
+    let runner = GameRunner::from_state(try_restore(saved).expect("restore the original save"));
+    finish_display_copy_counts_after_copier_leaves(runner, display, bolt, shock, 1);
 }
