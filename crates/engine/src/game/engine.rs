@@ -61,6 +61,7 @@ use super::engine_payment_choices;
 use super::engine_priority;
 use super::engine_replacement;
 use super::engine_resolution_choices;
+use super::engine_resolution_choices::ResolutionChoiceOutcome;
 use super::engine_stack;
 use super::interaction;
 use super::keywords;
@@ -3438,6 +3439,13 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     // CR 117.2e + CR 121.4: one further exclusion is
     // a parked unless payment of draws: a draw from an empty library loses at the
     // next priority, after the payment's later replacement prompts.
+    // CR 121.4 + CR 614.11 + CR 704.3: a turn-based draw-step draw from an
+    // empty library can still be replaced, and a replaced draw never happens
+    // (CR 614.6). An empty-library loss
+    // is checked only when a player would receive priority, after the draw
+    // step's draws and their replacement choices have settled. This includes
+    // draw-step statics such as Teferi's emblem, whose replacement choices may
+    // still let the drawing player avoid the loss (e.g. Abundance).
     // CR 510.2 + CR 704.3: a parked combat damage batch is not a point where a
     // player would receive priority; its state-based actions are checked once it
     // completes.
@@ -3448,10 +3456,21 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     let choosing_players = (state.resolving_stack_entry.is_some()
         && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
     .then(|| state.waiting_for.acting_players());
+    let draw_step_draw_pending = state.phase == crate::types::phase::Phase::Draw
+        && (state.active_draw_sequence().is_some()
+            || !state.pending_team_draw_step.is_empty()
+            || !state.pending_draw_step_teams.is_empty()
+            || state.pending_replacement.as_ref().is_some_and(|p| {
+                matches!(
+                    p.proposed,
+                    crate::types::proposed_event::ProposedEvent::Draw { .. }
+                )
+            }));
     if sba::has_pending_player_loss_sba(state, choosing_players.as_deref())
         && !state.withholds_priority()
         && !engine_payment_choices::draw_payment_is_parked(state)
         && !state.combat_damage_batch_parked()
+        && !draw_step_draw_pending
     {
         // CR 117.2e: the loss may cancel the current pause of a resolution
         // that is still under way (its chooser left). This net applies the
@@ -12708,6 +12727,39 @@ fn team_priority_action_owner(
     }
 }
 
+/// CR 603.2 + CR 603.3: An answer's returned wait owns the exit. Construction
+/// already has a placed batch, and staged payment retains its own action buffer.
+fn settle_paused_resolution_choice_observers(
+    state: &mut GameState,
+    input_wait: &WaitingFor,
+    waiting_for: &WaitingFor,
+    events: &mut Vec<GameEvent>,
+    event_start: usize,
+) {
+    if matches!(
+        waiting_for,
+        WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+    ) || state.game_end.is_some()
+        || state.payment_transaction.is_some()
+        || state.payment_transaction_replay
+    {
+        return;
+    }
+    state.set_waiting_for(waiting_for.clone());
+    // CR 614.12a: The reveal-land answer is a child of its entry's owner.
+    if matches!(
+        input_wait,
+        WaitingFor::RevealChoice {
+            decline_runs_continuation: true,
+            ..
+        }
+    ) {
+        triggers::park_entry_observer_triggers_if_paused(state, events, event_start);
+    } else {
+        triggers::park_observer_triggers_if_paused(state, events, event_start);
+    }
+}
+
 fn apply_action(
     state: &mut GameState,
     actor: PlayerId,
@@ -13353,6 +13405,7 @@ fn apply_non_priority_pass_action(
 ) -> Result<ActionResult, EngineError> {
     let mut triggers_processed_inline = false;
     let mut completed_resolution = None;
+    let mut resolution_answer_event_start = None;
     let skip_deferred_trigger_drain = false;
     let action_for_divergence = action.clone();
 
@@ -13392,7 +13445,8 @@ fn apply_non_priority_pass_action(
     let parked_combat_damage_answer =
         super::combat_damage::ParkedCombatDamageAnswer::begin(state, events.len());
     // Validate and process action against current WaitingFor
-    let waiting_for = match (&state.waiting_for.clone(), action) {
+    let input_wait = state.waiting_for.clone();
+    let waiting_for = match (&input_wait, action) {
         (
             WaitingFor::Priority { player },
             GameAction::BeginResolveAll {
@@ -16527,12 +16581,26 @@ fn apply_non_priority_pass_action(
                     }
                 }
                 UntapStepProgress::AfterTurnBasedActions => {
-                    // CR 502.3: Declines are recorded; now either surface the
-                    // required bounded `ChooseUntapSubset` prompt (a MaxUntapPerType
-                    // cap is over its limit after declines) or untap + advance.
-                    let skipped: std::collections::HashSet<ObjectId> =
-                        declined.into_iter().collect();
-                    untap_completion_waiting_for(state, &mut events, *progress, skipped)
+                    // CR 502.3 + CR 805.4: on a shared team turn, advance to the
+                    // next living teammate who has optional-decline candidates
+                    // before moving on to MaxUntapPerType subset prompts.
+                    if let Some((next_player, next_candidates)) =
+                        turns::next_untap_choice_after(state, Some(*player))
+                    {
+                        WaitingFor::UntapChoice {
+                            player: next_player,
+                            candidates: next_candidates,
+                            chosen_not_to_untap: declined,
+                            progress: *progress,
+                        }
+                    } else {
+                        // CR 502.3: Declines are recorded; now either surface the
+                        // required bounded `ChooseUntapSubset` prompt (a MaxUntapPerType
+                        // cap is over its limit after declines) or untap + advance.
+                        let skipped: std::collections::HashSet<ObjectId> =
+                            declined.into_iter().collect();
+                        untap_completion_waiting_for(state, &mut events, *progress, skipped)
+                    }
                 }
                 // CR 502.1 + CR 502.3: a prompt raised before phasing restarts the step.
                 UntapStepProgress::BeforeTurnBasedActions => {
@@ -17478,50 +17546,45 @@ fn apply_non_priority_pass_action(
         (waiting_for, action) if engine_resolution_choices::handles(waiting_for) => {
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
             let action_event_start = events.len();
+            let payment_owns_answer = payment_transaction::owns_action(state, &action);
+            resolution_answer_event_start = Some(action_event_start);
             match engine_resolution_choices::handle_resolution_choice(
                 state,
                 waiting_for.clone(),
                 action,
                 &mut events,
             )? {
-                engine_resolution_choices::ResolutionChoiceOutcome::WaitingFor(waiting_for) => {
-                    if matches!(waiting_for, WaitingFor::Priority { .. }) {
-                        if state.game_end.is_none()
-                            && state.payment_transaction.is_none()
-                            && !state.payment_transaction_replay
-                            && state.resolving_stack_entry.is_none()
-                            && !triggers::is_pending_trigger_construction_active(state)
-                        {
-                            completed_resolution = carrier;
-                        }
-                    } else if state.pending_trigger.is_none()
-                        && state.pending_trigger_order.is_none()
+                ResolutionChoiceOutcome::ActionResult(mut result) => {
+                    // CR 514.3a: Cleanup already runs its own post-action scan.
+                    if result.disposition.is_applied()
+                        && !payment_owns_answer
+                        && !matches!(waiting_for, WaitingFor::DiscardToHandSize { .. })
                     {
-                        // CR 603.6a + CR 614.12a: an answer that puts an entrant onto the
-                        // battlefield and stops on a co-entrant's prompt (a copied
-                        // "as this creature enters, choose …" answered before the next
-                        // token's copy offer) reaches no pipeline; its battlefield entries
-                        // go to the entry gate, as a replacement or copy-choice answer's do.
-                        // An answer that already collected its slice and drained it to a
-                        // trigger prompt (a pending trigger, or an ordering choice) has had
-                        // it checked, and the queued-context witnesses are gone by now.
-                        state.set_waiting_for(waiting_for.clone());
-                        triggers::park_entry_observer_triggers_if_paused(
+                        settle_paused_resolution_choice_observers(
                             state,
-                            &mut events,
+                            waiting_for,
+                            &result.waiting_for,
+                            &mut result.events,
                             action_event_start,
                         );
                     }
-                    waiting_for
-                }
-                engine_resolution_choices::ResolutionChoiceOutcome::WaitingForWithInlineTriggers(
-                    waiting_for,
-                ) => {
-                    triggers_processed_inline = true;
-                    waiting_for
-                }
-                engine_resolution_choices::ResolutionChoiceOutcome::ActionResult(result) => {
                     return Ok(result);
+                }
+                ResolutionChoiceOutcome::WaitingFor(waiting) => {
+                    if matches!(waiting, WaitingFor::Priority { .. })
+                        && state.game_end.is_none()
+                        && state.payment_transaction.is_none()
+                        && !state.payment_transaction_replay
+                        && state.resolving_stack_entry.is_none()
+                        && !triggers::is_pending_trigger_construction_active(state)
+                    {
+                        completed_resolution = carrier;
+                    }
+                    waiting
+                }
+                ResolutionChoiceOutcome::WaitingForWithInlineTriggers(waiting) => {
+                    triggers_processed_inline = true;
+                    waiting
                 }
             }
         }
@@ -17609,6 +17672,13 @@ fn apply_non_priority_pass_action(
             &mut events,
         )
         .map_err(EngineError::InvalidAction)?,
+        // CR 121.2d + CR 805.6a: under shared team turns, a team with 2+
+        // living players drawing during the draw step chooses the order in
+        // which its players draw.
+        (
+            WaitingFor::ChooseDrawStepOrder { .. },
+            GameAction::ChooseDrawStepPlayer { player: chosen },
+        ) => turns::handle_choose_draw_step_player(state, chosen, &mut events)?,
         (
             waiting_for @ WaitingFor::AbilityModeChoice { .. },
             GameAction::SelectModes { indices },
@@ -18550,6 +18620,18 @@ fn apply_non_priority_pass_action(
     }
 
     state.set_waiting_for(waiting_for.clone());
+
+    // A cast took the pipeline exit above. Other successful choice answers
+    // leaving a prompt close their own buffer here.
+    if let Some(event_start) = resolution_answer_event_start {
+        settle_paused_resolution_choice_observers(
+            state,
+            &input_wait,
+            &waiting_for,
+            &mut events,
+            event_start,
+        );
+    }
 
     // CR 603.2c + CR 603.7b: inside a staged payment, an answer that opens a
     // further prompt becomes processed replay history, which no later collector

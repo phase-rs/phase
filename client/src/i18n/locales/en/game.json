@@ -454,6 +454,7 @@
     "playerTarget": "{{name}} (Player — {{life}} life)",
     "playerTargetProjected": "{{name}} (Player — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Player — {{life}} → {{projectedLife}} · Lethal)",
+    "hordeTarget": "{{name}} (Horde — {{library}} cards)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Battle)",
     "you": "You",
@@ -499,7 +500,11 @@
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "libraryLabel": "CARDS",
-    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
+    "libraryTooltip": "The Horde has no life total — damage mills its library instead. The Horde loses when its libraries are empty and it controls no creatures (this deck: {{library}} cards, {{creatures}} creatures).",
+    "creaturesLeft_one": "{{count}} creature left",
+    "creaturesLeft_few": "{{count}} creatures left",
+    "creaturesLeft_many": "{{count}} creatures left",
+    "creaturesLeft_other": "{{count}} creatures left"
   },
   "phaseStop": {
     "untapLabel": "Untap step",
@@ -869,8 +874,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Assign {{amount}} Combat Damage",
+    "noDamageToAssignTitle": "No Combat Damage to Assign",
     "assignDamageSubtitle": "{{name}} — Remaining: {{remaining}}",
     "assignDamageButton": "Assign Damage",
+    "damageAssignmentMode": "Damage assignment mode",
+    "assignDamageNormally": "Assign damage normally",
+    "assignDamageAsThoughUnblocked": "Assign damage as though unblocked",
     "lethalLabel": "lethal: {{amount}}",
     "lethalBadge": "Lethal",
     "planeswalkerLoyalty": "Planeswalker (loyalty: {{loyalty}})",
@@ -901,7 +910,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Stack",
     "collapsePanel": "Collapse stack panel",
-    "expandPanel": "Expand stack panel",
+    "expandPanelWithCount": "Show the stack ({{count}}), next: {{next}}",
+    "allTargets": "All targets",
+    "moreTargets_one": "+{{count}} more",
+    "moreTargets_other": "+{{count}} more",
+    "moreTargets_few": "+{{count}} more",
+    "moreTargets_many": "+{{count}} more",
     "dockLeft": "Dock stack on the left",
     "dockRight": "Dock stack on the right",
     "casting": "Casting…",
@@ -910,10 +924,6 @@
     "triggered": "Triggered",
     "triggeredFrom": "Triggered — From {{source}}",
     "selectedModes": "Selected modes",
-    "controllerYou": "You",
-    "controllerOpp": "Opp",
-    "controllerInitialYou": "Y",
-    "controllerInitialOpp": "P{{seat}}",
     "targetingLabel": "Targeting {{label}}",
     "titleTargets": "Targets: {{targets}}",
     "titlePaid": "Paid: {{paid}}",
@@ -2230,6 +2240,10 @@
   "entryController": {
     "title": "Choose Entry Controller",
     "subtitle": "Choose which opponent controls this permanent as it enters."
+  },
+  "drawStepOrder": {
+    "title": "Choose Draw Order",
+    "subtitle": "Choose which teammate draws next during this draw step."
   },
   "replacementDecisionOrder": {
     "title": "Choose Which Decision First",

@@ -1036,11 +1036,6 @@ pub(crate) fn move_turn_face_up_cost_objects(
                 events,
                 cost_event_start,
             );
-            crate::game::triggers::park_delayed_observer_triggers_if_paused(
-                state,
-                events,
-                cost_event_start,
-            );
         }
         return Ok(state.waiting_for.clone());
     }
@@ -1198,7 +1193,6 @@ pub(crate) fn finish_paid_turn_face_up(
     // established authority for exactly this shape — for the drain once the
     // interposed choice settles. A no-op when the flip completed undisturbed.
     crate::game::triggers::park_observer_triggers_if_paused(state, events, 0);
-    crate::game::triggers::park_delayed_observer_triggers_if_paused(state, events, 0);
     Ok(state.waiting_for.clone())
 }
 

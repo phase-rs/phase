@@ -68,6 +68,7 @@ use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
 use super::combat::AttackTarget;
+use super::combat_damage::normal_assignment_total;
 use super::derived_views::{family_of, payload_seat, UnboundedFamily};
 use super::dungeon::DungeonId;
 use super::engine::{
@@ -328,6 +329,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::ManifestDreadChoice { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
         | WaitingFor::DamageSourceChoice { .. }
@@ -599,6 +601,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::ManifestDreadChoice { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
         | WaitingFor::DamageSourceChoice { .. }
@@ -2877,7 +2880,7 @@ fn damage_assignment_projection(
             available: *total_damage,
         });
     }
-    let mut modes: Vec<_> = assignment_modes
+    let modes = assignment_modes
         .iter()
         .map(|mode| match mode {
             CombatDamageAssignmentMode::Normal => InteractionDamageAssignmentMode::Normal,
@@ -2886,12 +2889,9 @@ fn damage_assignment_projection(
             }
         })
         .collect();
-    if !modes.contains(&InteractionDamageAssignmentMode::Normal) {
-        modes.insert(0, InteractionDamageAssignmentMode::Normal);
-    }
     Ok(Some(DamageAssignmentProjection {
         candidates,
-        total: *total_damage,
+        total: normal_assignment_total(*total_damage, blockers, *trample),
         modes,
         blocker_count: blockers.len(),
         has_trample_target,
@@ -5413,6 +5413,7 @@ fn selection_projection(
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -6566,6 +6567,9 @@ fn project_action_payload(
         GameAction::ChooseStartingPlayer { player } => {
             push_player_surface(surfaces, *player, InteractionRoleCode::Player)
         }
+        GameAction::ChooseDrawStepPlayer { player } => {
+            push_player_surface(surfaces, *player, InteractionRoleCode::Player)
+        }
         GameAction::ChooseOption { choice } => {
             push_value_surface(surfaces, InteractionRoleCode::Option, choice)
         }
@@ -7234,6 +7238,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::SubmitSideboard { .. } => InteractionActionCode::SubmitSideboard,
         GameAction::ChoosePlayDraw { .. } => InteractionActionCode::ChoosePlayDraw,
         GameAction::ChooseStartingPlayer { .. } => InteractionActionCode::ChooseStartingPlayer,
+        GameAction::ChooseDrawStepPlayer { .. } => InteractionActionCode::ChooseDrawStepPlayer,
         GameAction::ChooseOption { .. } => InteractionActionCode::ChooseOption,
         GameAction::SubmitVoteCandidate { .. } => InteractionActionCode::SubmitVoteCandidate,
         GameAction::SubmitSpellbookDraft { .. } => InteractionActionCode::SubmitSpellbookDraft,
@@ -9420,7 +9425,10 @@ fn opportunity_for_slot(
                         minimum: projection.total,
                         maximum: Some(projection.total),
                         aggregate: Some(0),
-                        confirmable: false,
+                        confirmable: projection.total == 0
+                            && projection
+                                .modes
+                                .contains(&InteractionDamageAssignmentMode::Normal),
                     },
                 },
                 InteractionAvailability::InputRequired,

@@ -1510,6 +1510,13 @@ fn answer_while(runner: &mut GameRunner, keep_going: impl Fn(&GameState) -> bool
                     .act(GameAction::DecideOptionalEffect { accept: true })
                     .expect("accept the optional effect");
             }
+            WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    })
+                    .expect("CR 121.2d: order the shared-team draw step");
+            }
             other => panic!("unexpected prompt: {other:?}"),
         }
     }
@@ -1584,7 +1591,9 @@ fn each_players_upkeep_triggers_once_for_each_player_of_the_active_team() {
         .insert(CounterType::Plus1Plus1, 1);
     let before = libraries(&runner, &[P0, P1]);
     let stacked = answer_while(&mut runner, |s| {
-        !(s.active_player == P0 && s.phase == Phase::Draw)
+        !(s.active_player == P0
+            && s.phase == Phase::Draw
+            && !matches!(s.waiting_for, WaitingFor::ChooseDrawStepOrder { .. }))
     });
     assert_eq!(drawn(&runner, &before), [2, 2]);
     assert_eq!(
@@ -1675,7 +1684,9 @@ fn each_players_intervening_if_is_checked_for_that_player() {
         opposing_teams_turn(&mut runner);
         let before = libraries(&runner, &[empty_handed, holding]);
         let stacked = answer_while(&mut runner, |s| {
-            !(s.active_player == P0 && s.phase == Phase::Draw)
+            !(s.active_player == P0
+                && s.phase == Phase::Draw
+                && !matches!(s.waiting_for, WaitingFor::ChooseDrawStepOrder { .. }))
         });
         assert_eq!(drawn(&runner, &before), [4, 1], "{empty_handed:?}");
         assert_eq!(
@@ -1994,7 +2005,10 @@ fn during_your_turn_is_during_your_teams() {
         scenario.add_real_card(P0, "Consuming Sepulcher", Zone::Battlefield, db);
         let mut runner = scenario.build();
         let before = libraries(&runner, &[controller]);
-        let stacked = answer_while(&mut runner, |s| s.phase != Phase::Draw);
+        let stacked = answer_while(&mut runner, |s| {
+            s.phase != Phase::Draw
+                || matches!(s.waiting_for, WaitingFor::ChooseDrawStepOrder { .. })
+        });
         assert_eq!(
             stacked_for(&stacked, "Kefka, Ruler of Ruin"),
             [None, None],

@@ -840,6 +840,9 @@ pub(crate) fn eliminate_players(
         {
             super::turns::abandon_phase_begin_choice(state, phase);
         }
+        // CR 104.1: nor are draw-step queues owed to a finished game.
+        state.pending_team_draw_step.clear();
+        state.pending_draw_step_teams.clear();
         state.set_waiting_for(WaitingFor::GameOver { winner });
     } else {
         // CR 800.4a + CR 701.21a: the replacement settlement below can resume a
@@ -1244,6 +1247,35 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 104.3a + CR 121.2c + CR 121.2d + CR 805.6a: if a departing player
+        // abandoned an interactive draw-step substitute (such as Abundance's
+        // land/nonland or bottom-order prompt after accepting its replacement),
+        // there is no pending replacement record to settle. Retire their
+        // abandoned front draw and continue the draw-step queue so remaining
+        // players/teams still draw before draw-step priority is granted to the
+        // active player (CR 504.2 + CR 117.3a + CR 800.4j).
+        if state.phase == crate::types::phase::Phase::Draw
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && !state.pending_team_draw_step.is_empty()
+            && state.resolution_stack.is_empty()
+            && state.pending_replacement.is_none()
+        {
+            state.waiting_for = WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            };
+            let draw_event_start = events.len();
+            if let Some(wf) = super::turns::continue_draw_step_queue(state, events) {
+                state.waiting_for = wf;
+            } else if departure_triggers == DepartureTriggers::CollectedByDeparture {
+                super::triggers::collect_unclaimed_triggers_into_deferred(
+                    state,
+                    events,
+                    draw_event_start,
+                    None,
+                );
+            }
+        }
+
         // CR 800.4a + CR 608.2m + CR 608.2n: a paused spell the departure sweeps
         // took off the stack while its controller left. When nothing of its
         // resolution is still live because the departed player's unanswered
@@ -1512,6 +1544,50 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 player,
                 candidates: super::topology::turn_representatives(state),
             });
+        }
+        // CR 121.2d + CR 800.4a + CR 805.2: drop departed seats from a pending
+        // team draw-step order prompt; re-derive the deciding representative
+        // from the living team (`normalize_shared_turn_recipient`) so the team's
+        // primary player retains authority. If fewer than two candidates remain,
+        // finalize the team's order and continue draining the draw step.
+        WaitingFor::ChooseDrawStepOrder {
+            player: _,
+            candidates,
+            ordered,
+        } => {
+            let alive_candidates: Vec<PlayerId> = candidates
+                .into_iter()
+                .filter(|&p| players::is_alive(state, p))
+                .collect();
+            let alive_ordered: Vec<PlayerId> = ordered
+                .into_iter()
+                .filter(|&p| players::is_alive(state, p))
+                .collect();
+            if alive_candidates.len() >= 2 {
+                let next_player =
+                    super::topology::normalize_shared_turn_recipient(state, alive_candidates[0]);
+                state.waiting_for = WaitingFor::ChooseDrawStepOrder {
+                    player: next_player,
+                    candidates: alive_candidates,
+                    ordered: alive_ordered,
+                };
+            } else {
+                let mut final_order = alive_ordered;
+                final_order.extend(alive_candidates);
+                let group = if !state.pending_draw_step_teams.is_empty() {
+                    state.pending_draw_step_teams.remove(0)
+                } else {
+                    final_order.clone()
+                };
+                state.pending_team_draw_step =
+                    super::turns::expand_ordered_draw_group(&final_order, &group);
+                state.waiting_for = WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                };
+                if let Some(wf) = super::turns::advance_draw_step_groups(state, events) {
+                    state.waiting_for = wf;
+                }
+            }
         }
         WaitingFor::OpeningHandBottomCards { pending, reason } => {
             let alive: Vec<_> = pending
@@ -2848,7 +2924,10 @@ fn abandon_source_bound_resolution_prompt(
                         .as_ref()
                         .is_some_and(|source| source.prompt.controller == player)
             }
-            WaitingFor::LibraryTopArrangement { chooser, .. } => *chooser == player,
+            WaitingFor::LibraryTopArrangement { chooser, .. }
+            | WaitingFor::RevealUntilBottomOrder {
+                player: chooser, ..
+            } => *chooser == player,
             WaitingFor::OpponentGuess {
                 player: guesser,
                 source,
@@ -3004,6 +3083,9 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // `waiting_for`. The recorded result stands; its `GameEvent::GameOver` was already
     // emitted by `end_game`.
     if let Some(GameEnd { winner }) = state.game_end {
+        // CR 104.1: nor are draw-step queues owed to a finished game.
+        state.pending_team_draw_step.clear();
+        state.pending_draw_step_teams.clear();
         state.set_waiting_for(WaitingFor::GameOver { winner });
         return;
     }

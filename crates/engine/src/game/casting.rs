@@ -36559,7 +36559,12 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
                 && match subject {
                     CombatRelationSubject::ParentTarget
                     | CombatRelationSubject::AnaphoricTarget => true,
-                    CombatRelationSubject::Source => false,
+                    // `Source` reads the resolving object; `EventParentTarget`
+                    // reads the unannounced event narrowing — neither is a
+                    // chosen target.
+                    CombatRelationSubject::Source | CombatRelationSubject::EventParentTarget => {
+                        false
+                    }
                 }
         }
         FilterProp::ControllerMatches { player } => player_filter_reads_chosen_target(player, read),

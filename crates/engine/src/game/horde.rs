@@ -53,7 +53,7 @@ use crate::types::proposed_event::{
     TokenSpec,
 };
 use crate::types::zones::Zone;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// The PRIMARY Horde seat, if this is a Horde game. Live read via the topology
 /// accessor (single authority, CR 904.2a-style), never a latched copy. For a
@@ -402,6 +402,51 @@ pub(crate) fn player_skips_opening_hand(state: &GameState, id: PlayerId) -> bool
     is_horde_seat(state, id)
 }
 
+/// Controllers of the phased-in creatures controlled by Horde seats, one item
+/// per such creature. This is the single controller predicate behind both the
+/// published census ([`horde_creature_counts`]) and the defeat check
+/// ([`horde_is_defeated`]): callers fold it into per-seat counts or stop at
+/// the first item.
+fn horde_creature_controllers<'a>(
+    state: &'a GameState,
+    seats: &'a [PlayerId],
+) -> impl Iterator<Item = PlayerId> + 'a {
+    // CR 702.26b: phased-out permanents are treated as though they don't
+    // exist, so only PHASED-IN creatures keep the Horde alive. Without this a
+    // single phased-out boss (the advanced rule phases every deployed boss out)
+    // would hold the creature clause open forever and the Horde could never be
+    // defeated by decking.
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|obj| {
+            seats.contains(&obj.controller)
+                && !obj.is_phased_out()
+                && obj
+                    .card_types
+                    .core_types
+                    .contains(&crate::types::card_type::CoreType::Creature)
+        })
+        .map(|obj| obj.controller)
+}
+
+/// Per-seat census of phased-in creatures controlled by Horde seats: one
+/// sparse entry per Horde-seat controller with at least one such creature.
+/// This is the published form of the creature clause of
+/// [`horde_is_defeated`] in classic Horde games (boss stages decide defeat by
+/// seat elimination instead) — the defeat-clock renders only from
+/// `HordeView::creature_counts`, which this populates — and both it and the
+/// defeat check fold the same [`horde_creature_controllers`] iterator, so the
+/// two can never disagree.
+pub(crate) fn horde_creature_counts(state: &GameState) -> BTreeMap<PlayerId, u32> {
+    let seats = horde_seats(state);
+    horde_creature_controllers(state, &seats).fold(BTreeMap::new(), |mut counts, controller| {
+        *counts.entry(controller).or_insert(0) += 1;
+        counts
+    })
+}
+
 /// The Horde SIDE is defeated (and the survivors win) when EVERY Horde seat's
 /// library is empty AND no Horde seat controls a creature on the battlefield.
 /// This is the Horde-variant loss condition consumed by
@@ -441,22 +486,13 @@ pub(crate) fn horde_is_defeated(state: &GameState) -> bool {
             .find(|p| p.id == *seat)
             .is_none_or(|p| p.library.is_empty())
     });
-    // CR 702.26b: phased-out permanents are treated as though they don't
-    // exist, so only PHASED-IN creatures keep the Horde alive. Without this a
-    // single phased-out boss (the advanced rule phases every deployed boss out)
-    // would hold the creature clause open forever and the Horde could never be
-    // defeated by decking.
-    let a_horde_controls_a_creature = state.battlefield.iter().any(|id| {
-        state.objects.get(id).is_some_and(|obj| {
-            seats.contains(&obj.controller)
-                && !obj.is_phased_out()
-                && obj
-                    .card_types
-                    .core_types
-                    .contains(&crate::types::card_type::CoreType::Creature)
-        })
-    });
-    all_libraries_empty && !a_horde_controls_a_creature
+    if !all_libraries_empty {
+        return false;
+    }
+    // Bound (not a tail expression): the iterator temporary borrows `seats`,
+    // so a tail-position temporary would outlive it (E0597).
+    let no_horde_controls_a_creature = horde_creature_controllers(state, &seats).next().is_none();
+    no_horde_controls_a_creature
 }
 
 /// The wave policy for this Horde game, if any.
@@ -3275,6 +3311,198 @@ mod tests {
             state.players[horde.0 as usize].life,
             boss_life + 3,
             "the dispatched Planning still feeds the Bosses"
+        );
+    }
+
+    // ── Census/defeat single-predicate ──────────────────────────────────
+
+    /// A classic Horde game (Cyberman fixtures, no boss stages): the shared
+    /// scaffold for the census/defeat predicate test. A fresh state has empty
+    /// libraries (deck loading is separate).
+    fn classic_state() -> (GameState, PlayerId) {
+        let state = GameState::new(
+            FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset()),
+            2,
+            42,
+        );
+        assert!(
+            !has_boss_stages(&state),
+            "classic fixtures carry no boss stages"
+        );
+        let horde = horde_seat(&state).expect("horde seat");
+        (state, horde)
+    }
+
+    /// Put `n` distinct cards on top of `owner`'s library (duplicated from
+    /// `horde_win_loss.rs` — unit tests cannot import integration helpers).
+    fn stock_library(state: &mut GameState, owner: PlayerId, n: usize) {
+        use crate::game::zones::create_object;
+        use crate::types::identifiers::CardId;
+
+        for i in 0..n {
+            let card_id = CardId(state.next_object_id);
+            create_object(state, card_id, owner, format!("Lib {i}"), Zone::Library);
+        }
+    }
+
+    /// Create a creature on the battlefield under `controller`'s control
+    /// (duplicated from `horde_win_loss.rs` — unit tests cannot import
+    /// integration helpers).
+    fn add_creature(state: &mut GameState, controller: PlayerId) -> ObjectId {
+        use crate::game::zones::create_object;
+        use crate::types::card_type::CoreType;
+        use crate::types::identifiers::CardId;
+
+        let card_id = CardId(state.next_object_id);
+        let id = create_object(
+            state,
+            card_id,
+            controller,
+            "Zombie".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.base_card_types = obj.card_types.clone();
+        obj.power = Some(2);
+        obj.toughness = Some(2);
+        obj.base_power = Some(2);
+        obj.base_toughness = Some(2);
+        id
+    }
+
+    /// Census/defeat single-predicate: `horde_creature_counts` and
+    /// `horde_is_defeated` fold the same [`horde_creature_controllers`]
+    /// iterator, so `defeated == (all libraries empty && census empty)` on
+    /// every classic Horde board (boss stages decide defeat by seat
+    /// elimination) — including phased-out-only (CR 702.26b), non-creature,
+    /// and two-seat split boards.
+    ///
+    /// Revert guard: re-inlining a divergent predicate in either function
+    /// breaks the biconditional on the phased-out (S5), non-creature (S6), or
+    /// second-seat (B2.3) states, and restoring the full-map build in the
+    /// defeat check loses the S4 early return (behaviorally identical, but the
+    /// map allocation returns — the `next().is_none()` shape is the guard).
+    #[test]
+    fn horde_census_and_defeat_share_one_controller_predicate() {
+        use crate::game::zones::create_object;
+        use crate::types::card_type::CoreType;
+        use crate::types::identifiers::CardId;
+
+        // Every state below asserts the biconditional plus its absolute
+        // defeat value; returns the census for exact-shape assertions.
+        let check = |s: &GameState, expect_defeated: bool| {
+            let seats = horde_seats(s);
+            let all_empty = seats.iter().all(|seat| {
+                s.players
+                    .iter()
+                    .find(|p| p.id == *seat)
+                    .is_none_or(|p| p.library.is_empty())
+            });
+            let census = horde_creature_counts(s);
+            assert_eq!(
+                horde_is_defeated(s),
+                all_empty && census.is_empty(),
+                "census and defeat fold one predicate: defeated == (all Horde libraries \
+                 empty && census empty)"
+            );
+            assert_eq!(
+                horde_is_defeated(s),
+                expect_defeated,
+                "absolute defeat value"
+            );
+            census
+        };
+
+        // S1: stocked library, empty board — alive by decking alone.
+        let (mut s1, h1) = classic_state();
+        stock_library(&mut s1, h1, 1);
+        check(&s1, false);
+
+        // S2: empty library, empty board — defeated by decking.
+        let (s2, _) = classic_state();
+        check(&s2, true);
+
+        // S3: empty library, one phased-in Horde creature — alive, census {horde: 1}.
+        let (mut s3, h3) = classic_state();
+        add_creature(&mut s3, h3);
+        let census3 = check(&s3, false);
+        assert_eq!(
+            census3.get(&h3),
+            Some(&1),
+            "one phased-in Horde creature censuses as {{horde: 1}}"
+        );
+        assert_eq!(census3.len(), 1, "nothing else may census");
+
+        // S4: stocked library AND a Horde creature — alive via the
+        // library early return, before any battlefield touch.
+        let (mut s4, h4) = classic_state();
+        stock_library(&mut s4, h4, 1);
+        add_creature(&mut s4, h4);
+        check(&s4, false);
+
+        // S5: empty library, one phased-OUT Horde creature — defeated
+        // (CR 702.26b): phased-out permanents count for neither clause.
+        let (mut s5, h5) = classic_state();
+        let ghost = add_creature(&mut s5, h5);
+        s5.objects.get_mut(&ghost).unwrap().phase_status =
+            crate::game::game_object::PhaseStatus::PhasedOut {
+                cause: crate::game::game_object::PhaseOutCause::Directly,
+            };
+        assert!(
+            s5.objects[&ghost].is_phased_out(),
+            "reach-guard: the Horde creature must be phased out"
+        );
+        assert!(
+            s5.battlefield.contains(&ghost),
+            "reach-guard: a phased-out permanent stays on the battlefield"
+        );
+        check(&s5, true);
+
+        // S6: empty library, one Horde Enchantment and no creatures —
+        // defeated: only creatures hold the creature clause open.
+        let (mut s6, h6) = classic_state();
+        let aura_card = CardId(s6.next_object_id);
+        let aura = create_object(
+            &mut s6,
+            aura_card,
+            h6,
+            "Horde Aura".into(),
+            Zone::Battlefield,
+        );
+        s6.objects
+            .get_mut(&aura)
+            .expect("seeded Horde enchantment")
+            .card_types
+            .core_types
+            .push(CoreType::Enchantment);
+        assert!(
+            s6.battlefield.contains(&aura),
+            "reach-guard: the Horde enchantment must be on the battlefield"
+        );
+        check(&s6, true);
+
+        // B2.3: two-seat split — a creature controlled by the SECOND seat
+        // only keeps the side alive and censuses as {second: 1} exactly.
+        let (mut sb, first) = classic_state();
+        let second = sb
+            .seat_order
+            .iter()
+            .copied()
+            .find(|id| *id != first)
+            .expect("a second seat");
+        sb.horde_seats = vec![first, second];
+        add_creature(&mut sb, second);
+        let census_b = check(&sb, false);
+        assert_eq!(
+            census_b.get(&second),
+            Some(&1),
+            "the second seat's creature censuses under the second seat"
+        );
+        assert_eq!(
+            census_b.len(),
+            1,
+            "the census must be exactly {{second: 1}}"
         );
     }
 }

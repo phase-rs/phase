@@ -1588,6 +1588,20 @@ fn combat_damage_assignment_modes(
     }
 }
 
+/// CR 510.1c + CR 702.19b: A blocked attacker with no blockers assigns no
+/// normal damage unless it has trample.
+pub(super) fn normal_assignment_total(
+    power: u32,
+    blockers: &[DamageSlot],
+    trample: Option<TrampleKind>,
+) -> u32 {
+    if blockers.is_empty() && trample.is_none() {
+        0
+    } else {
+        power
+    }
+}
+
 pub(crate) fn assign_damage_as_though_unblocked(
     state: &GameState,
     attacker_info: &crate::game::combat::AttackerInfo,

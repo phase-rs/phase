@@ -3768,7 +3768,7 @@ pub(crate) fn inferred_source_referent_is_unbound(
     })
 }
 
-fn blocked_attacker_from_event(
+pub(crate) fn blocked_attacker_from_event(
     event: &crate::types::events::GameEvent,
     source_id: ObjectId,
 ) -> Option<ObjectId> {

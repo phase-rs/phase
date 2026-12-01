@@ -2920,7 +2920,8 @@ pub fn convert_available_action(
         GameAction::ChooseStartingPlayer { .. } => {
             AvailableActionConversion::Unsupported("local.starting-player-unsupported")
         }
-        GameAction::ChooseOption { .. }
+        GameAction::ChooseDrawStepPlayer { .. }
+        | GameAction::ChooseOption { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::ChoosePile { .. }

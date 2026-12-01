@@ -1,5 +1,5 @@
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::game_state::{GameState, PendingCostMoveResume, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 
@@ -59,6 +59,29 @@ pub(crate) fn run_post_action_pipeline_from(
         None,
         SpellFinalPartBoundary::AtPassTop,
         None,
+        None,
+    )
+}
+
+/// CR 603.3b + CR 603.7 + CR 608.2g: A cast during resolution can end at
+/// its parent's next prompt. Collect both observers of the suffix but keep
+/// placement behind that resolution.
+pub(super) fn run_post_action_pipeline_for_paused_resolution_cast(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    event_start: usize,
+    waiting_for: &WaitingFor,
+) -> Result<WaitingFor, EngineError> {
+    run_post_action_pipeline_from_with_policy(
+        state,
+        events,
+        event_start,
+        waiting_for,
+        false,
+        DeferredTriggerDrainPolicy::Skip,
+        None,
+        SpellFinalPartBoundary::AtPassTop,
+        Some(event_start),
         None,
     )
 }
@@ -404,6 +427,7 @@ fn run_post_action_pipeline_core(
             unconsumed_events.leading(),
         );
         let filtered_events = unconsumed_events.events;
+        let mut released_entry_origin = None;
         // CR 603.3b: If the resolution step that just ran paused for a player
         // resolution-choice (Scry/Surveil/Dig/Search/...), the triggered
         // abilities it generated (e.g. "whenever you scry, ...") must NOT be
@@ -487,6 +511,7 @@ fn run_post_action_pipeline_core(
             // abilities that triggered on the action's events never go on the
             // stack.
             if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                released_entry_origin = Some(pass_hold_origin(state));
                 hold_pass_triggers(state, &filtered_events, Some(action_departures));
             } else {
                 triggers::process_triggers_observing(
@@ -494,6 +519,13 @@ fn run_post_action_pipeline_core(
                     &filtered_events,
                     Some(action_departures),
                 );
+            }
+        }
+        if !skip_trigger_scan && state.game_end.is_none() {
+            let first_new_context = state.deferred_triggers.len();
+            triggers::collect_released_entry_delayed_observers(state, &filtered_events, events);
+            if let Some(origin) = released_entry_origin {
+                triggers::stamp_deferred_triggers_from(state, first_new_context, origin);
             }
         }
     }
@@ -944,12 +976,17 @@ pub(super) fn unclaimed_delayed_trigger_input(
 /// CR 603.2c: exact cost occurrences still retained by their typed payment
 /// owner, including suspended parent mana cursors, await that owner's scan.
 pub(crate) fn retained_cost_events(state: &GameState) -> Vec<GameEvent> {
-    use crate::types::game_state::PendingCostMoveResume;
     let mut retained = Vec::new();
-    if let Some(PendingCostMoveResume::SacrificeForCost {
-        deferred_cost_events,
-        ..
-    }) = state.pending_cost_move_resume.as_ref()
+    if let Some(
+        PendingCostMoveResume::SacrificeForCost {
+            deferred_cost_events,
+            ..
+        }
+        | PendingCostMoveResume::TurnFaceUpCostMove {
+            deferred_cost_events,
+            ..
+        },
+    ) = state.pending_cost_move_resume.as_ref()
     {
         retained.extend(deferred_cost_events.iter().cloned());
     }
