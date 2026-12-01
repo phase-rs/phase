@@ -137,7 +137,13 @@ export function PrintingPickerModal({
         setCode: printing.set,
         collectorNumber: printing.collector_number,
       });
-      if (onApplyPrinting && printingFinishChoices(printing).length > 0) setChosenArtId(printing.id);
+      const choices = onApplyPrinting ? printingFinishChoices(printing) : [];
+      // A printing with one finish (a Surge foil print, a nonfoil-only print)
+      // leaves nothing to choose, so picking its art applies it outright.
+      if (onApplyPrinting && choices.length === 1) {
+        onApplyPrinting(choices[0].finish === "nonfoil" ? undefined : choices[0].finish, printingSource(printing));
+        onClose();
+      } else if (choices.length > 1) setChosenArtId(printing.id);
       else onClose();
     },
     [oracleId, setArtOverride, onApplyPrinting, onClose],
@@ -191,7 +197,11 @@ export function PrintingPickerModal({
           <span className="text-sm text-slate-300">
             {t("finish.label")} · {selectedPrinting.set_name} #{selectedPrinting.collector_number}
           </span>
-          {finishChoices.map(({ finish: choice, label }) => (
+          {finishChoices.length === 1 ? (
+            <span className="rounded-lg border border-white/10 px-3 py-1.5 text-sm text-slate-300">
+              {t(finishChoices[0].label)}
+            </span>
+          ) : finishChoices.map(({ finish: choice, label }) => (
             <button
               key={choice}
               type="button"

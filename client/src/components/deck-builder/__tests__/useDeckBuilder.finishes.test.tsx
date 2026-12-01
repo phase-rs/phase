@@ -385,8 +385,8 @@ it("saves and reopens the printing and finish selected in Choose Art for a sideb
   expect(await screen.findByRole("button", { name: "Normal" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: /#612/ }));
   expect(usePreferencesStore.getState().artOverrides[medallionOracle]?.scryfallId).toBe(etchedMedallion.id);
-  expect(screen.queryByRole("button", { name: "Foil" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Etched" }));
+  // CMM 612 is etched-only, so picking its art applies it without a finish step.
+  expect(screen.queryByRole("button", { name: "Etched" })).not.toBeInTheDocument();
   expect(onClose).toHaveBeenCalledOnce();
   picker.unmount();
   await act(async () => expect(await result.current.handleSave()).toBe("saved"));
