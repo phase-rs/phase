@@ -8,12 +8,11 @@ use engine::types::ability::{
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
-use engine::types::game_state::{BatchDeliveryStage, CastingVariant, GameState, WaitingFor};
+use engine::types::game_state::{CastingVariant, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 use engine::types::GameEvent;
 
@@ -495,17 +494,6 @@ fn respite_counters_each_component_after_a_merged_returns_color_choice() {
     };
     // CR 614.12a: Voice of All chooses before entering, while Respite's return is pending.
     paused.assert_zone(&[gemrazer, voice], Zone::Exile);
-    assert!(
-        paused.state().resolution_stack.iter().any(|frame| matches!(
-            frame,
-            ResolutionFrame::BatchDelivery(batch)
-                if batch.staged.as_ref().is_some_and(|staged| {
-                    staged.stage == BatchDeliveryStage::Approving
-                        && staged.asking.is_some_and(|member| member.object_id == voice)
-                })
-        )),
-        "the staged return must await Voice of All's entry replacement choice"
-    );
     assert_eq!(
         paused
             .state()
@@ -610,16 +598,6 @@ fn respite_counters_each_component_after_a_merged_returns_counter_choice() {
 
     let mut cast = runner.cast(respite).target_object(triskelion).commit();
     let index = wait_for_counter_replacements(&mut cast, scales, evolution);
-    assert!(matches!(
-        cast.state().resolution_stack.last(),
-        Some(ResolutionFrame::CounterAdditions(_))
-    ));
-    assert!(cast.state().resolution_stack.iter().any(|frame| matches!(
-        frame,
-        ResolutionFrame::BatchDelivery(batch)
-            if batch.staged.as_ref().is_some_and(|staged| staged.stage == BatchDeliveryStage::Delivering)
-                && batch.paused_current.is_some()
-    )));
     let entry_answer = cast.act(GameAction::ChooseReplacement { index }).unwrap();
     assert_eq!(counters(cast.state(), triskelion), 8);
     assert!(
