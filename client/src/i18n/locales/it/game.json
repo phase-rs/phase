@@ -869,6 +869,8 @@
     "allTargets": "Tutti i bersagli",
     "moreTargets_one": "+{{count}} altro",
     "moreTargets_other": "+{{count}} altri",
+    "moreTargets_few": "+{{count}} altri",
+    "moreTargets_many": "+{{count}} altri",
     "dockLeft": "Ancora la pila a sinistra",
     "dockRight": "Ancora la pila a destra",
     "casting": "Lancio…",

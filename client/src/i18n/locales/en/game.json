@@ -905,6 +905,8 @@
     "allTargets": "All targets",
     "moreTargets_one": "+{{count}} more",
     "moreTargets_other": "+{{count}} more",
+    "moreTargets_few": "+{{count}} more",
+    "moreTargets_many": "+{{count}} more",
     "dockLeft": "Dock stack on the left",
     "dockRight": "Dock stack on the right",
     "casting": "Casting…",

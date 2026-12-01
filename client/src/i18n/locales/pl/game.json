@@ -869,6 +869,8 @@
     "allTargets": "Wszystkie cele",
     "moreTargets_one": "+{{count}} więcej",
     "moreTargets_other": "+{{count}} więcej",
+    "moreTargets_few": "+{{count}} więcej",
+    "moreTargets_many": "+{{count}} więcej",
     "dockLeft": "Zadokuj stos po lewej",
     "dockRight": "Zadokuj stos po prawej",
     "casting": "Rzucanie…",

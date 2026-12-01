@@ -869,6 +869,8 @@
     "allTargets": "Toutes les cibles",
     "moreTargets_one": "+{{count}} de plus",
     "moreTargets_other": "+{{count}} de plus",
+    "moreTargets_few": "+{{count}} de plus",
+    "moreTargets_many": "+{{count}} de plus",
     "dockLeft": "Ancrer la pile à gauche",
     "dockRight": "Ancrer la pile à droite",
     "casting": "Lancement…",

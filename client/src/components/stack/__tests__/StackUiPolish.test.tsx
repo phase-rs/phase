@@ -267,7 +267,7 @@ describe("stack count and fan", () => {
     expect(Number(covered.style.zIndex)).toBeLessThan(Number(next.style.zIndex));
   });
 
-  it("keeps another entry raised and its target arc active when focus leaves the previously focused entry", async () => {
+  it("keeps keyboard focus raised over pointer hover, then falls back to hover on blur", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1700 });
     const state = seedPanel();
     setGameStoreForTest({ gameState: {
@@ -288,13 +288,11 @@ describe("stack count and fan", () => {
     const hovered = screen.getByRole("group", { name: "Opt" });
     act(() => focused.focus());
     fireEvent.mouseEnter(hovered);
+    expect(Number(focused.style.zIndex)).toBeGreaterThan(Number(hovered.style.zIndex));
+    act(() => focused.blur());
     const raisedZIndex = Number(hovered.style.zIndex);
     expect(raisedZIndex).toBeGreaterThan(Number(focused.style.zIndex));
     await waitFor(() => expect(document.querySelector('path[stroke="#C9B037"]')).toBeInTheDocument());
-    act(() => focused.blur());
-    expect(Number(hovered.style.zIndex)).toBe(raisedZIndex);
-    expect(Number(hovered.style.zIndex)).toBeGreaterThan(Number(focused.style.zIndex));
-    expect(document.querySelector('path[stroke="#C9B037"]')).toBeInTheDocument();
     fireEvent.mouseLeave(hovered);
     expect(Number(hovered.style.zIndex)).toBeLessThan(Number(focused.style.zIndex));
     expect(document.querySelector('path[stroke="#C9B037"]')).not.toBeInTheDocument();

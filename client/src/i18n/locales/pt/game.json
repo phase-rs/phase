@@ -869,6 +869,8 @@
     "allTargets": "Todos os alvos",
     "moreTargets_one": "+{{count}} mais",
     "moreTargets_other": "+{{count}} mais",
+    "moreTargets_few": "+{{count}} mais",
+    "moreTargets_many": "+{{count}} mais",
     "dockLeft": "Encaixar a pilha à esquerda",
     "dockRight": "Encaixar a pilha à direita",
     "casting": "Conjurando…",

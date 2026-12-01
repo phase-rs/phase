@@ -235,8 +235,22 @@ export function StackDisplay({
   // Keep AnimatePresence alive for the render that removes its last child.
   const [panelExited, setPanelExited] = useState(!hasStack);
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const restoreToggleFocus = useRef(false);
+  const toggleCollapsed = (button: HTMLButtonElement) => {
+    restoreToggleFocus.current = document.activeElement === button;
+    setIsCollapsed((collapsed) => !collapsed);
+  };
+  useLayoutEffect(() => {
+    if (!restoreToggleFocus.current) return;
+    restoreToggleFocus.current = false;
+    // The replacement can still be offscreen during the collapse spring.
+    // Focus must not scroll the board's overflow-hidden containing block.
+    toggleRef.current?.focus({ preventScroll: true });
+  }, [isCollapsed]);
   const [viewport, setViewport] = useState(getViewportSize);
   const [hoveredStackEntryId, setHoveredStackEntryId] = useState<ObjectId | null>(null);
+  const [focusedStackEntryId, setFocusedStackEntryId] = useState<ObjectId | null>(null);
   const [pinnedStackEntryId, setPinnedStackEntryId] = useState<ObjectId | null>(null);
   // User-chosen dock edge. Lives in preferences (not local state) because this
   // component unmounts whenever the stack empties — local state would reset the
@@ -272,6 +286,10 @@ export function StackDisplay({
 
   const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean) => {
     setHoveredStackEntryId((current) => hovered ? entryId : current === entryId ? null : current);
+  }, []);
+
+  const handleStackEntryFocus = useCallback((entryId: ObjectId, focused: boolean) => {
+    setFocusedStackEntryId((current) => focused ? entryId : current === entryId ? null : current);
   }, []);
 
   useEffect(() => {
@@ -337,7 +355,9 @@ export function StackDisplay({
   // the raw id against representative-keyed arcs leaves every arc inactive
   // whenever the group that resolves next is coalesced.
   const hoveredEntry = displayStack.find((entry) => entry.id === hoveredStackEntryId);
-  const activeEntry = hoveredEntry?.id ?? pinnedEntry?.id ?? stack[stack.length - 1]?.id;
+  const focusedEntry = displayStack.find((entry) => entry.id === focusedStackEntryId);
+  const inspectedEntryId = focusedEntry?.id ?? hoveredEntry?.id;
+  const activeEntry = inspectedEntryId ?? pinnedEntry?.id ?? stack[stack.length - 1]?.id;
   const activeStackEntryId = activeEntry === undefined
     ? null
     : stackEntryRepresentatives.get(activeEntry) ?? activeEntry;
@@ -471,7 +491,7 @@ export function StackDisplay({
     // Cards overlap to form the stack pile. Raise the inspected card above
     // every sibling so its engine-provided targets, modes, and paid-cost chips
     // remain readable even when it is below the top stack entry.
-    zIndex: entry.id === hoveredStackEntryId ? displayStack.length + 1 : index + 1,
+    zIndex: entry.id === inspectedEntryId ? displayStack.length + 1 : index + 1,
   }));
 
   return (
@@ -503,6 +523,7 @@ export function StackDisplay({
       className="pointer-events-none fixed z-[35]"
       style={panelPositionStyle}
       scaleKey="stack"
+      offsetMode={isCollapsed ? "home" : "saved"}
       resizeCorner={dockedLeft ? "br" : "bl"}
     >
       <AnimatePresence onExitComplete={() => setPanelExited(!useGameStore.getState().gameState?.stack.length)}>
@@ -533,9 +554,10 @@ export function StackDisplay({
           {isCollapsed ? (
             <button
               type="button"
+              ref={toggleRef}
               data-testid="stack-collapsed-tab"
               data-collapsed-peek={COLLAPSED_PEEK_PX}
-              onClick={() => setIsCollapsed(false)}
+              onClick={(event) => toggleCollapsed(event.currentTarget)}
               className={`pointer-events-auto absolute top-1/2 z-20 flex h-16 w-11 -translate-y-1/2 flex-col items-center justify-center gap-1 border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 rounded-r-[8px]" : "left-0 rounded-l-[8px]"}`}
               aria-label={t("stack.expandPanelWithCount", { count: stack.length, next: nextDrawnName })}
               title={t("stack.expandPanelWithCount", { count: stack.length, next: nextDrawnName })}
@@ -582,7 +604,8 @@ export function StackDisplay({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsCollapsed(true)}
+                  ref={toggleRef}
+                  onClick={(event) => toggleCollapsed(event.currentTarget)}
                   className="relative flex h-9 w-[34px] items-center justify-center rounded-md text-gray-400 transition-colors before:absolute before:inset-x-0 before:top-0 before:h-11 before:content-[''] hover:bg-white/8 hover:text-white"
                   aria-label={t("stack.collapsePanel")}
                 >
@@ -639,6 +662,7 @@ export function StackDisplay({
                         isPending={stackEntryDetails[String(entry.id)]?.is_pending}
                         cardSize={cardSize}
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered)}
+                        onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
                         onTap={() => setPinnedStackEntryId(entry.id)}
                         style={entryStyles[index]}
                         pacingMultiplier={pacing}

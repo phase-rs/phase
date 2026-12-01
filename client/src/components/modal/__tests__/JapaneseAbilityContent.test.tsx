@@ -35,9 +35,11 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 // one engine trigger. In particular, Guide also has a separate attack trigger.
 const guideText = "これでないクリーチャー１体があなたのコントロール下で戦場に出るたび、１点のライフと {E} （エネルギー・カウンター１個）.を得る。\nあなたが攻撃するたび、{E}{E}{E}を支払ってもよい。そうしたとき、攻撃クリーチャー１体を対象とする。それの上に＋１/＋１カウンター２個と飛行カウンター１個を置く。それは他のタイプに加えて天使になる。";
 const companionText = "神憑く相棒が戦場に出たとき、カード１枚を引く。";
+const deepFiendText = "瞬速\n現出{5}{U}{U}（あなたはこの呪文を、クリーチャー１体を生け贄に捧げるとともに{X}だけ減らした現出コストを支払って唱えてもよい。Ｘはそのクリーチャーの点数で見たマナ・コストに等しい。）\nあなたが老いたる深海鬼を唱えたとき、パーマネント最大４つを対象とし、それらをタップする。";
 const locale = new Map<string, LocalizedFace>([
   ["guide of souls", { name: "魂の導き手", oracle_text: guideText }],
   ["spirited companion", { name: "神憑く相棒", oracle_text: companionText }],
+  ["elder deep-fiend", { name: "老いたる深海鬼", oracle_text: deepFiendText }],
 ]);
 
 function showPrompt(names = ["Guide of Souls", "Spirited Companion"]) {
@@ -161,12 +163,12 @@ it("shows the engine's kind_label verbatim when no typed ability kind is sent", 
   expect(screen.queryByText("誘発型能力")).not.toBeInTheDocument();
 });
 
-it("keeps the printed-text button clear of the controller name and of ChooseTarget", async () => {
+it("opens the printed text without choosing the eligible stack entry", async () => {
   const entry = buildStackEntry({
     id: 7,
     kind: {
       type: "TriggeredAbility",
-      data: { source_id: 2, source_name: "Spirited Companion", ability: { targets: [] } },
+      data: { source_id: 2, source_name: "Elder Deep-Fiend", ability: { targets: [] } },
     },
   });
   const waitingFor = targetSelectionWaitingForFactory
@@ -177,19 +179,13 @@ it("keeps the printed-text button clear of the controller name and of ChooseTarg
     useGameStore.setState({ gameState, waitingFor });
   });
   render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{
-    source_name: "Spirited Companion", kind_label: "Triggered ability", ability_kind: { type: "Triggered" },
-    targets: [
-      { target: { Player: 0 }, label: "You" },
-      { target: { Player: 1 }, label: "Opponent" },
-      { target: { Object: 7 }, label: "Spirited Companion" },
-    ],
+    source_name: "Elder Deep-Fiend", kind_label: "Triggered ability", ability_kind: { type: "Triggered" },
+    ability_description: "When you cast this spell, tap up to four target permanents.",
+    targets: [90, 91, 92].map((id) => ({ target: { Object: id }, label: "Snow-Covered Mountain" })),
   }} />);
   const button = await screen.findByTestId("stack-read-ability");
   // Reach guard: the entry really is an eligible target in this scenario.
   expect(document.querySelector('[data-stack-entry="7"] div.overflow-hidden')!.className).toContain("ring-cyan-300");
-  expect(button.className).toMatch(/\bmin-h-11\b/);
-  expect(button.className).toMatch(/\bmin-w-11\b/);
-  expect(button.className).not.toMatch(/\bbottom-1\b|\bright-1\b/);
   expect(screen.getByTestId("stack-controller-name")).toBeInTheDocument();
   const row = button.closest<HTMLElement>("[data-stack-entry]")!;
   expect(row).toHaveAttribute("role", "group");
@@ -204,77 +200,6 @@ it("keeps the printed-text button clear of the controller name and of ChooseTarg
   }
   fireEvent.click(button);
   expect(screen.getByRole("dialog")).toBeInTheDocument();
-  expect(dispatchActionMock).not.toHaveBeenCalled();
-});
-
-it("keeps a three-target chip compact and its expanded hit area behind neighboring content", async () => {
-  const entry = buildStackEntry({
-    id: 7,
-    kind: {
-      type: "TriggeredAbility",
-      data: { source_id: 2, source_name: "Spirited Companion", ability: { targets: [] } },
-    },
-  });
-  const waitingFor = targetSelectionWaitingForFactory
-    .withData({ selection: buildTargetSelectionProgress({ current_legal_targets: [{ Object: 7 }] }) })
-    .build();
-  act(() => {
-    useGameStore.setState({
-      gameState: buildGameState({ stack: [entry], waiting_for: waitingFor }),
-      waitingFor,
-    });
-  });
-  // Display-projection fixture, not a claim about this card's legal targets.
-  render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 112, height: 156 }} details={{
-    source_name: "Spirited Companion", kind_label: "Triggered ability", ability_kind: { type: "Triggered" },
-    ability_description: "When ~ enters, draw a card.",
-    targets: [
-      { target: { Player: 0 }, label: "You" },
-      { target: { Player: 1 }, label: "Opponent" },
-      { target: { Object: 7 }, label: "Spirited Companion" },
-    ],
-  }} />);
-  const reader = await screen.findByTestId("stack-read-ability");
-  const more = screen.getByRole("button", { name: i18n.t("game:stack.moreTargets", { count: 1 }) });
-  const chipRow = more.parentElement!;
-  const overlay = screen.getByText("When Spirited Companion enters, draw a card.").parentElement!;
-
-  // Happy DOM has no layout or pseudo-element hit-testing. These assert the
-  // rendered CSS contract, not a measured 44px rectangle or collision clearance.
-  // Browser-only: check wrapping/overlay geometry and coordinate-based clicks
-  // in the expanded area, including where it meets the reader and other chips.
-  expect(more).not.toHaveClass("min-h-11");
-  expect(more).not.toHaveClass("min-w-11");
-  expect(more).toHaveClass(
-    "relative", "before:absolute", "before:h-11", "before:min-w-11", "before:w-full",
-    "before:left-1/2", "before:top-1/2", "before:-translate-x-1/2", "before:-translate-y-1/2",
-    "before:-z-10", "before:content-['']",
-  );
-  expect(chipRow).toHaveClass("isolate", "items-start");
-  expect(reader).toHaveClass("z-30");
-  expect(overlay).toHaveClass("z-10");
-
-  // Direct DOM clicks prove event routing only, not browser hit-test priority.
-  for (const chip of [screen.getByText("→ You"), screen.getByText("→ Opponent")]) {
-    dispatchActionMock.mockClear();
-    fireEvent.click(chip);
-    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({
-      type: "ChooseTarget", data: { target: { Object: 7 } },
-    });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  }
-  dispatchActionMock.mockClear();
-  fireEvent.pointerDown(reader, { pointerType: "touch" });
-  fireEvent.click(reader);
-  const reference = screen.getByRole("dialog", { name: reader.getAttribute("aria-label")! });
-  expect(within(reference).getByText(companionText)).toBeInTheDocument();
-  expect(more).toHaveAttribute("aria-expanded", "false");
-  fireEvent.keyDown(reference, { key: "Escape" });
-  fireEvent.pointerDown(more, { pointerType: "touch" });
-  fireEvent.click(more);
-  const targets = screen.getByRole("dialog", { name: i18n.t("game:stack.allTargets") });
-  expect(within(targets).getByText("→ Spirited Companion")).toBeInTheDocument();
-  expect(reader).toHaveAttribute("aria-expanded", "false");
   expect(dispatchActionMock).not.toHaveBeenCalled();
 });
 

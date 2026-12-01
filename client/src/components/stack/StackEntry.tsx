@@ -46,6 +46,8 @@ interface StackEntryProps {
   cardSize: { width: number; height: number };
   style?: CSSProperties;
   onHoverChange?: (hovered: boolean) => void;
+  /** Keyboard focus is independent of pointer hover, including portal return. */
+  onFocusChange?: (focused: boolean) => void;
   /**
    * Pacing multiplier for the stagger delay, sourced from the engine's
    * StackPressure (see utils/stackPressure.ts). 1.0 = Normal, 0 = Instant
@@ -71,7 +73,7 @@ interface StackEntryProps {
   onTap?: () => void;
 }
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, cardSize, style, onHoverChange, pacingMultiplier = 1, groupCount = 1, details, onTap }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
@@ -261,14 +263,15 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     performEntryAction();
   };
   const handleEntryFocus = (event: FocusEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) return;
-    inspectObject(entry.source_id);
-    onHoverChange?.(true);
+    // React also bubbles focus from body portals; only panel controls raise it.
+    if (!event.currentTarget.contains(event.target)) return;
+    onFocusChange?.(true);
+    if (event.target === event.currentTarget) inspectObject(entry.source_id);
   };
   const handleEntryBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
     inspectObject(null);
-    onHoverChange?.(false);
+    onFocusChange?.(false);
   };
 
   return (
@@ -428,8 +431,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             }
           }}
           renderTrigger={({ ref, open, toggle }) => (
-            // The reader stays at the left middle, clear of the name tag and
-            // ability overlay; near-miss taps must not choose the card.
+            // The reader owns the middle-right slot. Overflow and yield have
+            // separate bottom-corner slots, independent of chip wrapping.
             <button
               ref={ref}
               type="button"
@@ -440,7 +443,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               title={t("stack.readAbility")}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={toggle}
-              className="absolute left-1 top-1/2 z-30 flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-full bg-slate-800/90 text-slate-100 shadow-md ring-1 ring-white/25 hover:bg-slate-700"
+              className="absolute right-1 top-1/2 z-30 flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-full bg-slate-800/90 text-slate-100 shadow-md ring-1 ring-white/25 hover:bg-slate-700"
             >
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true" className="h-4 w-4">
                 <path d="M3 3h5l2 2 2-2h5v13h-5l-2 2-2-2H3V3Zm7 2v13" />
@@ -485,7 +488,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
       {(stormCopyCount !== undefined || revealedLabel !== undefined || targetLabels.length > 0 || paidLabels.length > 0 || contextLabels.length > 0) && (
         <div
-          className={`absolute left-1 right-1 isolate flex flex-wrap items-start gap-1 ${isTriggered ? "pr-11" : ""}`}
+          className={`absolute left-1 right-1 isolate flex flex-wrap items-start gap-1 ${!isSpell ? "pr-12" : ""}`}
           style={{ top: stackFanStepPx(cardSize.height) }}
         >
           {stormCopyCount !== undefined && (
@@ -514,46 +517,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               → {label}
             </span>
           ))}
-          {hiddenTargetCount > 0 && (
-            <PopoverMenu
-              ariaLabel={t("stack.allTargets")}
-              variant="dialog"
-              menuWidthPx={240}
-              // Enlarge only the hit area, behind the other chips within the
-              // isolated row; the reader and bottom overlay stay above the row.
-              renderTrigger={({ ref, open, toggle }) => (
-                <button
-                  ref={ref}
-                  type="button"
-                  aria-haspopup="dialog"
-                  aria-expanded={open}
-                  aria-label={t("stack.moreTargets", { count: hiddenTargetCount })}
-                  title={t("stack.titleTargets", { targets: targetLabels.join(", ") })}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={toggle}
-                  className="relative max-w-full rounded bg-cyan-800/95 px-1.5 py-0.5 text-[8px] font-semibold text-cyan-50 shadow ring-1 ring-cyan-400/60 before:absolute before:left-1/2 before:top-1/2 before:-z-10 before:h-11 before:w-full before:min-w-11 before:-translate-x-1/2 before:-translate-y-1/2 before:content-[''] hover:bg-cyan-700"
-                >
-                  {t("stack.moreTargets", { count: hiddenTargetCount })}
-                </button>
-              )}
-            >
-              {(close) => (
-                <div className="p-3">
-                  <h2 className="text-xs font-semibold uppercase tracking-wide text-cyan-200">{t("stack.allTargets")}</h2>
-                  <ul className="mt-1.5 space-y-1">
-                    {targetLabels.map((label, targetIndex) => (
-                      <li key={`${targetIndex}-${label}`} className="break-words text-sm text-slate-100">
-                        → {label}
-                      </li>
-                    ))}
-                  </ul>
-                  <button type="button" onClick={close} className="mt-3 min-h-11 rounded-lg border border-white/20 px-3 text-sm text-white">
-                    {t("common:actions.close")}
-                  </button>
-                </div>
-              )}
-            </PopoverMenu>
-          )}
           {paidLabels.slice(0, 2).map((label) => (
             <span
               key={`paid-${label}`}
@@ -575,9 +538,48 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </div>
       )}
 
+      {hiddenTargetCount > 0 && (
+        <PopoverMenu
+          ariaLabel={t("stack.allTargets")}
+          variant="dialog"
+          menuWidthPx={240}
+          renderTrigger={({ ref, open, toggle }) => (
+            <button
+              ref={ref}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              aria-label={t("stack.moreTargets", { count: hiddenTargetCount })}
+              title={t("stack.titleTargets", { targets: targetLabels.join(", ") })}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={toggle}
+              className="absolute bottom-1 left-1 z-30 flex h-11 w-11 items-center justify-center rounded bg-cyan-800/95 px-1 text-[8px] font-semibold text-cyan-50 shadow ring-1 ring-cyan-400/60 hover:bg-cyan-700"
+            >
+              <span className="truncate">{t("stack.moreTargets", { count: hiddenTargetCount })}</span>
+            </button>
+          )}
+        >
+          {(close) => (
+            <div className="p-3">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-cyan-200">{t("stack.allTargets")}</h2>
+              <ul className="mt-1.5 space-y-1">
+                {targetLabels.map((label, targetIndex) => (
+                  <li key={`${targetIndex}-${label}`} className="break-words text-sm text-slate-100">
+                    → {label}
+                  </li>
+                ))}
+              </ul>
+              <button type="button" onClick={close} className="mt-3 min-h-11 rounded-lg border border-white/20 px-3 text-sm text-white">
+                {t("common:actions.close")}
+              </button>
+            </div>
+          )}
+        </PopoverMenu>
+      )}
+
       {/* CR 117.3d: discoverable auto-pass (yield) control on triggered abilities.
-          A quiet icon-button (hover-expands to its label; amber when a yield
-          stands) is the trigger; the options menu renders through
+          A fixed-size icon-button (amber when a yield stands) is the trigger;
+          its accessible label and title describe the state. The menu uses
           PopoverMenu — portaled to <body>, so it escapes the stack panel's
           clipping/transform context, paints above the target-arc overlay, and
           dismisses on outside-click/Escape (the bespoke in-card menu did none of
@@ -598,11 +600,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             }
           }}
           renderTrigger={({ ref, open, toggle }) => {
-            // A yield already standing is meaningful *state*, so the active chip
-            // is loud (amber) and always shows its label. An available-but-unused
-            // control is tertiary chrome: a quiet icon that only unfurls its
-            // "Auto-pass" label on hover/focus (progressive disclosure), so it
-            // never out-shouts the card at rest.
+            // A standing yield stays amber without expanding into the reader
+            // or target controls at the compact card minimum.
             const active = matchingYield != null;
             return (
               <button
@@ -615,7 +614,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
                 title={active ? t("priorityYield.menuButtonActive") : t("priorityYield.menuButton")}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={toggle}
-                className={`group absolute right-1 top-1/2 z-30 flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-full p-2 shadow-md ring-1 backdrop-blur-sm transition-colors ${
+                className={`absolute bottom-1 right-1 z-30 flex h-11 w-11 items-center justify-center rounded-full p-2 shadow-md ring-1 backdrop-blur-sm transition-colors ${
                   active
                     ? "bg-amber-500/95 text-black ring-amber-300"
                     : open
@@ -624,13 +623,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
                 }`}
               >
                 <YieldMuteIcon muted={active} />
-                <span
-                  className={`overflow-hidden whitespace-nowrap text-[10px] font-semibold leading-none transition-all duration-150 ${
-                    active
-                      ? "ml-1 max-w-[6rem] opacity-100"
-                      : "ml-0 max-w-0 opacity-0 group-hover:ml-1 group-hover:max-w-[6rem] group-hover:opacity-100 group-focus-visible:ml-1 group-focus-visible:max-w-[6rem] group-focus-visible:opacity-100"
-                  }`}
-                >
+                <span className="sr-only">
                   {active ? t("priorityYield.menuButtonShortActive") : t("priorityYield.menuButtonShort")}
                 </span>
               </button>
@@ -722,10 +715,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           // Touch browsers do not consistently focus buttons on tap. Keep the
           // tooltip's card raised until focus leaves this entry.
           event.currentTarget.focus();
-          onHoverChange?.(true);
           setShowControllerName((shown) => !shown);
         }}
-        onFocus={() => onHoverChange?.(true)}
         onBlur={() => setShowControllerName(false)}
         className="absolute left-[7px] z-20 max-w-[65%] truncate rounded-full px-1.5 text-[10px] font-bold text-black shadow"
         style={{ top: stackNameTagTopPx(cardSize.height), lineHeight: `${STACK_NAME_TAG_HEIGHT_PX}px`, backgroundColor: seatColor }}

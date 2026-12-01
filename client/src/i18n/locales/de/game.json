@@ -869,6 +869,8 @@
     "allTargets": "Alle Ziele",
     "moreTargets_one": "+{{count}} weiteres",
     "moreTargets_other": "+{{count}} weitere",
+    "moreTargets_few": "+{{count}} weitere",
+    "moreTargets_many": "+{{count}} weitere",
     "dockLeft": "Stapel links andocken",
     "dockRight": "Stapel rechts andocken",
     "casting": "Wird gewirkt…",

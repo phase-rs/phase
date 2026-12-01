@@ -905,6 +905,8 @@
     "allTargets": "すべての対象",
     "moreTargets_one": "他{{count}}件",
     "moreTargets_other": "他{{count}}件",
+    "moreTargets_few": "他{{count}}件",
+    "moreTargets_many": "他{{count}}件",
     "dockLeft": "スタックを左に固定",
     "dockRight": "スタックを右に固定",
     "casting": "唱えています…",

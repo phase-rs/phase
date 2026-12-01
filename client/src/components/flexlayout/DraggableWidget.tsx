@@ -22,6 +22,8 @@ interface DraggableWidgetProps {
   scaleKey?: FlexScaleKey;
   /** Corner the resize grip sits at (default bottom-right). */
   resizeCorner?: "br" | "bl";
+  /** A temporary home position, without overwriting the saved expanded offset. */
+  offsetMode?: "saved" | "home";
   children: React.ReactNode;
 }
 
@@ -39,6 +41,7 @@ export function DraggableWidget({
   style,
   scaleKey,
   resizeCorner,
+  offsetMode = "saved",
   children,
 }: DraggableWidgetProps) {
   const {
@@ -55,6 +58,7 @@ export function DraggableWidget({
     y,
     scale,
   } = useDraggableWidget(target);
+  const dragEnabled = offsetMode === "saved" && drag;
   // Counter-translate a ghost outline to the docked home position: the node is
   // transformed by `translate(x,y) scale(s)`, so the ghost's own translate lands
   // in scaled space — dividing by `s` cancels it, placing the ghost exactly on
@@ -65,20 +69,25 @@ export function DraggableWidget({
     <motion.div
       ref={ref}
       data-flex-zone={flexZone}
-      drag={drag}
+      drag={dragEnabled}
       dragMomentum={dragMomentum}
       dragElastic={dragElastic}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      onClickCapture={onClickCapture}
+      onClickCapture={dragEnabled ? onClickCapture : undefined}
       // In edit mode force the node grabbable even if its normal className is
       // `pointer-events-none` (e.g. a zone rail whose dead space must not block
       // the board during play). Outside edit mode, defer to the className.
-      style={{ ...style, ...motionStyle, pointerEvents: drag ? "auto" : undefined }}
+      style={{
+        ...style,
+        ...motionStyle,
+        ...(offsetMode === "home" ? { x: 0, y: 0 } : {}),
+        pointerEvents: dragEnabled ? "auto" : undefined,
+      }}
       // Grab cursor in edit mode signals the whole widget is draggable.
-      className={drag ? `${className ?? ""} cursor-grab active:cursor-grabbing` : className}
+      className={dragEnabled ? `${className ?? ""} cursor-grab active:cursor-grabbing` : className}
     >
-      {dragging && (
+      {dragEnabled && dragging && (
         <motion.div
           aria-hidden
           style={{ x: ghostX, y: ghostY }}
@@ -86,7 +95,7 @@ export function DraggableWidget({
         />
       )}
       {children}
-      {drag && scaleKey && <ResizeHandle scaleKey={scaleKey} corner={resizeCorner} />}
+      {dragEnabled && scaleKey && <ResizeHandle scaleKey={scaleKey} corner={resizeCorner} />}
     </motion.div>
   );
 }
