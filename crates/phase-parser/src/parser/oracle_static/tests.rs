@@ -26747,6 +26747,106 @@ fn secret_arcade_compound_additive_type_static_spans_battlefield_and_stack() {
     }
 }
 
+fn assert_shared_spell_subject(
+    filter: &TargetFilter,
+    types: [TypeFilter; 2],
+    color: Option<ManaColor>,
+) {
+    let TargetFilter::Or { filters } = filter else {
+        panic!("expected a disjunction of spell types, got {filter:?}");
+    };
+    assert_eq!(filters.len(), types.len());
+    let properties: Vec<_> = color
+        .into_iter()
+        .map(|color| FilterProp::HasColor { color })
+        .collect();
+    for ty in types {
+        assert!(filters.iter().any(|branch| matches!(branch,
+            TargetFilter::And { filters }
+                if matches!(filters.as_slice(), [TargetFilter::StackSpell, TargetFilter::Typed(tf)]
+                    if tf.type_filters.as_slice() == std::slice::from_ref(&ty)
+                        && tf.controller == Some(ControllerRef::You)
+                        && tf.properties == properties)
+        )), "missing {ty:?} spell branch with controller You and {properties:?}: {filter:?}");
+    }
+}
+
+#[test]
+fn continuous_grant_shares_spell_scope_controller_and_color_across_types() {
+    for (oracle, keyword, color) in [
+        (
+            "Instant and sorcery spells you control have split second. (As long as a spell with split second is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)",
+            Keyword::SplitSecond,
+            None,
+        ),
+        (
+            "Red instant and sorcery spells you control have lifelink.",
+            Keyword::Lifelink,
+            Some(ManaColor::Red),
+        ),
+    ] {
+        let defs = parse_static_line_multi(oracle);
+        let [def] = defs.as_slice() else {
+            panic!("expected one static for {oracle}, got {defs:?}");
+        };
+        assert_eq!(def.mode, StaticMode::Continuous);
+        assert_eq!(def.modifications, [ContinuousModification::AddKeyword { keyword }]);
+        assert_shared_spell_subject(
+            def.affected.as_ref().expect("affected spells"),
+            [TypeFilter::Instant, TypeFilter::Sorcery],
+            color,
+        );
+    }
+
+    // Destiny Spinner exercises the same subject grammar with different card types.
+    assert_shared_spell_subject(
+        &parse_continuous_subject_filter("Creature and enchantment spells you control").unwrap(),
+        [TypeFilter::Creature, TypeFilter::Enchantment],
+        None,
+    );
+}
+
+#[test]
+fn continuous_grant_keeps_independently_controlled_subject_heads() {
+    // Lo and Li, Twin Tutors uses separate heads with their own controller suffixes.
+    let def = parse_static_line(
+        "Noble creatures you control and Lesson spells you control have lifelink.",
+    )
+    .expect("printed keyword grant");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(
+        def.modifications,
+        [ContinuousModification::AddKeyword {
+            keyword: Keyword::Lifelink
+        }]
+    );
+
+    let Some(TargetFilter::Or { filters }) = def.affected else {
+        panic!("expected two subject branches, got {:?}", def.affected);
+    };
+    assert_eq!(filters.len(), 2);
+    assert!(
+        filters
+            .iter()
+            .any(|branch| matches!(branch, TargetFilter::Typed(tf)
+                if tf.type_filters.contains(&TypeFilter::Creature)
+                    && tf.type_filters.contains(&TypeFilter::Subtype("Noble".into()))
+                    && tf.controller == Some(ControllerRef::You)
+            )),
+        "missing battlefield Noble creatures: {filters:?}"
+    );
+    assert!(
+        filters
+            .iter()
+            .any(|branch| matches!(branch, TargetFilter::And { filters }
+                if matches!(filters.as_slice(), [TargetFilter::StackSpell, TargetFilter::Typed(tf)]
+                    if tf.type_filters.contains(&TypeFilter::Subtype("Lesson".into()))
+                        && tf.controller == Some(ControllerRef::You))
+            )),
+        "missing stack-scoped Lesson spells: {filters:?}"
+    );
+}
+
 // Issue #5740 (no-regression): a single-subject additive-type static with no
 // "spell" word in its subject must be completely unaffected by the new
 // stack-scoping — still a plain battlefield `Typed` filter.

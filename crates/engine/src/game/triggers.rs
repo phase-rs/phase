@@ -1292,6 +1292,12 @@ pub fn install_delayed_trigger(
     mut trigger: DelayedTrigger,
     _events: &mut Vec<GameEvent>,
 ) {
+    // CR 603.7 + CR 608.2c: a delayed triggered ability resolves as its own ability, so a
+    // player action the creating resolution performed ("this way") must never satisfy a
+    // guard in the delayed body. The payload is normally built from a fresh definition
+    // context; this clear is the single install boundary that also covers a caller which
+    // cloned a resolving ability into the payload.
+    trigger.ability.context.performed_actions_this_way.clear();
     // CR 603.7a: a caller that did not stamp the origin is identified by what it installs.
     if trigger.ability.delayed_origin.is_none() {
         trigger.ability.delayed_origin = delayed_ability_origin(
@@ -12742,6 +12748,67 @@ pub(crate) fn claim_trigger_event_occurrences(
             scope,
         });
     state.consumed_before_priority_trigger_events.extend(claims);
+}
+
+/// CR 608.2c + CR 603.2c: the discards delivered by this completed
+/// instruction form one occurrence for ordinary triggers. Queue them before
+/// another instruction can discard. CR 603.3 + CR 603.3b: placement
+/// remains at the priority boundary. Delayed collectors can still see
+/// the raw reports.
+pub(crate) fn collect_completed_hand_discard(
+    state: &mut GameState,
+    events: &[GameEvent],
+    instruction_start: usize,
+    positions: &[usize],
+) {
+    if positions.is_empty()
+        || triggered_mana_sidecar_owns_local_collection(state)
+        || !super::announcement_triggers::ordinary_resolution_owns_inline_trigger_span(
+            state,
+            instruction_start,
+            events.len(),
+        )
+    {
+        return;
+    }
+
+    let unclaimed = unclaimed_trigger_events_from(
+        events,
+        0,
+        TriggerCollectionRequester::Ordinary,
+        &state.consumed_before_priority_trigger_events,
+    );
+    if !positions
+        .iter()
+        .all(|position| unclaimed.positions.binary_search(position).is_ok())
+    {
+        return;
+    }
+
+    // A first-discard limit is consumed during collection. An earlier or
+    // interleaved discard still owed to the action scan must keep its order.
+    let is_next_discard_group = unclaimed
+        .positions
+        .iter()
+        .copied()
+        .filter(|&position| matches!(events[position], GameEvent::Discarded { .. }))
+        .take(positions.len())
+        .eq(positions.iter().copied());
+    if !is_next_discard_group {
+        return;
+    }
+
+    let scan: Vec<_> = positions
+        .iter()
+        .map(|&position| events[position].clone())
+        .collect();
+    collect_triggers_into_deferred(state, &scan);
+    claim_trigger_event_occurrences(
+        state,
+        events,
+        positions.iter().copied(),
+        ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+    );
 }
 
 /// Collect `events`' triggers into the queue stamped `origin`: a priority
