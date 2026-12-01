@@ -25,10 +25,10 @@ use crate::analysis::resource::{
 };
 use crate::game::engine::{
     announced_target_pins, apply_for_seat_with_mode, certify_object_growth_frames,
-    clear_frame_bookkeeping, counted_offer, derived_fodder_class, has_no_loss_axis,
+    clear_frame_bookkeeping, counted_offer, derived_fodder_classes, has_no_loss_axis,
     minted_battlefield_ids, object_decision_source, period_sign_check, pinnable_mana_color,
-    pinned_decisions_to_points, proliferate_pins, relieved_period_delta, replay_bounded_offer,
-    PeriodSign, PublicFinalizeMode, SimulationProbeGuard, MAX_OBJECT_GROWTH,
+    pinned_decisions_to_points, proliferate_pins, relieved_period_delta, repetition_budget,
+    replay_bounded_offer, PeriodSign, PublicFinalizeMode, SimulationProbeGuard, MAX_OBJECT_GROWTH,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
@@ -76,8 +76,9 @@ pub enum OfferRefusal {
     /// represent. This is an engine limit, not a rules outcome: the replay propagates it so the
     /// public shortcut entry can reject the take instead of silently stopping the repetition.
     LifeChangeUnrepresentable { player: PlayerId },
-    /// CR 732.2a: the period's growth copies its own trigger's source, and only the unbounded
-    /// road certifies such a period; any other road would perform its count.
+    /// CR 732.2a: the period's growth copies its own trigger's source, each repetition resolves
+    /// more than the last and a loss may end it, which neither the law, the unbounded road's, nor
+    /// the threshold, a repeated loss's, counts.
     UncertifiedMultiplier,
 }
 
@@ -100,7 +101,7 @@ pub(crate) struct PeriodItem {
     point: Option<ChoicePoint>,
     /// CR 603.3b: for a trigger order, the triggers it placed, in the order it placed them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    order: Option<Vec<Label>>,
+    ordered: Option<Vec<Label>>,
 }
 
 /// CR 732.2a: the plays and answers of a confirmed period, as an offer carries them to its take.
@@ -541,11 +542,11 @@ fn period_items(
                     minted_since: entry.next_object_id,
                     cost_move: None,
                     point: None,
-                    order: None,
+                    ordered: None,
                 });
             }
             let minted_since = entries[at.saturating_sub(len)].next_object_id;
-            let (action, play, cost_move, mandatory_answer, point, order) = match &entry.kind {
+            let (action, play, cost_move, mandatory_answer, point, ordered) = match &entry.kind {
                 EntryKind::Play { action, .. } => (
                     action,
                     Some((entry.depth, entry.prompt)),
@@ -563,7 +564,7 @@ fn period_items(
                     cost_move,
                     optional,
                     point,
-                    order,
+                    ordered,
                     ..
                 } => (
                     action,
@@ -571,7 +572,7 @@ fn period_items(
                     cost_move.clone(),
                     *optional == AnswerOptionality::Mandatory,
                     *point,
-                    order.clone(),
+                    ordered.clone(),
                 ),
                 // The replay keeps the stored preferences, which answer it again.
                 EntryKind::Resolution { .. } | EntryKind::Remembered { .. } => return None,
@@ -585,7 +586,7 @@ fn period_items(
                 minted_since,
                 cost_move,
                 point,
-                order,
+                ordered,
             })
         })
         .collect()
@@ -1489,32 +1490,36 @@ pub(crate) fn ordered_labels(state: &GameState, order: &[usize]) -> Option<Vec<L
     order.iter().map(|&at| labels.get(at).cloned()).collect()
 }
 
-/// CR 603.3b + CR 732.2a: at a prompt holding every trigger `recorded` placed and more equal ones
-/// of the same classes, the prompt indices that place the recorded triggers as the record did,
-/// each further trigger directly after the last recorded one of its class, in prompt order.
-/// `None` at any other prompt, which the recorded indices answer.
+/// CR 603.3b + CR 732.2a: at a grown prompt, one holding every trigger `recorded` placed and more,
+/// the prompt indices that keep the record's order. `None` at any other prompt, which the recorded
+/// indices answer.
+// CR 603.2c: an event with several occurrences triggers an ability once for each, so a prompt
+// holding the record several times over is ordered as that many recorded prompts in turn; what
+// is left of a class follows the last the record placed of it, and an unrecorded class is last.
 pub(crate) fn grown_order(recorded: &[Label], prompt: &[Label]) -> Option<Vec<usize>> {
-    fn classes(labels: &[Label]) -> BTreeSet<&Occurrence> {
-        labels.iter().map(|(class, _)| class).collect()
-    }
-    if prompt.len() <= recorded.len()
-        || !recorded.iter().all(|label| prompt.contains(label))
-        || classes(recorded) != classes(prompt)
-    {
+    if prompt.len() <= recorded.len() || !recorded.iter().all(|label| prompt.contains(label)) {
         return None;
     }
+    let held = |labels: &[Label], class: &Occurrence| {
+        labels.iter().filter(|(held, _)| held == class).count()
+    };
+    let records = (recorded.iter())
+        .map(|(class, _)| held(prompt, class) / held(recorded, class))
+        .fold(prompt.len(), usize::min);
     let mut order: Vec<Label> = Vec::with_capacity(prompt.len());
-    for (at, label) in recorded.iter().enumerate() {
-        order.push(label.clone());
-        if !recorded[at + 1..].iter().any(|later| later.0 == label.0) {
-            order.extend(
-                prompt
-                    .iter()
-                    .filter(|unheld| unheld.0 == label.0 && !recorded.contains(unheld))
-                    .cloned(),
-            );
+    for record in 1..=records {
+        for (at, (class, rank)) in recorded.iter().enumerate() {
+            let each = held(recorded, class);
+            order.push((class.clone(), (record - 1) * each + rank));
+            let placed = recorded[..=at].iter().filter(|(c, _)| c == class).count();
+            if record == records && placed == each {
+                let held = prompt.iter().filter(|(c, _)| c == class);
+                order.extend(held.filter(|(_, rank)| *rank >= records * each).cloned());
+            }
         }
     }
+    let unrecorded = |(class, _): &&Label| held(recorded, class) == 0;
+    order.extend(prompt.iter().filter(unrecorded).cloned());
     order_indices(prompt, &order)
 }
 
@@ -2388,9 +2393,9 @@ fn answer(
             .as_ref()
             .map_or(&[][..], |recorded| recorded.chosen.as_slice());
         // CR 603.3b + CR 732.2a: at a grown prompt the record's order answers by the triggers it
-        // placed, an equal trigger it never saw following its class; any other prompt takes the
-        // recorded indices, as today. The keyed answer submits no preference.
-        let keyed = match &item.order {
+        // placed; any other prompt takes the recorded indices, as today. The keyed answer submits
+        // no preference.
+        let keyed = match &item.ordered {
             Some(recorded) => {
                 let Some(prompt) = point_labels(replay) else {
                     continue;
@@ -2408,14 +2413,6 @@ fn answer(
         } else {
             action
         };
-        // CR 603.3b + CR 732.2a: an ordering prompt that has grown since the record answered it,
-        // as a self-copying token's trigger joins each repetition, takes the record's order
-        // extended by trigger.
-        let action = item
-            .ordered
-            .as_deref()
-            .and_then(|recorded| grown_order(&point_labels(replay)?, recorded))
-            .map_or(action, |order| GameAction::OrderTriggers { order });
         let offered = item
             .cost_move
             .as_ref()
@@ -3083,34 +3080,44 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         }
         (sign, _) => sign,
     };
-    // CR 732.2a: only the unbounded road certifies a self-multiplying period; elsewhere its count
-    // would be performed.
-    if matches!(sign, Ok(PeriodSign::Spend | PeriodSign::LossAxis(_)))
-        && derived_fodder_class(&s_n, &s_n1)
-            .is_some_and(|(class, _)| admitted_only_as_self_multiplying(&class))
-    {
-        return Err(OfferRefusal::UncertifiedMultiplier);
-    }
-    // CR 732.2a: a loop that "repeats a specified number of times" is offered at a count its take
-    // performs. A period whose second repetition resolves more than its first, as one whose
-    // self-copying tokens each trigger again, grows past the last repetition every time, so only
-    // performing it counts the repetitions a take reaches: it is the counting replay's, as a spend
-    // is.
+    let multiplies_itself = derived_fodder_classes(&s_n, &s_n1).is_some_and(|classes| {
+        (classes.iter()).any(|(class, _)| admitted_only_as_self_multiplying(class))
+    });
     let resolutions = |events: &[GameEvent]| {
         events
             .iter()
             .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
             .count()
     };
+    // CR 732.2a: a period whose second repetition resolves more than its first, as one whose
+    // self-copying tokens each trigger again, grows past the last repetition every time.
+    let grows_each_time = second == CycleEnd::CameRound
+        && resolutions(&events[second_from..]) > resolutions(&events[first_from..second_from]);
+    if multiplies_itself && grows_each_time && matches!(sign, Ok(PeriodSign::LossAxis(_))) {
+        return Err(OfferRefusal::UncertifiedMultiplier);
+    }
+    // CR 707.2 + CR 732.2a: a certified law counts a self-multiplying period in closed form.
+    let multiplying = (multiplies_itself && matches!(sign, Ok(PeriodSign::Unbounded(_))))
+        .then(|| {
+            crate::analysis::repetition_delta::certify(
+                [&s_n, &s_n1, current],
+                |state| normalize_period_frame(state, &items, &Written::NONE),
+                holder,
+            )
+            .and_then(|certified| certified.object_law())
+        })
+        .flatten();
+    // CR 732.2a: a loop that "repeats a specified number of times" is offered at a count its take
+    // performs, so only performing a period that grows each time, without a certified law, counts
+    // the repetitions a take reaches: it is the counting replay's, as a spend is.
     let sign = match sign {
         Ok(PeriodSign::Unbounded(_))
-            if second == CycleEnd::CameRound
+            if multiplying.is_none()
+                && grows_each_time
                 && verdict
                     != ObjectGrowthVerdict::ResourceRecurrence(Some(
                         RecurrenceCover::GrowthRead,
-                    ))
-                && resolutions(&events[second_from..])
-                    > resolutions(&events[first_from..second_from]) =>
+                    )) =>
         {
             Ok(PeriodSign::Spend)
         }
@@ -3125,7 +3132,9 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     }
     // CR 732.2a + CR 118.3: the count is the repetitions the reducer performs, and the offer
     // states no other.
-    let count_by_replay = |choices: &[PinnedDecision]| -> Result<Confirmation, OfferRefusal> {
+    let count_by_replay = |choices: &[PinnedDecision],
+                           limit: u32|
+     -> Result<Confirmation, OfferRefusal> {
         let points = pinned_decisions_to_points(choices, frame, holder)
             .ok_or(OfferRefusal::UnanswerablePrompt)?;
         let mut frames = Vec::new();
@@ -3155,9 +3164,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 &mut replay.clone(),
                 &repetition,
                 count.repetitions,
-                crate::game::period_batch::Until::Count(
-                    crate::game::engine::MAX_SHORTCUT_CYCLES.saturating_sub(count.repetitions),
-                ),
+                crate::game::period_batch::Until::Count(limit.saturating_sub(count.repetitions)),
                 None,
             );
             count.repetitions += counted.repetitions;
@@ -3185,7 +3192,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     };
     let mut performed_reaches = Vec::new();
     let mut recorded = None;
-    let mut multiplying = None;
     let (delta, departure, bounded, growth, counted_by) = match sign {
         Err(refusal) => return Err(refusal),
         Ok(PeriodSign::Unbounded(_))
@@ -3196,20 +3202,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         }
         Ok(PeriodSign::Unbounded(unbounded)) => {
             let (delta, departure) = *unbounded;
-            // CR 732.2a: a self-multiplying period is offered only with its law certified.
-            if derived_fodder_class(&s_n, &s_n1)
-                .is_some_and(|(class, _)| admitted_only_as_self_multiplying(&class))
-            {
-                multiplying = Some(
-                    crate::analysis::repetition_delta::certify(
-                        [&s_n, &s_n1, current],
-                        |state| normalize_period_frame(state, &items, &Written::NONE),
-                        holder,
-                    )
-                    .and_then(|certified| certified.object_law())
-                    .ok_or(OfferRefusal::UncertifiedMultiplier)?,
-                );
-            }
             (delta, departure, None, growth, CountedBy::Threshold)
         }
         // CR 704.5a + CR 732.2a: a loss period may be repeated only up to the threshold crossings
@@ -3311,11 +3303,19 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             // performance, and that count is published when it reaches further.
             if !in_class_reads(first_frames.iter().chain(second_frames.iter().flatten())).is_empty()
             {
-                let counted = count_by_replay(&choices);
+                // The life series' engine limit binds here too: a saturated life total is performed.
+                let limit = repetition_budget(
+                    frame,
+                    &ResourceVector::period(&s_n, &s_n1),
+                    &repetition_growth.0,
+                    None,
+                );
+                let counted = count_by_replay(&choices, limit)
+                    .map(|counted| (counted.bounded.as_ref().map_or(0, reach), counted));
                 match (&best, counted) {
-                    (None, counted) if explained => return counted,
-                    (Some((_, kept, ..)), Ok(counted))
-                        if counted.bounded.as_ref().map_or(0, reach) > reach(kept) =>
+                    (None, counted) if explained => return counted.map(|(_, counted)| counted),
+                    (Some((_, kept, ..)), Ok((count, counted)))
+                        if count > reach(kept) && count <= limit =>
                     {
                         return Ok(counted);
                     }
@@ -3345,7 +3345,9 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 }
             }
         }
-        Ok(PeriodSign::Spend) => return count_by_replay(&choices),
+        Ok(PeriodSign::Spend) => {
+            return count_by_replay(&choices, crate::game::engine::MAX_SHORTCUT_CYCLES)
+        }
     };
     let added_per_repetition = if bounded.is_none() {
         ResourceVector::delta(&ResourceVector::period(&s_n, &s_n1), &delta)
@@ -5222,7 +5224,8 @@ mod tests {
     }
 
     /// CR 603.3b + CR 732.2a: a recorded order answers a grown prompt by placing each further
-    /// equal trigger beside its class, as the record placed that class, and no other prompt.
+    /// equal trigger beside its class, as the record placed that class, a class it never ordered
+    /// last, and no other prompt.
     #[test]
     fn a_recorded_order_places_unrecorded_equal_triggers_beside_their_class() {
         let occurrence = |name: &str, text: &str| Occurrence::of(name, Some(&text.to_string()));
@@ -5261,7 +5264,7 @@ mod tests {
         );
         // Larger, holding every recorded trigger, but of a class the record never ordered.
         let mixed = labels(&[&scute, &carnival, &retreat, &chancery]);
-        assert_eq!(grown_order(&record, &mixed), None);
+        assert_eq!(grown_order(&record, &mixed), Some(vec![2, 0, 3, 1]));
         // No larger than the record, even where its indices differ from the record's labels.
         let reprinted = labels(&[&chancery, &scute, &retreat]);
         for prompt in [&small, &reprinted] {
@@ -5274,6 +5277,8 @@ mod tests {
     /// CR 603.3b + CR 732.2a: a grown ordering prompt keeps the record's order by trigger, not by
     /// position, wherever in the prompt the triggers the record never saw stand; a prompt that has
     /// not grown, or no longer holds a trigger the record ordered, is not answered this way.
+    /// CR 603.2c: a prompt holding the record several times over, each Goblin Krenko makes
+    /// triggering Intruder Alarm and Soul Warden once, repeats its order.
     #[test]
     fn a_grown_ordering_prompt_keeps_the_record_by_trigger() {
         let occurrence = |name: &str| Occurrence {
@@ -5288,10 +5293,12 @@ mod tests {
             occurrence("A"),
             occurrence("B"),
         ]);
-        assert_eq!(grown_order(&prompt, &recorded), Some(vec![3, 0, 1, 2]));
+        assert_eq!(grown_order(&recorded, &prompt), Some(vec![3, 0, 2, 1]));
         assert_eq!(grown_order(&recorded, &recorded), None);
         let without_b = ranked(vec![occurrence("A"), occurrence("A"), occurrence("C")]);
-        assert_eq!(grown_order(&without_b, &recorded), None);
+        assert_eq!(grown_order(&recorded, &without_b), None);
+        let doubled = ranked(["A", "B", "A", "B", "A"].map(occurrence).to_vec());
+        assert_eq!(grown_order(&recorded, &doubled), Some(vec![1, 0, 3, 2, 4]));
     }
 
     /// CR 603.3b: an order sequence that ends the loop is found though every repeated order
@@ -5496,7 +5503,7 @@ mod tests {
             minted_since: 0,
             cost_move: None,
             point: None,
-            order: None,
+            ordered: None,
         };
         let items = [answer.clone(), answer];
         let mut done = [false; 2];
@@ -5598,7 +5605,7 @@ mod tests {
             minted_since: 0,
             cost_move: None,
             point: None,
-            order: None,
+            ordered: None,
         };
         let alternating = [item(false, true), item(false, true)];
         assert!(!cycle_complete(&alternating, &[true, false]));
@@ -5919,7 +5926,7 @@ mod tests {
                 asked_by: Some(0),
                 cost_move: None,
                 point: None,
-                order: None,
+                ordered: None,
             },
         );
         assert_eq!(

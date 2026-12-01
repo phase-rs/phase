@@ -527,16 +527,17 @@ fn performs_every_repetition() -> bool {
 }
 
 thread_local! {
-    static TALLY: std::cell::RefCell<Option<OccurrenceTally>> =
+    static TALLY: std::cell::RefCell<Option<(Settles, OccurrenceTally)>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// D6: while held, the stack's resolver tallies a self-multiplying run of the repetition.
-struct TallyingOccurrences(Option<OccurrenceTally>);
+/// While held, the stack's resolver tallies a self-multiplying run of the repetition, its
+/// members settling where the certified repetitions do.
+struct TallyingOccurrences(Option<(Settles, OccurrenceTally)>);
 
 impl TallyingOccurrences {
-    fn enter() -> Self {
-        Self(TALLY.with(|tally| tally.replace(Some(OccurrenceTally::Idle))))
+    fn enter(settles: Settles) -> Self {
+        Self(TALLY.with(|tally| tally.replace(Some((settles, OccurrenceTally::Idle)))))
     }
 }
 
@@ -546,8 +547,8 @@ impl Drop for TallyingOccurrences {
     }
 }
 
-/// The held guard's run state, or `None` outside the guard.
-pub(crate) fn with_tally<R>(read: impl FnOnce(&mut OccurrenceTally) -> R) -> Option<R> {
+/// The held guard's settle mode and run state, or `None` outside the guard.
+pub(crate) fn with_tally<R>(read: impl FnOnce(&mut (Settles, OccurrenceTally)) -> R) -> Option<R> {
     TALLY.with(|tally| tally.borrow_mut().as_mut().map(read))
 }
 
@@ -735,8 +736,18 @@ pub(crate) fn perform(
                             .map_or(GroupAnswer::Refused, GroupAnswer::Certified)
                         };
                         match answer {
+                            // CR 732.2a: a multiplying law counts a period only over its offer's own
+                            // pair, so one met here is applied only where the count left is within
+                            // the object ceiling's count from the pair's first repetition.
                             GroupAnswer::Certified(delta)
-                                if grown == 0 || delta.leaf() == GrowthLeaf::SelfMultiplying =>
+                                if match delta.object_law() {
+                                    Some(law) => {
+                                        let (first, growth) = delta.budget();
+                                        left(&run.count)
+                                            <= repetition_budget(state, first, growth, Some(law))
+                                    }
+                                    None => grown == 0,
+                                } =>
                             {
                                 break delta
                             }
@@ -803,7 +814,7 @@ pub(crate) fn perform(
         if k >= 1 {
             run.applied(k);
         }
-        let _tally = tallies.then(TallyingOccurrences::enter);
+        let _tally = tallies.then(|| TallyingOccurrences::enter(delta.settles()));
         if !run.one_after(state, &mut last) {
             break;
         }

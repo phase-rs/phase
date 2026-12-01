@@ -7177,7 +7177,46 @@ fn grown_token_multiplies_itself(o: &GameObject) -> bool {
         })
 }
 
-/// CR 707.2: `o` is a grown object the cover admits only because it multiplies itself.
+fn ability_definition_only_creates_tokens(
+    ability: &crate::types::ability::AbilityDefinition,
+) -> bool {
+    use crate::types::ability::{Effect, TargetFilter};
+    if ability.target_prompt.is_some() {
+        return false;
+    }
+    match &*ability.effect {
+        Effect::Token { .. } => {}
+        Effect::CopyTokenOf {
+            target: TargetFilter::SelfRef,
+            ..
+        } => {}
+        Effect::CreateTokenCopyFromPool { .. } => {}
+        _ => return false,
+    }
+    if let Some(sub) = &ability.sub_ability {
+        ability_definition_only_creates_tokens(sub)
+    } else {
+        true
+    }
+}
+
+/// CR 603.2 + CR 732.2a: a token on the battlefield whose only triggers create tokens or copy itself
+/// (e.g. Scute Swarm tokens in a self-copying loop) and cannot fire as it leaves the battlefield.
+fn grown_token_triggers_only_reproduce_self(o: &GameObject) -> bool {
+    o.is_token
+        && o.zone == Zone::Battlefield
+        && object_is_inert_except_triggers(o)
+        && o.trigger_definitions.iter_all().all(|entry| {
+            let def = &entry.definition;
+            !crate::game::trigger_matchers::trigger_can_fire_as_its_object_leaves(def)
+                && def
+                    .execute
+                    .as_deref()
+                    .is_some_and(ability_definition_only_creates_tokens)
+        })
+}
+
+/// CR 707.2: `o` is a grown object that multiplies itself and that no inertness reading admits.
 pub(crate) fn admitted_only_as_self_multiplying(o: &GameObject) -> bool {
     grown_token_multiplies_itself(o)
         && !(object_is_inert(o)
@@ -7191,6 +7230,7 @@ fn grown_object_is_inert(o: &GameObject) -> bool {
         || grown_token_triggers_only_on_itself(o)
         // CR 707.2: a copy of its own source mints one more member of the grown class.
         || grown_token_multiplies_itself(o)
+        || grown_token_triggers_only_reproduce_self(o)
 }
 
 /// CR 602.2: [`grown_objects_are_inert`], except that a grown token untapped in `current`, and in

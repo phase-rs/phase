@@ -241,14 +241,14 @@ mod tests {
         assert_eq!(receipt.excluded, vec![excluded]);
         assert_eq!(receipt.resulting_order[2], excluded);
         assert_eq!(live.library_of(player), &expected);
-        assert_eq!(receipt.pre_word_pos, before.rng_word_pos);
+        assert_eq!(receipt.pre_word_pos, before.rng.high_water());
         assert_eq!(receipt.post_word_pos, rng.get_word_pos());
 
         let mut replay = before;
         let mut replay_events = Vec::new();
         apply_resolved_library_shuffle(&mut replay, &receipt, &mut replay_events).unwrap();
         assert_eq!(replay.library_of(player), live.library_of(player));
-        assert_eq!(replay.rng_word_pos, live.rng_word_pos);
+        assert_eq!(replay.rng.high_water(), live.rng.high_water());
         assert_eq!(replay_events, live_events);
         assert_eq!(live_events.len(), 1);
     }

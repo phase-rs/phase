@@ -371,7 +371,7 @@ pub enum EntryKind {
         /// The decision point the answered prompt is, which the every-option proof enumerates.
         point: Option<crate::analysis::decision_template::ChoicePoint>,
         /// CR 603.3b: for a trigger order, the triggers it placed, in the order it placed them.
-        order: Option<Vec<crate::game::period_confirm::Label>>,
+        ordered: Option<Vec<crate::game::period_confirm::Label>>,
     },
     /// CR 603.5: an optional answer a stored preference gave, which a replay answers again from
     /// the same store.
@@ -1519,7 +1519,7 @@ pub(crate) fn begin_action(
             Choice::Answer(answer) => {
                 let optional = answer_optionality(&state.waiting_for, answer);
                 let point = state.waiting_for.option_point();
-                let order = match action {
+                let ordered = match action {
                     GameAction::OrderTriggers { order } => {
                         crate::game::period_confirm::ordered_labels(state, order)
                     }
@@ -1537,7 +1537,7 @@ pub(crate) fn begin_action(
                         asked_by,
                         cost_move: None,
                         point,
-                        order,
+                        ordered,
                     },
                     depth,
                     prompt,

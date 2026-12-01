@@ -627,6 +627,73 @@ fn printed_energy_initial_confirmation_refuses_when_cycle_unrepresentable_withou
     );
 }
 
+/// CR 107.14 + CR 732.2a: a batched take honours the bound a performed one does. Four Decoction
+/// Modules refund one energy more than each Robot's `{E}{E}{E}` (an energy gained and three paid
+/// each repetition), so the offer states the repetitions the nearer `u32` counter holds, and the
+/// take lands it on the limit whether its middle repetitions are applied or performed.
+#[test]
+fn a_batched_energy_take_lands_on_the_limit_a_performed_take_lands_on() {
+    use engine::game::period_batch::PerformEveryRepetition;
+    const FIT: u32 = 8;
+    type Seed = fn(&mut engine::types::player::Player);
+    type Read = fn(&engine::types::player::Player) -> u32;
+    let rows: [(Seed, Read); 2] = [
+        (|p| p.energy = u32::MAX - FIT - 1, |p| p.energy),
+        (
+            |p| p.energy_paid_or_lost_this_turn = u32::MAX - 3 * (FIT + 1),
+            |p| p.energy_paid_or_lost_this_turn,
+        ),
+    ];
+    for (seed, read) in rows {
+        let (mut state, line) = setup_energy_activation_loop(false, 4);
+        let index = energy_activation_index(&state, line);
+        seed(&mut state.players[P0.0 as usize]);
+        energy_activation_period(&mut state, line, index);
+        let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+            panic!("offered: {:?}", state.waiting_for);
+        };
+        assert_eq!(
+            (schema.iteration_count.clone(), schema.deliverable_capacity),
+            (IterationCount::Fixed(FIT), FIT)
+        );
+        let made = robots(&state);
+
+        engine::game::perf_counters::reset_take_cost();
+        let mut batched = state.clone();
+        take_recorded(&mut batched, FIT);
+        let records = take_cost_records();
+        assert!(
+            records.iter().any(|record| record.applied > 0),
+            "reach: the take applied its middle repetitions: {records:?}"
+        );
+        let mut performed = state.clone();
+        {
+            let _every = PerformEveryRepetition::enter();
+            take_recorded(&mut performed, FIT);
+        }
+        for taken in [&batched, &performed] {
+            assert_eq!(read(&taken.players[P0.0 as usize]), u32::MAX);
+            assert_eq!(robots(taken), made + FIT as usize);
+        }
+
+        let mut over = state.clone();
+        engine::game::engine::apply_as_current(
+            &mut over,
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(FIT + 1),
+                template: None,
+            },
+        )
+        .expect("a refused declaration is handed back");
+        assert!(
+            matches!(over.waiting_for, WaitingFor::Priority { player } if player == P0),
+            "{:?}",
+            over.waiting_for
+        );
+        assert_eq!(robots(&over), made);
+    }
+}
+
 const PRIMAL_PRAYERS: &str = "When this enchantment enters, you get {E}{E} (two energy counters).\nYou may cast creature spells with mana value 3 or less by paying {E} rather than paying their mana costs. If you cast a spell this way, you may cast it as though it had flash.";
 
 /// CR 107.14 + CR 118.9 + CR 601.2f/h: casting a creature spell via Primal Prayers' printed

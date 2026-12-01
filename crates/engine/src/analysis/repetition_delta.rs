@@ -3423,12 +3423,14 @@ impl AdvanceOperands for ResolvedLibraryShuffleCommand {
             player: _,
             precondition_order,
             resulting_order,
+            excluded,
             pre_word_pos: _,
             post_word_pos: _,
             cause,
         } = self;
         precondition_order.operands(f);
         resulting_order.operands(f);
+        excluded.operands(f);
         cause.operands(f);
     }
 }
@@ -3983,6 +3985,7 @@ impl AdvanceOperands for PendingForwardedZoneResult {
 impl AdvanceOperands for SpellContext {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            resolving_controller: _,
             delayed_watch_incarnation,
             settled_damage_guards: _,
             parked_damage_batch: _,
@@ -4040,6 +4043,7 @@ impl AdvanceOperands for SpellContext {
             object_player_assignment: _,
             pending_choice_member,
             trigger_bound_player: _,
+            performed_actions_this_way: _,
         } = self;
         delayed_watch_incarnation.operands(f);
         granting_object.operands(f);
@@ -5214,6 +5218,7 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::StationTarget { .. }
             | WaitingFor::SaddleMount { .. }
             | WaitingFor::ScryChoice { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::RippleRevealChoice { .. }
             | WaitingFor::RippleBottomOrder { .. }
             | WaitingFor::RevealUntilBottomOrder { .. }
@@ -5364,6 +5369,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::CommitAssistPayment { .. }
             | GameAction::MulliganDecision { .. }
             | GameAction::ReorderHand { .. }
+            | GameAction::ArrangeLibraryTop { .. }
             | GameAction::BackToManaPayment
             | GameAction::SpendPoolMana { .. }
             | GameAction::UnspendPoolMana { .. }
@@ -8090,6 +8096,79 @@ fn leaf_of(plan: &[Planned]) -> GrowthLeaf {
     }
 }
 
+/// CR 613.1 + CR 732.2c: where the applied repetitions settle. The engine reads CR 732.2c as
+/// no player receiving priority inside a stretch, so a settle there is owed only to a read of
+/// derived state by what the stretch applies or by the next settle's own comparison with the
+/// last. `AtEnd` needs the measured pair, applied from `s0` with no settle, to reach `s2`, and
+/// no functioning dynamic quantity to apply to a recipient of its counter adds, whose record
+/// copies that recipient's characteristics.
+fn settles(frames: [&GameState; 3], second: &RepetitionSlice, strides: &Strides) -> Settles {
+    let [s0, s1, s2] = frames;
+    let Some(first) = slice_between(s0, s1) else {
+        return Settles::AtEachPoint;
+    };
+    let unread = || {
+        let mut applied = s0.clone();
+        apply_slice_settling(&mut applied, &first, Settles::AtEnd, |_| {}).ok()?;
+        Marks::of(s0).restore_advanced(&Strides::measure(s0, s1)?, &mut applied)?;
+        apply_slice_settling(&mut applied, second, Settles::AtEnd, |_| {}).ok()?;
+        Marks::of(s1).restore_advanced(strides, &mut applied)?;
+        repetition_states_equal(&applied, s2).then_some(())
+    };
+    let recipients: BTreeSet<ObjectId> = [&first, second]
+        .into_iter()
+        .flat_map(|slice| &slice.entries)
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ObjectCounter(ResolvedObjectCounterCommand {
+                object,
+                edit: ResolvedObjectCounterEdit::Add { .. },
+                ..
+            })) => Some(object.object_id),
+            _ => None,
+        })
+        .collect();
+    // CR 611.3a: a quantified effect applies to whatever its affected filter admits, judged
+    // with the controller the layers use.
+    let unquantified = || {
+        let quantified: Vec<_> = frames
+            .iter()
+            .map(|frame| {
+                layers::collect_shared_active_continuous_effects_matching(frame, |m| {
+                    quantity::continuous_modification_dynamic_quantity(m).is_some()
+                })
+                .0
+            })
+            .collect();
+        recipients.iter().all(|&id| {
+            let mut present = frames
+                .iter()
+                .zip(&quantified)
+                .filter(|(frame, _)| frame.objects.contains_key(&id))
+                .peekable();
+            present.peek().is_some()
+                && present.all(|(frame, effects)| {
+                    !effects.iter().any(|effect| {
+                        let controller = layers::active_effect_condition_controller(frame, effect);
+                        filter::matches_target_filter(
+                            frame,
+                            id,
+                            &effect.affected_filter,
+                            &filter::FilterContext::from_source_with_controller(
+                                effect.source_id,
+                                controller,
+                            ),
+                        )
+                    })
+                })
+        })
+    };
+    if unread().is_some() && unquantified() {
+        Settles::AtEnd
+    } else {
+        Settles::AtEachPoint
+    }
+}
+
 /// The second measured repetition's slice and what it takes to advance it to the next one.
 struct Measured {
     advanced: RepetitionSlice,
@@ -8232,82 +8311,8 @@ impl Measured {
             }
         };
         let segment = Segment::measure(frames, holder, watches.as_deref(), second, first);
-        let settles = self.settles(frames);
+        let settles = settles(frames, &self.advanced, &self.strides);
         Some(self.delta_from(frames, segment, settles))
-    }
-
-    /// CR 613.1 + CR 732.2c: where the applied repetitions settle. The engine reads CR 732.2c as
-    /// no player receiving priority inside a stretch, so a settle there is owed only to a read of
-    /// derived state by what the stretch applies or by the next settle's own comparison with the
-    /// last. `AtEnd` needs the measured pair, applied from `s0` with no settle, to reach `s2`, and
-    /// no functioning dynamic quantity to apply to a recipient of its counter adds, whose record
-    /// copies that recipient's characteristics.
-    fn settles(&self, frames: [&GameState; 3]) -> Settles {
-        let [s0, s1, s2] = frames;
-        let Some(first) = slice_between(s0, s1) else {
-            return Settles::AtEachPoint;
-        };
-        let unread = || {
-            let mut applied = s0.clone();
-            apply_slice_settling(&mut applied, &first, Settles::AtEnd, |_| {}).ok()?;
-            Marks::of(s0).restore_advanced(&Strides::measure(s0, s1)?, &mut applied)?;
-            apply_slice_settling(&mut applied, &self.advanced, Settles::AtEnd, |_| {}).ok()?;
-            self.marks.restore_advanced(&self.strides, &mut applied)?;
-            repetition_states_equal(&applied, s2).then_some(())
-        };
-        let recipients: BTreeSet<ObjectId> = [&first, &self.advanced]
-            .into_iter()
-            .flat_map(|slice| &slice.entries)
-            .filter_map(|entry| match &entry.command {
-                Some(ResolvedRulesCommand::ObjectCounter(ResolvedObjectCounterCommand {
-                    object,
-                    edit: ResolvedObjectCounterEdit::Add { .. },
-                    ..
-                })) => Some(object.object_id),
-                _ => None,
-            })
-            .collect();
-        // CR 611.3a: a quantified effect applies to whatever its affected filter admits, judged
-        // with the controller the layers use.
-        let unquantified = || {
-            let quantified: Vec<_> = frames
-                .iter()
-                .map(|frame| {
-                    layers::collect_shared_active_continuous_effects_matching(frame, |m| {
-                        quantity::continuous_modification_dynamic_quantity(m).is_some()
-                    })
-                    .0
-                })
-                .collect();
-            recipients.iter().all(|&id| {
-                let mut present = frames
-                    .iter()
-                    .zip(&quantified)
-                    .filter(|(frame, _)| frame.objects.contains_key(&id))
-                    .peekable();
-                present.peek().is_some()
-                    && present.all(|(frame, effects)| {
-                        !effects.iter().any(|effect| {
-                            let controller =
-                                layers::active_effect_condition_controller(frame, effect);
-                            filter::matches_target_filter(
-                                frame,
-                                id,
-                                &effect.affected_filter,
-                                &filter::FilterContext::from_source_with_controller(
-                                    effect.source_id,
-                                    controller,
-                                ),
-                            )
-                        })
-                    })
-            })
-        };
-        if unread().is_some() && unquantified() {
-            Settles::AtEnd
-        } else {
-            Settles::AtEachPoint
-        }
     }
 
     /// The delta that applies the repetitions after the one starting at `frames[2]`.
@@ -9636,7 +9641,6 @@ impl ObjectLaw {
 /// A multiplying delta's measurements (D3′), and what its repetitions are applied from (D4).
 #[derive(Debug, Clone)]
 struct MultiplyingDelta {
-    segment: Segment,
     objects: ObjectLaw,
     template: Template,
     /// Slice 1 without members 2..m.
@@ -9823,8 +9827,13 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
     let mut sampler = Sampler::start(watches.as_deref().unwrap_or_default(), s1);
     let mut applied = s1.clone();
     apply_slice_observing(&mut applied, &second, |state| sampler.sample(state)).ok()?;
-    Marks::of(s1).restore_advanced(&Strides::measure(s1, s2)?, &mut applied)?;
+    let strides = Strides::measure(s1, s2)?;
+    Marks::of(s1).restore_advanced(&strides, &mut applied)?;
     if !repetition_states_equal(&applied, s2) {
+        return None;
+    }
+    // CR 732.2a: a law no later repetition can be applied by counts nothing for an offer or a take.
+    if !Segment::measure(frames, holder, watches.as_deref(), sampler, None).repeats() {
         return None;
     }
     let objects = ObjectLaw::measure(frames, runs, factor)?;
@@ -9833,10 +9842,9 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
     Some(CertifiedDelta {
         start: Marks::of(s2),
         start_lengths: JournalLengths::of(&s2.resolved_rules_journal),
-        settles: Settles::AtEachPoint,
+        settles: settles(frames, &second, &strides),
         budget: (later.advanced_by(&growth, 1), growth),
         stride: Stride::Multiplying(MultiplyingDelta {
-            segment: Segment::measure(frames, holder, watches.as_deref(), sampler, None),
             objects,
             remainder,
             anchors: laid.anchors,
@@ -10407,6 +10415,26 @@ impl Segment {
             watches: sampled,
         }
     }
+
+    /// Whether every later repetition answers what the measured one did: every watch's margins
+    /// are equal across the three frames, and no life charge or growth of one moves.
+    // CR 608.2h: each member's answer is determined as it resolves, and certification fixed those
+    // answers at the measured repetition's boundaries, so no boundary offset is read here.
+    fn repeats(&self) -> bool {
+        self.watches.as_ref().is_some_and(|watches| {
+            watches.iter().all(|watch| {
+                watch
+                    .margins
+                    .iter()
+                    .all(|margin| *margin == watch.margins[0])
+            })
+        }) && self
+            .loss
+            .seat_life_charge
+            .iter()
+            .chain(&self.loss.seat_life_charge_growth)
+            .all(|(_, charge)| *charge == 0)
+    }
 }
 
 /// CR 732.2a: the first repetition r in `1..=horizon` from the segment's start at some boundary
@@ -10528,30 +10556,8 @@ pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32)
         } => steady_breakpoint(positional, segment, frame, horizon),
         Stride::Grouped(_) => grouped_walk(delta, &mut frame.clone(), horizon)
             .unwrap_or_else(|(repetition, _)| Some(repetition)),
-        Stride::Multiplying(multiplying) => multiplying_breakpoint(&multiplying.segment, horizon),
+        Stride::Multiplying(_) => None,
     }
-}
-
-/// D7′: `Some(1)` within `horizon` unless every watch's margins are equal across the three
-/// frames and every life charge and its growth is 0.
-fn multiplying_breakpoint(segment: &Segment, horizon: u32) -> Option<u32> {
-    // CR 608.2h: each member's answer is determined as it resolves; certification fixed those
-    // answers at the measured repetition's boundaries, which every later repetition repeats, so
-    // only margins, life charges and growth are read here.
-    let still = segment.watches.as_ref().is_some_and(|watches| {
-        watches.iter().all(|watch| {
-            watch
-                .margins
-                .iter()
-                .all(|margin| *margin == watch.margins[0])
-        })
-    }) && segment
-        .loss
-        .seat_life_charge
-        .iter()
-        .chain(&segment.loss.seat_life_charge_growth)
-        .all(|(_, charge)| *charge == 0);
-    (!still && horizon >= 1).then_some(1)
 }
 
 /// What [`apply_to_breakpoint`] left on the state it was given.
@@ -10583,7 +10589,7 @@ pub(crate) fn apply_to_breakpoint(
             segment,
             ..
         } => steady_breakpoint(positional, segment, state, horizon),
-        Stride::Multiplying(multiplying) => multiplying_breakpoint(&multiplying.segment, horizon),
+        Stride::Multiplying(_) => None,
         Stride::Grouped(_) => {
             let walked = grouped_walk(delta, state, horizon);
             let k = match walked {
@@ -12105,11 +12111,10 @@ mod tests {
     use crate::types::zones::Zone;
     use std::collections::{HashMap, HashSet};
 
-    /// K4′: a multiplying segment is performed from its first repetition unless every watch's
-    /// margins stay equal and no life charge or growth moves; a boundary offset certification
-    /// fixed is not read.
+    /// A multiplying segment repeats only where every watch's margins stay equal and no life
+    /// charge or growth moves; a boundary offset certification fixed is not read.
     #[test]
-    fn a_multiplying_segment_performs_any_moving_quantity() {
+    fn a_multiplying_segment_repeats_only_where_no_quantity_moves() {
         let segment = |watches: Option<Vec<SampledWatch>>, charge| Segment {
             holder: PlayerId(0),
             loss: PeriodicDelta {
@@ -12126,23 +12131,19 @@ mod tests {
             }])
         };
         let legs = [
-            ("G-shaped", watch([0, 0, 0], vec![[1, 1], [0, 0]]), 0, None),
+            ("G-shaped", watch([0, 0, 0], vec![[1, 1], [0, 0]]), 0, true),
             (
                 "interior crossing",
                 watch([0, 0, 0], vec![[-1, -1]]),
                 0,
-                None,
+                true,
             ),
-            ("moving margins", watch([3, 4, 5], vec![[0, 0]]), 0, Some(1)),
-            ("life charge", watch([0, 0, 0], vec![[0, 0]]), 2, Some(1)),
-            ("no watches", None, 0, Some(1)),
+            ("moving margins", watch([3, 4, 5], vec![[0, 0]]), 0, false),
+            ("life charge", watch([0, 0, 0], vec![[0, 0]]), 2, false),
+            ("no watches", None, 0, false),
         ];
-        for (name, watches, charge, breakpoint) in legs {
-            assert_eq!(
-                multiplying_breakpoint(&segment(watches, charge), 10),
-                breakpoint,
-                "{name}"
-            );
+        for (name, watches, charge, repeats) in legs {
+            assert_eq!(segment(watches, charge).repeats(), repeats, "{name}");
         }
     }
 

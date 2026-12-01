@@ -1,6 +1,6 @@
 use crate::analysis::repetition_delta::{position_eq, tally_members, JournalLengths};
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::game::period_batch::{apply_slice_settling, with_tally, Settles};
+use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
     CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
@@ -4798,7 +4798,9 @@ pub(crate) enum OccurrenceTally {
 /// more and applies members 3..m from member 2's live part; the consumed count, or `None` when
 /// the ordinary path resolves the top.
 fn tally_occurrences(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<u32> {
-    let tally = with_tally(|tally| std::mem::replace(tally, OccurrenceTally::Spent))?;
+    let (settles, tally) = with_tally(|(settles, tally)| {
+        (*settles, std::mem::replace(tally, OccurrenceTally::Spent))
+    })?;
     let top_is = |run: &[CapturedBatchMember], at: usize| {
         run.get(at)
             .is_some_and(|member| top_matches_captured_member(state, member))
@@ -4835,9 +4837,10 @@ fn tally_occurrences(state: &mut GameState, events: &mut Vec<GameEvent>) -> Opti
             let consumed = tally_members(&start, resolved, state, &run[1].entry, &members)
                 .and_then(|slice| {
                     let mut tallied = state.clone();
-                    apply_slice_settling(&mut tallied, &slice, Settles::AtEachPoint, |_| {})
-                        .ok()
-                        .map(|()| tallied)
+                    apply_slice_settling(&mut tallied, &slice, settles, |_| {}).ok()?;
+                    crate::game::layers::mark_layers_full(&mut tallied);
+                    crate::game::layers::flush_layers(&mut tallied);
+                    Some(tallied)
                 })
                 .and_then(|tallied| {
                     *state = tallied;
@@ -4849,7 +4852,7 @@ fn tally_occurrences(state: &mut GameState, events: &mut Vec<GameEvent>) -> Opti
         | OccurrenceTally::Measured { .. }
         | OccurrenceTally::Spent => (OccurrenceTally::Spent, None),
     };
-    with_tally(|tally| *tally = next);
+    with_tally(|(_, tally)| *tally = next);
     consumed
 }
 

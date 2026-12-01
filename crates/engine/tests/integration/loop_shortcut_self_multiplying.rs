@@ -6,30 +6,33 @@
 //! landfall triggers each Scute and Retreat, Chancery's entry trigger returns Chancery, Retreat
 //! untaps the Gardener, and each Scute makes a copy of itself at six or more lands.
 
-use engine::analysis::decision_template::IterationCount;
+use engine::analysis::decision_template::{IterationCount, PinnedDecision};
+use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::repetition_delta::{
     certified_leaf_for_tests, layout_for_tests, predicted_run_for_tests, repetition_state_diff,
     GrowthLeaf, ObjectLaw, Placement,
 };
 use engine::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
-use engine::game::engine::certify_object_growth_frames_for_tests;
+use engine::game::engine::{apply, certify_object_growth_frames_for_tests};
 use engine::game::perf_counters::{
-    arm_repetition_capture, reset_take_cost, take_cost_records, take_repetition_captures,
-    RepetitionCapture, TakeCostRecord,
+    arm_repetition_capture, period_batch_counters, reset_take_cost, take_cost_records,
+    take_repetition_captures, RepetitionCapture, TakeCostRecord,
 };
 use engine::game::period_batch::PerformEveryRepetition;
 use engine::game::period_confirm::{confirm_for_tests, OfferRefusal};
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::zones::create_object;
 use engine::types::ability::{Effect, TapStateChange, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 use crate::loop_period_remade_token_source::{repetitions, take_recorded};
+use crate::loop_period_trigger_driven_offer::recorded_declaration;
 use crate::support::shared_card_db;
 
 const SCUTE: &str = "Scute Swarm";
@@ -375,19 +378,34 @@ fn the_take_of_a_self_multiplying_loop_performs_every_repetition() {
     }
 }
 
+/// The offered count, and the take of it: the events and the end state.
+fn taken_at_the_offered_count(board: &Board) -> (u32, GameState, TakeCostRecord) {
+    let Some(IterationCount::Fixed(n)) = offered_count(board.state()) else {
+        panic!("no count offered: {:?}", refusals(board.state()));
+    };
+    reset_take_cost();
+    let mut taken = board.state().clone();
+    take_recorded(&mut taken, n);
+    let [record]: [TakeCostRecord; 1] = take_cost_records()
+        .try_into()
+        .unwrap_or_else(|records: Vec<_>| panic!("{} take records", records.len()));
+    (n, taken, record)
+}
+
 /// O4: a split first order (CR 603.3b) leaves a repetition two runs of Scute triggers, which no
-/// multiplying law certifies, so it is not offered; the identity order on the same board is,
-/// at the count its four Scutes' copies fit under the object ceiling: 4(2^k − 1) ≤ 16 000.
+/// multiplying law certifies, so the counting replay counts it and its take performs the count:
+/// each repetition doubles the four Scutes (CR 707.2). The identity order on the same board is
+/// certified, so it is offered at the count its copies fit under the object ceiling:
+/// 4(2^k − 1) ≤ 16 000.
 #[test]
-fn a_split_first_order_is_refused_and_the_identity_order_offered() {
+fn a_split_first_order_is_counted_by_replay_and_the_identity_order_by_its_law() {
     let mut split = board(2, 6, &[], LoopDetectionMode::Interactive);
-    assert_eq!(split.repetition(Order::Split), Stop::Priority);
+    assert_eq!(split.repetition(Order::Split), Stop::Offer);
     assert_eq!(named(split.state(), SCUTE), 4);
-    let refused = refusals(split.state());
-    assert!(
-        refused.contains(&OfferRefusal::UncertifiedMultiplier),
-        "{refused:?}"
-    );
+    let (n, taken, record) = taken_at_the_offered_count(&split);
+    assert!(n >= 2, "the offer repeats the loop: {n}");
+    assert_eq!((record.delivered, record.applied), (n, 0));
+    assert_eq!(named(&taken, SCUTE), 4 * 2usize.pow(n));
 
     let mut identity = board(2, 6, &[], LoopDetectionMode::Interactive);
     assert_eq!(identity.repetition(Order::Printed), Stop::Offer);
@@ -398,42 +416,137 @@ fn a_split_first_order_is_refused_and_the_identity_order_offered() {
     );
 }
 
-/// O5: a self-multiplying period the counting replay would count is refused; the refusal is the
-/// road's, not the cover's.
+/// Carnival of Souls ("Whenever a creature enters, you lose 1 life and add {B}.") makes the
+/// period a spend, which the counting replay counts. With two Scutes and 19 life at the offer, the
+/// repetitions make 2, 4 and 8 copies, and the 16 of a fourth would lose P0 the game (CR 704.5a).
 #[test]
-fn a_self_multiplying_period_with_a_spend_is_refused() {
+fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
     let mut board = board(1, 6, &["Carnival of Souls"], LoopDetectionMode::Interactive);
-    assert_eq!(board.repetition(Order::Printed), Stop::Priority);
-    assert_eq!(named(board.state(), SCUTE), 2);
-    let refused = refusals(board.state());
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    assert_eq!(
+        (named(board.state(), SCUTE), board.state().players[0].life),
+        (2, 19)
+    );
+    let (n, taken, _) = taken_at_the_offered_count(&board);
+    assert_eq!(n, 3);
+    assert_eq!(
+        (named(&taken, SCUTE), taken.players[0].life),
+        (16, 19 - (2 + 4 + 8))
+    );
+}
+
+/// Impact Tremors ("Whenever a creature you control enters, this enchantment deals 1 damage
+/// to each opponent.") makes the period a loss whose size doubles each repetition, which neither
+/// the law nor the threshold authority counts, so it is refused. P1 at 3 life is left 2 by the
+/// first repetition, and the second's two copies end the game (CR 704.5a) before anything grows
+/// again: that repetition is offered, and taking it wins.
+#[test]
+fn a_self_multiplying_period_with_a_growing_loss_is_refused_until_one_repetition_ends_the_game() {
+    let tremors = |life| {
+        let mut board = board(1, 6, &["Impact Tremors"], LoopDetectionMode::Interactive);
+        board.runner.state_mut().players[1].life = life;
+        let stop = board.repetition(Order::Printed);
+        assert_eq!(
+            (named(board.state(), SCUTE), board.state().players[1].life),
+            (2, life - 1)
+        );
+        (stop, board)
+    };
+    let (stop, at_twenty) = tremors(20);
+    assert_eq!(stop, Stop::Priority);
+    let refused = refusals(at_twenty.state());
     assert!(
         refused.contains(&OfferRefusal::UncertifiedMultiplier),
         "{refused:?}"
     );
-    assert!(
-        !refused
-            .iter()
-            .any(|refusal| matches!(refusal, OfferRefusal::Cover(_))),
-        "{refused:?}"
-    );
+
+    let (stop, at_three) = tremors(3);
+    assert_eq!(stop, Stop::Offer);
+    let (n, taken, _) = taken_at_the_offered_count(&at_three);
+    assert_eq!(n, 1);
+    assert_eq!(taken.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
 }
 
-/// C1 + C3: the cover certifies board G's frames, and a repetition that mints copies and Insects
-/// is still refused by the single-class check.
+/// Kiki-Jiki ("{T}: Create a token that's a copy of target nonlegendary creature you control,
+/// except it has haste. Sacrifice it at the beginning of the next end step.") makes one Scute
+/// Swarm each repetition and Intruder Alarm untaps it. No land enters, so no copy copies itself
+/// and the growth is linear: the period is offered at the shortcut's count and, beside Impact
+/// Tremors, at the life P1 has left, one a repetition. So is Sporemound's ("Landfall — Whenever a
+/// land you control enters, create a 1/1 green Saproling creature token."), whose trigger makes
+/// tokens that are not copies of it.
 #[test]
-fn the_cover_admits_self_copies_of_one_class_only() {
+fn a_minted_token_maker_that_never_triggers_is_offered_as_linear() {
+    let db = shared_card_db().expect("the integration card database");
+    for (copied, extra, count) in [
+        (SCUTE, None, 1000),
+        (SCUTE, Some("Impact Tremors"), 18),
+        ("Sporemound", None, 1000),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let kiki = scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+        let source = scenario.add_real_card(P0, copied, Zone::Battlefield, db);
+        for name in ["Intruder Alarm"].into_iter().chain(extra) {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for _ in 0..2 {
+            runner.activate(kiki, 0).target_object(source).resolve();
+            if offered_count(runner.state()).is_some() {
+                break;
+            }
+        }
+        let offer = runner.state().clone();
+        assert_eq!(
+            (named(&offer, copied), offered_count(&offer)),
+            (3, Some(IterationCount::Fixed(count))),
+            "{copied} {extra:?}"
+        );
+        let mut taken = offer.clone();
+        take_recorded(&mut taken, 5);
+        assert_eq!(named(&taken, copied), 3 + 5, "{copied} {extra:?}");
+        let lost = if extra.is_some() { 5 } else { 0 };
+        assert_eq!(
+            taken.players[1].life,
+            offer.players[1].life - lost,
+            "{copied} {extra:?}"
+        );
+    }
+}
+
+/// The cover certifies board G's frames, and the frames of a repetition that mints
+/// copies and Insects, two classes whose triggers make only tokens (CR 111.1); the mixed period's
+/// split runs certify no law, so its offer is the counting replay's and its take delivers both
+/// classes.
+#[test]
+fn the_cover_admits_every_class_a_self_copying_period_mints() {
     let g = frames(1, 6, Order::Printed, 3);
     let verdict = certify_object_growth_frames_for_tests([&g[0], &g[1], &g[2]], &[], P0);
     assert_eq!(verdict, ObjectGrowthVerdict::FodderGrowth([vec![], vec![]]));
 
-    let mixed = frames(2, 5, Order::Split, 3);
-    for (before, after) in [(&mixed[0], &mixed[1]), (&mixed[1], &mixed[2])] {
+    let mixed = frames(2, 5, Order::Split, 4);
+    for (before, after) in [(&mixed[1], &mixed[2]), (&mixed[2], &mixed[3])] {
         assert!(named(after, SCUTE) > named(before, SCUTE));
         assert!(named(after, "Insect") > named(before, "Insect"));
     }
     let verdict =
-        certify_object_growth_frames_for_tests([&mixed[0], &mixed[1], &mixed[2]], &[], P0);
-    assert!(!verdict.certifies(), "{verdict:?}");
+        certify_object_growth_frames_for_tests([&mixed[1], &mixed[2], &mixed[3]], &[], P0);
+    assert_eq!(verdict, ObjectGrowthVerdict::FodderGrowth([vec![], vec![]]));
+
+    let mut board = board(2, 5, &[], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Split), Stop::Offer);
+    let before = (named(board.state(), SCUTE), named(board.state(), "Insect"));
+    assert_eq!(before, (3, 1));
+    let (n, taken, record) = taken_at_the_offered_count(&board);
+    assert_eq!((record.delivered, record.applied), (n, 0));
+    // The record's first Scute trigger resolves last, at five lands, and makes the one Insect of
+    // its repetition; each other trigger copies (CR 608.2h).
+    let scutes = (0..n).fold(before.0, |scutes, _| 2 * scutes - 1);
+    assert_eq!(
+        (named(&taken, SCUTE), named(&taken, "Insect")),
+        (scutes, before.1 + n as usize)
+    );
 }
 
 /// The leaf and object law `certify` gives three consecutive repetition starts.
@@ -546,6 +659,151 @@ fn a_self_multiplying_offer_is_counted_under_the_object_ceiling() {
     }
 }
 
+/// CR 707.2: a period whose run doubles but that moves a quantity a later repetition would answer
+/// by has no law: `board`'s offer is the counting replay's (no unbounded axis), and its take
+/// resolves every Scute trigger of the `n` repetitions offered, each of which makes one copy,
+/// beside `others` tokens a repetition.
+fn assert_counted_by_replay(board: &Board, n: u32, others: usize) -> GameState {
+    assert_eq!(
+        (offered_count(board.state()), offered_axes(board.state())),
+        (Some(IterationCount::Fixed(n)), Some(vec![])),
+        "{:?}",
+        refusals(board.state())
+    );
+    let scutes = named(board.state(), SCUTE);
+    reset_take_cost();
+    let mut taken = board.state().clone();
+    let created = created_per_repetition(&take_recorded(&mut taken, n).events);
+    let [record]: [TakeCostRecord; 1] = take_cost_records()
+        .try_into()
+        .unwrap_or_else(|records: Vec<_>| panic!("{} take records", records.len()));
+    assert_eq!((record.delivered, record.applied), (n, 0));
+    assert_eq!(named(&taken, SCUTE), scutes * 2usize.pow(n));
+    let last = scutes * 2usize.pow(n - 1);
+    assert_eq!(created.first(), Some(&(scutes + others)));
+    assert_eq!(created.last(), Some(&(last + others)));
+    taken
+}
+
+/// A moving condition: Leonin Vanguard ("At the beginning of combat on your turn, if you
+/// control three or more creatures, …") counts the creatures each repetition adds.
+#[test]
+fn a_doubling_period_beside_a_moving_condition_is_counted_by_replay() {
+    let mut board = board(1, 6, &["Leonin Vanguard"], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    assert_counted_by_replay(&board, 7, 0);
+}
+
+/// A moving survival margin: Vinelasher Kudzu ("Landfall — Whenever a land you control enters,
+/// put a +1/+1 counter on this creature.") gains one toughness each repetition (CR 704.5f).
+#[test]
+fn a_doubling_period_beside_a_moving_toughness_is_counted_by_replay() {
+    let mut board = board(1, 6, &["Vinelasher Kudzu"], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    assert_counted_by_replay(&board, 7, 0);
+}
+
+/// A life charge: Ob Nixilis, the Fallen ("Landfall — Whenever a land you control enters, you
+/// may have target player lose 3 life. If you do, put three +1/+1 counters on Ob Nixilis.") costs
+/// P0, who targets itself, 3 life each repetition (CR 119.3). Under Solemnity ("… Counters can't be
+/// put on artifacts, creatures, enchantments, or lands.") the charge is all that moves.
+#[test]
+fn a_doubling_period_that_costs_life_is_counted_by_replay() {
+    let mut board = board(
+        1,
+        6,
+        &["Ob Nixilis, the Fallen", "Solemnity"],
+        LoopDetectionMode::Interactive,
+    );
+    board.runner.state_mut().players[0].life = 40;
+    let stop = board.repetition_with(Order::Printed, |state| match &state.waiting_for {
+        WaitingFor::TriggerTargetSelection { target_slots, .. }
+            if target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Player(P0)) =>
+        {
+            Some(GameAction::SelectTargets {
+                targets: vec![TargetRef::Player(P0)],
+            })
+        }
+        _ => None,
+    });
+    assert_eq!((stop, board.state().players[0].life), (Stop::Offer, 37));
+    let taken = assert_counted_by_replay(&board, 7, 0);
+    assert_eq!(taken.players[0].life, 37 - 7 * 3);
+}
+
+/// Puts `count` cards in P1's library.
+fn stock_library(board: &mut Board, count: u64) {
+    for card in 0..count {
+        create_object(
+            board.runner.state_mut(),
+            CardId(9_000 + card),
+            P1,
+            "Forest".to_string(),
+            Zone::Library,
+        );
+    }
+}
+
+/// CR 701.17b: Ruin Crab ("Landfall — Whenever a land you control enters, each opponent mills three
+/// cards.") mills P1's last three cards in the offer's first repetition and none after it, so the
+/// offer's pair has no law and every later pair has one. No repetition counts by it.
+#[test]
+fn a_doubling_law_of_a_later_pair_counts_nothing() {
+    let mut board = board(1, 6, &["Ruin Crab"], LoopDetectionMode::Interactive);
+    stock_library(&mut board, 6);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    assert_eq!(board.state().players[1].library.len(), 3);
+    let taken = assert_counted_by_replay(&board, 7, 0);
+    assert_eq!(taken.players[1].library.len(), 0);
+}
+
+/// Kiki-Jiki ("{T}: Create a token that's a copy of target nonlegendary creature you control,
+/// except it has haste. …") copying Dryad Arbor beside Scute Swarm, Retreat to Coralhelm and four
+/// Forests: each repetition's copy is a land, so lands rise by one a repetition.
+fn kiki_board() -> (Board, ObjectId) {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let kiki = scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+    let arbor = scenario.add_real_card(P0, "Dryad Arbor", Zone::Battlefield, db);
+    for name in [SCUTE, "Retreat to Coralhelm"]
+        .into_iter()
+        .chain(["Forest"; 4])
+    {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let board = Board {
+        runner,
+        gardener: kiki,
+        chancery: arbor,
+    };
+    (board, arbor)
+}
+
+/// One repetition of [`kiki_board`]: Kiki-Jiki copies `arbor` and Retreat untaps it.
+fn kiki_repetition(board: &mut Board, arbor: ObjectId) -> Stop {
+    board.repetition_with(Order::Printed, |state| match &state.waiting_for {
+        WaitingFor::TargetSelection { .. } => Some(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(arbor)],
+        }),
+        _ => None,
+    })
+}
+
+/// A moving count: six lands from the first copy on, one more each repetition, so every Scute
+/// trigger copies (CR 608.2h) while the count its condition reads moves.
+#[test]
+fn a_doubling_period_whose_land_count_moves_is_counted_by_replay() {
+    let (mut board, arbor) = kiki_board();
+    assert_eq!(kiki_repetition(&mut board, arbor), Stop::Offer);
+    assert_eq!(named(board.state(), SCUTE), 2);
+    assert_counted_by_replay(&board, 7, 1);
+}
+
 /// K1 under Doubling Season: each Scute trigger makes two copies (CR 614.1a), read off the slice,
 /// so with three Scutes at the offer, 3(3^k − 1) ≤ 16 000 gives 7.
 #[test]
@@ -559,6 +817,32 @@ fn a_doubled_self_copy_is_counted_from_the_copies_it_made() {
     );
     assert_eq!(named(board.state(), SCUTE), 3);
     assert_eq!(offered_count(board.state()), Some(IterationCount::Fixed(7)));
+}
+
+/// Chatterfang, Squirrel General ("If one or more tokens would be created under your control,
+/// those tokens plus that many 1/1 green Squirrel creature tokens are created instead.") makes a
+/// Squirrel beside each copy, so a period mints two classes, and the one that multiplies itself
+/// is counted by its law: with two Scutes at the offer, 2·2(2^k − 1) ≤ 16 000 gives 11. The take
+/// applies its middle repetitions and reaches what performing them all reaches (CR 111.1).
+#[test]
+fn a_period_minting_a_second_class_is_counted_by_its_law() {
+    let mut board = board(
+        1,
+        6,
+        &["Chatterfang, Squirrel General"],
+        LoopDetectionMode::Interactive,
+    );
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    let offer = board.state().clone();
+    assert_eq!((named(&offer, SCUTE), named(&offer, "Squirrel")), (2, 1));
+    assert_eq!(offered_count(&offer), Some(IterationCount::Fixed(11)));
+    let ([(batched, _), (performed, _)], record, _) = take_both_ways(&offer, 5);
+    assert_eq!(record.applied, 2);
+    assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
+    assert_eq!(
+        (named(&batched, SCUTE), named(&batched, "Squirrel")),
+        (64, 63)
+    );
 }
 
 /// The TokenCreated events of each repetition a take's events record.
@@ -616,10 +900,20 @@ fn assert_take_applies(
     created: [[usize; 2]; 2],
 ) {
     assert_eq!(board.repetition(order), Stop::Offer);
-    let offer = board.state().clone();
-    let at_offer = named(&offer, SCUTE);
-    let ([(batched, batched_created), (performed, performed_created)], record, captures) =
-        take_both_ways(&offer, count);
+    let taken = take_both_ways(board.state(), count);
+    assert_taken(board.state(), taken, count, factor, created);
+}
+
+/// [`assert_take_applies`]' claims about `taken`, a take of `count` from `offer`.
+fn assert_taken(
+    offer: &GameState,
+    taken: (Legs, TakeCostRecord, Vec<RepetitionCapture>),
+    count: u32,
+    factor: usize,
+    created: [[usize; 2]; 2],
+) {
+    let at_offer = named(offer, SCUTE);
+    let ([(batched, batched_created), (performed, performed_created)], record, captures) = taken;
     let applied = count - 3;
     assert_eq!((record.applied, captures.len()), (applied, 3));
     let measured = &captures[1].end;
@@ -667,6 +961,78 @@ fn a_tripling_take_applies_its_middle_repetitions() {
         3,
         [[6, 4], [6, 486]],
     );
+}
+
+/// CR 732.2a: a declaration that pins Retreat to Coralhelm's target may lead with the aim latched
+/// before it, so its first repetition is performed by itself. The next two are measured, the middle
+/// ones applied and the last performed: 2·2⁶ = 128 Scutes.
+#[test]
+fn a_pinned_doubling_take_applies_its_middle_repetitions() {
+    let mut board = board(1, 6, &[], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    let mut taken = board.state().clone();
+    let template = recorded_declaration(&taken, |_| false);
+    assert!((template.decisions.iter()).any(|pin| matches!(pin, PinnedDecision::Targets { .. })));
+    reset_take_cost();
+    let declared = GameAction::DeclareShortcut {
+        count: IterationCount::Fixed(6),
+        template: Some(template),
+    };
+    apply(&mut taken, P0, declared).expect("the pinned offer is declared");
+    while let WaitingFor::RespondToShortcut { player, .. } = taken.waiting_for.clone() {
+        let accept = GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        };
+        apply(&mut taken, player, accept).expect("accepted");
+    }
+    let [record]: [TakeCostRecord; 1] = take_cost_records()
+        .try_into()
+        .unwrap_or_else(|records: Vec<_>| panic!("{} take records", records.len()));
+    assert_eq!((record.delivered, record.applied), (6, 2));
+    assert_eq!(named(&taken, SCUTE), 128);
+}
+
+/// CR 604.3 + CR 613.4a: Adeline's power counts every creature P0 controls, so each copy moves it,
+/// and the take that settles once still reaches what performing every repetition reaches.
+#[test]
+fn a_doubling_take_beside_a_counting_static_reaches_the_performed_state() {
+    const ADELINE: &str = "Adeline, Resplendent Cathar";
+    let mut board = board(1, 6, &[ADELINE], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    assert_eq!(
+        offered_count(board.state()),
+        Some(IterationCount::Fixed(12))
+    );
+    let taken = take_both_ways(board.state(), 5);
+    let (legs, _, captures) = &taken;
+    // The Scutes, Adeline and Budoka Gardener.
+    for (reached, state, creatures) in [
+        ("resumed", &captures[2].start, 32 + 2),
+        ("batched", &legs[0].0, 64 + 2),
+        ("performed", &legs[1].0, 64 + 2),
+    ] {
+        let powers: Vec<_> = (state.battlefield.iter())
+            .filter_map(|id| state.objects.get(id))
+            .filter(|object| object.name == ADELINE)
+            .map(|object| object.power)
+            .collect();
+        assert_eq!(powers, vec![Some(creatures)], "{reached}");
+    }
+    assert_taken(board.state(), taken, 5, 2, [[2, 2], [2, 32]]);
+}
+
+/// CR 613.1 + CR 732.2c: no settle inside the applied repetitions or the tallied run is read, so
+/// those points are recorded: a larger count settles no more and records more.
+#[test]
+fn a_multiplying_take_settles_no_more_for_a_larger_count() {
+    let [five, six] = [5, 6].map(|count| {
+        let before = period_batch_counters();
+        take_on_g(count);
+        period_batch_counters().since(before)
+    });
+    assert_eq!((five.applied, six.applied), (2, 3));
+    assert_eq!(five.settled, six.settled);
+    assert!(five.recorded < six.recorded, "{five:?} {six:?}");
 }
 
 /// A1-G5: with five Forests every Scute trigger resolves while Azorius Chancery is on the

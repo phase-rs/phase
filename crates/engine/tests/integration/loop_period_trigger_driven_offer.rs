@@ -831,7 +831,7 @@ fn build_board_b_with_attendant(
 
 /// The offer standing in `state` declared with every published point pinned the way its confirmed
 /// period answered it, except each "may" `flip` names, which is answered the other way.
-fn recorded_declaration(
+pub(crate) fn recorded_declaration(
     state: &GameState,
     flip: impl Fn(&DecisionSlot) -> bool,
 ) -> DecisionTemplate {

@@ -19727,7 +19727,8 @@ pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
             && schema.iteration_count
                 != crate::analysis::decision_template::IterationCount::WithoutEnd
         {
-            state.waiting_for = WaitingFor::Priority { player: *proposer };
+            let player = *proposer;
+            state.set_waiting_for(WaitingFor::Priority { player });
         }
     }
 }
@@ -19755,11 +19756,13 @@ pub fn normalize_parked_pay_amount_max(state: &mut GameState) {
             .map(crate::game::effects::life::max_representable_energy_spend),
         _ => None,
     };
-    if let (Some(bound), WaitingFor::PayAmountChoice { min, max, .. }) =
-        (bound, &mut state.waiting_for)
-    {
-        *max = (*max).min(bound);
-        *min = (*min).min(*max);
+    if let Some(bound) = bound {
+        state.edit_waiting_for(|prompt| {
+            if let WaitingFor::PayAmountChoice { min, max, .. } = prompt {
+                *max = (*max).min(bound);
+                *min = (*min).min(*max);
+            }
+        });
     }
 }
 

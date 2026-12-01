@@ -4084,7 +4084,15 @@ fn bounded_offer_tail(
     // keeps "the ceiling is what SOME legal declaration may specify" true and keeps
     // `deliverable_capacity >= iteration_count` true by construction rather than by luck.
     let measured_bound = own.capacity_count().max(witness_bound);
-    let budget = repetition_budget(state, &periodic.delta, &periodic.growth, None);
+    // The signature's own edits are the same under every declaration, so one headroom bounds the
+    // own count and each witness.
+    let representable = crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
+        &periodic,
+        state,
+        measured_bound,
+    );
+    let budget = repetition_budget(state, &periodic.delta, &periodic.growth, None)
+        .min(representable.unwrap_or(MAX_SHORTCUT_CYCLES));
 
     // (8) The certificate. `build_cert`'s only use of the pair is `board_delta`, a comparand read.
     let milled: Option<BTreeMap<PlayerId, i64>> = periodic.instructed_mills.as_ref().map(|mills| {
@@ -4138,7 +4146,7 @@ fn bounded_offer_tail(
         Some(measured_bound),
         budget,
     );
-    let own_survived = own.survived_count(proposer, schema.deliverable_capacity.min(own_ceiling));
+    let own_survived = own.survived_count(proposer, schema.deliverable_capacity);
     if own_survived == 0 {
         return None;
     }
@@ -7187,7 +7195,7 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
 /// class that mint can reproduce, and publishing it as one is a promise the collapse cannot keep
 /// (CR 732.2a). What such an object is instead is the board cover's question, answered by
 /// `analysis::resource::certify_instructed_library_departure`.
-fn derived_fodder_classes(
+pub(crate) fn derived_fodder_classes(
     before: &GameState,
     after: &GameState,
 ) -> Option<Vec<(crate::game::game_object::GameObject, u32)>> {
@@ -7403,11 +7411,13 @@ fn try_offer_object_growth_shortcut(
     //
     use crate::analysis::decision_template::IterationCount;
     let iteration_count = IterationCount::Fixed(MAX_SHORTCUT_CYCLES);
-    let budget = repetition_budget(state, &confirmation.delta);
-    let budget = match confirmation.representable {
-        Some(rep) => budget.min(rep),
-        None => budget,
-    };
+    let budget = repetition_budget(
+        state,
+        &confirmation.delta.advanced_by(&confirmation.growth, -1),
+        &confirmation.growth,
+        confirmation.multiplying,
+    )
+    .min(confirmation.representable.unwrap_or(MAX_SHORTCUT_CYCLES));
     let schema = build_shortcut_schema_within(
         // CR 732.2a: the points are the game choices the replay answered; an unresolvable one
         // WITHDRAWS the offer rather than publishing an undeclarable point — see
@@ -7415,12 +7425,7 @@ fn try_offer_object_growth_shortcut(
         pinned_decisions_to_points(confirmation.period.choices(), state, caster)?,
         iteration_count,
         None,
-        repetition_budget(
-            state,
-            &confirmation.delta.advanced_by(&confirmation.growth, -1),
-            &confirmation.growth,
-            confirmation.multiplying,
-        ),
+        budget,
     );
     super::play_trace::note_offered(state, span);
     Some((
@@ -8346,7 +8351,7 @@ fn representable_on_replay(
     let _probe = SimulationProbeGuard::enter();
     let mut work = state.clone();
     priority::reset_priority(&mut work);
-    work.waiting_for = WaitingFor::Priority { player: proposer };
+    work.set_waiting_for(WaitingFor::Priority { player: proposer });
     let mut cycles: [Vec<GameEvent>; 2] = Default::default();
     let run = super::period_confirm::TakeRun::of(&work, period, proposer);
     for (performed, events) in cycles.iter_mut().enumerate() {
