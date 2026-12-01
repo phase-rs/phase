@@ -1600,6 +1600,7 @@
       "defeat": "失败",
       "draw": "平局",
       "duration": "时长：{{time}}",
+      "finalBoardUnavailable": "最终战场不可用",
       "lifeSummary": "你：<player>{{playerLife}}</player> <sep>/</sep> 对手：<opponent>{{opponentLife}}</opponent>",
       "rematch": "再战一局",
       "reviewBanner": "游戏结束：正在查看战场",

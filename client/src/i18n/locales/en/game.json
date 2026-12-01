@@ -1297,7 +1297,8 @@
       "rematch": "Rematch",
       "viewBoard": "View Board",
       "showResults": "Show Results",
-      "reviewBanner": "Game over: reviewing the board"
+      "reviewBanner": "Game over: reviewing the board",
+      "finalBoardUnavailable": "Final board unavailable"
     },
     "abilityChoice": {
       "subtitleSneak": "Choose which attacker to return (Sneak cost)",

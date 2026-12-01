@@ -484,7 +484,7 @@ describe("gameStore", () => {
 
     await act(() => undoLastAction());
 
-    expect(adapter.restoreState).not.toHaveBeenCalled();
+    expect(adapter.undoToCheckpoint).not.toHaveBeenCalled();
     expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
   });
 

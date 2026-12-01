@@ -1261,7 +1261,8 @@
       "rematch": "Revanche",
       "viewBoard": "Spielfeld ansehen",
       "showResults": "Ergebnis anzeigen",
-      "reviewBanner": "Spiel vorbei: Spielfeld wird angesehen"
+      "reviewBanner": "Spiel vorbei: Spielfeld wird angesehen",
+      "finalBoardUnavailable": "Endgültiges Spielfeld nicht verfügbar"
     },
     "abilityChoice": {
       "subtitleSneak": "Wähle, welcher Angreifer zurückkehrt (Sneak-Kosten)",

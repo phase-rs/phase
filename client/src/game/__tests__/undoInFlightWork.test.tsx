@@ -10,6 +10,7 @@ import type {
   InteractionSubmission,
   PersistedGameState,
   SubmitResult,
+  UndoOutcome,
 } from "../../adapter/types";
 import { AdapterError, AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
 import { UndoButton } from "../../components/board/UndoButton";
@@ -51,6 +52,13 @@ const AFTER_FIRST_PASS = humanToAct(4);
 const AFTER_SECOND_PASS = humanToAct(5);
 /** A game a standing preference has changed; the turn number marks it. */
 const WITH_NEW_STOPS = humanToAct(6);
+/** The second pass let Lightning Bolt resolve at the AI seat's 3 life: the human won. */
+const GAME_WON = gameStateFactory
+  .withPlayers(HUMAN, AI_SEAT)
+  .onTurn(4)
+  .activePlayer(HUMAN)
+  .gameOver(HUMAN)
+  .build();
 
 function logEntry(text: string): GameLogEntry {
   return {
@@ -110,9 +118,13 @@ async function startGame() {
     exportPersistenceState: vi.fn(() =>
       inOrder(() => JSON.stringify({ state: live, precast_shortcut_runtime: null })),
     ),
-    restoreState: vi.fn((restored: PersistedGameState) =>
-      inOrder(() => {
+    // One request that reads the game it would replace, as the engine's
+    // `undo_to_checkpoint` does: an ended game is kept.
+    undoToCheckpoint: vi.fn((restored: PersistedGameState) =>
+      inOrder((): UndoOutcome => {
+        if (live.waiting_for.type === "GameOver") return { status: "gameEnded" };
         live = persistedGameStateView(restored);
+        return { status: "restored" };
       }),
     ),
   });
@@ -160,14 +172,14 @@ async function startGame() {
   /** The next restore is still running until the test finishes it, or fails it. */
   const restoresSlowly = () => {
     let settle!: { finish: () => void; fail: (error: Error) => void };
-    adapter.restoreState.mockImplementationOnce((restored: PersistedGameState) =>
+    adapter.undoToCheckpoint.mockImplementationOnce((restored: PersistedGameState) =>
       inOrder(
         () =>
-          new Promise<void>((resolve, reject) => {
+          new Promise<UndoOutcome>((resolve, reject) => {
             settle = {
               finish: () => {
                 live = persistedGameStateView(restored);
-                resolve();
+                resolve({ status: "restored" });
               },
               fail: reject,
             };
@@ -181,7 +193,7 @@ async function startGame() {
   };
   /** The next restore fails, leaving the engine as it was. */
   const restoreFails = (error: Error) => {
-    adapter.restoreState.mockImplementationOnce(() =>
+    adapter.undoToCheckpoint.mockImplementationOnce(() =>
       inOrder(() => {
         throw error;
       }),
@@ -243,7 +255,7 @@ describe("work in flight when Undo is pressed", () => {
     render(<UndoButton />);
     fireEvent.click(screen.getByRole("button", { name: /undo/i }));
     await vi.advanceTimersByTimeAsync(0);
-    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
     expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
 
     // The second pass's animation ends after the undo.
@@ -295,7 +307,7 @@ describe("work in flight when Undo is pressed", () => {
     render(<KeyboardHarness />);
     pressZ();
     await vi.advanceTimersByTimeAsync(0);
-    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
 
     // The engine answers in call order: the second pass, then the restore. So
     // the pass commits before the undo does, and the undo's commit takes its
@@ -326,6 +338,55 @@ describe("work in flight when Undo is pressed", () => {
     await pass;
     expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes for the first time"]);
     expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_PASS);
+  });
+
+  it("keeps the game a play still animating has ended when Undo is clicked", async () => {
+    const { adapter, applies } = await startGame();
+
+    // The first pass is checkpointed and commits at once.
+    applies(AFTER_FIRST_PASS, FIRST_PASS);
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
+
+    // The second pass ends the game in the engine. Its damage is still
+    // animating, so the store presents the board before it, and the Undo
+    // button is there to press.
+    applies(GAME_WON, SECOND_PASS, [LIFE_LOSS]);
+    const lethalPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isDispatchIdle()).toBe(false);
+    expect(useGameStore.getState().waitingFor?.type).toBe("Priority");
+
+    render(<UndoButton />);
+    fireEvent.click(screen.getByRole("button", { name: /undo/i }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
+
+    // The engine kept the ended game, so the pass that ended it commits as
+    // usual: the result, its log line and its checkpoint stand.
+    await vi.runAllTimersAsync();
+    await lethalPass;
+    expect(useGameStore.getState().gameState).toEqual(GAME_WON);
+    expect(loggedLines()).toEqual([
+      ...EARLIER_LINES,
+      "Player 1 passes for the first time",
+      "Player 1 passes for the second time",
+    ]);
+    expect(useGameStore.getState().stateHistory).toHaveLength(2);
+    expect(useGameStore.getState().pendingUndoId).toBeNull();
+  });
+
+  it("still rewinds a game in progress through the same request", async () => {
+    const { adapter, applies } = await startGame();
+    applies(AFTER_FIRST_PASS, FIRST_PASS);
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
+
+    await undoLastAction();
+
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(loggedLines()).toEqual(EARLIER_LINES);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
   });
 
   it("refuses a pass made while the undo restores, even when the read after the restore fails", async () => {
@@ -449,7 +510,7 @@ describe("work in flight when Undo is pressed", () => {
     const firstUndo = undoLastAction();
     await vi.advanceTimersByTimeAsync(0);
     await undoLastAction();
-    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
 
     restore.finish();
     await firstUndo;
@@ -568,7 +629,7 @@ describe("work in flight when Undo is pressed", () => {
 
     // The engine holds the restored game, and so does the store: its log and
     // ring are rewound with it, and the board is read again.
-    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
     expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
@@ -590,7 +651,7 @@ describe("work in flight when Undo is pressed", () => {
     await undoLastAction();
     stopListening();
 
-    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
     expect(lost).toEqual([{ reason: "undo", panic: undefined }]);
     expect(useAppNotificationStore.getState().notification).toBeNull();
     // The reload resumes from the saved game; until then nothing is rewound.

@@ -23,6 +23,7 @@ import type {
   SubmitResult,
   TakebackReply,
   TakebackVote,
+  UndoOutcome,
   ViewerSnapshot,
   ViewerTransitionSnapshot,
 } from "./types";
@@ -639,6 +640,10 @@ export class EngineWorkerClient {
 
   async restoreState(stateJson: string): Promise<void> {
     await this.request<null>({ type: "restoreState", stateJson });
+  }
+
+  async undoToCheckpoint(stateJson: string): Promise<UndoOutcome> {
+    return this.request<UndoOutcome>({ type: "undoToCheckpoint", stateJson });
   }
 
   async resumeRestoredGameState(viewerId: number): Promise<RestoredWorkerResult> {

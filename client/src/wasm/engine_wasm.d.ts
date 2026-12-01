@@ -913,6 +913,17 @@ export function submit_interaction_js(actor: number, submission: any): any;
 export function take_last_panic_message(): string | undefined;
 
 /**
+ * Undo: put a checkpoint back over the installed game, unless that game has
+ * ended. The check reads the game this call would replace, in the same call,
+ * so an action that ends the game cannot land between the check and the
+ * restore, whatever board the client is still presenting.
+ *
+ * Import, recovery and the debug panel's deliberate restore use
+ * [`restore_game_state`], which admits any game.
+ */
+export function undo_to_checkpoint(json_str: string): any;
+
+/**
  * Validate a probe response through the engine's own extraction and decoding.
  *
  * The transport deliberately returns non-2xx bodies rather than rejecting, so

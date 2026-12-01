@@ -1261,7 +1261,8 @@
       "rematch": "Revanche",
       "viewBoard": "Voir le plateau",
       "showResults": "Voir les résultats",
-      "reviewBanner": "Partie terminée : consultation du plateau"
+      "reviewBanner": "Partie terminée : consultation du plateau",
+      "finalBoardUnavailable": "Plateau final indisponible"
     },
     "abilityChoice": {
       "subtitleSneak": "Choisissez quel attaquant renvoyer (coût de Sneak)",

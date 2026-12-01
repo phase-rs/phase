@@ -1261,7 +1261,8 @@
       "rematch": "Rivincita",
       "viewBoard": "Vedi il campo",
       "showResults": "Mostra i risultati",
-      "reviewBanner": "Partita finita: revisione del campo"
+      "reviewBanner": "Partita finita: revisione del campo",
+      "finalBoardUnavailable": "Campo finale non disponibile"
     },
     "abilityChoice": {
       "subtitleSneak": "Scegli quale attaccante restituire (costo di Sneak)",

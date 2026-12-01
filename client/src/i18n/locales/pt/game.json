@@ -1261,7 +1261,8 @@
       "rematch": "Revanche",
       "viewBoard": "Ver o tabuleiro",
       "showResults": "Ver resultados",
-      "reviewBanner": "Fim de jogo: revisando o tabuleiro"
+      "reviewBanner": "Fim de jogo: revisando o tabuleiro",
+      "finalBoardUnavailable": "Tabuleiro final indisponível"
     },
     "abilityChoice": {
       "subtitleSneak": "Escolha qual atacante retornar (custo de Sneak)",

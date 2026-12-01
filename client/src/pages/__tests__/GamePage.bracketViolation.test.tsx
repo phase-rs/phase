@@ -1540,16 +1540,16 @@ describe("GamePage — takeback is a transport capability", () => {
     // half of the gate.
     expect(capturedGameMenuProps?.isOnlineMode).toBe(false);
     expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
-    expect(capturedGameMenuProps?.showConcede).toBe(false);
+    expect(capturedGameMenuProps?.gameOver).toBe(true);
   });
 
   it("offers Concede while the game is unfinished", () => {
-    // Paired positive for the case above: `showConcede` is not "always off".
+    // Paired positive for the case above: `gameOver` is not "always on".
     storeOverrides.adapter = new FakeWebSocketAdapter();
 
     renderGamePage("/game/test-game-123?mode=ai");
 
-    expect(capturedGameMenuProps?.showConcede).toBe(true);
+    expect(capturedGameMenuProps?.gameOver).toBe(false);
   });
 
   it("keeps offering takeback to online play", () => {

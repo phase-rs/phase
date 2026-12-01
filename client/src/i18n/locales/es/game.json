@@ -1261,7 +1261,8 @@
       "rematch": "Revancha",
       "viewBoard": "Ver el tablero",
       "showResults": "Ver resultados",
-      "reviewBanner": "Fin de la partida: revisando el tablero"
+      "reviewBanner": "Fin de la partida: revisando el tablero",
+      "finalBoardUnavailable": "Tablero final no disponible"
     },
     "abilityChoice": {
       "subtitleSneak": "Elige qué atacante devolver (coste de sigilo)",

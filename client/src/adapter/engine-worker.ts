@@ -36,6 +36,7 @@ import init, {
   get_viewer_snapshot_js,
   get_viewer_transition_snapshot_js,
   restore_game_state,
+  undo_to_checkpoint,
   resume_restored_game_state,
   resume_multiplayer_host_state,
   load_card_database,
@@ -170,6 +171,7 @@ type EngineRequest =
     }
   | { type: "llmProviderCatalog"; id: number }
   | { type: "restoreState"; id: number; stateJson: string }
+  | { type: "undoToCheckpoint"; id: number; stateJson: string }
   | { type: "resumeRestoredGameState"; id: number; viewerId: number }
   | { type: "resumeMultiplayerHostState"; id: number; viewerId: number; stateJson: string }
   | { type: "exportState"; id: number }
@@ -825,6 +827,11 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       case "restoreState": {
         restore_game_state(msg.stateJson);
         result(msg.id, null);
+        break;
+      }
+
+      case "undoToCheckpoint": {
+        result(msg.id, undo_to_checkpoint(msg.stateJson));
         break;
       }
 

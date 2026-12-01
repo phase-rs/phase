@@ -14,11 +14,12 @@ vi.mock("../../../hooks/useCardDataMeta.ts", () => ({
 
 function renderGameMenu(
   props: Partial<React.ComponentProps<typeof GameMenu>> = {},
+  route = "/game/test-game",
 ) {
   const onToggleMultiplayerBoardLayout = vi.fn();
 
   const view = render(
-    <MemoryRouter initialEntries={["/game/test-game"]}>
+    <MemoryRouter initialEntries={[route]}>
       <GameMenu
         gameId="test-game"
         isAiMode={false}
@@ -372,13 +373,37 @@ describe("GameMenu", () => {
   // but the game has ended (CR 104.1), so there is no game left to concede
   // (CR 104.3a).
   it("hides Concede when the page says the game has ended", () => {
-    renderGameMenu({ showConcede: false });
+    renderGameMenu({ gameOver: true });
 
     fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
 
     // Reach guard: the menu really did open, so the absence below is the gate.
     expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Concede" })).toBeNull();
+  });
+
+  // A live draft exit records a loss (quick draft) or leaves the pod. Once the
+  // game has ended the results screen records the real result and gates its
+  // own exit on it, so the menu offers no draft exit.
+  it.each([
+    ["a quick draft", "/game/test-game?source=draft&draftId=run-1"],
+    ["a draft pod match", "/game/test-game?mode=draft-match"],
+  ])("offers no draft exit once %s game has ended", (_kind, route) => {
+    renderGameMenu({ gameOver: true }, route);
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    // Reach guard: the menu really did open.
+    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back to Draft" })).toBeNull();
+  });
+
+  it("offers the draft exit while a draft game is live", () => {
+    renderGameMenu({}, "/game/test-game?source=draft&draftId=run-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    expect(screen.getByRole("button", { name: "Back to Draft" })).toBeInTheDocument();
   });
 
   // F4. "Request Takeback" is a proposal addressed to other humans. Solo vs.

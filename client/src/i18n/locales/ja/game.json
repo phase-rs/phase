@@ -1297,7 +1297,8 @@
       "rematch": "再戦",
       "viewBoard": "盤面を表示",
       "showResults": "結果を表示",
-      "reviewBanner": "ゲーム終了：盤面を確認中"
+      "reviewBanner": "ゲーム終了：盤面を確認中",
+      "finalBoardUnavailable": "最終盤面は表示できません"
     },
     "abilityChoice": {
       "subtitleSneak": "戻す攻撃クリーチャーを選択（Sneakコスト）",

@@ -1898,8 +1898,9 @@ function GamePageContent({
         // game, and once the game has ended there is no game left to leave; the
         // engine refuses `Concede` at GameOver (`check_actor_authorization`). The menu
         // stays usable after the game for its log and replay export, so it must
-        // not offer Concede then.
-        showConcede={!gameOver}
+        // not offer Concede then, nor a draft exit that records a loss or leaves
+        // the pod before the results screen has recorded the real result.
+        gameOver={gameOver}
         // Offered when the adapter carries takeback and this page renders its
         // takeback events, while the game is unfinished: the engine refuses a
         // takeback after the game has ended (`game/takeback.rs`).
@@ -3160,6 +3161,13 @@ export function GameOverScreen({
   // The screen stays mounted while collapsed: the draft result reporting below
   // must run whether or not the player is looking at the board.
   const [reviewingBoard, setReviewingBoard] = useState(false);
+  // The board behind this screen is the final board only when the engine's
+  // state installed in the store is itself the terminal one. A result delivered
+  // as a summary alone (a reopened online game whose final view is still being
+  // fetched, or never comes) leaves no board, or the last one seen in play, so
+  // there is nothing to review until a final view is installed.
+  const finalBoardAvailable = gameState?.waiting_for.type === "GameOver";
+  const showingBoard = reviewingBoard && finalBoardAvailable;
   // The game menu's dropdown opens under the board's paint containment, below
   // this screen's portal, so the review banner steps aside while it is open.
   const gameMenuOpen = useUiStore((s) => s.gameMenuOpen);
@@ -3175,8 +3183,8 @@ export function GameOverScreen({
     // The button the player pressed has just unmounted, so hand focus to its
     // counterpart. On mount this is inert: View Board only renders once the
     // title animation completes, after this effect has run.
-    (reviewingBoard ? showResultsButtonRef : viewBoardButtonRef).current?.focus();
-  }, [reviewingBoard]);
+    (showingBoard ? showResultsButtonRef : viewBoardButtonRef).current?.focus();
+  }, [showingBoard]);
   // The game's length is fixed when it ends, not each time the results render:
   // reviewing the board re-renders this screen.
   const [endedAt] = useState(() => Date.now());
@@ -3309,7 +3317,7 @@ export function GameOverScreen({
       .finally(() => navigate("/draft-pod"));
   };
 
-  if (reviewingBoard) {
+  if (showingBoard) {
     if (gameMenuOpen) return null;
     return (
       <div
@@ -3478,17 +3486,23 @@ export function GameOverScreen({
                 </button>
               </>
             )}
+            {/* Without a final board, say so rather than offer the last board
+                seen in play, or an empty one, as the board the game ended on. */}
             <button
               ref={viewBoardButtonRef}
               type="button"
+              disabled={!finalBoardAvailable}
               onClick={reviewBoard}
               className={gameButtonClass({
                 tone: "neutral",
                 size: "lg",
+                disabled: !finalBoardAvailable,
                 className: "w-full justify-center sm:w-auto sm:min-w-[12rem]",
               })}
             >
-              {t("gamePage.gameOver.viewBoard")}
+              {finalBoardAvailable
+                ? t("gamePage.gameOver.viewBoard")
+                : t("gamePage.gameOver.finalBoardUnavailable")}
             </button>
           </motion.div>
         )}

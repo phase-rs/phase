@@ -4825,6 +4825,47 @@ fn restore_game_state_inner(json_str: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What an undo did to the installed game. A refusal is an answer, not an
+/// error: the client keeps the work it has in flight.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+enum UndoOutcome {
+    /// The checkpoint replaced the installed game, as [`restore_game_state`] does.
+    Restored,
+    /// The installed game has ended and was left as it is, its replay recording included.
+    GameEnded,
+}
+
+/// Undo: put a checkpoint back over the installed game, unless that game has
+/// ended. The check reads the game this call would replace, in the same call,
+/// so an action that ends the game cannot land between the check and the
+/// restore, whatever board the client is still presenting.
+///
+/// Import, recovery and the debug panel's deliberate restore use
+/// [`restore_game_state`], which admits any game.
+#[wasm_bindgen]
+pub fn undo_to_checkpoint(json_str: &str) -> Result<JsValue, JsValue> {
+    undo_to_checkpoint_inner(json_str)
+        .map(|outcome| to_js(&outcome))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// The natively-callable body of [`undo_to_checkpoint`], split for the reason
+/// given on `restore_game_state_inner`.
+fn undo_to_checkpoint_inner(json_str: &str) -> Result<UndoOutcome, String> {
+    // CR 104.1: A game ends immediately when a player wins, when the game is a
+    // draw, or when the game is restarted. An ended game is not rewound, as
+    // `TakebackManager::request` refuses a takeback once the game is over. A
+    // worker holding no game has no game that ended; the restore installs one.
+    if with_installed_state(|state| matches!(state.waiting_for, WaitingFor::GameOver { .. }))
+        .unwrap_or(false)
+    {
+        return Ok(UndoOutcome::GameEnded);
+    }
+    restore_game_state_inner(json_str)?;
+    Ok(UndoOutcome::Restored)
+}
+
 /// Explicitly drive any persisted stack automation after a successful restore.
 ///
 /// [`restore_game_state`] deliberately remains an undo/decode boundary: it
@@ -5161,6 +5202,79 @@ mod restored_card_db_requirements_tests {
                 decoded_revision
             );
         }
+        clear_game_state();
+    }
+
+    /// Records a replay for `state` and installs it, as `initialize_game` does.
+    fn install_recorded_game(state: GameState) {
+        let header = ReplayHeader {
+            format_config: state.format_config.clone(),
+            match_config: state.match_config,
+            player_count: state.players.len() as u8,
+            first_player: Some(state.active_player.0),
+            seed: state.rng_seed,
+            deck_data: None,
+        };
+        REPLAY_LOG.with(|cell| cell.set(Some(ReplayLog::new(header))));
+        GAME_STATE.with(|cell| cell.set(Some(state)));
+    }
+
+    #[test]
+    fn undo_leaves_an_ended_game_and_its_replay_alone() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let checkpoint = serde_json::to_string(&GameState::new_two_player(17)).unwrap();
+        let mut ended = GameState::new_two_player(17);
+        ended.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        ended.state_revision = 41;
+        install_recorded_game(ended);
+
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint),
+            Ok(UndoOutcome::GameEnded)
+        );
+        assert_eq!(
+            with_state(|state| (state.waiting_for.clone(), state.state_revision)).unwrap(),
+            (
+                WaitingFor::GameOver {
+                    winner: Some(PlayerId(0))
+                },
+                41
+            )
+        );
+        assert!(has_replay_recording(), "the ended game's replay survives");
+        clear_game_state();
+        REPLAY_LOG.with(|cell| cell.set(None));
+    }
+
+    #[test]
+    fn undo_restores_the_checkpoint_of_a_game_in_progress() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let mut live = GameState::new_two_player(17);
+        live.turn_number = 4;
+        live.state_revision = 41;
+        install_recorded_game(live);
+
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(
+            with_state(|state| (state.turn_number, state.state_revision)).unwrap(),
+            (3, 42)
+        );
+        assert!(
+            !has_replay_recording(),
+            "the rewound game's replay no longer matches it"
+        );
         clear_game_state();
     }
 
