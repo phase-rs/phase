@@ -19855,8 +19855,32 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                      damage_source authority to recover DamageSource::{expected:?}"
                 ));
             }
-            if let Effect::DamageEachPlayer { damage_source, .. } = &mut node.effect {
+            if let Effect::DamageEachPlayer {
+                amount,
+                damage_source,
+                ..
+            } = &mut node.effect
+            {
                 *damage_source = Some(expected);
+                // CR 608.2h + CR 120.2b: v0.138.0 saves for Champion of the Path and
+                // Pyrotechnic Performer serialized both `damage_source: None` and
+                // `Power { scope: SelfRef }`. Upgrade the stale self-power scope to
+                // `EventSource` alongside `damage_source` so restored triggers read
+                // the triggering creature's power rather than the host's.
+                if matches!(
+                    source_name.as_str(),
+                    "Champion of the Path" | "Pyrotechnic Performer"
+                ) {
+                    if let QuantityExpr::Ref {
+                        qty:
+                            crate::types::ability::QuantityRef::Power {
+                                scope: scope @ crate::types::ability::ObjectScope::Source,
+                            },
+                    } = amount
+                    {
+                        *scope = crate::types::ability::ObjectScope::EventSource;
+                    }
+                }
             }
         }
 
@@ -78939,6 +78963,149 @@ mod legacy_damage_each_player_source_restore_tests {
         assert!(
             raw_err.to_string().contains("DamageSource::EachTarget"),
             "unexpected error: {raw_err}"
+        );
+    }
+
+    /// CR 608.2h + CR 120.2b: A v0.138.0-shaped persisted save carrying a queued
+    /// Pyrotechnic Performer (3/2) trigger with `damage_source: None` AND stale
+    /// `Power { scope: SelfRef }` for a turned-up 4/5 Glacial Stalker must recover
+    /// BOTH `damage_source: Some(TriggeringSource)` and `Power { EventSource }`,
+    /// so resolving the restored trigger deals 4 damage attributed to the Stalker
+    /// (not 3 from Pyrotechnic Performer).
+    #[test]
+    fn v0138_pyrotechnic_performer_restore_upgrades_self_power_to_event_source_power() {
+        use crate::types::ability::{ObjectScope, QuantityRef};
+        use crate::types::card_type::CoreType;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 142);
+        let performer = create_object(
+            &mut state,
+            CardId(20),
+            PlayerId(0),
+            "Pyrotechnic Performer".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&performer).unwrap();
+            obj.power = Some(3);
+            obj.toughness = Some(2);
+            obj.base_power = Some(3);
+            obj.base_toughness = Some(2);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        let stalker = create_object(
+            &mut state,
+            CardId(21),
+            PlayerId(0),
+            "Glacial Stalker".to_string(),
+            Zone::Battlefield,
+        );
+        let stalker_incarnation = {
+            let obj = state.objects.get_mut(&stalker).unwrap();
+            obj.power = Some(4);
+            obj.toughness = Some(5);
+            obj.base_power = Some(4);
+            obj.base_toughness = Some(5);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+            obj.incarnation
+        };
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        let legacy_ability = ResolvedAbility::new(
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Source,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            },
+            vec![],
+            performer,
+            PlayerId(0),
+        );
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: performer,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: performer,
+                ability: Box::new(legacy_ability),
+                condition: None,
+                trigger_event: Some(GameEvent::TurnedFaceUp {
+                    object_id: stalker,
+                    incarnation: Some(stalker_incarnation),
+                    zone: Some(Zone::Battlefield),
+                }),
+                description: None,
+                source_name: "Pyrotechnic Performer".to_string(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+            .stack_trigger_firings
+            .insert(entry_id, TriggerFiring::Ordinary);
+
+        let raw = serde_json::to_value(&state).expect("v0.138.0 Performer fixture serializes");
+        let mut restored = GameStateDecode::decode_persisted_resolution_state(
+            raw,
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect("v0.138.0 Pyrotechnic Performer save must recover cleanly");
+
+        let StackEntryKind::TriggeredAbility {
+            ability,
+            trigger_event,
+            ..
+        } = &restored.stack[0].kind
+        else {
+            panic!("expected TriggeredAbility");
+        };
+        assert!(
+            matches!(
+                ability.effect,
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::EventSource,
+                        },
+                    },
+                    player_filter: PlayerFilter::Opponent,
+                    damage_source: Some(DamageSource::TriggeringSource),
+                }
+            ),
+            "expected recovered TriggeringSource + Power(EventSource), got {:?}",
+            ability.effect
+        );
+        let recovered_ability = (**ability).clone();
+        restored.current_trigger_event = trigger_event.clone();
+        let mut events = Vec::new();
+        crate::game::effects::deal_damage::resolve_each_player(
+            &mut restored,
+            &recovered_ability,
+            &mut events,
+        )
+        .expect("recovered Pyrotechnic Performer trigger resolves");
+        assert_eq!(
+            restored.players[1].life, 16,
+            "CR 608.2h: recovered Performer trigger must deal Stalker's power (4), not Performer's (3)"
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                GameEvent::DamageDealt {
+                    source_id,
+                    target: TargetRef::Player(PlayerId(1)),
+                    amount: 4,
+                    ..
+                } if *source_id == stalker
+            )),
+            "CR 120.1: recovered Performer damage must be attributed to stalker, got {events:?}"
         );
     }
 }

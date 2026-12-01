@@ -15506,7 +15506,7 @@ fn parse_self_cycle_trigger_head(input: &str) -> OracleResult<'_, ()> {
 /// CR 608.2k + CR 904.9: shared nom head for setting this scheme in motion
 /// ("When/Whenever you set this scheme/~ in motion", Know Naught but Fire,
 /// Dance, Pathetic Marionette, A Premonition of Your Demise). Called by both
-/// `try_parse_plane_or_scheme_trigger` and `extract_trigger_subject_for_context`
+/// `try_parse_named_trigger_mode` and `extract_trigger_subject_for_context`
 /// so trigger acceptance and pronoun subject binding share one grammar.
 fn parse_self_set_in_motion_head(input: &str) -> OracleResult<'_, ()> {
     value(

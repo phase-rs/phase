@@ -4811,30 +4811,49 @@ fn resolve_all_portions(
     // against the wrong player whenever the resolved source's controller
     // differs from the caster.
     //
-    // CR 120.1 + CR 608.2b: resolved ONCE, here, from the same authority the
-    // damage context below uses, so the recipient set and the damage source can
-    // never disagree about which object CR 120.1 says the damage is from. `None`
-    // means the declared subject was an illegal target: the clause deals no
-    // damage at all, so there is no recipient set to enumerate.
-    let target_source_ctx = if matches!(damage_source, Some(DamageSource::Target)) {
-        match target_damage_source(state, ability) {
-            Some(source_ctx) => Some(source_ctx),
-            None => {
-                no_damage_source_resolved(ability, events);
-                return Ok(DamageTail::Caller);
-            }
-        }
-    } else {
-        None
-    };
-    let mut ctx = filter::FilterContext::from_ability(ability);
-    if let Some(ref source_ctx) = target_source_ctx {
-        ctx.source_id = source_ctx.source_id;
+    // CR 120.1: `EachTarget` (multi-source per-power) is only valid on
+    // `Effect::DealDamage`. Defense-in-depth error return rather than panic
+    // if an invalid `DamageAll` is constructed programmatically.
+    if matches!(damage_source, Some(DamageSource::EachTarget)) {
+        return Err(EffectError::InvalidParam(
+            "DamageSource::EachTarget is only valid on Effect::DealDamage".to_string(),
+        ));
     }
+
+    // CR 120.1 + CR 608.2b + CR 608.2c: Resolve the single damage source ONCE,
+    // before enumerating `matching_objects`, so `FilterProp::Another` ("each
+    // other creature" — Chandra's Ignition `Target`, Arcbond `EventTarget`,
+    // Mount Keralia `TriggeringSource`) excludes the actual damage source rather
+    // than the spell/ability host, and the recipient filter and damage context
+    // can never disagree about which object deals the damage. `None` means a
+    // `Target` subject was illegal: the clause deals no damage at all.
+    let ctx = match single_damage_source(state, ability, damage_source) {
+        Some(source_ctx) => source_ctx,
+        None => {
+            no_damage_source_resolved(ability, events);
+            return Ok(DamageTail::Caller);
+        }
+    };
+    let filter_ctx = if damage_source.is_some() {
+        let mut fc = filter::FilterContext::from_ability_with_recipient(ability, ctx.source_id);
+        fc.source_id = ctx.source_id;
+        // CR 120.1 + CR 608.2c: an overridden damage source (Chandra's Ignition,
+        // Arcbond, Mount Keralia) must not inherit the host ability's latched
+        // `trigger_source` when the damage source is a different object.
+        if fc
+            .trigger_source
+            .is_some_and(|ts| ts.identity.reference.object_id != ctx.source_id)
+        {
+            fc.trigger_source = None;
+        }
+        fc
+    } else {
+        filter::FilterContext::from_ability(ability)
+    };
     let matching_objects: Vec<_> = state
         .battlefield
         .iter()
-        .filter(|id| filter::matches_target_filter(state, **id, &target_filter, &ctx))
+        .filter(|id| filter::matches_target_filter(state, **id, &target_filter, &filter_ctx))
         .copied()
         .collect();
 
@@ -4849,41 +4868,6 @@ fn resolve_all_portions(
             ability.context.granting_object,
         ),
         None => Vec::new(),
-    };
-
-    // CR 120.1 + CR 608.2c: Determine damage source. When `damage_source` is
-    // `Some(Target)`, the chosen target object — not the ability's source
-    // permanent — is the damage source for protection (CR 702.16), wither/infect
-    // (CR 120.3b/d), and damage-source replacements (CR 614). Mirrors the
-    // `DealDamage` resolver above so wrap_target_subject_damage works uniformly
-    // for both single-recipient and batch damage shapes (Chandra's Ignition
-    // class). CR 120.3h: Damage to a battle in `matching_objects` is routed
-    // through `apply_damage_to_target` below, which removes defense counters
-    // rather than marking damage.
-    let ctx = match damage_source {
-        // CR 120.1 + CR 608.2b: already resolved above (and already bailed when
-        // the declared subject was illegal), so the recipient filter and the
-        // damage source share one answer.
-        Some(DamageSource::Target) => {
-            target_source_ctx.expect("Target damage source resolved before the recipient set")
-        }
-        Some(DamageSource::TriggeringSource) => {
-            single_damage_source(state, ability, Some(DamageSource::TriggeringSource))
-                .expect("TriggeringSource always yields a DamageContext")
-        }
-        Some(DamageSource::EventTarget) => {
-            single_damage_source(state, ability, Some(DamageSource::EventTarget))
-                .expect("EventTarget always yields a DamageContext")
-        }
-        None => damage_context_from_ability(state, ability),
-        // CR 120.1: `EachTarget` (multi-source per-power) is only valid on
-        // `Effect::DealDamage`. Defense-in-depth error return rather than panic
-        // if an invalid `DamageAll` is constructed programmatically.
-        Some(DamageSource::EachTarget) => {
-            return Err(EffectError::InvalidParam(
-                "DamageSource::EachTarget is only valid on Effect::DealDamage".to_string(),
-            ));
-        }
     };
 
     // CR 120.3 + CR 609.7: Assemble the full simultaneous recipient list as a

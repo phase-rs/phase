@@ -2628,3 +2628,94 @@ fn super_state_attributes_other_opponent_damage_to_enchanted_creature_not_aura()
         "unenchanted Grizzly Bears must never fire Super State"
     );
 }
+
+// ============================================================================
+// Arcbond — DamageAll with DamageSource::EventTarget excludes self (`Another`)
+// and attributes damage to the damaged creature without re-triggering
+// ============================================================================
+
+/// CR 120.1 + CR 120.2b + CR 702.15b: Casting **Arcbond** targeting **Vampire
+/// Nighthawk** (2/3 lifelink) and then casting **Shock** (2 damage) on Nighthawk:
+/// - `DamageAll { target: Creature[Another], player_filter: All, damage_source: Some(EventTarget) }`
+///   rebinds `FilterContext::source_id` to Nighthawk BEFORE enumerating `Another`,
+///   so Nighthawk does NOT deal damage to itself (stays at 2 marked damage, never
+///   dies to self-damage, and never re-triggers Arcbond).
+/// - Nighthawk deals 2 noncombat damage to each OTHER creature (Grizzly Bears dies
+///   from 2 damage) and to each player (P0 and P1), attributed to **Vampire Nighthawk**
+///   (never Arcbond, never Shock), so Nighthawk's lifelink gains P0 life for every
+///   recipient (2 to Bears + 2 to P0 + 2 to P1 = +6 life, net P0 life 20 - 2 + 6 = 24).
+#[test]
+fn arcbond_attributes_damage_to_damaged_creature_and_excludes_self_from_another() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let nighthawk = s.add_real_card(P0, "Vampire Nighthawk", Zone::Battlefield, db);
+    let bears = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let arcbond = s.add_real_card(P0, "Arcbond", Zone::Hand, db);
+    let shock = s.add_real_card(P0, "Shock", Zone::Hand, db);
+    s.with_mana_pool(P0, mana_units(&[ManaType::Red; 4]));
+
+    let mut runner = s.build();
+    runner.cast(arcbond).target_object(nighthawk).resolve();
+    assert_settled(&runner, "Arcbond resolution");
+
+    let out = runner.cast(shock).target_object(nighthawk).resolve();
+    assert_settled(&runner, "Shock + Arcbond delayed trigger");
+
+    // Nighthawk took ONLY Shock's 2 damage (never self-damaged by Arcbond's `Another`).
+    assert_eq!(
+        runner.state().objects[&nighthawk].zone,
+        Zone::Battlefield,
+        "CR 120.1: Arcbond's FilterProp::Another must exclude Nighthawk so it does not deal 2 to itself and die"
+    );
+    assert_eq!(
+        runner.state().objects[&nighthawk].damage_marked,
+        2,
+        "Nighthawk must have exactly Shock's 2 damage marked (zero self-damage, zero re-trigger)"
+    );
+    // Grizzly Bears took 2 noncombat damage from Nighthawk (deathtouch/lethal) and died.
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "Arcbond must deal 2 damage from Nighthawk to Grizzly Bears, destroying it"
+    );
+    // Both players took 2 damage from Nighthawk; Nighthawk has lifelink (2 to Bears + 2 to P0 + 2 to P1 = +6 life).
+    assert_eq!(
+        runner.life(P1),
+        18,
+        "P1 takes 2 damage from Nighthawk via Arcbond"
+    );
+    assert_eq!(
+        runner.life(P0),
+        24,
+        "CR 120.1 + CR 702.15b: P0 takes 2 from Nighthawk and gains +6 lifelink (Bears + P0 + P1)"
+    );
+
+    let arcbond_hits: Vec<(ObjectId, TargetRef, u32)> = out
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } if *source_id != shock => Some((*source_id, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        arcbond_hits.len(),
+        3,
+        "Arcbond must emit exactly 3 noncombat hits (Bears, P0, P1) with zero self-hit on Nighthawk, got {arcbond_hits:?}"
+    );
+    assert!(
+        arcbond_hits
+            .iter()
+            .all(|(src, target, amt)| *src == nighthawk
+                && *amt == 2
+                && *target != TargetRef::Object(nighthawk)),
+        "every Arcbond hit must attribute to Nighthawk, deal 2, and never hit Nighthawk itself: {arcbond_hits:?}"
+    );
+}
