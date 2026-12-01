@@ -5801,26 +5801,15 @@ impl ResolutionStack {
                         message: "invalid staged spell-copy batch cursor or template".into(),
                     });
                 }
-                let base_start = repeat.spell_copy_base_start.unwrap_or_default();
-                if repeat.spell_copy_base_start.is_some()
-                    && (repeat.spell_copy_base_counts.is_none()
-                        || base_start > repeat.next_iteration
-                        || base_start > repeat.tracked_members.len())
-                {
-                    return Err(ResolutionStackError::InvalidPayload {
-                        frame: FrameKind::RepeatFor,
-                        message: "invalid staged spell-copy base cursor".into(),
-                    });
-                }
                 if let (Some(base_counts), Some(copies)) =
                     (&repeat.spell_copy_base_counts, &repeat.staged_copies)
                 {
                     let mut started = HashMap::<ObjectId, usize>::new();
-                    for &spell in &repeat.tracked_members[base_start..repeat.next_iteration] {
+                    for &spell in &repeat.tracked_members[..repeat.next_iteration] {
                         *started.entry(spell).or_default() += 1;
                     }
                     let mut occurrences = HashMap::<ObjectId, usize>::new();
-                    for &spell in &repeat.tracked_members[base_start..] {
+                    for &spell in &repeat.tracked_members {
                         *occurrences.entry(spell).or_default() += 1;
                     }
                     // Supported copy-count replacements only add copies.
@@ -5836,9 +5825,6 @@ impl ResolutionStack {
                             message: "invalid staged spell-copy base counts".into(),
                         });
                     }
-                    // Legacy saves can contain a previous copier's attempted
-                    // iterations before base_start. Staged entries must match
-                    // iterations of the current copier.
                     for copy in copies {
                         let Some(remaining) =
                             started.get_mut(&copy.original_id).filter(|n| **n > 0)
@@ -12287,7 +12273,6 @@ mod tests {
                 order_fixed: None,
                 staged_copies: None,
                 spell_copy_base_counts: None,
-                spell_copy_base_start: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());

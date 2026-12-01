@@ -1034,6 +1034,94 @@ fn display_finishes_when_both_sources_leave_at_the_copy_order_prompt() {
     assert_priority(&runner);
 }
 
+#[test]
+fn display_finishes_both_staff_copies_when_the_source_owner_concedes() {
+    const P2: PlayerId = PlayerId(2);
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
+    // Display is parsed from its printed text because the shared fixture predates
+    // the member-driven CopySpell representation.
+    let display = spell(
+        &mut scenario,
+        "Display of Power",
+        true,
+        DISPLAY,
+        1,
+        vec![ManaCostShard::Red; 2],
+    );
+    let bolt = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
+    for (player, mana) in [(P0, 3), (P2, 1)] {
+        scenario.with_mana_pool(
+            player,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); mana],
+        );
+    }
+    let mut runner = scenario.build();
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    runner.act(GameAction::PassPriority).expect("pass to P2");
+    runner.cast(bolt).target_player(P0).commit();
+    runner.act(GameAction::PassPriority).expect("pass to P0");
+    cast_display(&mut runner, display, &[bolt], &[bolt]);
+    runner.resolve_top();
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: first,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected the first Bolt retarget prompt");
+    };
+    assert!(copies(&runner).is_empty());
+
+    let departure = runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes at the first retarget prompt");
+    assert!(published_spell_copies(&departure.events).is_empty());
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, copy_id, .. } if copy_id == first
+    ));
+
+    let first_answer = retarget(&mut runner, GameAction::KeepAllCopyTargets);
+    assert!(published_spell_copies(&first_answer).is_empty());
+    assert!(runner.state().stack.is_empty());
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: second,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected the Staff's additional Bolt retarget prompt");
+    };
+    assert_ne!(first, second);
+
+    let publication = retarget(&mut runner, GameAction::KeepAllCopyTargets);
+    assert_eq!(
+        published_spell_copies(&publication),
+        vec![(P0, first, bolt), (P0, second, bolt)]
+    );
+    let first_copy_event = publication
+        .iter()
+        .position(|event| matches!(event, GameEvent::SpellCopied { .. }))
+        .expect("the batch emits SpellCopied");
+    for copy_id in [first, second] {
+        assert!(publication[..first_copy_event].iter().any(
+            |event| matches!(event, GameEvent::StackPushed { object_id } if *object_id == copy_id)
+        ));
+        assert_eq!(runner.state().objects[&copy_id].owner, P0);
+    }
+    assert_eq!(
+        copies(&runner),
+        vec![("Lightning Bolt", vec![TargetRef::Player(P0)]); 2]
+    );
+    assert_eq!(runner.state().objects[&display].zone, Zone::Graveyard);
+    assert!(runner.state().resolution_stack.is_empty());
+    assert_priority(&runner);
+}
+
 fn check_display_copy_counts_after_copier_leaves(
     staff_controller: PlayerId,
     copies_per_spell: usize,
@@ -1227,13 +1315,13 @@ fn restore_rejects_impossible_staged_spell_copy_base_count() {
         .iter_mut()
         .find(|frame| frame["data"]["spell_copy_base_counts"].is_array())
         .expect("serialized copy-count frame");
-    repeat["data"]["spell_copy_base_start"] = serde_json::json!(usize::MAX);
+    repeat["data"]["next_iteration"] = serde_json::json!(usize::MAX);
     let Err(error) = serde_json::from_value::<PersistedGameState>(malformed) else {
-        panic!("reject a legacy cursor beyond the started prefix");
+        panic!("reject a started prefix beyond the end of the batch");
     };
     assert!(error
         .to_string()
-        .contains("invalid staged spell-copy base cursor"));
+        .contains("invalid staged spell-copy batch cursor or template"));
 
     let runner = GameRunner::from_state(try_restore(saved).expect("restore the original save"));
     finish_display_copy_counts_after_copier_leaves(runner, display, bolt, shock, 1);

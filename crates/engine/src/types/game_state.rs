@@ -4655,10 +4655,6 @@ pub struct PendingRepeatIteration {
     /// Older saves without base counts only carry the adjusted iterations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
-    /// Legacy save boundary for batches that kept a previous copier's attempted
-    /// iterations. New handoffs restart at the beginning of the unpublished batch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spell_copy_base_start: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4667,6 +4663,9 @@ pub struct StagedSpellCopy {
     pub(crate) object: Option<Box<GameObject>>,
     pub(crate) original_id: ObjectId,
     pub(crate) copied_trigger_firing: Option<TriggerFiring>,
+    /// CR 608.2h: the source's original spell choices, before any copy retargeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_snapshot: Option<Box<DepartedStackSpell>>,
 }
 
 /// CR 705.2: The controller-relevant result of the most recent coin flip
@@ -22472,6 +22471,12 @@ impl GameState {
                         .object
                         .as_ref()
                         .is_some_and(|object| object.id != copy_id)
+                    || copy.source_snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot.entry.id != copy.original_id
+                            || snapshot.object.id != copy.original_id
+                            || snapshot.object.zone != Zone::Stack
+                            || !matches!(snapshot.entry.kind, StackEntryKind::Spell { .. })
+                    })
                 {
                     return Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id });
                 }
@@ -76650,7 +76655,6 @@ mod restored_exact_attack_authority_tests {
                     order_fixed: None,
                     staged_copies: None,
                     spell_copy_base_counts: None,
-                    spell_copy_base_start: None,
                 }),
                 1 => ResolutionFrame::RepeatUntil(PendingRepeatUntil {
                     ability: node.clone(),

@@ -9,7 +9,7 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CastingVariant, GameState, StackEntry, StackEntryKind, StagedSpellCopy,
+    CastingVariant, DepartedStackSpell, GameState, StackEntry, StackEntryKind, StagedSpellCopy,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
@@ -59,7 +59,7 @@ pub fn resolve(
     Ok(())
 }
 
-pub(super) fn prepare(
+fn prepare(
     state: &mut GameState,
     ability: &ResolvedAbility,
 ) -> Result<Option<StagedSpellCopy>, EffectError> {
@@ -96,6 +96,47 @@ pub(super) fn prepare(
             ));
         }
     };
+    prepare_from_source(state, ability, *top_entry, false)
+}
+
+pub(super) fn prepare_batch_copy(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    spell: ObjectId,
+    staged: &[StagedSpellCopy],
+) -> Result<Option<StagedSpellCopy>, EffectError> {
+    if ability.pinned_object_targets_all_stale(state) {
+        return Ok(None);
+    }
+    let source = if let Some(entry) = state.stack.iter().find(|entry| entry.id == spell) {
+        CopySource::on_stack(entry.clone())
+    } else if let Some(snapshot) = staged_source_snapshot(staged, spell) {
+        CopySource {
+            entry: snapshot.entry.clone(),
+            departed_object: Some(snapshot.object.clone()),
+        }
+    } else {
+        return Ok(None);
+    };
+    prepare_from_source(state, ability, source, true)
+}
+
+pub(super) fn staged_source_snapshot(
+    staged: &[StagedSpellCopy],
+    spell: ObjectId,
+) -> Option<&DepartedStackSpell> {
+    staged
+        .iter()
+        .filter(|copy| copy.original_id == spell)
+        .find_map(|copy| copy.source_snapshot.as_deref())
+}
+
+fn prepare_from_source(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    top_entry: CopySource,
+    remember_source: bool,
+) -> Result<Option<StagedSpellCopy>, EffectError> {
     // CR 608.2h: once the copy source has departed the stack, its object is the
     // departed record's — never a live object that merely reuses the same
     // storage id (a later recast).
@@ -281,10 +322,20 @@ pub(super) fn prepare(
         }
     }
 
+    let source_snapshot = source_object
+        .filter(|_| remember_source && matches!(top_entry.entry.kind, StackEntryKind::Spell { .. }))
+        .map(|object| {
+            Box::new(DepartedStackSpell {
+                entry: top_entry.entry.clone(),
+                object: Box::new(object.clone()),
+            })
+        });
+
     Ok(Some(StagedSpellCopy {
         entry,
         object,
         original_id: top_entry.entry.id,
+        source_snapshot,
         copied_trigger_firing: state
             .stack_trigger_firings
             .get(&top_entry.entry.id)

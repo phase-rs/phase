@@ -3454,7 +3454,6 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             order_fixed,
             staged_copies: _,
             spell_copy_base_counts: _,
-            spell_copy_base_start: _,
         } = pending;
         // CR 608.2c + CR 608.2d (E1′): a per-object player choice — members
         // snapshotted and the repeated process the choice alone. The
@@ -3474,7 +3473,14 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             if game_has_ended(state) {
                 return;
             }
-            if open_member_order_choice(state, &ability, &tracked_members, iteration, order_fixed) {
+            if open_member_order_choice(
+                state,
+                &ability,
+                &tracked_members,
+                iteration,
+                order_fixed,
+                &[],
+            ) {
                 let boundary = state.resolution_stack.capture_child_boundary();
                 park_repeat_for_after_current_iteration(
                     state,
@@ -3487,7 +3493,6 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                         order_fixed,
                         staged_copies: None,
                         spell_copy_base_counts: None,
-                        spell_copy_base_start: None,
                     },
                     boundary,
                 );
@@ -3570,7 +3575,6 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                             order_fixed,
                             staged_copies: None,
                             spell_copy_base_counts: None,
-                            spell_copy_base_start: None,
                         },
                         stack_depth_before_iteration,
                     );
@@ -3673,27 +3677,33 @@ fn refresh_spell_copy_counts(state: &mut GameState, controller_changed: bool) {
     } else {
         frame.next_iteration
     };
-    let start = if controller_changed {
-        0
+    let staged = if controller_changed {
+        &[][..]
     } else {
-        frame.spell_copy_base_start.unwrap_or_default()
+        frame.staged_copies.as_deref().expect("copy batch")
     };
-    let mut started_counts = HashMap::<ObjectId, usize>::new();
-    for &spell in &frame.tracked_members[start..next] {
-        *started_counts.entry(spell).or_default() += 1;
+    let mut staged_counts = HashMap::<ObjectId, usize>::new();
+    for copy in staged {
+        *staged_counts.entry(copy.original_id).or_default() += 1;
+    }
+    let mut previous_counts = HashMap::<ObjectId, usize>::new();
+    for &spell in &frame.tracked_members {
+        *previous_counts.entry(spell).or_default() += 1;
     }
     let mut base_counts = frame.spell_copy_base_counts.clone();
     let mut adjusted_counts = Vec::new();
     if let Some(counts) = &mut base_counts {
         counts.retain_mut(|(spell, base)| {
-            // CR 800.4a + CR 608.2d: a source that left supplies no unstarted
-            // copies. A surviving copier can still publish its staged copies.
             let adjusted = if copy_spell::is_copyable_stack_member(state, *spell) {
                 adjusted_spell_copy_count(state, &frame.ability, *spell, *base)
+            } else if has_departed_batch_source(state, staged, *spell) {
+                // CR 608.2h: the departing spell already supplied the copy event.
+                // Keep its adjusted repetitions and use its captured spell choices.
+                previous_counts[spell]
             } else {
-                let started = started_counts.get(spell).copied().unwrap_or_default();
-                *base = (*base).min(started);
-                started
+                let staged_count = staged_counts.get(spell).copied().unwrap_or_default();
+                *base = (*base).min(staged_count);
+                staged_count
             };
             adjusted_counts.push((*spell, adjusted));
             adjusted > 0
@@ -3704,7 +3714,7 @@ fn refresh_spell_copy_counts(state: &mut GameState, controller_changed: bool) {
         frame.tracked_members[next..]
             .iter()
             .copied()
-            .filter(|&spell| copy_spell::is_copyable_stack_member(state, spell))
+            .filter(|&spell| can_copy_batch_member(state, staged, spell))
             .collect::<Vec<_>>()
     });
 
@@ -3713,7 +3723,6 @@ fn refresh_spell_copy_counts(state: &mut GameState, controller_changed: bool) {
     let staged = frame.staged_copies.as_mut().expect("copy batch");
     if controller_changed {
         staged.clear();
-        frame.spell_copy_base_start = None;
     }
     if let Some(remaining) = remaining {
         frame.tracked_members.extend(remaining);
@@ -3723,12 +3732,9 @@ fn refresh_spell_copy_counts(state: &mut GameState, controller_changed: bool) {
         // Preserve the chosen order of the earliest iterations that still
         // fit the adjusted counts and drop staged copies above those counts.
         let mut unfilled_counts: HashMap<_, _> = adjusted_counts.iter().copied().collect();
-        let mut index = 0;
-        frame.tracked_members.retain(|spell| {
-            let legacy_copier_prefix = index < start;
-            index += 1;
-            legacy_copier_prefix || take_spell_copy_slot(&mut unfilled_counts, spell)
-        });
+        frame
+            .tracked_members
+            .retain(|spell| take_spell_copy_slot(&mut unfilled_counts, spell));
         let mut staged_slots: HashMap<_, _> = adjusted_counts
             .iter()
             .map(|&(spell, adjusted)| (spell, adjusted - unfilled_counts[&spell]))
@@ -3753,6 +3759,24 @@ fn take_spell_copy_slot(slots: &mut HashMap<ObjectId, usize>, spell: &ObjectId) 
     true
 }
 
+fn can_copy_batch_member(
+    state: &GameState,
+    staged: &[crate::types::game_state::StagedSpellCopy],
+    spell: ObjectId,
+) -> bool {
+    copy_spell::is_copyable_stack_member(state, spell)
+        || has_departed_batch_source(state, staged, spell)
+}
+
+fn has_departed_batch_source(
+    state: &GameState,
+    staged: &[crate::types::game_state::StagedSpellCopy],
+    spell: ObjectId,
+) -> bool {
+    !state.stack.iter().any(|entry| entry.id == spell)
+        && copy_spell::staged_source_snapshot(staged, spell).is_some()
+}
+
 fn reopen_spell_copy_order_choice(state: &mut GameState) -> bool {
     let Some(frame) = state.active_repeat_for() else {
         return false;
@@ -3761,7 +3785,8 @@ fn reopen_spell_copy_order_choice(state: &mut GameState) -> bool {
     let members = frame.tracked_members.clone();
     let next = frame.next_iteration;
     let order_fixed = frame.order_fixed;
-    open_member_order_choice(state, &ability, &members, next, order_fixed)
+    let staged = frame.staged_copies.clone().expect("copy batch");
+    open_member_order_choice(state, &ability, &members, next, order_fixed, &staged)
 }
 
 /// CR 608.2f + CR 707.10c: members are chosen and retargeted in stack
@@ -3777,9 +3802,9 @@ fn drive_spell_copy_batch(
     }
     while pending.next_iteration < pending.total_iterations {
         let iteration = pending.next_iteration;
-        // CR 707.10: an unavailable member cannot supply an unstarted copy.
         let spell = pending.tracked_members[iteration];
-        if !copy_spell::is_copyable_stack_member(state, spell) {
+        let staged = pending.staged_copies.as_deref().expect("copy batch");
+        if !can_copy_batch_member(state, staged, spell) {
             pending.next_iteration += 1;
             continue;
         }
@@ -3798,12 +3823,13 @@ fn drive_spell_copy_batch(
             &pending.tracked_members,
             iteration,
             pending.order_fixed,
+            staged,
         ) {
             state.push_repeat_for(pending);
             return ResolutionProgress::Waiting;
         }
         pending.next_iteration += 1;
-        let Ok(Some(copy)) = copy_spell::prepare(state, &bound) else {
+        let Ok(Some(copy)) = copy_spell::prepare_batch_copy(state, &bound, spell, staged) else {
             continue;
         };
         let id = copy.entry.id;
@@ -3858,6 +3884,7 @@ fn open_member_order_choice(
     tracked_members: &[crate::types::identifiers::ObjectId],
     iteration: usize,
     order_fixed: Option<usize>,
+    staged: &[crate::types::game_state::StagedSpellCopy],
 ) -> bool {
     let Some(fixed_through) = order_fixed else {
         return false;
@@ -3871,7 +3898,7 @@ fn open_member_order_choice(
         // CR 608.2d: a spell that cannot be copied is not an order choice.
         if !choices.contains(&member)
             && (purpose != MemberOrderPurpose::SpellCopies
-                || copy_spell::is_copyable_stack_member(state, member))
+                || can_copy_batch_member(state, staged, member))
         {
             choices.push(member);
         }
@@ -23093,7 +23120,6 @@ fn drive_repeat_for_outermost(
                         order_fixed: None,
                         staged_copies: None,
                         spell_copy_base_counts: None,
-                        spell_copy_base_start: None,
                     },
                     stack_depth_before_iteration,
                 );
@@ -31128,7 +31154,6 @@ fn resolve_chain_body(
                         order_fixed: Some(0),
                         staged_copies: Some(Vec::new()),
                         spell_copy_base_counts,
-                        spell_copy_base_start: None,
                     },
                     events,
                 );
@@ -31189,6 +31214,7 @@ fn resolve_chain_body(
                     &iter_tracked_members,
                     iteration,
                     order_fixed,
+                    &[],
                 ) {
                     let mut resume_ability = effective.clone();
                     resume_ability.repeat_for = None;
@@ -31206,7 +31232,6 @@ fn resolve_chain_body(
                             order_fixed,
                             staged_copies: None,
                             spell_copy_base_counts: None,
-                            spell_copy_base_start: None,
                         },
                         boundary,
                     );
@@ -31488,7 +31513,6 @@ fn resolve_chain_body(
                                 order_fixed,
                                 staged_copies: None,
                                 spell_copy_base_counts: None,
-                                spell_copy_base_start: None,
                             },
                             stack_depth_before_iteration,
                         );
@@ -59143,7 +59167,6 @@ mod tests {
             order_fixed: None,
             staged_copies: None,
             spell_copy_base_counts: None,
-            spell_copy_base_start: None,
         };
 
         // An owned repeat template on top.
@@ -59289,7 +59312,6 @@ mod tests {
             order_fixed: None,
             staged_copies: None,
             spell_copy_base_counts: None,
-            spell_copy_base_start: None,
         });
 
         let mut events = Vec::new();
@@ -76858,7 +76880,6 @@ mod entry_observation_settlement_tests {
             order_fixed: None,
             staged_copies: None,
             spell_copy_base_counts: None,
-            spell_copy_base_start: None,
         };
         let mut state = GameState::new_two_player(3);
         state
@@ -78794,7 +78815,6 @@ mod resolution_progress_contract_tests {
             order_fixed: None,
             staged_copies: None,
             spell_copy_base_counts: None,
-            spell_copy_base_start: None,
         });
         let mut events = Vec::new();
         drain_active_repeat_for(&mut state, &mut events);
