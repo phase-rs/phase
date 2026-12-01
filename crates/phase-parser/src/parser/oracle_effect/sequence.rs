@@ -12978,6 +12978,44 @@ mod tests {
     }
 
     #[test]
+    fn bare_and_keeps_coin_flip_branch_conjuncts_together() {
+        // CR 705: "If you win/lose the flip, A and B" gates BOTH conjuncts —
+        // splitting severs B from the branch and it resolves unconditionally
+        // (Sorcerer's Strongbox, Negative Zone Portal). The whole branch
+        // sentence stays one chunk so the flip fold consumes it entirely.
+        let chunks =
+            clause_texts("If you win the flip, sacrifice this artifact and draw three cards.");
+        assert_eq!(
+            chunks,
+            vec!["If you win the flip, sacrifice this artifact and draw three cards"]
+        );
+        let chunks =
+            clause_texts("If you lose the flip, sacrifice ~ and return a card exiled with it at random to its owner's hand.");
+        assert_eq!(
+            chunks,
+            vec!["If you lose the flip, sacrifice ~ and return a card exiled with it at random to its owner's hand"]
+        );
+    }
+
+    #[test]
+    fn bare_and_still_splits_outside_coin_flip_branches() {
+        // The flip-branch hold is scoped to sentences opening with the
+        // branch head: neighboring sentences keep splitting normally.
+        let chunks = clause_texts(
+            "Flip a coin. If you lose the flip, sacrifice ~ and draw a card. Untap all lands you control and draw a card.",
+        );
+        assert_eq!(
+            chunks,
+            vec![
+                "Flip a coin",
+                "If you lose the flip, sacrifice ~ and draw a card",
+                "Untap all lands you control",
+                "draw a card",
+            ]
+        );
+    }
+
+    #[test]
     fn bare_and_splits_lose_life_and_amass() {
         // CR 701.47a + CR 608.2c (issue #5341): Dreadhorde Invasion —
         // "you lose 1 life and amass Zombies 1". Without splitting the Amass
@@ -14545,6 +14583,20 @@ mod tests {
                 "If the player does, they may copy this spell",
                 "may choose a new target for that copy"
             ]
+        );
+    }
+
+    /// CR 705 + CR 608.2c: a coin-flip branch head holds its whole sentence —
+    /// the retarget conjunct stays inside the win branch for the fold to
+    /// consume (no printed flip card uses this bare form; Krark's real comma
+    /// form is pinned by krark_coin_flip_win_branch_stays_single_chunk).
+    #[test]
+    fn if_clause_bare_and_copy_retarget_stays_whole() {
+        let text = "if you win the flip, copy that spell and may choose new targets for the copy";
+        let chunks = clause_texts(text);
+        assert_eq!(
+            chunks,
+            vec!["if you win the flip, copy that spell and may choose new targets for the copy"]
         );
     }
 

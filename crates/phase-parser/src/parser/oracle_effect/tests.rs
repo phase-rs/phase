@@ -16381,6 +16381,164 @@ fn effect_krark_win_flip_chunk_includes_retarget_clause() {
     );
 }
 
+/// CR 705: Sorcerer's Strongbox — verbatim Oracle text. "If you win the flip,
+/// sacrifice this artifact and draw three cards" keeps BOTH conjuncts inside
+/// the win branch; the draw must not escape as an unconditional sibling.
+#[test]
+fn effect_strongbox_win_branch_holds_both_conjuncts() {
+    let parsed = parse_oracle_text(
+        "{2}, {T}: Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.",
+        "Sorcerer's Strongbox",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "one activated ability");
+    let head = &parsed.abilities[0];
+    let Effect::FlipCoins {
+        win_effect,
+        lose_effect,
+        ..
+    } = head.effect.as_ref()
+    else {
+        panic!("head must be FlipCoins, got {:?}", head.effect);
+    };
+    assert!(
+        lose_effect.is_none(),
+        "no lose branch on this card, got {lose_effect:?}"
+    );
+    assert!(
+        head.sub_ability.is_none(),
+        "no unconditional sibling may escape the branch, got {:?}",
+        head.sub_ability
+    );
+    let win = win_effect.as_ref().expect("the win branch must exist");
+    assert!(
+        matches!(win.effect.as_ref(), Effect::Sacrifice { .. }),
+        "win head must be Sacrifice, got {:?}",
+        win.effect
+    );
+    let draw = win
+        .sub_ability
+        .as_deref()
+        .expect("the draw stays inside the win branch");
+    assert!(
+        matches!(draw.effect.as_ref(), Effect::Draw { .. }),
+        "win sub must be Draw, got {:?}",
+        draw.effect
+    );
+    assert!(
+        !matches!(draw.effect.as_ref(), Effect::Unimplemented { .. }),
+        "reach-guard: the branch must parse cleanly"
+    );
+}
+
+/// CR 705 + CR 608.2c: Negative Zone Portal's lose-branch sentence (with a
+/// supported intervening-if — the type-narrowed count ships separately).
+/// "If you lose the flip, sacrifice this artifact and return a card exiled
+/// with it at random to its owner's hand" keeps BOTH conjuncts inside the
+/// lose branch; the return must not escape as an unconditional sibling.
+#[test]
+fn effect_flip_lose_branch_holds_compound_conjuncts() {
+    let parsed = parse_oracle_text(
+        "At the beginning of your upkeep, if there are three or more cards exiled with this artifact, flip a coin. If you lose the flip, sacrifice this artifact and return a card exiled with it at random to its owner's hand.",
+        "Negative Zone Portal",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "one upkeep trigger");
+    let trigger = &parsed.triggers[0];
+    let Some(execute) = trigger.execute.as_deref() else {
+        panic!("the trigger must have a body");
+    };
+    let Effect::FlipCoins {
+        win_effect,
+        lose_effect,
+        ..
+    } = execute.effect.as_ref()
+    else {
+        panic!("body head must be FlipCoins, got {:?}", execute.effect);
+    };
+    assert!(
+        win_effect.is_none(),
+        "no win branch on this card, got {win_effect:?}"
+    );
+    assert!(
+        execute.sub_ability.is_none(),
+        "no unconditional sibling may escape the branch, got {:?}",
+        execute.sub_ability
+    );
+    let lose = lose_effect.as_ref().expect("the lose branch must exist");
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::Sacrifice { .. }),
+        "lose head must be Sacrifice, got {:?}",
+        lose.effect
+    );
+    let ret = lose
+        .sub_ability
+        .as_deref()
+        .expect("the return stays inside the lose branch");
+    assert!(
+        matches!(ret.effect.as_ref(), Effect::ChangeZone { .. }),
+        "lose sub must be the exiled-card return, got {:?}",
+        ret.effect
+    );
+    assert!(
+        !matches!(ret.effect.as_ref(), Effect::Unimplemented { .. }),
+        "reach-guard: the branch must parse cleanly"
+    );
+}
+
+/// CR 705 + CR 608.2c: Crooked Scales — verbatim Oracle text. The lose branch
+/// "destroy target creature you control unless you pay {3} and repeat this
+/// process" keeps the Destroy+unless_pay head intact while the unsupported
+/// repeat directive rides inside the branch (honestly Unimplemented) rather
+/// than escaping as an unconditional sibling.
+#[test]
+fn effect_crooked_scales_lose_branch_holds_unless_and_repeat() {
+    let parsed = parse_oracle_text(
+        "{4}, {T}: Flip a coin. If you win the flip, destroy target creature an opponent controls. If you lose the flip, destroy target creature you control unless you pay {3} and repeat this process.",
+        "Crooked Scales",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "one activated ability");
+    let head = &parsed.abilities[0];
+    let Effect::FlipCoins { lose_effect, .. } = head.effect.as_ref() else {
+        panic!("head must be FlipCoins, got {:?}", head.effect);
+    };
+    assert!(
+        head.sub_ability.is_none(),
+        "no unconditional sibling may escape the branch, got {:?}",
+        head.sub_ability
+    );
+    let lose = lose_effect.as_ref().expect("the lose branch must exist");
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::Destroy { .. }),
+        "lose head must be Destroy, got {:?}",
+        lose.effect
+    );
+    assert!(
+        lose.unless_pay.is_some(),
+        "the unless-pay rider stays on the Destroy head"
+    );
+    let sub = lose
+        .sub_ability
+        .as_deref()
+        .expect("the repeat rides inside the lose branch");
+    assert!(
+        matches!(
+            sub.effect.as_ref(),
+            Effect::Unimplemented { description, .. }
+            if description.as_deref().is_some_and(|d| d.contains("repeat this process"))
+        ),
+        "the repeat stays an honest in-branch gap, got {:?}",
+        sub.effect
+    );
+}
+
 /// CR 705: Prior flip-coin chunks must not poison win-branch retarget absorption.
 #[test]
 fn effect_krark_win_branch_retarget_after_prior_flip_chunks() {

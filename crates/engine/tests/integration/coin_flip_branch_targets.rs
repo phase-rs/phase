@@ -355,8 +355,15 @@ fn two_branch_fixture(
     assert_eq!(*run, CoinFlipRun::single());
     for branch in [win, lose] {
         assert!(matches!(branch.effect.as_ref(), Effect::Destroy { .. }));
-        assert!(branch.sub_ability.is_none());
     }
+    assert!(win.sub_ability.is_none());
+    // CR 705: the lose branch holds its "repeat this process" conjunct
+    // inside the branch (honestly Unimplemented) rather than severing it
+    // into an unconditional sibling.
+    assert!(matches!(
+        lose.sub_ability.as_deref(),
+        Some(sub) if matches!(sub.effect.as_ref(), Effect::Unimplemented { .. })
+    ));
     // Printed text: the losing outcome carries its unless-pay {3} (never reached on a win).
     assert!(lose.unless_pay.is_some());
 
