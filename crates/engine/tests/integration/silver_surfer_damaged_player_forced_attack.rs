@@ -5,18 +5,17 @@
 //! chosen player: binding ChosenPlayer { 0 } with no preceding choice falls
 //! back to the ability controller, aiming the requirement at the wrong player.
 //!
-//! Drives the production pipeline end to end: verbatim Oracle text → combat
-//! damage to P1 → trigger target selection → resolution grafts a P1-pinned
-//! MustAttackDefender → the DeclareAttackers payload authority and legality
-//! validator enforce it. REVERT-FAIL: with the ChosenPlayer binding the graft
+//! Drives the production pipeline end to end through normal play: verbatim
+//! Oracle text → combat damage to P1 → trigger target selection → resolution
+//! grafts a P1-pinned MustAttackDefender → P1's combat passes → P0's next
+//! combat arrives via the live transition, and the engine-issued
+//! DeclareAttackers prompt plus the declaration validator enforce the
+//! requirement. REVERT-FAIL: with the ChosenPlayer binding the graft
 //! pins P0 (controller fallback), whom the bears cannot attack, so the P1
 //! assertions fail and the requirement evaporates.
 
 use super::rules::{run_combat, GameScenario, Phase, P0, P1};
-use engine::game::combat::{
-    attacker_constraints_for_active_player, get_valid_attacker_ids, AttackTarget, CombatRequirement,
-};
-use engine::game::layers::evaluate_layers;
+use engine::game::combat::{AttackTarget, CombatRequirement};
 use engine::game::scenario::GameRunner;
 use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -43,6 +42,13 @@ fn setup() -> (GameRunner, ObjectId, ObjectId) {
         b.id()
     };
     let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    // Stock both libraries: the live-flow tests play through P1's turn and
+    // into P0's next turn, and an empty library loses the game at the draw
+    // step (CR 104.3c).
+    for i in 0..3 {
+        scenario.add_card_to_library_top(P0, &format!("P0 Lib Card {i}"));
+        scenario.add_card_to_library_top(P1, &format!("P1 Lib Card {i}"));
+    }
     (scenario.build(), surfer, bears)
 }
 
@@ -113,6 +119,39 @@ fn surfer_hits_p1_targeting_bears() -> (GameRunner, ObjectId) {
     (runner, bears)
 }
 
+/// Play through to P0's next declare-attackers step through normal play.
+/// P1 controls nothing, so P1's attackerless combat auto-resolves with no
+/// prompt and the advance lands directly at P0's next combat. Returns parked
+/// at the live engine-issued DeclareAttackers prompt with P0 active; the
+/// Surfer requirement (until the end of P0's next turn) still binds.
+fn surfer_hits_p1_then_live_p0_combat() -> (GameRunner, ObjectId) {
+    let (mut runner, bears) = surfer_hits_p1_targeting_bears();
+    let start_turn = runner.state().turn_number;
+
+    runner.advance_to_combat();
+    assert_eq!(
+        runner.state().turn_number,
+        start_turn + 2,
+        "a full round (P1's turn, then P0's) must pass, got {:?} in turn {}",
+        runner.state().waiting_for,
+        runner.state().turn_number
+    );
+    assert_eq!(
+        runner.state().active_player,
+        P0,
+        "the combat must be P0's next turn"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P0
+        ),
+        "expected P0's live DeclareAttackers prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    (runner, bears)
+}
+
 /// The installed requirement names P1 (the damaged player) — not P0 (the
 /// controller fallback the ChosenPlayer misbinding produced).
 #[test]
@@ -125,43 +164,34 @@ fn surfer_damage_requirement_names_the_damaged_player() {
     );
 }
 
-/// CR 508.1d enforcement through the production declare-attackers path: the
-/// bears must attack P1 — attacking P1 commits, and declaring no attacker is
-/// rejected (it is able to attack).
+/// CR 508.1d enforcement through the live declare-attackers path: the
+/// engine-issued prompt names P1 for the bears, and attacking P1 commits
+/// with the bears recorded on P1.
 #[test]
 fn surfer_requirement_enforced_at_declare_attackers() {
-    let (mut runner, bears) = surfer_hits_p1_targeting_bears();
+    let (mut runner, bears) = surfer_hits_p1_then_live_p0_combat();
 
-    // Park at declare-attackers with P0 active. The requirement lasts until
-    // the end of P0's next turn, so it still binds on this turn; the
-    // next-turn expiry axis is untouched by this fix.
-    {
-        let state = runner.state_mut();
-        state.active_player = P0;
-        state.priority_player = P0;
-        state.phase = Phase::DeclareAttackers;
-        state.layers_dirty.mark_full();
-    }
-    evaluate_layers(runner.state_mut());
-    let valid = get_valid_attacker_ids(runner.state());
+    // Read the requirement from the live engine-issued prompt payload.
+    let WaitingFor::DeclareAttackers {
+        valid_attacker_ids,
+        attacker_constraints,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the live DeclareAttackers prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
     assert!(
-        valid.contains(&bears),
+        valid_attacker_ids.contains(&bears),
         "reach-guard: the bears are a valid attacker (the requirement is non-vacuous)"
     );
-    runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
-        player: P0,
-        valid_attacker_ids: valid.clone(),
-        valid_attack_targets: vec![AttackTarget::Player(P1)],
-        valid_attack_targets_by_attacker: None,
-        attacker_constraints: Default::default(),
-    };
-
-    // The payload authority surfaces P1 as the required defender.
-    let constraints = attacker_constraints_for_active_player(runner.state(), &valid);
-    let Some(CombatRequirement::MustAttack { defenders, .. }) = constraints.get(&bears) else {
+    let Some(CombatRequirement::MustAttack { defenders, .. }) = attacker_constraints.get(&bears)
+    else {
         panic!(
             "expected a MustAttack requirement for the bears, got {:?}",
-            constraints.get(&bears)
+            attacker_constraints.get(&bears)
         );
     };
     assert_eq!(
@@ -170,49 +200,48 @@ fn surfer_requirement_enforced_at_declare_attackers() {
         "the required defender must be P1, the damaged player"
     );
 
-    // Attacking P1 satisfies CR 508.1d → commits.
+    // Attacking P1 satisfies CR 508.1d → commits with the bears on P1.
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(bears, AttackTarget::Player(P1))],
             bands: vec![],
         })
         .expect("attacking P1 satisfies the requirement");
+    let combat = runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("the satisfying declaration must commit combat");
     assert!(
-        runner.state().combat.is_some(),
-        "the satisfying declaration must commit"
+        combat
+            .attackers
+            .iter()
+            .any(|a| a.object_id == bears && a.attack_target == AttackTarget::Player(P1)),
+        "the committed declaration must record the bears attacking P1, got {:?}",
+        combat
+            .attackers
+            .iter()
+            .map(|a| (a.object_id, a.attack_target))
+            .collect::<Vec<_>>()
     );
 }
 
-/// The requirement binds: declining to attack with the bears is rejected.
+/// The requirement binds: omitting the bears is rejected with the specific
+/// CR 508.1d maximum-requirement error (0 obeyed, 1 obtainable).
 #[test]
 fn surfer_requirement_binds_declining_is_rejected() {
-    let (mut runner, bears) = surfer_hits_p1_targeting_bears();
-    {
-        let state = runner.state_mut();
-        state.active_player = P0;
-        state.priority_player = P0;
-        state.phase = Phase::DeclareAttackers;
-        state.layers_dirty.mark_full();
-    }
-    evaluate_layers(runner.state_mut());
-    let valid = get_valid_attacker_ids(runner.state());
+    let (mut runner, _) = surfer_hits_p1_then_live_p0_combat();
+    let err = runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![],
+            bands: vec![],
+        })
+        .expect_err("declaring no attacker leaves the requirement unmet");
     assert!(
-        valid.contains(&bears),
-        "reach-guard: the bears are a valid attacker (the requirement is non-vacuous)"
-    );
-    runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
-        player: P0,
-        valid_attacker_ids: valid,
-        valid_attack_targets: vec![AttackTarget::Player(P1)],
-        valid_attack_targets_by_attacker: None,
-        attacker_constraints: Default::default(),
-    };
-    let empty = runner.act(GameAction::DeclareAttackers {
-        attacks: vec![],
-        bands: vec![],
-    });
-    assert!(
-        empty.is_err(),
-        "declaring no attacker leaves the requirement unmet — it still binds"
+        format!("{err:?}").contains(
+            "Declaration obeys 0 attack requirement(s) but 1 are obtainable \
+             without paying a cost (CR 508.1d)"
+        ),
+        "want the specific 508.1d maximum-requirement rejection, got {err:?}"
     );
 }

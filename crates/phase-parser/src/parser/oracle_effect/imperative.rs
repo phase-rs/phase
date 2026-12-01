@@ -21260,7 +21260,22 @@ pub(super) fn try_parse_attack_if_able(
     // in every card of this class, so index 0.
     let that_player_defender = match scope {
         Some(ControllerRef::TriggeringPlayer) => TargetFilter::TriggeringPlayer,
-        _ => TargetFilter::Typed(
+        // An explicit chosen-player scope rides the shared anaphor
+        // constructor, which preserves the scope's carried index (CR 608.2c:
+        // the choose+attack resolve together, so the choice is read from
+        // chosen_players at its own position).
+        scope @ Some(ControllerRef::ChosenPlayer { .. }) => {
+            super::subject::chosen_player_anaphor_filter(scope)
+                .expect("a ChosenPlayer scope always builds the shared anaphor filter")
+        }
+        // Scope-free legacy fallback: the Ruhan class ("choose an opponent at
+        // random. Ruhan attacks that player this combat if able") parses with
+        // no relative-player scope, so the anaphor keeps the historical
+        // ChosenPlayer { index: 0 } binding (index 0: the opponent choice is
+        // the single preceding choice in every card of this class). Any other
+        // non-triggering scope takes the same legacy binding — no card of
+        // this shape carries one today, and the parse must not fail for it.
+        None | Some(_) => TargetFilter::Typed(
             TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
         ),
     };
@@ -29764,6 +29779,32 @@ mod tests {
                     required_defender.chosen_player_index(),
                     Some(0),
                     "under a choice scope that player must keep the chosen binding, got {required_defender:?}"
+                );
+            }
+            other => panic!("Expected ForceAttack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attack_that_player_carries_explicit_chosen_player_index() {
+        // An explicit chosen-player scope rides the shared anaphor
+        // constructor, which preserves the scope's carried index — a nonzero
+        // index must survive rather than collapsing to the scope-free legacy
+        // ChosenPlayer { 0 } fallback. REVERT-FAIL: the old wildcard arm
+        // rebuilds index 0 unconditionally, so this returns Some(0).
+        let result = try_parse_attack_if_able(
+            "attacks that player this combat if able",
+            Some(&ControllerRef::ChosenPlayer { index: 2 }),
+        )
+        .expect("should parse 'attacks that player this combat if able'");
+        match result {
+            ImperativeFamilyAst::ForceAttack {
+                required_defender, ..
+            } => {
+                assert_eq!(
+                    required_defender.chosen_player_index(),
+                    Some(2),
+                    "an explicit choice scope must carry its index, got {required_defender:?}"
                 );
             }
             other => panic!("Expected ForceAttack, got {other:?}"),
