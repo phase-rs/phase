@@ -664,6 +664,7 @@ fn pending_repeat_iteration_order_fixed_loads_old_copy_order_fixed_key() {
         total_iterations: 2,
         order_fixed: Some(1),
         staged_copies: None,
+        spell_copy_base_counts: None,
     };
 
     // (1) NEW SHAPE: round-trips with the current key.

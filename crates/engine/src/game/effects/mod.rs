@@ -3451,6 +3451,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             total_iterations,
             order_fixed,
             staged_copies: _,
+            spell_copy_base_counts: _,
         } = pending;
         // CR 608.2c + CR 608.2d (E1′): a per-object player choice — members
         // snapshotted and the repeated process the choice alone. The
@@ -3482,6 +3483,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                         total_iterations,
                         order_fixed,
                         staged_copies: None,
+                        spell_copy_base_counts: None,
                     },
                     boundary,
                 );
@@ -3563,6 +3565,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                             total_iterations,
                             order_fixed,
                             staged_copies: None,
+                            spell_copy_base_counts: None,
                         },
                         stack_depth_before_iteration,
                     );
@@ -3639,6 +3642,52 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             break;
         }
     }
+}
+
+fn adjusted_spell_copy_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    spell: ObjectId,
+    repetitions: usize,
+) -> usize {
+    let mut bound = ability.clone();
+    rebind_member_driven_parent_target(&mut bound, spell);
+    copy_spell::copy_count_with_replacements(state, &bound, repetitions)
+}
+
+/// CR 614.4 + CR 707.10: a replacement applies to the new copier's unstarted
+/// copies. Keep the consumed prefix so prepared copies stay accounted for,
+/// including copies the departure cleanup discarded.
+fn refresh_unstarted_spell_copy_counts(state: &mut GameState) {
+    let Some(frame) = state.active_repeat_for() else {
+        return;
+    };
+    let Some(base_counts) = &frame.spell_copy_base_counts else {
+        return;
+    };
+    let next = frame.next_iteration;
+    let mut started_counts = HashMap::<ObjectId, usize>::new();
+    for &spell in &frame.tracked_members[..next] {
+        *started_counts.entry(spell).or_default() += 1;
+    }
+    let remaining: Vec<_> = base_counts
+        .iter()
+        .flat_map(|&(spell, base)| {
+            let started = started_counts.get(&spell).copied().unwrap_or_default();
+            let copies = adjusted_spell_copy_count(
+                state,
+                &frame.ability,
+                spell,
+                base.saturating_sub(started),
+            );
+            std::iter::repeat_n(spell, copies)
+        })
+        .collect();
+    let frame = state.active_repeat_for_mut().expect("active copy batch");
+    frame.tracked_members.truncate(next);
+    frame.tracked_members.extend(remaining);
+    frame.total_iterations = frame.tracked_members.len();
+    frame.order_fixed = Some(next);
 }
 
 /// CR 608.2f + CR 707.10c: members are chosen and retargeted in stack
@@ -22877,6 +22926,7 @@ fn drive_repeat_for_outermost(
                         total_iterations: base_iterations,
                         order_fixed: None,
                         staged_copies: None,
+                        spell_copy_base_counts: None,
                     },
                     stack_depth_before_iteration,
                 );
@@ -30689,9 +30739,8 @@ fn resolve_chain_body(
             // Set by the per-source copy arm, which folds the copy
             // replacements into each member's own count.
             let mut per_member_copy_counts = false;
-            let iter_tracked_members: Vec<crate::types::identifiers::ObjectId> = match &ability
-                .repeat_for
-            {
+            let mut spell_copy_base_counts = None;
+            let iter_tracked_members: Vec<ObjectId> = match &ability.repeat_for {
                 // CR 707.10 + CR 608.2b + CR 608.2c: iterate the parent slot's legal
                 // targets (Display of Power) or the chain's tracked spells
                 // still on the stack (Finale of Promise). Count and bindings
@@ -30731,21 +30780,26 @@ fn resolve_chain_body(
                                 1,
                             )
                         };
-                    members
+                    let base_counts: Vec<_> = members
                         .iter()
                         .copied()
                         .filter(|&spell| copy_spell::is_copyable_stack_member(state, spell))
-                        .flat_map(|spell| {
-                            let copies = if ability.copy_count_status.is_pending() {
-                                let mut bound = effective.clone();
-                                rebind_member_driven_parent_target(&mut bound, spell);
-                                copy_spell::copy_count_with_replacements(state, &bound, repetitions)
+                        .map(|spell| (spell, repetitions))
+                        .collect();
+                    let apply_replacements = ability.copy_count_status.is_pending();
+                    let iterations = base_counts
+                        .iter()
+                        .flat_map(|&(spell, base)| {
+                            let copies = if apply_replacements {
+                                adjusted_spell_copy_count(state, effective, spell, base)
                             } else {
-                                repetitions
+                                base
                             };
                             std::iter::repeat_n(spell, copies)
                         })
-                        .collect()
+                        .collect();
+                    spell_copy_base_counts = apply_replacements.then_some(base_counts);
+                    iterations
                 }
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::TrackedSetSize,
@@ -30890,6 +30944,7 @@ fn resolve_chain_body(
                         total_iterations: iterations,
                         order_fixed: Some(0),
                         staged_copies: Some(Vec::new()),
+                        spell_copy_base_counts,
                     },
                     events,
                 );
@@ -30966,6 +31021,7 @@ fn resolve_chain_body(
                             total_iterations: iterations,
                             order_fixed,
                             staged_copies: None,
+                            spell_copy_base_counts: None,
                         },
                         boundary,
                     );
@@ -31246,6 +31302,7 @@ fn resolve_chain_body(
                                 total_iterations: iterations,
                                 order_fixed,
                                 staged_copies: None,
+                                spell_copy_base_counts: None,
                             },
                             stack_depth_before_iteration,
                         );
@@ -58804,6 +58861,7 @@ mod tests {
             total_iterations: 2,
             order_fixed: None,
             staged_copies: None,
+            spell_copy_base_counts: None,
         };
 
         // An owned repeat template on top.
@@ -58948,6 +59006,7 @@ mod tests {
             total_iterations: 3,
             order_fixed: None,
             staged_copies: None,
+            spell_copy_base_counts: None,
         });
 
         let mut events = Vec::new();
@@ -76172,6 +76231,7 @@ mod entry_observation_settlement_tests {
             total_iterations: 2,
             order_fixed: None,
             staged_copies: None,
+            spell_copy_base_counts: None,
         };
         let mut state = GameState::new_two_player(3);
         state
@@ -78106,6 +78166,7 @@ mod resolution_progress_contract_tests {
             total_iterations: 3,
             order_fixed: None,
             staged_copies: None,
+            spell_copy_base_counts: None,
         });
         let mut events = Vec::new();
         drain_active_repeat_for(&mut state, &mut events);

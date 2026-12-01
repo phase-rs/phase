@@ -12230,6 +12230,7 @@ mod tests {
                 total_iterations: 0,
                 order_fixed: None,
                 staged_copies: None,
+                spell_copy_base_counts: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());

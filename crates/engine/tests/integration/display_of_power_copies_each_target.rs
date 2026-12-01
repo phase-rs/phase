@@ -832,8 +832,9 @@ fn conceding_during_retarget_discards_the_staged_copy_batch() {
     ));
 }
 
-#[test]
-fn commandeered_display_resumes_its_copy_batch_under_the_restored_controller() {
+fn commandeered_display_at_copy_order(
+    staff_controller: Option<PlayerId>,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     const P2: PlayerId = PlayerId(2);
     let db = crate::support::shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -849,6 +850,9 @@ fn commandeered_display_resumes_its_copy_batch_under_the_restored_controller() {
     let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
     let bolt = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
     let shock = scenario.add_real_card(P2, "Shock", Zone::Hand, db);
+    if let Some(controller) = staff_controller {
+        scenario.add_artifact_from_oracle(controller, "Twinning Staff", STAFF);
+    }
     for (player, color, count) in [
         (P0, ManaType::Red, 3),
         (P1, ManaType::Blue, 7),
@@ -897,6 +901,13 @@ fn commandeered_display_resumes_its_copy_batch_under_the_restored_controller() {
     };
     assert_eq!(choices.len(), 2);
     assert!(choices.contains(&bolt) && choices.contains(&shock));
+    (runner, display, bolt, shock)
+}
+
+#[test]
+fn commandeered_display_resumes_its_copy_batch_under_the_restored_controller() {
+    const P2: PlayerId = PlayerId(2);
+    let (mut runner, display, bolt, shock) = commandeered_display_at_copy_order(None);
     let mut events = runner
         .act(GameAction::SelectCards { cards: vec![bolt] })
         .expect("P1 chooses Lightning Bolt first")
@@ -967,6 +978,75 @@ fn commandeered_display_resumes_its_copy_batch_under_the_restored_controller() {
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
+}
+
+fn check_display_copy_counts_after_copier_leaves(
+    staff_controller: PlayerId,
+    copies_per_spell: usize,
+) {
+    let (runner, display, bolt, shock) = commandeered_display_at_copy_order(Some(staff_controller));
+    assert_eq!(
+        runner
+            .state()
+            .active_repeat_for()
+            .and_then(|frame| frame.staged_copies.as_ref())
+            .map(Vec::len),
+        Some(0)
+    );
+    let mut runner = GameRunner::from_state(
+        try_restore(save(runner.state())).expect("restore the initial copy-order prompt"),
+    );
+    let mut events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at the initial copy-order prompt")
+        .events;
+    assert_eq!(runner.state().objects[&display].controller, P0);
+    let mut runner = GameRunner::from_state(
+        try_restore(save(runner.state())).expect("restore the rebuilt copy-order prompt"),
+    );
+
+    for _ in 0..copies_per_spell {
+        events.extend(choose_copy(&mut runner, &[bolt, shock], bolt));
+        events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    }
+    for _ in 0..copies_per_spell {
+        events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    }
+
+    let published: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCopied {
+                controller,
+                original_id,
+                ..
+            } => Some((*controller, *original_id)),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<_> = [bolt, shock]
+        .into_iter()
+        .flat_map(|spell| std::iter::repeat_n((P0, spell), copies_per_spell))
+        .collect();
+    assert_eq!(published, expected);
+    let expected_copies: Vec<_> = ["Lightning Bolt", "Shock"]
+        .into_iter()
+        .flat_map(|name| std::iter::repeat_n((name, vec![TargetRef::Player(P0)]), copies_per_spell))
+        .collect();
+    assert_eq!(copies(&runner), expected_copies);
+    assert_eq!(runner.state().objects[&display].zone, Zone::Graveyard);
+    assert!(runner.state().resolution_stack.is_empty());
+    assert_priority(&runner);
+}
+
+#[test]
+fn commandeered_display_uses_the_restored_copiers_twinning_staff() {
+    check_display_copy_counts_after_copier_leaves(P0, 2);
+}
+
+#[test]
+fn commandeered_display_drops_the_departed_copiers_twinning_staff_bonus() {
+    check_display_copy_counts_after_copier_leaves(P1, 1);
 }
 
 #[test]

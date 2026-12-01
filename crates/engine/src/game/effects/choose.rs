@@ -2549,6 +2549,7 @@ mod tests {
             total_iterations: 2,
             order_fixed: None,
             staged_copies: None,
+            spell_copy_base_counts: None,
         };
         let held = |holder: Option<PlayerChoiceHolder<'_>>| match holder {
             Some(PlayerChoiceHolder::Continuation(chain)) => {

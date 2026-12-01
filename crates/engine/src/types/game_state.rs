@@ -4651,6 +4651,10 @@ pub struct PendingRepeatIteration {
     /// CR 608.2f + CR 707.10c: ordered copies awaiting simultaneous publication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_copies: Option<Vec<StagedSpellCopy>>,
+    /// Original repetitions per spell for a batch whose copy counts were
+    /// adjusted on entry. Older saves only carry the adjusted iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76490,6 +76494,7 @@ mod restored_exact_attack_authority_tests {
                     total_iterations: 1,
                     order_fixed: None,
                     staged_copies: None,
+                    spell_copy_base_counts: None,
                 }),
                 1 => ResolutionFrame::RepeatUntil(PendingRepeatUntil {
                     ability: node.clone(),
