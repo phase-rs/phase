@@ -3658,10 +3658,17 @@ fn adjusted_spell_copy_count(
     ability: &ResolvedAbility,
     spell: ObjectId,
     repetitions: usize,
+    snapshot: Option<&crate::types::game_state::DepartedStackSpell>,
 ) -> usize {
     let mut bound = ability.clone();
     rebind_member_driven_parent_target(&mut bound, spell);
-    copy_spell::copy_count_with_replacements(state, &bound, repetitions)
+    if let Some(snapshot) = snapshot {
+        // CR 608.2h + CR 614.1: use the departed spell's last known
+        // information and the replacement effects active now.
+        copy_spell::copy_count_for_source(state, &bound, &snapshot.entry, repetitions)
+    } else {
+        copy_spell::copy_count_with_replacements(state, &bound, repetitions)
+    }
 }
 
 /// CR 614.1 + CR 707.10 + CR 707.10c: copy-count replacements apply when the
@@ -3686,20 +3693,14 @@ fn refresh_spell_copy_counts(state: &mut GameState, controller_changed: bool) {
     for copy in staged {
         *staged_counts.entry(copy.original_id).or_default() += 1;
     }
-    let mut previous_counts = HashMap::<ObjectId, usize>::new();
-    for &spell in &frame.tracked_members {
-        *previous_counts.entry(spell).or_default() += 1;
-    }
     let mut base_counts = frame.spell_copy_base_counts.clone();
     let mut adjusted_counts = Vec::new();
     if let Some(counts) = &mut base_counts {
         counts.retain_mut(|(spell, base)| {
             let adjusted = if copy_spell::is_copyable_stack_member(state, *spell) {
-                adjusted_spell_copy_count(state, &frame.ability, *spell, *base)
-            } else if has_departed_batch_source(state, staged, *spell) {
-                // CR 608.2h: the departing spell already supplied the copy event.
-                // Keep its adjusted repetitions and use its captured spell choices.
-                previous_counts[spell]
+                adjusted_spell_copy_count(state, &frame.ability, *spell, *base, None)
+            } else if let Some(snapshot) = departed_batch_source(state, staged, *spell) {
+                adjusted_spell_copy_count(state, &frame.ability, *spell, *base, Some(snapshot))
             } else {
                 let staged_count = staged_counts.get(spell).copied().unwrap_or_default();
                 *base = (*base).min(staged_count);
@@ -3765,16 +3766,18 @@ fn can_copy_batch_member(
     spell: ObjectId,
 ) -> bool {
     copy_spell::is_copyable_stack_member(state, spell)
-        || has_departed_batch_source(state, staged, spell)
+        || departed_batch_source(state, staged, spell).is_some()
 }
 
-fn has_departed_batch_source(
+fn departed_batch_source<'a>(
     state: &GameState,
-    staged: &[crate::types::game_state::StagedSpellCopy],
+    staged: &'a [crate::types::game_state::StagedSpellCopy],
     spell: ObjectId,
-) -> bool {
-    !state.stack.iter().any(|entry| entry.id == spell)
-        && copy_spell::staged_source_snapshot(staged, spell).is_some()
+) -> Option<&'a crate::types::game_state::DepartedStackSpell> {
+    if state.stack.iter().any(|entry| entry.id == spell) {
+        return None;
+    }
+    copy_spell::staged_source_snapshot(staged, spell)
 }
 
 fn reopen_spell_copy_order_choice(state: &mut GameState) -> bool {
@@ -31000,7 +31003,7 @@ fn resolve_chain_body(
                         .iter()
                         .flat_map(|&(spell, base)| {
                             let copies = if apply_replacements {
-                                adjusted_spell_copy_count(state, effective, spell, base)
+                                adjusted_spell_copy_count(state, effective, spell, base, None)
                             } else {
                                 base
                             };

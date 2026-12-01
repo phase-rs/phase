@@ -620,9 +620,6 @@ pub(crate) fn copy_count_with_replacements(
     ability: &ResolvedAbility,
     base: usize,
 ) -> usize {
-    use crate::types::ability::QuantityModification;
-    use crate::types::replacements::ReplacementEvent;
-
     // CR 614.1: "If you would copy a spell *one or more times*" — a replacement
     // effect watches for a particular event that *would happen*. When the effect
     // would make zero copies (e.g. a "copy for each X" with X = 0) there is no
@@ -631,11 +628,26 @@ pub(crate) fn copy_count_with_replacements(
         return 0;
     }
 
-    // CR 707.10: Twinning Staff only modifies copying a *spell*, not an ability.
     match copy_source_entry(state, ability) {
-        CopySourceLookup::Source(source)
-            if matches!(source.entry.kind, StackEntryKind::Spell { .. }) => {}
-        _ => return base,
+        CopySourceLookup::Source(source) => {
+            copy_count_for_source(state, ability, &source.entry, base)
+        }
+        _ => base,
+    }
+}
+
+pub(super) fn copy_count_for_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    source: &StackEntry,
+    base: usize,
+) -> usize {
+    use crate::types::ability::QuantityModification;
+    use crate::types::replacements::ReplacementEvent;
+
+    // CR 707.10: Twinning Staff only modifies copying a *spell*, not an ability.
+    if base == 0 || !matches!(source.kind, StackEntryKind::Spell { .. }) {
+        return base;
     }
 
     // CR 707.10 / CR 614.1a: "if you would copy" — only the copy controller's

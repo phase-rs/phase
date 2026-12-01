@@ -1085,6 +1085,9 @@ fn display_finishes_both_staff_copies_when_the_source_owner_concedes() {
         WaitingFor::CopyRetarget { player: P0, copy_id, .. } if copy_id == first
     ));
 
+    let mut runner = GameRunner::from_state(
+        try_restore(save(runner.state())).expect("restore the retarget after Bolt leaves"),
+    );
     let first_answer = retarget(&mut runner, GameAction::KeepAllCopyTargets);
     assert!(published_spell_copies(&first_answer).is_empty());
     assert!(runner.state().stack.is_empty());
@@ -1799,6 +1802,106 @@ fn losing_borrowed_staff_removes_an_unstarted_bonus_copy() {
 #[test]
 fn losing_borrowed_staff_discards_a_staged_bonus_copy_and_closes_its_prompt() {
     check_losing_borrowed_staff(true);
+}
+
+fn check_bolt_and_borrowed_staff_leave_together(bonus_started: bool) {
+    const P2: PlayerId = PlayerId(2);
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let staff = scenario.add_real_card(P2, "Twinning Staff", Zone::Battlefield, db);
+    let steal = scenario.add_real_card(P0, "Steal Artifact", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
+    let display = spell(
+        &mut scenario,
+        "Display of Power",
+        true,
+        DISPLAY,
+        1,
+        vec![ManaCostShard::Red; 2],
+    );
+    for (player, color, count) in [(P0, ManaType::Blue, 4), (P2, ManaType::Red, 1)] {
+        scenario.with_mana_pool(
+            player,
+            vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count],
+        );
+    }
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let mut runner = scenario.build();
+    runner.cast(steal).target_object(staff).resolve();
+    assert_eq!(runner.state().objects[&staff].controller, P0);
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    runner.act(GameAction::PassPriority).expect("pass to P2");
+    runner.cast(bolt).target_player(P0).commit();
+    runner.act(GameAction::PassPriority).expect("pass to P0");
+    cast_display(&mut runner, display, &[bolt], &[bolt]);
+    runner.resolve_top();
+
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: first,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected the first Bolt retarget");
+    };
+    let bonus = if bonus_started {
+        let events = retarget(&mut runner, GameAction::KeepAllCopyTargets);
+        assert!(published_spell_copies(&events).is_empty());
+        let WaitingFor::CopyRetarget {
+            player: P0,
+            copy_id: bonus,
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!("expected the bonus Bolt retarget");
+        };
+        assert_ne!(first, bonus);
+        Some(bonus)
+    } else {
+        None
+    };
+
+    let mut events = runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("the owner of Bolt and Staff concedes")
+        .events;
+    assert!(!runner.state().battlefield.contains(&staff));
+    assert!(runner.state().stack.iter().all(|entry| entry.id != bolt));
+    if let Some(bonus) = bonus {
+        assert!(!runner.state().objects.contains_key(&bonus));
+    } else {
+        assert!(published_spell_copies(&events).is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P0, copy_id, .. } if copy_id == first
+        ));
+        events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    }
+
+    assert_eq!(published_spell_copies(&events), [(P0, first, bolt)]);
+    assert_eq!(
+        copies(&runner),
+        [("Lightning Bolt", vec![TargetRef::Player(P0)])]
+    );
+    assert_eq!(runner.state().objects[&display].zone, Zone::Graveyard);
+    assert!(runner.state().resolution_stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+#[test]
+fn display_publishes_one_copy_when_bolt_and_staff_leave_at_the_first_retarget() {
+    check_bolt_and_borrowed_staff_leave_together(false);
+}
+
+#[test]
+fn display_publishes_one_copy_when_bolt_and_staff_leave_at_the_bonus_retarget() {
+    check_bolt_and_borrowed_staff_leave_together(true);
 }
 
 #[test]
