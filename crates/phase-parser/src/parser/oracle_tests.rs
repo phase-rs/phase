@@ -324,9 +324,14 @@ fn heroic_sacrifice_draw_nests_inside_the_delayed_payload() {
 /// the payload cannot model raises an honest swallow warning instead of
 /// resolving a conjunct immediately.
 /// Printed analogues: the plural case mirrors Raven's Warning II (one-or-more
-/// head with a bare-and payload, covered verbatim below); no printed twin was
-/// identified for the from-hand or instead shapes, so those Probes remain as
-/// synthetic boundaries for origin binding and honest-swallow composition.
+/// head with a bare-and payload, covered verbatim below); the from-hand case
+/// mirrors Thousand-Faced Shadow (the only printed "enters from your hand"
+/// head in Magic, covered verbatim below — self-head where the Probe is an
+/// observer); the instead case mirrors Rumor Gatherer ("Whenever another
+/// creature you control enters, scry 1. If this is the second time this
+/// ability has resolved this turn, draw a card instead." — trigger body with
+/// a trailing instead tail; closest compositional match), so all three
+/// Probes remain as synthetic boundaries with named printed analogues.
 #[test]
 fn whenever_delayed_bodies_lower_end_to_end() {
     let parsed = parse(
@@ -541,6 +546,104 @@ fn naked_time_ii_counter_and_haste_stay_in_the_watcher() {
         grant.affected,
     );
     assert!(root.sub_ability.is_none(), "no split sibling");
+}
+
+/// CR 603.7b + CR 608.2c + CR 608.2k: Xira's death payload keeps its bare-and
+/// body whole through production parsing — the token nests inside the death
+/// trigger instead of splitting — and the egg gate reads the dying creature
+/// (the trigger event's object), not Xira.
+#[test]
+fn xira_death_payload_tokens_inside_with_event_scoped_gate() {
+    use crate::types::ability::QuantityRef;
+    let parsed = parse(
+        "Flying, haste\nWhenever Xira attacks, put an egg counter on another target creature without an egg counter on it. When that creature dies, if it has an egg counter on it, draw a card and create a 1/1 black Insect creature token with flying.",
+        "Xira, the Golden Sting",
+        &[crate::types::keywords::Keyword::Flying, crate::types::keywords::Keyword::Haste],
+        &["Legendary", "Creature"],
+        &["Insect", "Assassin"],
+    );
+    let attack = parsed
+        .triggers
+        .iter()
+        .find(|trigger| matches!(trigger.mode, crate::types::triggers::TriggerMode::Attacks))
+        .expect("attack trigger");
+    let root = attack.execute.as_deref().expect("attack effect");
+    // Walk the attack payload to the delayed death trigger.
+    let mut node = root;
+    let delayed = loop {
+        if matches!(node.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
+            break node;
+        }
+        node = node
+            .sub_ability
+            .as_deref()
+            .expect("delayed death trigger nested in the attack payload");
+    };
+    let Effect::CreateDelayedTrigger { effect, .. } = delayed.effect.as_ref() else {
+        unreachable!();
+    };
+    let Effect::Draw { .. } = effect.effect.as_ref() else {
+        panic!("draw heads the death payload, got {:?}", effect.effect);
+    };
+    let gate = effect.condition.as_ref().expect("egg gate on the draw");
+    assert!(
+        matches!(
+            gate,
+            crate::types::ability::AbilityCondition::QuantityCheck {
+                lhs: crate::types::ability::QuantityExpr::Ref {
+                    qty: QuantityRef::CountersOn {
+                        scope: crate::types::ability::ObjectScope::EventSource,
+                        ..
+                    },
+                },
+                ..
+            }
+        ),
+        "the gate reads the dying creature, got {gate:?}",
+    );
+    let token = effect
+        .sub_ability
+        .as_deref()
+        .expect("token nested in the death payload");
+    assert!(
+        matches!(token.effect.as_ref(), Effect::Token { .. }),
+        "token tails the death payload, got {:?}",
+        token.effect
+    );
+    assert!(token.sub_ability.is_none(), "nothing after the token");
+    assert!(delayed.sub_ability.is_none(), "no split sibling");
+}
+
+/// CR 603.6a: Thousand-Faced Shadow carries the only printed "enters from
+/// your hand" head in Magic — its trigger binds origin Hand. This pins the
+/// origin-binding axis the from-hand Probe exercises synthetically (self-head
+/// here where the Probe is an observer).
+#[test]
+fn thousand_faced_shadow_enters_from_hand_binds_origin_hand() {
+    use crate::types::zones::Zone;
+    let parsed = parse(
+        "Ninjutsu {2}{U}{U} ({2}{U}{U}, Return an unblocked attacker you control to hand: Put this card onto the battlefield from your hand tapped and attacking.)\nFlying\nWhen this creature enters from your hand, if it's attacking, create a token that's a copy of another target attacking creature. The token enters tapped and attacking.",
+        "Thousand-Faced Shadow",
+        &[crate::types::keywords::Keyword::Flying],
+        &["Creature"],
+        &["Human", "Ninja"],
+    );
+    let entry = parsed
+        .triggers
+        .iter()
+        .find(|trigger| {
+            matches!(
+                trigger.mode,
+                crate::types::triggers::TriggerMode::ChangesZone
+            )
+        })
+        .expect("enters trigger");
+    assert_eq!(
+        entry.origin,
+        Some(Zone::Hand),
+        "the head binds origin Hand, got {:?}",
+        entry.origin,
+    );
 }
 
 // Printed Oracle text and metadata verified against MTGJSON AtomicCards.
