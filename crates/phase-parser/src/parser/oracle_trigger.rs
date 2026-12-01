@@ -15103,8 +15103,26 @@ fn extract_trigger_subject_for_context(
     // `ctx.subject = Some(SelfRef)` while leaving `ctx.object_pronoun_ref = None`,
     // so subject-position "it deals ..." resolves to `SelfRef` (`damage_source: None`)
     // and object-position "put it/them ..." keeps `ParentTarget`.
-    if parse_self_player_actor_trigger_head(&lower).is_ok() {
+    // Reuses the shared `parse_self_set_in_motion_head` and `parse_taps_for_mana_actor_line`
+    // combinators so trigger acceptance and pronoun subject binding share one grammar.
+    if parse_self_set_in_motion_head(&lower).is_ok() {
         return TargetFilter::SelfRef;
+    }
+    let lower_no_trailing_comma =
+        terminated(take_until(","), (tag::<_, _, OracleError<'_>>(","), eof))
+            .parse(lower.as_str())
+            .map(|(_, head)| head)
+            .unwrap_or(lower.as_str());
+    if let Ok((rem, (Some(ControllerRef::You), subject_text, _))) =
+        parse_taps_for_mana_actor_line(lower_no_trailing_comma)
+    {
+        if rem.trim().is_empty() {
+            let (subject, sub_rem) =
+                parse_trigger_subject(&subject_text, &mut ParseContext::default());
+            if matches!(subject, TargetFilter::SelfRef) && sub_rem.trim().is_empty() {
+                return TargetFilter::SelfRef;
+            }
+        }
     }
     let after_keyword = alt((
         value((), tag::<_, _, OracleError<'_>>("whenever ")),
@@ -15485,37 +15503,21 @@ fn parse_self_cycle_trigger_head(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// CR 608.2k + CR 701.32b + CR 904.9: player-actor trigger heads whose direct
-/// object is the ability's own source ("Whenever you tap ~ for mana", Zhur-Taa
-/// Druid; "When you set this scheme in motion", Know Naught but Fire). Setting
-/// `ctx.subject = SelfRef` (not `ctx.object_pronoun_ref`) binds subject-position
-/// "it" (`resolve_it_pronoun`) to `SelfRef` while preserving `ParentTarget` for
-/// object-position "put it/them" (`resolve_pronoun_target`) on Schemes.
-fn parse_self_player_actor_trigger_head(input: &str) -> OracleResult<'_, ()> {
-    let self_tap_for_mana = (
-        tag("you tap "),
-        alt((
-            tag("~"),
-            tag("this creature"),
-            tag("this permanent"),
-            tag("this artifact"),
-            tag("this land"),
-        )),
-        tag(" for mana"),
-    );
-    let self_set_in_motion = (
-        tag("you set "),
-        alt((tag("this scheme"), tag("~"))),
-        tag(" in motion"),
-    );
+/// CR 608.2k + CR 904.9: shared nom head for setting this scheme in motion
+/// ("When/Whenever you set this scheme/~ in motion", Know Naught but Fire,
+/// Dance, Pathetic Marionette, A Premonition of Your Demise). Called by both
+/// `try_parse_plane_or_scheme_trigger` and `extract_trigger_subject_for_context`
+/// so trigger acceptance and pronoun subject binding share one grammar.
+fn parse_self_set_in_motion_head(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
-        terminated(
-            preceded(
-                alt((tag("when "), tag("whenever "))),
-                alt((value((), self_tap_for_mana), value((), self_set_in_motion))),
-            ),
-            (opt(tag(",")), eof),
+        (
+            alt((tag("when "), tag("whenever "))),
+            tag("you set "),
+            alt((tag("this scheme"), tag("~"))),
+            tag(" in motion"),
+            opt(tag(",")),
+            eof,
         ),
     )
     .parse(input)
@@ -19605,10 +19607,7 @@ fn try_parse_named_trigger_mode(lower: &str) -> Option<(TriggerMode, TriggerDefi
         ));
     }
 
-    if matches!(
-        lower,
-        "when you set this scheme in motion" | "whenever you set this scheme in motion"
-    ) {
+    if parse_self_set_in_motion_head(lower).is_ok() {
         def.mode = TriggerMode::SetInMotion;
         return Some((TriggerMode::SetInMotion, def));
     }

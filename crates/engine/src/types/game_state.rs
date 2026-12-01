@@ -19669,6 +19669,299 @@ pub(crate) fn normalize_damage_delivery_owners(state: &mut GameState) -> Result<
     Ok(())
 }
 
+/// CR 120.1 + CR 120.2b + CR 608.2k: Recover or reject legacy v0.138.0 persisted
+/// `Effect::DamageEachPlayer { damage_source: None, .. }` abilities that belong
+/// to a non-self damage-dealing trigger.
+///
+/// Saves written by v0.138.0 predate `DamageEachPlayer::damage_source`, so
+/// queued triggers from cards such as Sorcerer Class Level 3, Ingris
+/// Stingerquill, Hawkeye's Bow, Champion of the Path, Pyrotechnic Performer,
+/// Kediss, Super State, Pain for All, and Origin of Thor deserialize with
+/// `damage_source: None`. Leaving `None` would silently misattribute the damage
+/// to the host permanent instead of the spell/creature/target.
+///
+/// For each `DamageEachPlayer { damage_source: None, .. }` node in a queued,
+/// suspended, or departed ability chain:
+/// 1. Look up the source object's live definitions (`trigger_definitions`,
+///    `base_trigger_definitions`, `abilities`) for a matching `DamageEachPlayer`
+///    clause carrying an explicit `damage_source: Some(expected)`.
+/// 2. If the saved object itself is from v0.138.0 (its definitions also omit
+///    `damage_source`), fall back to the closed pre-v0.139 non-self card table
+///    keyed by source name.
+/// 3. If an expected non-self `DamageSource` is found, verify the restored
+///    carrier holds the required event/target authority and recover
+///    `damage_source = Some(expected)`; if authority is absent, fail restore
+///    explicitly instead of misattributing damage to the host.
+/// 4. Legitimately self-sourced `DamageEachPlayer` abilities (Impact Tremors,
+///    Voldaren Epicure, Purphoros, etc.) stay `damage_source: None`.
+pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
+    state: &mut GameState,
+) -> Result<(), String> {
+    use crate::types::ability::{AbilityDefinition, DamageSource, PlayerFilter, QuantityExpr};
+    use crate::types::Effect;
+
+    if state.viewer_projection.is_some() {
+        return Ok(());
+    }
+
+    fn legacy_named_damage_each_player_source(source_name: &str) -> Option<DamageSource> {
+        match source_name {
+            "Sorcerer Class"
+            | "Ingris Stingerquill"
+            | "Hawkeye's Bow"
+            | "Champion of the Path"
+            | "Pyrotechnic Performer"
+            | "Kediss, Emberclaw Familiar"
+            | "Super State" => Some(DamageSource::TriggeringSource),
+            "Pain for All" => Some(DamageSource::EventTarget),
+            "Origin of Thor" => Some(DamageSource::Target),
+            _ => None,
+        }
+    }
+
+    struct SourceMeta {
+        name: String,
+        explicit_clauses: Vec<(QuantityExpr, PlayerFilter, DamageSource)>,
+    }
+
+    fn collect_all_explicit_clauses(
+        def: &AbilityDefinition,
+        out: &mut Vec<(QuantityExpr, PlayerFilter, DamageSource)>,
+    ) {
+        if let Effect::DamageEachPlayer {
+            amount,
+            player_filter,
+            damage_source: Some(src),
+        } = def.effect.as_ref()
+        {
+            out.push((amount.clone(), player_filter.clone(), *src));
+        }
+        if let Some(sub) = def.sub_ability.as_deref() {
+            collect_all_explicit_clauses(sub, out);
+        }
+        if let Some(els) = def.else_ability.as_deref() {
+            collect_all_explicit_clauses(els, out);
+        }
+    }
+
+    let mut source_meta: HashMap<ObjectId, SourceMeta> = HashMap::new();
+    for (&id, obj) in state.objects.iter() {
+        let mut explicit_clauses = Vec::new();
+        for entry in obj.trigger_definitions.iter_all() {
+            if let Some(exec) = entry.definition.execute.as_deref() {
+                collect_all_explicit_clauses(exec, &mut explicit_clauses);
+            }
+        }
+        for def in obj.base_trigger_definitions.iter() {
+            if let Some(exec) = def.execute.as_deref() {
+                collect_all_explicit_clauses(exec, &mut explicit_clauses);
+            }
+        }
+        for def in obj.abilities.iter() {
+            collect_all_explicit_clauses(def, &mut explicit_clauses);
+        }
+        source_meta.insert(
+            id,
+            SourceMeta {
+                name: obj.name.clone(),
+                explicit_clauses,
+            },
+        );
+    }
+    for (&id, lki) in state.lki_cache.iter() {
+        source_meta.entry(id).or_insert_with(|| SourceMeta {
+            name: lki.name.clone(),
+            explicit_clauses: Vec::new(),
+        });
+    }
+
+    let lookup_expected = |ability: &ResolvedAbility,
+                           amount: &QuantityExpr,
+                           player_filter: &PlayerFilter|
+     -> (String, Option<DamageSource>) {
+        let meta = source_meta.get(&ability.source_id);
+        let source_name = meta
+            .map(|m| m.name.clone())
+            .or_else(|| {
+                ability
+                    .trigger_source
+                    .as_ref()
+                    .map(|src| src.lki.name.clone())
+            })
+            .unwrap_or_default();
+        if let Some(meta) = meta {
+            let mut matched = Vec::new();
+            for (def_amount, def_pf, src) in &meta.explicit_clauses {
+                if def_amount == amount && def_pf == player_filter && !matched.contains(src) {
+                    matched.push(*src);
+                }
+            }
+            if matched.len() == 1 {
+                return (source_name, Some(matched[0]));
+            }
+        }
+        let expected = legacy_named_damage_each_player_source(&source_name);
+        (source_name, expected)
+    };
+
+    fn recover_chain(
+        node: &mut ResolvedAbility,
+        trigger_event: Option<&GameEvent>,
+        parent_has_object_target: bool,
+        lookup_expected: &impl Fn(
+            &ResolvedAbility,
+            &QuantityExpr,
+            &PlayerFilter,
+        ) -> (String, Option<DamageSource>),
+    ) -> Result<(), String> {
+        let has_object_target = parent_has_object_target
+            || node
+                .targets
+                .iter()
+                .any(|t| matches!(t, TargetRef::Object(_)))
+            || node.context.target_damage_source.is_some();
+
+        let expected_update = match &node.effect {
+            Effect::DamageEachPlayer {
+                amount,
+                player_filter,
+                damage_source: None,
+            } => {
+                let (source_name, expected) = lookup_expected(node, amount, player_filter);
+                expected.map(|src| (source_name, src))
+            }
+            _ => None,
+        };
+
+        if let Some((source_name, expected)) = expected_update {
+            let authorized = match expected {
+                DamageSource::TriggeringSource => trigger_event
+                    .and_then(crate::game::targeting::extract_source_from_event)
+                    .is_some(),
+                DamageSource::EventTarget => trigger_event
+                    .and_then(crate::game::targeting::extract_target_object_from_event)
+                    .is_some(),
+                DamageSource::Target => has_object_target,
+                DamageSource::EachTarget => {
+                    return Err(
+                        "legacy persisted DamageEachPlayer cannot carry DamageSource::EachTarget"
+                            .to_string(),
+                    );
+                }
+            };
+            if !authorized {
+                return Err(format!(
+                    "legacy persisted DamageEachPlayer trigger from '{source_name}' lacks \
+                     damage_source authority to recover DamageSource::{expected:?}"
+                ));
+            }
+            if let Effect::DamageEachPlayer { damage_source, .. } = &mut node.effect {
+                *damage_source = Some(expected);
+            }
+        }
+
+        for (_, child) in node.child_links_mut() {
+            recover_chain(child, trigger_event, has_object_target, lookup_expected)?;
+        }
+        Ok(())
+    }
+
+    fn recover_stack_entry(
+        entry: &mut StackEntry,
+        lookup_expected: &impl Fn(
+            &ResolvedAbility,
+            &QuantityExpr,
+            &PlayerFilter,
+        ) -> (String, Option<DamageSource>),
+    ) -> Result<(), String> {
+        match &mut entry.kind {
+            StackEntryKind::TriggeredAbility {
+                ability,
+                trigger_event,
+                ..
+            } => recover_chain(ability, trigger_event.as_ref(), false, lookup_expected),
+            StackEntryKind::Spell {
+                ability: Some(ability),
+                ..
+            } => recover_chain(ability, None, false, lookup_expected),
+            StackEntryKind::ActivatedAbility { ability, .. } => {
+                recover_chain(ability, None, false, lookup_expected)
+            }
+            StackEntryKind::Spell { ability: None, .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => Ok(()),
+        }
+    }
+
+    for entry in state
+        .stack
+        .iter_mut()
+        .chain(state.resolving_stack_entry.iter_mut())
+    {
+        recover_stack_entry(entry, &lookup_expected)?;
+    }
+    for (_, entry) in state.departed_triggered_abilities.iter_mut() {
+        recover_stack_entry(entry, &lookup_expected)?;
+    }
+    for (_, entry) in state.departed_activated_abilities.iter_mut() {
+        recover_stack_entry(entry, &lookup_expected)?;
+    }
+    for (_, records) in state.departed_stack_spells.iter_mut() {
+        for (_, record) in records.iter_mut() {
+            recover_stack_entry(&mut record.entry, &lookup_expected)?;
+        }
+    }
+    if let Some(pending) = state.pending_trigger.as_deref_mut() {
+        recover_chain(
+            &mut pending.ability,
+            pending.trigger_event.as_ref(),
+            false,
+            &lookup_expected,
+        )?;
+    }
+    for context in &mut state.deferred_triggers {
+        recover_chain(
+            &mut context.pending.ability,
+            context.pending.trigger_event.as_ref(),
+            false,
+            &lookup_expected,
+        )?;
+    }
+    if let Some(order) = state.pending_trigger_order.as_mut() {
+        for group in &mut order.groups {
+            for context in &mut group.triggers {
+                recover_chain(
+                    &mut context.pending.ability,
+                    context.pending.trigger_event.as_ref(),
+                    false,
+                    &lookup_expected,
+                )?;
+            }
+        }
+    }
+    let ambient_event = state.current_trigger_event.clone();
+    for frame in state.resolution_stack.ability_continuations_mut() {
+        recover_chain(
+            &mut frame.pending.chain,
+            ambient_event.as_ref(),
+            false,
+            &lookup_expected,
+        )?;
+    }
+    if let Some(search) = state.pending_scoped_library_search.as_mut() {
+        recover_chain(
+            &mut search.ability,
+            ambient_event.as_ref(),
+            false,
+            &lookup_expected,
+        )?;
+        if let Some(after_scope) = search.after_scope.as_deref_mut() {
+            recover_chain(after_scope, ambient_event.as_ref(), false, &lookup_expected)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> Result<(), String> {
     if state.next_return_result_occurrence_id == 0 {
         return Err("return-result occurrence allocator is zero".to_string());
@@ -36068,6 +36361,7 @@ impl GameStateDecode {
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
+        validate_or_recover_legacy_damage_each_player_source(&mut state)?;
         normalize_parked_pay_amount_max(&mut state);
         normalize_restored_loop_shortcut_offer(&mut state);
         // The PERSISTED half of the projection gate; `decode` below carries the other.
@@ -36116,6 +36410,7 @@ impl GameStateDecode {
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
+        validate_or_recover_legacy_damage_each_player_source(&mut state)?;
         normalize_parked_pay_amount_max(&mut state);
         normalize_restored_loop_shortcut_offer(&mut state);
         // NO viewer-projection guard here, deliberately. This is the TRANSPORT decode
@@ -44658,6 +44953,7 @@ impl GameState {
             | GameEvent::TurnedFaceUp {
                 object_id: source_id,
                 incarnation: Some(incarnation),
+                ..
             }
             | GameEvent::SpellCast {
                 object_id: source_id,
@@ -45046,6 +45342,7 @@ impl GameState {
                 | GameEvent::TurnedFaceUp {
                     object_id,
                     incarnation: Some(incarnation),
+                    ..
                 }
                 | GameEvent::SpellCast {
                     object_id,
@@ -65189,7 +65486,13 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// snapshots across `normalize_for_loop()`, while unreferenced history entries are pruned.
     #[test]
     fn normalize_for_loop_retains_spell_cast_and_turned_face_up_lki() {
-        let make_state = |event_kind: &str, live: u64, named: u64| {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum LkiCarrierKind {
+            SpellCast,
+            TurnedFaceUp,
+        }
+
+        let make_state = |event_kind: LkiCarrierKind, live: u64, named: u64| {
             let (mut state, x) = records_naming(live, &[]);
             let mut selected = state.objects[&x].snapshot_public_characteristics();
             selected.controller = PlayerId(1);
@@ -65209,7 +65512,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             state.lki_cache.insert(x, unreferenced);
 
             let event = match event_kind {
-                "spell_cast" => GameEvent::SpellCast {
+                LkiCarrierKind::SpellCast => GameEvent::SpellCast {
                     card_id: CardId(60),
                     controller: PlayerId(1),
                     object_id: x,
@@ -65217,26 +65520,26 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     cast_mana_spent: Some(4),
                     cast_incarnation: Some(named),
                 },
-                "turned_face_up" => GameEvent::TurnedFaceUp {
+                LkiCarrierKind::TurnedFaceUp => GameEvent::TurnedFaceUp {
                     object_id: x,
                     incarnation: Some(named),
+                    zone: Some(Zone::Battlefield),
                 },
-                other => unreachable!("unexpected event kind: {other}"),
             };
             push_trigger(&mut state, x, draw_one(x), Some(event));
             (state, x, selected)
         };
 
-        for event_kind in ["spell_cast", "turned_face_up"] {
+        for event_kind in [LkiCarrierKind::SpellCast, LkiCarrierKind::TurnedFaceUp] {
             let (stale, x, selected) = make_state(event_kind, 4, 2);
             let (later, _, _) = make_state(event_kind, 92, 90);
             assert_ne!(
                 stale, later,
-                "reach: raw {event_kind} histories use different minted stamps"
+                "reach: raw {event_kind:?} histories use different minted stamps"
             );
             assert!(
                 normalized_equal(&stale, &later),
-                "{event_kind} selected snapshot must survive later-mint equivalence"
+                "{event_kind:?} selected snapshot must survive later-mint equivalence"
             );
 
             let normalized = stale.normalize_for_loop();
@@ -65245,40 +65548,47 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ..
             } = &normalized.stack[0].kind
             else {
-                panic!("normalization must preserve the {event_kind} trigger event");
+                panic!("normalization must preserve the {event_kind:?} trigger event");
             };
-            let stamp = match event {
-                GameEvent::SpellCast {
-                    object_id,
-                    cast_incarnation: Some(stamp),
-                    ..
-                } if event_kind == "spell_cast" => {
+            let stamp = match (event_kind, event) {
+                (
+                    LkiCarrierKind::SpellCast,
+                    GameEvent::SpellCast {
+                        object_id,
+                        cast_incarnation: Some(stamp),
+                        ..
+                    },
+                ) => {
                     assert_eq!(*object_id, x);
                     *stamp
                 }
-                GameEvent::TurnedFaceUp {
-                    object_id,
-                    incarnation: Some(stamp),
-                } if event_kind == "turned_face_up" => {
+                (
+                    LkiCarrierKind::TurnedFaceUp,
+                    GameEvent::TurnedFaceUp {
+                        object_id,
+                        incarnation: Some(stamp),
+                        ..
+                    },
+                ) => {
                     assert_eq!(*object_id, x);
                     *stamp
                 }
-                other => panic!("unexpected normalized {event_kind} event: {other:?}"),
+                (_, other) => panic!("unexpected normalized {event_kind:?} event: {other:?}"),
             };
             assert_ne!(stamp, normalized.objects[&x].incarnation);
             let history = normalized
                 .lki_by_incarnation
                 .get(&x)
-                .unwrap_or_else(|| panic!("{event_kind}-selected history must survive pruning"));
+                .unwrap_or_else(|| panic!("{event_kind:?}-selected history must survive pruning"));
             assert_eq!(
                 history.len(),
                 1,
-                "unreferenced newer history for {event_kind} must be pruned"
+                "unreferenced newer history for {event_kind:?} must be pruned"
             );
             assert_eq!(
                 history.get(&stamp),
                 Some(&selected),
-                "the exact {event_kind} snapshot must survive normalization"
+                "the exact {event_kind:?} snapshot must survive normalization"
             );
             assert!(loop_states_equal(
                 &normalized,
@@ -65300,11 +65610,11 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     trigger_event: Some(GameEvent::TurnedFaceUp { incarnation, .. }),
                     ..
                 } => *incarnation = None,
-                _ => unreachable!("the fixture has one {event_kind} trigger"),
+                _ => unreachable!("the fixture has one {event_kind:?} trigger"),
             }
             assert!(
                 unpinned.normalize_for_loop().lki_by_incarnation.is_empty(),
-                "unpinned {event_kind} must prune all unreferenced lki_by_incarnation entries"
+                "unpinned {event_kind:?} must prune all unreferenced lki_by_incarnation entries"
             );
         }
     }
@@ -78384,5 +78694,251 @@ mod pending_counter_cause_backcompat_tests {
             .remove("cause");
         let legacy: PendingCounterMove = serde_json::from_value(wire).expect("legacy move loads");
         assert_eq!(legacy.cause, CounterCause::Other);
+    }
+}
+
+#[cfg(test)]
+mod legacy_damage_each_player_source_restore_tests {
+    use super::*;
+    use crate::game::zones::create_object;
+    use crate::types::ability::{
+        DamageSource, Effect, PlayerFilter, QuantityExpr, ResolvedAbility,
+    };
+    use crate::types::format::FormatConfig;
+    use crate::types::identifiers::CardId;
+
+    fn push_legacy_damage_each_player_trigger(
+        state: &mut GameState,
+        source_id: ObjectId,
+        source_name: &str,
+        trigger_event: Option<GameEvent>,
+    ) {
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        let ability = ResolvedAbility::new(
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 2 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            },
+            vec![],
+            source_id,
+            PlayerId(0),
+        );
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id,
+                ability: Box::new(ability),
+                condition: None,
+                trigger_event,
+                description: None,
+                source_name: source_name.to_string(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+            .stack_trigger_firings
+            .insert(entry_id, TriggerFiring::Ordinary);
+    }
+
+    /// CR 120.1 + CR 120.2b + CR 608.2k: A v0.138.0-shaped persisted `GameState`
+    /// with Sorcerer Class Level 3's trigger on the stack (no `"damage_source"`
+    /// key on `Effect::DamageEachPlayer`) must:
+    /// (a) recover `Some(DamageSource::TriggeringSource)` when the triggering
+    ///     `SpellCast` event is present, so resolving the restored trigger
+    ///     attributes damage to the triggering spell rather than Sorcerer Class;
+    /// (b) fail restore explicitly when the triggering event authority is absent
+    ///     instead of silently misattributing damage to Sorcerer Class.
+    #[test]
+    fn v0138_sorcerer_class_stack_trigger_recovers_source_or_fails_without_authority() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 138);
+        let sorcerer_class = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Sorcerer Class".to_string(),
+            Zone::Battlefield,
+        );
+        let cast_spell = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Lightning Bolt".to_string(),
+            Zone::Stack,
+        );
+        let cast_incarnation = state.objects[&cast_spell].incarnation;
+        let spell_cast = GameEvent::SpellCast {
+            card_id: CardId(2),
+            controller: PlayerId(0),
+            object_id: cast_spell,
+            cast_mana_value: Some(1),
+            cast_mana_spent: Some(1),
+            cast_incarnation: Some(cast_incarnation),
+        };
+        push_legacy_damage_each_player_trigger(
+            &mut state,
+            sorcerer_class,
+            "Sorcerer Class",
+            Some(spell_cast),
+        );
+
+        let raw = serde_json::to_value(&state).expect("v0.138 fixture serializes");
+        assert!(
+            raw["stack"][0]["kind"]["data"]["ability"]["effect"]
+                .get("damage_source")
+                .is_none(),
+            "reach-guard: serialized legacy fixture omits damage_source"
+        );
+
+        // Both persisted-resolution and raw-GameState decode paths recover TriggeringSource.
+        for restored in [
+            GameStateDecode::decode_persisted_resolution_state(
+                raw.clone(),
+                GameStateDecodeMode::PersistedRaw,
+            )
+            .expect("persisted restore recovers TriggeringSource"),
+            serde_json::from_value::<GameState>(raw.clone())
+                .expect("raw GameState restore recovers TriggeringSource"),
+        ] {
+            let StackEntryKind::TriggeredAbility {
+                ability,
+                trigger_event,
+                ..
+            } = &restored.stack[0].kind
+            else {
+                panic!("expected TriggeredAbility on restored stack");
+            };
+            assert!(
+                matches!(
+                    ability.effect,
+                    Effect::DamageEachPlayer {
+                        damage_source: Some(DamageSource::TriggeringSource),
+                        ..
+                    }
+                ),
+                "Sorcerer Class Level 3 trigger must recover TriggeringSource, got {:?}",
+                ability.effect
+            );
+            // Verify resolving the recovered trigger attributes damage to the cast spell.
+            let mut exec_state = restored.clone();
+            exec_state.current_trigger_event = trigger_event.clone();
+            let mut events = Vec::new();
+            crate::game::effects::resolve_ability_chain(&mut exec_state, ability, &mut events, 0)
+                .expect("recovered Sorcerer Class trigger resolves");
+            assert_eq!(exec_state.players[1].life, 18);
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    GameEvent::DamageDealt {
+                        source_id,
+                        target: TargetRef::Player(PlayerId(1)),
+                        amount: 2,
+                        ..
+                    } if *source_id == cast_spell
+                )),
+                "CR 120.1: recovered Sorcerer Class damage must be attributed to cast_spell, got {events:?}"
+            );
+        }
+
+        // Without trigger_event authority, restore must explicitly reject rather than misattribute.
+        let mut missing_authority = GameState::new(FormatConfig::standard(), 2, 139);
+        let sc = create_object(
+            &mut missing_authority,
+            CardId(1),
+            PlayerId(0),
+            "Sorcerer Class".to_string(),
+            Zone::Battlefield,
+        );
+        push_legacy_damage_each_player_trigger(&mut missing_authority, sc, "Sorcerer Class", None);
+        let missing_raw =
+            serde_json::to_value(&missing_authority).expect("missing-authority fixture serializes");
+
+        let persisted_err = GameStateDecode::decode_persisted_resolution_state(
+            missing_raw.clone(),
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect_err("persisted restore must reject Sorcerer Class trigger without event authority");
+        assert!(
+            persisted_err.contains("damage_source authority"),
+            "unexpected error: {persisted_err}"
+        );
+        let raw_err = serde_json::from_value::<GameState>(missing_raw)
+            .expect_err("raw decode must reject Sorcerer Class trigger without event authority");
+        assert!(
+            raw_err.to_string().contains("damage_source authority"),
+            "unexpected error: {raw_err}"
+        );
+    }
+
+    /// CR 120.1: Legitimately self-sourced `DamageEachPlayer` (Impact Tremors)
+    /// without `"damage_source"` deserializes cleanly as `None`.
+    #[test]
+    fn self_sourced_damage_each_player_deserializes_with_none() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 140);
+        let impact_tremors = create_object(
+            &mut state,
+            CardId(10),
+            PlayerId(0),
+            "Impact Tremors".to_string(),
+            Zone::Battlefield,
+        );
+        push_legacy_damage_each_player_trigger(&mut state, impact_tremors, "Impact Tremors", None);
+        let raw = serde_json::to_value(&state).expect("Impact Tremors fixture serializes");
+
+        let restored = GameStateDecode::decode_persisted_resolution_state(
+            raw,
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect("self-sourced Impact Tremors trigger restores cleanly");
+        let StackEntryKind::TriggeredAbility { ability, .. } = &restored.stack[0].kind else {
+            panic!("expected TriggeredAbility");
+        };
+        assert!(matches!(
+            ability.effect,
+            Effect::DamageEachPlayer {
+                damage_source: None,
+                ..
+            }
+        ));
+    }
+
+    /// CR 120.1: Persisted `GameState` JSON carrying
+    /// `DamageEachPlayer { "damage_source": "EachTarget" }` returns an explicit
+    /// deserialization error without panicking.
+    #[test]
+    fn persisted_damage_each_player_each_target_returns_error_without_panicking() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 141);
+        let source = create_object(
+            &mut state,
+            CardId(11),
+            PlayerId(0),
+            "Impact Tremors".to_string(),
+            Zone::Battlefield,
+        );
+        push_legacy_damage_each_player_trigger(&mut state, source, "Impact Tremors", None);
+        let mut raw = serde_json::to_value(&state).expect("fixture serializes");
+        raw["stack"][0]["kind"]["data"]["ability"]["effect"]["damage_source"] =
+            serde_json::json!("EachTarget");
+
+        let persisted_err = GameStateDecode::decode_persisted_resolution_state(
+            raw.clone(),
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect_err("persisted decode must reject EachTarget on DamageEachPlayer");
+        assert!(
+            persisted_err.contains("DamageSource::EachTarget"),
+            "unexpected error: {persisted_err}"
+        );
+        let raw_err = serde_json::from_value::<GameState>(raw)
+            .expect_err("raw decode must reject EachTarget on DamageEachPlayer");
+        assert!(
+            raw_err.to_string().contains("DamageSource::EachTarget"),
+            "unexpected error: {raw_err}"
+        );
     }
 }

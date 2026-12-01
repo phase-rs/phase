@@ -1443,6 +1443,7 @@ pub(crate) fn event_context_incarnation(
             GameEvent::TurnedFaceUp {
                 object_id,
                 incarnation: Some(incarnation),
+                ..
             } if *object_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
             // CR 400.7 + CR 608.2h: a cast-spell trigger stamps the spell's stack incarnation so
             // countered-spell LKI resolves its stack characteristics (Sorcerer Class Level 3).
@@ -1473,6 +1474,37 @@ pub(crate) fn event_context_incarnation(
         },
         _ => None,
     }
+}
+
+/// CR 400.7 + CR 120.1 + CR 608.2h: State-aware incarnation pin for
+/// `TargetFilter::EventTarget` / `DamageSource::EventTarget`. `GameEvent::DamageDealt`
+/// does not carry `target_incarnation` directly on the event; the recipient's exact
+/// incarnation is recorded on the matching `DamageRecord` in `damage_dealt_this_turn`
+/// (mirroring `event_recipient_is_live_incarnation`).
+pub(crate) fn event_target_incarnation_for_state(
+    state: &GameState,
+    event: &GameEvent,
+    id: ObjectId,
+) -> Option<ObjectIncarnationRef> {
+    if let Some(pin) = event_context_incarnation(&TargetFilter::EventTarget, event, id) {
+        return Some(pin);
+    }
+    if let GameEvent::DamageDealt {
+        target: TargetRef::Object(target_id),
+        ..
+    } = event
+    {
+        if *target_id == id {
+            return state
+                .damage_dealt_this_turn
+                .iter()
+                .rev()
+                .find(|record| record.matches_damage_event(event))
+                .and_then(|record| record.target_incarnation)
+                .map(|incarnation| ObjectIncarnationRef::of(id, incarnation));
+        }
+    }
+    None
 }
 
 /// CR 400.7 + CR 120.1: whether the live permanent `obj` is the very object a
@@ -4357,7 +4389,7 @@ pub(super) fn attack_declaration_controller(
 }
 
 /// Extract the relevant player from a trigger event.
-pub(crate) fn extract_player_from_event(
+pub fn extract_player_from_event(
     event: &crate::types::events::GameEvent,
     state: &GameState,
 ) -> Option<PlayerId> {
@@ -5559,6 +5591,7 @@ mod tests {
             GameEvent::TurnedFaceUp {
                 object_id: named,
                 incarnation: Some(3),
+                zone: Some(Zone::Battlefield),
             },
             GameEvent::SpellCast {
                 card_id: CardId(7),

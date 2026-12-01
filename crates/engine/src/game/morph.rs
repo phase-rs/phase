@@ -628,10 +628,15 @@ pub(crate) fn handle_turn_face_up(
                     "Failed to turn conspiracy face up".to_string(),
                 ));
             }
-            let incarnation = state.objects.get(&object_id).map(|obj| obj.incarnation);
+            let (incarnation, zone) = state
+                .objects
+                .get(&object_id)
+                .map(|obj| (Some(obj.incarnation), Some(obj.zone)))
+                .unwrap_or((None, None));
             events.push(GameEvent::TurnedFaceUp {
                 object_id,
                 incarnation,
+                zone,
             });
             return Ok(WaitingFor::Priority { player });
         }
@@ -1268,6 +1273,7 @@ pub fn turn_face_up(
     events.push(GameEvent::TurnedFaceUp {
         object_id,
         incarnation,
+        zone: Some(Zone::Battlefield),
     });
 
     Ok(())

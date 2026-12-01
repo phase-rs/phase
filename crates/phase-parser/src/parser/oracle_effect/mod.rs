@@ -37956,6 +37956,16 @@ fn wrap_target_subject_damage(
         }
         return None;
     }
+    if matches!(subject_target, TargetFilter::EventTarget) {
+        // CR 120.1 + CR 608.2k: passive damage trigger ("Whenever enchanted
+        // creature is dealt damage, it deals ..."): the event recipient, not
+        // the incoming dealer (`TriggeringSource`) and not the Aura (`None`),
+        // is the outgoing damage source.
+        if set_damage_clause_source_only(&mut clause.effect, DamageSource::EventTarget) {
+            return Some(clause);
+        }
+        return None;
+    }
 
     // CR 120.1 + CR 601.2c: "up to N / any number of target creatures you
     // control each deal damage equal to their power..." — the parser already
@@ -38520,6 +38530,16 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
             DamageSource::TriggeringSource,
             ObjectScope::EventSource,
         )
+    {
+        return;
+    }
+    // CR 120.1 + CR 608.2k: passive-voice damage triggers ("Whenever enchanted
+    // creature is dealt damage, it deals that much damage to each opponent",
+    // Pain for All) pin `ctx.object_pronoun_ref = Some(EventTarget)`. Bind the
+    // damage dealer to `DamageSource::EventTarget` so the damaged creature —
+    // neither the incoming damage source nor the Aura — deals the damage.
+    if matches!(subject_filter, TargetFilter::EventTarget)
+        && set_damage_clause_source_only(effect, DamageSource::EventTarget)
     {
         return;
     }

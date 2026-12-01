@@ -45,11 +45,13 @@ pub fn resolve(
                     apply_back_face_to_object(obj, back);
                 }
                 let incarnation = Some(obj.incarnation);
+                let zone = Some(obj.zone);
                 restored_any = true;
                 turned_ids.push(id);
                 events.push(GameEvent::TurnedFaceUp {
                     object_id: id,
                     incarnation,
+                    zone,
                 });
             }
         }

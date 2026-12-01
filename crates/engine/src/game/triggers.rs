@@ -11267,6 +11267,11 @@ fn group_is_order_independent(state: &GameState, group: &[PendingTriggerContext]
     // `attack_triggers_have_disjoint_event_objects` (per-trigger event object vs
     // the whole group source set); do not reuse the first-event-only
     // `event_object_excludes_sources` witness here.
+    // Note: `disjoint_per_attacker_fanout` only bypasses `legacy_batch_prompt`,
+    // NOT `profiles_conflict` — per-attacker player-life writes whose event
+    // object is a distinct damage dealer (e.g., Ingris Stingerquill with
+    // Healer's Hawk + Grizzly Bears) set `batch_conflict = true` via
+    // `profiles_conflict` and do NOT commute (CR 603.3b + CR 704.5a + CR 120.3f).
     let disjoint_per_attacker_fanout = attack_triggers_have_disjoint_event_objects(group);
     // D3 / D5: the batch branch keeps prompting the 12 retained event-context
     // refs (`legacy_batch_prompt`) for strict parity, plus the freeze-invalidation

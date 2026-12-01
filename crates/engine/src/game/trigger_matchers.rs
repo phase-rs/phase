@@ -5095,9 +5095,21 @@ pub(super) fn match_turn_face_up(
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    let GameEvent::TurnedFaceUp { object_id, .. } = event else {
+    let GameEvent::TurnedFaceUp {
+        object_id, zone, ..
+    } = event
+    else {
         return false;
     };
+    // CR 109.2 + CR 708.2: only face-down permanents on the battlefield can
+    // match "whenever a creature/permanent is turned face up". Cards revealed
+    // face up in exile (Clone Shell, The Creation of Avacyn) or in the command
+    // zone (Conspiracy hidden agenda) keep emitting `TurnedFaceUp` for their
+    // own consumers without firing battlefield triggers.
+    let face_up_zone = (*zone).or_else(|| state.objects.get(object_id).map(|o| o.zone));
+    if face_up_zone != Some(Zone::Battlefield) {
+        return false;
+    }
     // CR 603.2a: Filter on the face-up object when a subject filter is present
     // (e.g. "a creature"). No filter → any face-up permanent matches.
     if trigger.valid_card.is_some()
@@ -19510,6 +19522,7 @@ mod tests {
         let event = GameEvent::TurnedFaceUp {
             object_id: flipped,
             incarnation: None,
+            zone: Some(Zone::Battlefield),
         };
         assert!(match_turn_face_up(
             &event,
@@ -19542,6 +19555,7 @@ mod tests {
         let event = GameEvent::TurnedFaceUp {
             object_id: flipped,
             incarnation: None,
+            zone: Some(Zone::Battlefield),
         };
         assert!(!match_turn_face_up(
             &event,
@@ -19549,6 +19563,62 @@ mod tests {
             &test_trigger_source_context(&state, trigger_source),
             &state
         ));
+    }
+
+    /// CR 109.2 + CR 708.2: Turning a face-down card face up in exile (Clone
+    /// Shell / The Creation of Avacyn) must NOT match a battlefield
+    /// "whenever a creature/permanent is turned face up" trigger (e.g.,
+    /// Pyrotechnic Performer), whether `zone` is explicitly `Some(Zone::Exile)`
+    /// or omitted on a legacy event whose live object sits in exile.
+    #[test]
+    fn match_turn_face_up_rejects_exiled_card_turned_face_up() {
+        let mut state = setup();
+        let trigger_source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Pyrotechnic Performer".to_string(),
+            Zone::Battlefield,
+        );
+        let exiled = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Exiled Creature".to_string(),
+            Zone::Exile,
+        );
+        state
+            .objects
+            .get_mut(&exiled)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(crate::types::card_type::CoreType::Creature);
+        let mut trigger = make_trigger(TriggerMode::TurnFaceUp);
+        trigger.valid_card = Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You),
+        ));
+
+        let ctx = test_trigger_source_context(&state, trigger_source);
+        let exiled_stamped = GameEvent::TurnedFaceUp {
+            object_id: exiled,
+            incarnation: Some(state.objects[&exiled].incarnation),
+            zone: Some(Zone::Exile),
+        };
+        assert!(
+            !match_turn_face_up(&exiled_stamped, &trigger, &ctx, &state),
+            "CR 109.2 + CR 708.2: TurnedFaceUp in Exile must not fire battlefield TurnFaceUp trigger"
+        );
+
+        let exiled_legacy = GameEvent::TurnedFaceUp {
+            object_id: exiled,
+            incarnation: None,
+            zone: None,
+        };
+        assert!(
+            !match_turn_face_up(&exiled_legacy, &trigger, &ctx, &state),
+            "CR 109.2 + CR 708.2: legacy TurnedFaceUp without zone must check live object's zone"
+        );
     }
 
     #[test]

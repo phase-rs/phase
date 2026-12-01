@@ -21,6 +21,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
@@ -400,22 +401,28 @@ fn v2a_ingris_infect_attacker_gives_poison_counters_instead_of_life_loss() {
         "CR 702.90b: P2 receives 1 poison counter from Glistener Elf"
     );
     let hits = damage_events_to_players(&events);
+    assert_eq!(
+        hits,
+        vec![(elf, P1, 1, false), (elf, P2, 1, false)],
+        "DamageDealt must contain exactly 2 noncombat infect hits attributed to Glistener Elf, not Ingris: {hits:?}"
+    );
     assert!(
-        hits.iter()
-            .all(|(src, _, _, _)| *src == elf && *src != ingris),
-        "DamageDealt must name Glistener Elf, not Ingris: {hits:?}"
+        hits.iter().all(|(src, _, _, _)| *src != ingris),
+        "Ingris Stingerquill must never be attributed as the damage source"
     );
 }
 
-/// CR 702.16e + CR 120.7: P1 casts Seht's Tiger choosing Red (which prevents
-/// damage from black/red Ingris Stingerquill). P0 activates Ingris's `{4}`
-/// ability to create a colorless Cadet token and attacks with both Cadet and
-/// red Raging Goblin: colorless Cadet's triggered damage lands (1 life loss),
-/// while red Raging Goblin's triggered damage IS prevented by protection from red.
+/// CR 702.16e + CR 120.7: In a 3-player game (`P0`, `P1`, `P2`), P1 casts Seht's
+/// Tiger choosing Red (which prevents damage from black/red Ingris Stingerquill)
+/// while P2 is unprotected. P0 activates Ingris's `{4}` ability to create a
+/// colorless Cadet token and attacks with both Cadet and red Raging Goblin:
+/// - Protected P1 takes 1 from colorless Cadet and 0 from red Raging Goblin.
+/// - Unprotected P2 takes 1 from colorless Cadet AND 1 from red Raging Goblin,
+///   proving Raging Goblin's trigger actually reached damage resolution.
 #[test]
 fn v2b_ingris_protection_from_red_allows_colorless_cadet_and_prevents_red_goblin() {
     let db = shared_card_db().expect("integration card fixture must load");
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(3, 61);
     scenario.at_phase(Phase::PreCombatMain);
 
     let ingris = add_ingris(&mut scenario, P0);
@@ -457,7 +464,7 @@ fn v2b_ingris_protection_from_red_allows_colorless_cadet_and_prevents_red_goblin
         "reach-guard: Cadet token must be colorless"
     );
 
-    // P0 passes priority so P1 flashes in Seht's Tiger choosing Red.
+    // P0 passes priority so P1 flashes in Seht's Tiger choosing Red (P2 stays unprotected).
     pass_priority_until(&mut runner, P1);
     runner.cast(seht).choose_option("Red").resolve();
     assert_settled(&runner, "Seht's Tiger protection from red");
@@ -467,24 +474,46 @@ fn v2b_ingris_protection_from_red_allows_colorless_cadet_and_prevents_red_goblin
     let declare = runner
         .declare_attackers(&[
             (cadet, AttackTarget::Player(P1)),
-            (goblin, AttackTarget::Player(P1)),
+            (goblin, AttackTarget::Player(P2)),
         ])
         .expect("declare Cadet and Raging Goblin");
     let mut events = declare.events;
     events.extend(resolve_stack_collecting_events(&mut runner));
     assert_settled(&runner, "V2b protection triggers");
 
-    // Positive: colorless Cadet's triggered damage is NOT prevented by protection from red.
+    // Positive: colorless Cadet's triggered damage is NOT prevented by P1's protection from red;
+    // red Raging Goblin IS prevented on P1 while landing on unprotected P2.
     assert_eq!(
         runner.life(P1),
         19,
         "CR 702.16e: colorless Cadet deals 1 damage through protection from red, while red Raging Goblin is prevented"
     );
+    assert_eq!(
+        runner.life(P2),
+        18,
+        "reach-guard: unprotected P2 takes 1 from Cadet + 1 from red Raging Goblin"
+    );
     let hits = damage_events_to_players(&events);
     assert_eq!(
-        hits,
-        vec![(cadet, P1, 1, false)],
-        "only colorless Cadet deals damage; red Raging Goblin is prevented and Ingris is never blamed"
+        hits.len(),
+        3,
+        "expected exactly 3 player damage events (Cadet->P1, Cadet->P2, Goblin->P2), got {hits:?}"
+    );
+    assert!(
+        hits.contains(&(cadet, P1, 1, false))
+            && hits.contains(&(cadet, P2, 1, false))
+            && hits.contains(&(goblin, P2, 1, false)),
+        "expected Cadet->P1, Cadet->P2, Goblin->P2, got {hits:?}"
+    );
+    assert!(
+        !hits
+            .iter()
+            .any(|&(src, pid, _, _)| src == goblin && pid == P1),
+        "red Raging Goblin must be prevented on protected P1: {hits:?}"
+    );
+    assert!(
+        hits.iter().all(|(src, _, _, _)| *src != ingris),
+        "Ingris Stingerquill must never be attributed as damage source: {hits:?}"
     );
 }
 
@@ -898,10 +927,18 @@ fn v6_sorcerer_class_level3_spell_source_lifelink_countered_lki_and_protection()
             "P0: 22 + 4 (Level 3 lifelink from Shock2) + 2 (Shock2 lifelink)"
         );
         let hits = damage_events_to_players(outcome.events());
+        assert_eq!(
+            hits,
+            vec![
+                (shock2, P1, 2, false),
+                (shock2, P2, 2, false),
+                (shock2, P1, 2, false),
+            ],
+            "expected exactly 3 noncombat hits (Level 3 to P1 & P2, then Shock2 to P1), all attributed to Shock2, never Sorcerer Class: {hits:?}"
+        );
         assert!(
-            hits.iter()
-                .all(|(src, _, _, _)| *src == shock2 && *src != class),
-            "every damage event must attribute to Shock2, never Sorcerer Class: {hits:?}"
+            hits.iter().all(|(src, _, _, _)| *src != class),
+            "Sorcerer Class must never be attributed as damage source"
         );
     }
 
@@ -973,9 +1010,10 @@ fn v6_sorcerer_class_level3_spell_source_lifelink_countered_lki_and_protection()
         assert_eq!(hits, vec![(shock, P1, 1, false), (shock, P2, 1, false)]);
     }
 
-    // --- Sub-case (c): Protection from red — mono-blue Opt lands, red Shock prevented ---
+    // --- Sub-case (c): 3-player Protection from red — mono-blue Opt lands on P1 & P2;
+    // red Shock is prevented on P1 while landing on unprotected P2 ---
     {
-        let mut scenario = GameScenario::new();
+        let mut scenario = GameScenario::new_n_player(3, 62);
         scenario.at_phase(Phase::PreCombatMain);
 
         let class = add_sorcerer_class(&mut scenario, P0);
@@ -1013,12 +1051,13 @@ fn v6_sorcerer_class_level3_spell_source_lifelink_countered_lki_and_protection()
         runner.activate(class, lvl2_idx).resolve();
         runner.activate(class, lvl3_idx).resolve();
 
-        // P1 flashes in Seht's Tiger choosing Red (blocks {U}{R} Sorcerer Class itself!).
+        // P1 flashes in Seht's Tiger choosing Red (blocks {U}{R} Sorcerer Class itself!);
+        // P2 remains unprotected.
         pass_priority_until(&mut runner, P1);
         runner.cast(seht).choose_option("Red").resolve();
         assert_settled(&runner, "V6c Seht's Tiger");
 
-        // P0 casts mono-blue Opt -> Level 3 damage attributed to Opt (blue) lands!
+        // P0 casts mono-blue Opt -> Level 3 damage attributed to Opt (blue) lands on both P1 and P2!
         runner.cast(opt).commit();
         let opt_events = resolve_stack_collecting_events(&mut runner);
         assert_settled(&runner, "V6c Opt");
@@ -1027,25 +1066,31 @@ fn v6_sorcerer_class_level3_spell_source_lifelink_countered_lki_and_protection()
             19,
             "CR 702.16e: mono-blue Opt's Level 3 damage is NOT prevented by protection from red"
         );
+        assert_eq!(runner.life(P2), 19, "unprotected P2 takes 1 from Opt");
         let opt_hits = damage_events_to_players(&opt_events);
-        assert_eq!(opt_hits, vec![(opt, P1, 1, false)]);
+        assert_eq!(opt_hits, vec![(opt, P1, 1, false), (opt, P2, 1, false)]);
 
         // P0 casts red Shock (targeting P0 since P1 has protection from red) ->
-        // Level 3 damage attributed to red Shock IS prevented by P1's protection from red!
+        // Level 3 damage (2) attributed to red Shock IS prevented on protected P1
+        // while landing for 2 on unprotected P2 (proving Level 3 reached resolution).
         let shock_outcome = runner.cast(shock).target_player(P0).resolve();
-        assert_settled(&runner, "V6c red Shock prevented");
+        assert_settled(&runner, "V6c red Shock prevented on P1, lands on P2");
         assert_eq!(
             runner.life(P1),
             19,
-            "CR 702.16e: red Shock's Level 3 damage IS prevented by protection from red"
+            "CR 702.16e: red Shock's Level 3 damage IS prevented by P1's protection from red"
         );
-        let shock_p1_hits: Vec<_> = damage_events_to_players(shock_outcome.events())
-            .into_iter()
-            .filter(|(_, pid, _, _)| *pid == P1)
-            .collect();
-        assert!(
-            shock_p1_hits.is_empty(),
-            "P1 must receive zero DamageDealt from red Shock: {shock_p1_hits:?}"
+        assert_eq!(
+            runner.life(P2),
+            17,
+            "reach-guard: unprotected P2 takes 2 noncombat damage from Shock's Level 3 trigger"
+        );
+        assert_eq!(runner.life(P0), 18, "Shock's own 2 damage resolves onto P0");
+        let shock_hits = damage_events_to_players(shock_outcome.events());
+        assert_eq!(
+            shock_hits,
+            vec![(shock, P2, 2, false), (shock, P0, 2, false)],
+            "P1 must receive zero DamageDealt from red Shock while unprotected P2 receives 2: {shock_hits:?}"
         );
     }
 }
@@ -1755,7 +1800,8 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
             .id()
     };
 
-    // --- Sub-case (a): turned-up Glacial Stalker destroyed by Murder before resolution ---
+    // --- Sub-case (a): turned-up Glacial Stalker pumped by Giant Growth (+3/+3 -> 7/8)
+    // then destroyed by Murder before resolution (proving exit power 7, not turn-up power 4) ---
     {
         let mut scenario = GameScenario::new_n_player(3, 59);
         scenario.at_phase(Phase::PreCombatMain);
@@ -1763,8 +1809,9 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
         let performer = add_performer(&mut scenario);
         let stalker = scenario.add_real_card(P0, "Glacial Stalker", Zone::Hand, db);
         let lifelink_aura = scenario.add_real_card(P0, "Lifelink", Zone::Hand, db);
+        let giant_growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
         let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
-        // {3} face-down cast + {W} Lifelink + {4}{U} Morph turn-face-up
+        // {3} face-down cast + {W} Lifelink + {4}{U} Morph turn-face-up + {G} Giant Growth
         scenario.with_mana_pool(
             P0,
             mana_units(&[
@@ -1777,6 +1824,7 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
                 ManaType::Colorless,
                 ManaType::Blue,
                 ManaType::White,
+                ManaType::Green,
             ]),
         );
         for _ in 0..3 {
@@ -1814,9 +1862,10 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
                 GameEvent::TurnedFaceUp {
                     object_id,
                     incarnation,
+                    zone: Some(Zone::Battlefield),
                 } if *object_id == stalker && *incarnation == Some(expected_incarnation)
             )),
-            "reach-guard: TurnedFaceUp must stamp the turned-up permanent's incarnation"
+            "reach-guard: TurnedFaceUp must stamp battlefield zone and turned-up permanent's incarnation"
         );
         assert!(!runner.state().objects[&stalker].face_down);
         assert_eq!(runner.state().objects[&stalker].power, Some(4));
@@ -1826,7 +1875,17 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
             "reach-guard: Pyrotechnic Performer trigger is on the stack"
         );
 
-        // P1 responds with Murder destroying Glacial Stalker before Performer's trigger resolves.
+        // P0 pumps turned-up Glacial Stalker with Giant Growth (+3/+3 -> 7/8) BEFORE Murder!
+        runner.cast(giant_growth).target_object(stalker).commit();
+        resolve_top_entry_collecting_events(&mut runner);
+        assert_eq!(
+            runner.state().objects[&stalker].power,
+            Some(7),
+            "reach-guard: Giant Growth pumped Glacial Stalker to 7/8 before Murder"
+        );
+        assert_eq!(runner.state().stack.len(), 1);
+
+        // P1 responds with Murder destroying 7/8 Glacial Stalker before Performer's trigger resolves.
         pass_priority_until(&mut runner, P1);
         runner.cast(murder).target_object(stalker).commit();
         resolve_top_entry_collecting_events(&mut runner);
@@ -1842,17 +1901,17 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
 
         assert_eq!(
             runner.life(P1),
-            16,
-            "2024-02-02 ruling: departed Glacial Stalker LKI power (4) deals 4 to P1"
+            13,
+            "2024-02-02 ruling + CR 608.2h: departed Glacial Stalker exit LKI power (7, not turn-up 4) deals 7 to P1"
         );
-        assert_eq!(runner.life(P2), 16);
+        assert_eq!(runner.life(P2), 13);
         assert_eq!(
             runner.life(P0),
-            28,
-            "CR 702.15c: departed Glacial Stalker LKI lifelink grants +8 life (+4 per opponent)"
+            34,
+            "CR 702.15c: departed Glacial Stalker exit LKI lifelink grants +14 life (+7 per opponent)"
         );
         let hits = damage_events_to_players(&events);
-        assert_eq!(hits, vec![(stalker, P1, 4, false), (stalker, P2, 4, false)]);
+        assert_eq!(hits, vec![(stalker, P1, 7, false), (stalker, P2, 7, false)]);
         assert!(hits.iter().all(|(src, _, _, _)| *src != performer));
     }
 
@@ -1941,4 +2000,631 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
         assert_eq!(hits, vec![(stalker, P1, 4, false), (stalker, P2, 4, false)]);
         assert!(hits.iter().all(|(src, _, _, _)| *src != performer));
     }
+}
+
+// ============================================================================
+// A-F1 / B-F2 — Ingris Stingerquill: CR 603.3b controller trigger ordering
+// ============================================================================
+
+/// CR 603.3b + CR 704.5a + CR 702.15b: Attacking with both Healer's Hawk
+/// (lifelink) and Grizzly Bears under Ingris Stingerquill when P1 is at 1 life
+/// must surface `WaitingFor::OrderTriggers` for P0 because trigger order
+/// materially changes P0's final life total:
+/// - Hawk resolves first: Hawk hits P1 (eliminating P1 via CR 704.5a SBA) and
+///   P2 -> P0 gains +2 life (life 22); Bears then hits only surviving P2.
+/// - Bears resolves first: Bears hits P1 (eliminating P1 via CR 704.5a SBA)
+///   and P2 -> Hawk then hits only surviving P2 -> P0 gains +1 life (life 21).
+#[test]
+fn ingris_simultaneous_attack_triggers_surface_controller_ordering_choice() {
+    let db = shared_card_db().expect("integration card fixture must load");
+
+    let run_with_order = |order: Vec<usize>| -> (ObjectId, i32, bool, i32, ObjectId, ObjectId) {
+        let mut scenario = GameScenario::new_n_player(3, 63);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P1, 1);
+
+        let _ingris = add_ingris(&mut scenario, P0);
+        let hawk = scenario.add_real_card(P0, "Healer's Hawk", Zone::Battlefield, db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+
+        let mut runner = scenario.build();
+        drive_to_declare_attackers(&mut runner);
+        runner
+            .declare_attackers(&[
+                (hawk, AttackTarget::Player(P2)),
+                (bears, AttackTarget::Player(P2)),
+            ])
+            .expect("declare Hawk and Bears attacking P2");
+
+        // CR 603.3b: simultaneous Ingris triggers with distinct attackers must
+        // surface WaitingFor::OrderTriggers rather than auto-ordering.
+        match &runner.state().waiting_for {
+            WaitingFor::OrderTriggers { player, triggers } => {
+                assert_eq!(*player, P0, "controller P0 orders simultaneous triggers");
+                assert_eq!(
+                    triggers.len(),
+                    2,
+                    "expected 2 simultaneous Ingris triggers, got {triggers:?}"
+                );
+            }
+            other => panic!(
+                "CR 603.3b: simultaneous Ingris triggers for Hawk + Bears must surface WaitingFor::OrderTriggers, got {other:?}"
+            ),
+        }
+
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("submit controller trigger order");
+        assert_eq!(runner.state().stack.len(), 2);
+
+        // Resolve the top trigger first to observe which attacker resolved first.
+        let first_events = resolve_top_entry_collecting_events(&mut runner);
+        let first_hits = damage_events_to_players(&first_events);
+        assert_eq!(
+            first_hits.len(),
+            2,
+            "first-resolving trigger must hit both P1 and P2: {first_hits:?}"
+        );
+        let first_attacker = first_hits[0].0;
+        assert!(
+            runner.state().players[P1.0 as usize].is_eliminated,
+            "CR 704.5a: P1 at 1 life must be eliminated after the first trigger resolves"
+        );
+
+        let second_events = resolve_stack_collecting_events(&mut runner);
+        let second_hits = damage_events_to_players(&second_events);
+        assert_eq!(
+            second_hits.len(),
+            1,
+            "second-resolving trigger must hit only surviving P2: {second_hits:?}"
+        );
+        assert_eq!(second_hits[0].1, P2);
+        assert_settled(&runner, "Ingris trigger-ordering choice");
+
+        (
+            first_attacker,
+            runner.life(P0),
+            runner.state().players[P1.0 as usize].is_eliminated,
+            runner.life(P2),
+            hawk,
+            bears,
+        )
+    };
+
+    let (first_a, p0_a, p1_elim_a, p2_a, hawk_a, bears_a) = run_with_order(vec![0, 1]);
+    let (first_b, p0_b, p1_elim_b, p2_b, hawk_b, bears_b) = run_with_order(vec![1, 0]);
+
+    assert!(p1_elim_a && p1_elim_b);
+    assert_eq!(p2_a, 18);
+    assert_eq!(p2_b, 18);
+    assert_ne!(
+        first_a, first_b,
+        "reversing OrderTriggers permutation must reverse which attacker's trigger resolves first"
+    );
+
+    let (hawk_first_life, bears_first_life) = if first_a == hawk_a {
+        assert_eq!(first_b, bears_b);
+        (p0_a, p0_b)
+    } else {
+        assert_eq!(first_a, bears_a);
+        assert_eq!(first_b, hawk_b);
+        (p0_b, p0_a)
+    };
+    assert_eq!(
+        hawk_first_life, 22,
+        "Hawk resolving first hits both P1 and P2 -> P0 gains +2 lifelink life (22)"
+    );
+    assert_eq!(
+        bears_first_life, 21,
+        "Bears resolving first eliminates P1 -> Hawk hits only P2 -> P0 gains +1 lifelink life (21)"
+    );
+}
+
+// ============================================================================
+// A-F2 / B-F1 — Countered Stomp Adventure + Sorcerer Class + Chandra's Phoenix
+// ============================================================================
+
+/// CR 715.3 + CR 400.7 + CR 608.2h: Casting Bonecrusher Giant as its Adventure
+/// face **Stomp** (red Instant) under Level 3 **Sorcerer Class**, then having P1
+/// counter Stomp with **Counterspell**, moves the card to P0's graveyard with
+/// its Creature face restored while capturing Stomp's red Instant stack LKI.
+/// When Sorcerer Class's Level 3 trigger resolves, Stomp deals 1 red Instant
+/// damage to P1, recording `CoreType::Instant` (NOT `CoreType::Creature`) and
+/// `ManaColor::Red` on `DamageRecord` and triggering **Chandra's Phoenix** from
+/// P0's graveyard back to P0's hand.
+#[test]
+fn sorcerer_class_countered_stomp_adventure_retains_red_instant_lki_for_chandras_phoenix() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let class = add_sorcerer_class(&mut scenario, P0);
+    let phoenix = scenario.add_real_card(P0, "Chandra's Phoenix", Zone::Graveyard, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    // Level 2 ({U}{R}) + Level 3 ({3}{U}{R}) + Stomp ({1}{R})
+    scenario.with_mana_pool(
+        P0,
+        mana_units(&[
+            ManaType::Blue,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Red,
+        ]),
+    );
+    scenario.with_mana_pool(P1, mana_units(&[ManaType::Blue, ManaType::Blue]));
+
+    let mut runner = scenario.build();
+    let lvl2_idx = level_bar_index(&runner, class, 2);
+    let lvl3_idx = level_bar_index(&runner, class, 3);
+    runner.activate(class, lvl2_idx).resolve();
+    runner.activate(class, lvl3_idx).resolve();
+    assert_eq!(runner.state().objects[&class].class_level, Some(3));
+
+    // P0 casts Bonecrusher Giant as Adventure spell Stomp targeting P1.
+    runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(P1)
+        .commit();
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "reach-guard: Stomp + Sorcerer Class Level 3 trigger are on the stack"
+    );
+
+    // P1 responds with Counterspell targeting Stomp.
+    pass_priority_until(&mut runner, P1);
+    runner.cast(counterspell).target_object(giant).commit();
+    resolve_top_entry_collecting_events(&mut runner);
+    assert_eq!(
+        runner.state().objects[&giant].zone,
+        Zone::Graveyard,
+        "reach-guard: countered Stomp moved to P0's graveyard"
+    );
+    assert!(
+        runner.state().objects[&giant]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature),
+        "reach-guard: CR 715.4 restored Bonecrusher Giant's Creature face in the graveyard"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach-guard: Sorcerer Class Level 3 trigger remains on the stack"
+    );
+
+    // Resolve Sorcerer Class Level 3 trigger + any resulting Chandra's Phoenix trigger.
+    let events = resolve_stack_collecting_events(&mut runner);
+    assert_settled(
+        &runner,
+        "Countered Stomp + Sorcerer Class + Chandra's Phoenix",
+    );
+
+    assert_eq!(
+        runner.life(P1),
+        19,
+        "countered Stomp deals 1 red Instant damage to P1 via Sorcerer Class Level 3"
+    );
+    let hits = damage_events_to_players(&events);
+    assert_eq!(hits, vec![(giant, P1, 1, false)]);
+
+    // Verify DamageRecord snapshot captured Stomp's stack LKI (Red Instant, NOT Creature).
+    let record = runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .find(|r| r.source_id == giant && r.target == TargetRef::Player(P1))
+        .expect("DamageRecord for countered Stomp must be recorded");
+    assert!(
+        record.source_core_types.contains(&CoreType::Instant),
+        "CR 715.3 + CR 608.2h: DamageRecord must snapshot Stomp's stack CoreType::Instant, got {:?}",
+        record.source_core_types
+    );
+    assert!(
+        !record.source_core_types.contains(&CoreType::Creature),
+        "CR 715.3: DamageRecord must NOT read Bonecrusher Giant's graveyard Creature face, got {:?}",
+        record.source_core_types
+    );
+    assert!(
+        record.source_colors.contains(&ManaColor::Red),
+        "DamageRecord must snapshot Stomp's Red color, got {:?}",
+        record.source_colors
+    );
+
+    // Chandra's Phoenix observed red Instant damage to an opponent and returned to P0's hand!
+    assert_eq!(
+        runner.state().objects[&phoenix].zone,
+        Zone::Hand,
+        "Chandra's Phoenix must trigger from Stomp's red Instant LKI damage and return to P0's hand"
+    );
+}
+
+// ============================================================================
+// A-F3 / B-F5 — Pain for All: DamageSource::EventTarget (damaged enchanted creature)
+// ============================================================================
+
+/// CR 120.1 + CR 608.2k + CR 702.15b: When **Vampire Nighthawk** (2/3 flying,
+/// deathtouch, lifelink) enchanted by **Pain for All** is dealt 2 damage by an
+/// opponent's **Shock**, Pain for All's `DamageReceived` trigger attributes the
+/// outgoing 2 noncombat damage to each opponent to **Vampire Nighthawk**
+/// (`DamageSource::EventTarget`) — NEVER to Shock and NEVER to Pain for All —
+/// granting P0 +2 lifelink life per opponent (+4 total).
+#[test]
+fn pain_for_all_attributes_outgoing_damage_to_damaged_enchanted_creature() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(3, 64);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let nighthawk = scenario.add_real_card(P0, "Vampire Nighthawk", Zone::Battlefield, db);
+    let pain_for_all = scenario.add_real_card(P0, "Pain for All", Zone::Hand, db);
+    // Neutral target for Pain for All's ETB trigger so P1/P2 life totals remain clean.
+    let slug = scenario.add_real_card(P1, "Catacomb Slug", Zone::Battlefield, db);
+    let shock = scenario.add_real_card(P1, "Shock", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana_units(&[ManaType::Colorless, ManaType::Colorless, ManaType::Red]),
+    );
+    scenario.with_mana_pool(P1, mana_units(&[ManaType::Red]));
+
+    let mut runner = scenario.build();
+    // Cast Pain for All targeting Vampire Nighthawk, then resolve its ETB trigger targeting Catacomb Slug.
+    runner.cast(pain_for_all).target_object(nighthawk).commit();
+    resolve_top_entry_collecting_events(&mut runner);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(slug)],
+            })
+            .expect("select Catacomb Slug for Pain for All ETB");
+    }
+    resolve_stack_collecting_events(&mut runner);
+    assert_settled(&runner, "Pain for All attached to Vampire Nighthawk");
+    assert_eq!(
+        runner.state().objects[&pain_for_all].attached_to,
+        Some(engine::game::game_object::AttachTarget::Object(nighthawk))
+    );
+
+    let p0_before = runner.life(P0);
+    let p1_before = runner.life(P1);
+    let p2_before = runner.life(P2);
+
+    // P1 casts Shock targeting Vampire Nighthawk (2/3 survives with 2 damage marked).
+    pass_priority_until(&mut runner, P1);
+    let shock_outcome = runner.cast(shock).target_object(nighthawk).resolve();
+    assert_settled(&runner, "Shock + Pain for All DamageReceived trigger");
+
+    assert_eq!(
+        runner.state().objects[&nighthawk].zone,
+        Zone::Battlefield,
+        "reach-guard: 2/3 Vampire Nighthawk survived 2 damage from Shock"
+    );
+    assert_eq!(runner.life(P1), p1_before - 2, "P1 takes 2 from Nighthawk");
+    assert_eq!(runner.life(P2), p2_before - 2, "P2 takes 2 from Nighthawk");
+    assert_eq!(
+        runner.life(P0),
+        p0_before + 4,
+        "CR 120.1 + CR 702.15b: P0 gains +4 lifelink life (+2 per opponent) from Vampire Nighthawk"
+    );
+
+    let hits = damage_events_to_players(shock_outcome.events());
+    assert_eq!(
+        hits,
+        vec![(nighthawk, P1, 2, false), (nighthawk, P2, 2, false)],
+        "CR 120.1: Pain for All must attribute outgoing damage to Vampire Nighthawk (never Shock and never Pain for All), got {hits:?}"
+    );
+    assert!(
+        hits.iter()
+            .all(|(src, _, _, _)| *src != shock && *src != pain_for_all),
+        "neither Shock nor Pain for All may be attributed as the damage source"
+    );
+}
+
+// ============================================================================
+// B-F6 — The Creation of Avacyn Ch II exile reveal vs Pyrotechnic Performer
+// ============================================================================
+
+/// CR 109.2 + CR 708.2: Turning an exiled card face up via **The Creation of
+/// Avacyn** Chapter II emits `GameEvent::TurnedFaceUp { zone: Some(Zone::Exile), .. }`
+/// and must NOT trigger **Pyrotechnic Performer** ("Whenever this creature or
+/// another creature you control is turned face up"), while turning a face-down
+/// creature on the battlefield face up STILL emits `zone: Some(Zone::Battlefield)`
+/// and triggers Pyrotechnic Performer.
+#[test]
+fn pyrotechnic_performer_ignores_creation_of_avacyn_exile_reveal_but_fires_on_battlefield_flip() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let _performer = scenario
+        .add_creature(P0, "Pyrotechnic Performer", 3, 2)
+        .with_subtypes(vec!["Lizard", "Assassin"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .from_oracle_text_with_keywords(&["Disguise"], PYROTECHNIC_PERFORMER_ORACLE)
+        .id();
+    let saga = scenario.add_real_card(P0, "The Creation of Avacyn", Zone::Hand, db);
+    let stalker = scenario.add_real_card(P0, "Glacial Stalker", Zone::Hand, db);
+    // Filler cards so neither player decks out across the turn cycle; Bears is the only creature in library.
+    for _ in 0..4 {
+        scenario.add_card_to_library_top(P0, "Swamp");
+        scenario.add_card_to_library_top(P1, "Swamp");
+    }
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    // {1}{B}{B} for The Creation of Avacyn
+    scenario.with_mana_pool(
+        P0,
+        mana_units(&[ManaType::Colorless, ManaType::Black, ManaType::Black]),
+    );
+    // Lands for next turn's {3} face-down cast + {4}{U} Morph flip.
+    for _ in 0..8 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+
+    let mut runner = scenario.build();
+
+    // Cast The Creation of Avacyn -> Chapter I searches library and exiles Grizzly Bears face down.
+    runner.cast(saga).commit();
+    resolve_top_entry_collecting_events(&mut runner);
+    // Drain until SearchChoice, then pick Grizzly Bears explicitly.
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::SearchChoice { .. } => {
+                runner
+                    .act(GameAction::SelectCards { cards: vec![bears] })
+                    .expect("exile Grizzly Bears face down with Chapter I");
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt waiting for Chapter I search: {other:?}"),
+        }
+    }
+    resolve_stack_collecting_events(&mut runner);
+    assert_settled(&runner, "Creation of Avacyn Chapter I");
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert!(
+        runner.state().objects[&bears].face_down,
+        "reach-guard: Grizzly Bears is exiled face down"
+    );
+
+    // Advance across P0's turn and P1's turn to P0's next PreCombatMain (Chapter II triggers!).
+    let mut ch2_events = Vec::new();
+    let start_turn = runner.state().turn_number;
+    for _ in 0..256 {
+        if runner.state().active_player == P0
+            && runner.state().turn_number > start_turn
+            && runner.state().phase == Phase::PreCombatMain
+            && runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                let res = runner.act(GameAction::PassPriority).expect("pass priority");
+                ch2_events.extend(res.events);
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                let res = runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: vec![],
+                        bands: vec![],
+                    })
+                    .expect("declare no attackers");
+                ch2_events.extend(res.events);
+            }
+            WaitingFor::DiscardToHandSize { cards, count, .. } => {
+                let res = runner
+                    .act(GameAction::SelectCards {
+                        cards: cards.into_iter().take(count).collect(),
+                    })
+                    .expect("discard to hand size");
+                ch2_events.extend(res.events);
+            }
+            other => panic!("unexpected prompt advancing to Chapter II: {other:?}"),
+        }
+    }
+
+    // Chapter II turned Grizzly Bears face up in Exile and cost P0 2 life (MV of Bears).
+    assert!(
+        ch2_events.iter().any(|e| matches!(
+            e,
+            GameEvent::TurnedFaceUp {
+                object_id,
+                zone: Some(Zone::Exile),
+                ..
+            } if *object_id == bears
+        )),
+        "reach-guard: Creation of Avacyn Chapter II must emit TurnedFaceUp with zone: Some(Zone::Exile)"
+    );
+    assert!(
+        !runner.state().objects[&bears].face_down,
+        "reach-guard: Grizzly Bears is now face up in Exile"
+    );
+    assert!(
+        runner.life(P0) < 20,
+        "reach-guard: Creation of Avacyn Chapter II resolved its creature life-loss follow-up (life={})",
+        runner.life(P0)
+    );
+    assert_eq!(
+        runner.life(P1),
+        20,
+        "CR 109.2 + CR 708.2: turning an exiled card face up must NOT trigger Pyrotechnic Performer"
+    );
+    assert!(
+        damage_events_to_players(&ch2_events).is_empty(),
+        "zero Pyrotechnic Performer damage may fire from exile reveal"
+    );
+
+    // Paired positive reach-guard: turning a face-down creature on the BATTLEFIELD face up
+    // STILL triggers Pyrotechnic Performer.
+    runner
+        .cast(stalker)
+        .casting_variant(CastingVariant::FaceDown)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .resolve();
+    let flip_res = runner
+        .act(GameAction::TurnFaceUp {
+            object_id: stalker,
+            x: 0,
+        })
+        .expect("turn Glacial Stalker face up on battlefield");
+    assert!(
+        flip_res.events.iter().any(|e| matches!(
+            e,
+            GameEvent::TurnedFaceUp {
+                object_id,
+                zone: Some(Zone::Battlefield),
+                ..
+            } if *object_id == stalker
+        )),
+        "battlefield flip must emit TurnedFaceUp with zone: Some(Zone::Battlefield)"
+    );
+    let flip_events = resolve_stack_collecting_events(&mut runner);
+    assert_settled(
+        &runner,
+        "Pyrotechnic Performer battlefield flip reach-guard",
+    );
+    assert_eq!(
+        runner.life(P1),
+        16,
+        "reach-guard: battlefield TurnFaceUp still triggers Pyrotechnic Performer for 4 damage"
+    );
+    assert_eq!(
+        damage_events_to_players(&flip_events),
+        vec![(stalker, P1, 4, false)]
+    );
+}
+
+// ============================================================================
+// A-F11 / B-F11 — Super State: OpponentOtherThanTriggering + enchanted creature source
+// ============================================================================
+
+/// CR 120.1 + CR 603.2c + CR 702.15b: Enchanting **Healer's Hawk** (lifelink)
+/// with **Super State** (base P/T 9/9, flying, first strike, trample, haste)
+/// and attacking P1 alongside unenchanted **Grizzly Bears** (2/2):
+/// - Healer's Hawk's 9 combat damage to P1 triggers Super State, causing
+///   **Healer's Hawk** (NOT Super State) to deal 9 noncombat damage to P2 ONLY,
+///   granting P0 lifelink life from BOTH the 9 combat damage to P1 AND the 9
+///   noncombat damage to P2 (+18 total -> P0 = 38).
+/// - Unenchanted Grizzly Bears deals 2 combat damage to P1 with ZERO Super State
+///   trigger and zero noncombat damage to P2.
+#[test]
+fn super_state_attributes_other_opponent_damage_to_enchanted_creature_not_aura() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(3, 65);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let hawk = scenario.add_real_card(P0, "Healer's Hawk", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let super_state = scenario.add_real_card(P0, "Super State", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana_units(&[ManaType::Colorless; 7]));
+
+    let mut runner = scenario.build();
+    runner.cast(super_state).target_object(hawk).resolve();
+    assert_settled(&runner, "cast Super State onto Healer's Hawk");
+    assert_eq!(
+        runner.state().objects[&super_state].attached_to,
+        Some(engine::game::game_object::AttachTarget::Object(hawk))
+    );
+    assert_eq!(
+        runner.state().objects[&hawk].power,
+        Some(9),
+        "reach-guard: Super State sets enchanted Healer's Hawk to 9/9"
+    );
+
+    drive_to_declare_attackers(&mut runner);
+    runner
+        .declare_attackers(&[
+            (hawk, AttackTarget::Player(P1)),
+            (bears, AttackTarget::Player(P1)),
+        ])
+        .expect("declare enchanted Hawk and unenchanted Bears attacking P1");
+
+    // Advance through unblocked first-strike + regular combat damage and drain Super State's trigger.
+    let mut events = Vec::new();
+    for _ in 0..64 {
+        if matches!(
+            runner.state().phase,
+            Phase::EndCombat | Phase::PostCombatMain
+        ) && runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                let res = runner.act(GameAction::PassPriority).expect("pass priority");
+                events.extend(res.events);
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                let res = runner
+                    .act(GameAction::DeclareBlockers {
+                        assignments: vec![],
+                    })
+                    .expect("declare no blockers");
+                events.extend(res.events);
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let res = runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order triggers");
+                events.extend(res.events);
+            }
+            other => panic!("unexpected prompt during Super State combat: {other:?}"),
+        }
+    }
+    assert_settled(&runner, "Super State combat + trigger");
+
+    assert_eq!(
+        runner.life(P1),
+        9,
+        "P1 takes 9 combat from enchanted Hawk + 2 combat from Bears, 0 from Super State trigger"
+    );
+    assert_eq!(
+        runner.life(P2),
+        11,
+        "P2 takes 9 noncombat from enchanted Hawk via Super State, 0 from unenchanted Bears"
+    );
+    assert_eq!(
+        runner.life(P0),
+        38,
+        "CR 120.1 + CR 702.15b: P0 gains +9 (Hawk combat to P1) + +9 (Hawk noncombat to P2) = +18 lifelink life"
+    );
+
+    let hits = damage_events_to_players(&events);
+    assert_eq!(
+        hits,
+        vec![
+            (hawk, P1, 9, true),
+            (hawk, P2, 9, false),
+            (bears, P1, 2, true),
+        ],
+        "expected Hawk combat->P1 (9), Hawk Super State noncombat->P2 (9), Bears combat->P1 (2), got {hits:?}"
+    );
+    assert!(
+        hits.iter().all(|(src, _, _, _)| *src != super_state),
+        "Super State Aura must never be attributed as the damage source"
+    );
+    assert!(
+        !hits
+            .iter()
+            .any(|&(src, _, _, combat)| src == bears && !combat),
+        "unenchanted Grizzly Bears must never fire Super State"
+    );
 }

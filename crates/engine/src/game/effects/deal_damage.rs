@@ -1461,12 +1461,18 @@ pub(crate) fn emit_damage_dealt_and_record(
                 },
             });
         }
-        // CR 608.2i + CR 608.2h: Snapshot the damage source's characteristics at
-        // damage time so look-back source-filter queries ("opponents who were
+        // CR 608.2i + CR 608.2h + CR 400.7: Snapshot the damage source's
+        // characteristics at damage time from the EXACT incarnation that dealt
+        // the damage so look-back source-filter queries ("opponents who were
         // dealt combat damage by ~ or a Dragon this turn") evaluate against the
-        // source as it was when the damage was dealt — the source may later
-        // change type, leave the battlefield (CR 113.7a LKI), or be removed.
-        let src = state.objects.get(&source_id);
+        // source as it was when the damage was dealt — never against a later
+        // incarnation sharing `source_id` (e.g., countered Stomp whose live
+        // object is now Bonecrusher Giant in the graveyard, or a blinked
+        // creature).
+        let exact_live = state
+            .objects
+            .get(&source_id)
+            .filter(|obj| source_incarnation.is_none_or(|inc| obj.incarnation == inc));
         // CR 400.7: Use the incarnation captured with the damage context, not
         // a post-application live lookup. The latter can name a later object
         // after a replacement pause or zone change.
@@ -1487,14 +1493,14 @@ pub(crate) fn emit_damage_dealt_and_record(
             // leg below, so the creature's record reports `primary_excess` (zero
             // when the rider redirected it).
             excess: dealt_excess,
-            // CR 608.2i + CR 608.2h: the obj-derived source snapshot below
-            // overwrites these when the source still exists; the empty/default
-            // tail (Default::default()) covers the source-already-gone case.
+            // CR 608.2i + CR 608.2h: the obj- or LKI-derived source snapshot
+            // below overwrites these when the exact incarnation exists; the
+            // empty/default tail covers the source-already-gone case.
             source_controller_snapshot: controller,
             source_owner: controller,
             ..Default::default()
         };
-        if let Some(obj) = src {
+        if let Some(obj) = exact_live {
             record.source_name = obj.name.clone();
             record.source_core_types = obj.card_types.core_types.clone();
             record.source_subtypes = obj.card_types.subtypes.clone();
@@ -1516,6 +1522,39 @@ pub(crate) fn emit_damage_dealt_and_record(
             // Battlefield for a permanent) so a zone-discriminating look-back
             // source filter evaluates against the zone as it was at damage time.
             record.source_zone = obj.zone;
+        } else if let Some(inc) = source_incarnation {
+            if let Some(lki) = crate::game::filter::exit_lki_for_incarnation(state, source_id, inc)
+            {
+                record.source_name = lki.name.clone();
+                record.source_core_types = lki.card_types.clone();
+                record.source_subtypes = lki.subtypes.clone();
+                record.source_supertypes = lki.supertypes.clone();
+                record.source_keywords = lki.keywords.clone();
+                record.source_power = lki.power;
+                record.source_toughness = lki.toughness;
+                record.source_colors = lki.colors.clone();
+                record.source_mana_value = lki.mana_value;
+                record.source_controller_snapshot = lki.controller;
+                record.source_owner = lki.owner;
+                // CR 608.2i + CR 400.7: recover the exact zone this incarnation
+                // exited from (e.g., `Zone::Stack` for a countered spell like
+                // Stomp, `Zone::Battlefield` for a departed permanent).
+                if let Some(zone) = state.zone_changes_this_turn.iter().rev().find_map(|zc| {
+                    let matches_inc = zc.trigger_source_context.as_ref().is_some_and(|ctx| {
+                        ctx.identity.reference.object_id == source_id
+                            && ctx.identity.reference.incarnation == inc
+                    });
+                    matches_inc.then_some(zc.from_zone).flatten()
+                }) {
+                    record.source_zone = zone;
+                } else if lki
+                    .card_types
+                    .iter()
+                    .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
+                {
+                    record.source_zone = crate::types::zones::Zone::Stack;
+                }
+            }
         }
         state.damage_dealt_this_turn.push_back(record);
         // CR 120.3 + CR 702.11b + CR 613.1f: Mark the source as having
@@ -3367,25 +3406,37 @@ fn remaining_damage_chain(
             | Effect::DamageEachPlayer { damage_source, .. } => damage_source.is_none(),
             _ => false,
         };
-    // CR 120.1 + CR 400.7 + CR 608.2h: a resumed portion for a `TriggeringSource`
-    // damage dealer carries the triggering event's pinned incarnation so a departed
-    // attacker/spell still resolves via its exit LKI after a replacement pause.
-    let triggering_source_incarnation = (!own_source
-        && matches!(
-            named_damage_dealer(&ability.effect),
-            Some(Some(DamageSource::TriggeringSource))
-        ))
-    .then(|| {
-        state.current_trigger_event.as_ref().and_then(|ev| {
-            crate::game::targeting::event_context_incarnation(
-                &TargetFilter::TriggeringSource,
-                ev,
-                damage_source_id,
-            )
-            .map(|pin| pin.incarnation)
-        })
-    })
-    .flatten();
+    // CR 120.1 + CR 400.7 + CR 608.2h: a resumed portion for an event-bound
+    // damage dealer (`TriggeringSource` or `EventTarget`) carries the triggering
+    // event's pinned incarnation so a departed attacker/spell/damaged permanent
+    // still resolves via its exit LKI after a replacement pause.
+    let event_dealer_incarnation = if own_source {
+        None
+    } else {
+        match named_damage_dealer(&ability.effect) {
+            Some(Some(DamageSource::TriggeringSource)) => {
+                state.current_trigger_event.as_ref().and_then(|ev| {
+                    crate::game::targeting::event_context_incarnation(
+                        &TargetFilter::TriggeringSource,
+                        ev,
+                        damage_source_id,
+                    )
+                    .map(|pin| pin.incarnation)
+                })
+            }
+            Some(Some(DamageSource::EventTarget)) => {
+                state.current_trigger_event.as_ref().and_then(|ev| {
+                    crate::game::targeting::event_target_incarnation_for_state(
+                        state,
+                        ev,
+                        damage_source_id,
+                    )
+                    .map(|pin| pin.incarnation)
+                })
+            }
+            _ => None,
+        }
+    };
     let node = |target, amount| {
         let mut node = build_remaining_damage_node(ability, damage_source_id, target, amount);
         // CR 120.1 + CR 608.2h: keep the host's trigger latch ONLY when the host
@@ -3398,7 +3449,7 @@ fn remaining_damage_chain(
         if own_source {
             node.source_incarnation = ability.source_incarnation;
             node.announced_source_incarnation = ability.announced_source_incarnation;
-        } else if let Some(incarnation) = triggering_source_incarnation {
+        } else if let Some(incarnation) = event_dealer_incarnation {
             node.source_incarnation = Some(incarnation);
         }
         node
@@ -4257,6 +4308,32 @@ fn single_damage_source(
                 })
                 .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
         ),
+        // CR 120.1 + CR 120.2b + CR 608.2k + CR 608.2h: "Whenever enchanted
+        // creature is dealt damage, it deals that much damage..." binds the
+        // damage source to the triggering event's object recipient, pinning its
+        // event incarnation for departed-source LKI (e.g., Pain for All when the
+        // damaged creature dies from lethal damage before the trigger resolves).
+        Some(DamageSource::EventTarget) => Some(
+            state
+                .current_trigger_event
+                .as_ref()
+                .and_then(|event| {
+                    let id = crate::game::targeting::extract_target_object_from_event(event)?;
+                    let pinned = crate::game::targeting::event_target_incarnation_for_state(
+                        state, event, id,
+                    )
+                    .map(|pin| pin.incarnation);
+                    let latch = trigger_latch_for_member(&ability.trigger_source, id);
+                    Some(damage_context_for_subject(
+                        state,
+                        id,
+                        ability.controller,
+                        latch.as_ref(),
+                        pinned,
+                    ))
+                })
+                .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
+        ),
         None => Some(damage_context_from_ability(state, ability)),
         // CR 120.1: multi-source per-power damage is dispatched to
         // `resolve_each_target_power_damage` (each source has its own
@@ -4293,10 +4370,13 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
                 // resolves through `resolve_each_target_power_damage`); a
                 // deserialized prompt carrying one has no single source.
                 Some(DamageSource::EachTarget) => false,
-                Some(DamageSource::Target | DamageSource::TriggeringSource) | None => {
-                    single_damage_source(state, pending_effect, *damage_source)
-                        .is_some_and(|ctx| ctx.has_deathtouch)
-                }
+                Some(
+                    DamageSource::Target
+                    | DamageSource::TriggeringSource
+                    | DamageSource::EventTarget,
+                )
+                | None => single_damage_source(state, pending_effect, *damage_source)
+                    .is_some_and(|ctx| ctx.has_deathtouch),
             }
         }
         DistributionScope::AnnouncedTargets => false,
@@ -4791,12 +4871,18 @@ fn resolve_all_portions(
             single_damage_source(state, ability, Some(DamageSource::TriggeringSource))
                 .expect("TriggeringSource always yields a DamageContext")
         }
+        Some(DamageSource::EventTarget) => {
+            single_damage_source(state, ability, Some(DamageSource::EventTarget))
+                .expect("EventTarget always yields a DamageContext")
+        }
         None => damage_context_from_ability(state, ability),
-        // CR 120.1: `EachTarget` (multi-source per-power) is only produced by the
-        // parser for the single-recipient `DealDamage` shape; the batch
-        // `DamageAll` form is never constructed with it.
+        // CR 120.1: `EachTarget` (multi-source per-power) is only valid on
+        // `Effect::DealDamage`. Defense-in-depth error return rather than panic
+        // if an invalid `DamageAll` is constructed programmatically.
         Some(DamageSource::EachTarget) => {
-            unreachable!("EachTarget is only produced for DealDamage, not DamageAll")
+            return Err(EffectError::InvalidParam(
+                "DamageSource::EachTarget is only valid on Effect::DealDamage".to_string(),
+            ));
         }
     };
 
@@ -5204,9 +5290,18 @@ fn resolve_each_player_portions(
         }
     };
 
-    // CR 120.1 + CR 120.2b + CR 608.2b: resolve non-self damage source (`TriggeringSource`
-    // or `Target`) through the single damage-source authority. When `Target` has no legal
-    // subject, deal no damage and emit EffectResolved.
+    // CR 120.1: `EachTarget` is only valid on `Effect::DealDamage`. Reject
+    // cleanly as defense-in-depth alongside the serde deserializer guard.
+    if matches!(damage_source, Some(DamageSource::EachTarget)) {
+        return Err(EffectError::InvalidParam(
+            "DamageSource::EachTarget is only valid on Effect::DealDamage".to_string(),
+        ));
+    }
+
+    // CR 120.1 + CR 120.2b + CR 608.2b: resolve non-self damage source
+    // (`TriggeringSource`, `EventTarget`, or `Target`) through the single
+    // damage-source authority. When `Target` has no legal subject, deal no
+    // damage and emit EffectResolved.
     let Some(ctx) = single_damage_source(state, ability, damage_source) else {
         no_damage_source_resolved(ability, events);
         return Ok(DamageTail::Caller);
@@ -13361,16 +13456,24 @@ mod attacked_referent_recipient_tests {
         }
     }
 
-    /// CR 120.1 + CR 608.2b + CR 608.2c + CR 702.15b: `TargetOnly -> DamageEachPlayer {
-    /// damage_source: Some(DamageSource::Target), amount: Power { Anaphoric } }`:
-    /// (a) When `TargetOnly` has no surviving target (`targets: vec![]`), chain descent marks
-    ///     `TargetDamageSourceBinding::Illegal` and `resolve_each_player_portions` deals 0 damage
-    ///     with zero `DamageDealt` events — never falling back to `ability.source_id` even when
-    ///     `ability.source_id` is a 5/5 creature on the battlefield.
-    /// (b) When `TargetOnly` targets a 4/4 lifelink creature while `ability.source_id` is a 1/1
-    ///     without lifelink, `resolve_object_pt`'s `Anaphoric` fallback reads the 4/4's power (4,
-    ///     not 1), deals 4 damage to each opponent attributed to `target_creature`, and grants the
-    ///     controller +4 lifelink life per opponent.
+    /// CR 120.1 + CR 608.2b + CR 608.2c + CR 702.15b: Synthetic `TargetOnly ->
+    /// DamageEachPlayer { damage_source: Some(DamageSource::Target), .. }` probe
+    /// (nearest printed card: **Origin of Thor** Chapter III, "Target creature
+    /// you control deals damage equal to its power to each opponent." A synthetic
+    /// `TargetOnly -> DamageEachPlayer` child directly exercises the resolver's
+    /// illegal-subject fence when the parent resolves without an outer sole-target
+    /// fizzle):
+    /// (a) When `TargetOnly` has no surviving target (`targets: vec![]`) and the
+    ///     child carries a **fixed nonzero amount** (`Fixed(3)`), chain descent
+    ///     marks `TargetDamageSourceBinding::Illegal` and
+    ///     `resolve_each_player_portions` still executes (emitting
+    ///     `EffectResolved { kind: DamageEachPlayer }`) yet deals 0 damage with
+    ///     zero `DamageDealt` events — never falling back to `ability.source_id`
+    ///     (a fallback WOULD deal 3 damage from the 5/5 host and fail).
+    /// (b) When `TargetOnly` targets a 4/4 lifelink creature while `ability.source_id`
+    ///     is a 1/1 without lifelink, `Power { scope: Anaphoric }` reads the 4/4's
+    ///     power (4, not 1), deals 4 damage to each opponent attributed to
+    ///     `target_creature`, and grants the controller +4 lifelink life per opponent.
     #[test]
     fn damage_each_player_target_source_illegal_subject_and_anaphoric_power() {
         use crate::types::ability::{
@@ -13406,44 +13509,52 @@ mod attacked_referent_recipient_tests {
             id
         };
 
-        let make_chain = |source: ObjectId, targets: Vec<TargetRef>| -> ResolvedAbility {
-            let child = ResolvedAbility::new(
-                Effect::DamageEachPlayer {
-                    amount: QuantityExpr::Ref {
-                        qty: QuantityRef::Power {
-                            scope: ObjectScope::Anaphoric,
-                        },
+        let make_chain =
+            |source: ObjectId, targets: Vec<TargetRef>, amount: QuantityExpr| -> ResolvedAbility {
+                let child = ResolvedAbility::new(
+                    Effect::DamageEachPlayer {
+                        amount,
+                        player_filter: PlayerFilter::Opponent,
+                        damage_source: Some(DamageSource::Target),
                     },
-                    player_filter: PlayerFilter::Opponent,
-                    damage_source: Some(DamageSource::Target),
-                },
-                vec![],
-                source,
-                PlayerId(0),
-            );
-            ResolvedAbility::new(
-                Effect::TargetOnly {
-                    target: TargetFilter::Typed(
-                        TypedFilter::creature().controller(ControllerRef::You),
-                    ),
-                },
-                targets,
-                source,
-                PlayerId(0),
-            )
-            .sub_ability(child)
-        };
+                    vec![],
+                    source,
+                    PlayerId(0),
+                );
+                ResolvedAbility::new(
+                    Effect::TargetOnly {
+                        target: TargetFilter::Typed(
+                            TypedFilter::creature().controller(ControllerRef::You),
+                        ),
+                    },
+                    targets,
+                    source,
+                    PlayerId(0),
+                )
+                .sub_ability(child)
+            };
 
-        // --- Sub-case (a): pruned/illegal target subject must deal 0 damage and never fall back ---
+        // --- Sub-case (a): pruned/illegal target subject with FIXED nonzero amount
+        //     must run the DamageEachPlayer child, deal 0 damage, and never fall back ---
         {
             let mut state = GameState::new(FormatConfig::standard(), 3, 91);
             let source_5_5 = make_creature(&mut state, 100, "Host Five-Five", 5, 5, false);
-            let ability = make_chain(source_5_5, vec![]);
+            let ability = make_chain(source_5_5, vec![], QuantityExpr::Fixed { value: 3 });
 
             let mut events = Vec::new();
             crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
                 .unwrap();
 
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::DamageEachPlayer,
+                        ..
+                    }
+                )),
+                "DamageEachPlayer child must actually run so the illegal-subject fence is exercised, got {events:?}"
+            );
             assert_eq!(
                 state.players[1].life, 20,
                 "CR 608.2b: illegal target subject deals 0 to P1 (no fallback to 5/5 source)"
@@ -13466,7 +13577,15 @@ mod attacked_referent_recipient_tests {
             let mut state = GameState::new(FormatConfig::standard(), 3, 92);
             let source_1_1 = make_creature(&mut state, 101, "Host One-One", 1, 1, false);
             let target_4_4 = make_creature(&mut state, 102, "Lifelink Four-Four", 4, 4, true);
-            let ability = make_chain(source_1_1, vec![TargetRef::Object(target_4_4)]);
+            let ability = make_chain(
+                source_1_1,
+                vec![TargetRef::Object(target_4_4)],
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Anaphoric,
+                    },
+                },
+            );
 
             let mut events = Vec::new();
             crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)

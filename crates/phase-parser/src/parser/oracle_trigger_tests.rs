@@ -49974,7 +49974,8 @@ fn damage_each_player_non_self_triggering_source_class_cards() {
 
 /// CR 201.5 + CR 608.2c + CR 120.1: Negative guards with paired positive reach-guards for
 /// `DamageEachPlayer` non-self binding and `instead` override-body pronoun scoping:
-/// - Pain for All (passive-voice recipient "is dealt damage" must NOT bind TriggeringSource)
+/// - Pain for All (passive-voice recipient "is dealt damage" binds `EventTarget` — the
+///   damaged enchanted creature — never `TriggeringSource` and never `None`)
 /// - Vivi Ornitier (multi-clause SpellCast self-source "it" must NOT bind TriggeringSource)
 /// - The Destined Black Mage (SpellCast self-source + ConditionInstead "it deals 3 ... instead"
 ///   must keep `damage_source: None` on both base and override branches)
@@ -49982,7 +49983,7 @@ fn damage_each_player_non_self_triggering_source_class_cards() {
 ///   `TargetFilter::ParentTarget`, never `TargetFilter::SelfRef`)
 #[test]
 fn damage_each_player_non_self_negative_guards_with_reach_guards() {
-    // (a) Pain for All (EOE) — passive-voice recipient, NOT damage dealer.
+    // (a) Pain for All (EOE) — passive-voice recipient, NOT incoming dealer and NOT the Aura.
     let pain = parse_oracle_text(
         "Enchant creature you control\nWhen this Aura enters, enchanted creature deals damage equal to its power to any other target.\nWhenever enchanted creature is dealt damage, it deals that much damage to each opponent.",
         "Pain for All",
@@ -49997,19 +49998,34 @@ fn damage_each_player_non_self_negative_guards_with_reach_guards() {
         .expect("Pain for All DamageReceived trigger");
     let pain_body = pain_trig.execute.as_deref().expect("Pain for All body");
     assert_no_unimplemented(pain_body);
-    assert!(
-        matches!(
-            pain_body.effect.as_ref(),
-            Effect::DamageEachPlayer {
-                amount: QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount,
-                },
-                player_filter: PlayerFilter::Opponent,
-                damage_source: None,
-            }
-        ),
-        "Pain for All passive recipient trigger must NOT misbind TriggeringSource (which would blame the dealer), got {:?}",
-        pain_body.effect
+    let Effect::DamageEachPlayer {
+        amount,
+        player_filter,
+        damage_source,
+    } = pain_body.effect.as_ref()
+    else {
+        panic!("expected DamageEachPlayer, got {:?}", pain_body.effect);
+    };
+    assert_eq!(
+        *amount,
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        }
+    );
+    assert_eq!(*player_filter, PlayerFilter::Opponent);
+    assert_ne!(
+        *damage_source,
+        Some(DamageSource::TriggeringSource),
+        "Pain for All must NOT blame the incoming damage dealer"
+    );
+    assert_ne!(
+        *damage_source, None,
+        "Pain for All must NOT blame the Aura itself"
+    );
+    assert_eq!(
+        *damage_source,
+        Some(DamageSource::EventTarget),
+        "Pain for All must attribute outgoing damage to the damaged enchanted creature (EventTarget)"
     );
 
     // (b) Vivi Ornitier (FIN) — multi-clause SpellCast trigger where "it" refers back to Vivi.
