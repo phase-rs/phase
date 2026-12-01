@@ -24333,10 +24333,11 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
         Some(MultiTargetSpec::fixed(0, 1))
     );
 
-    // `Effect::MoveCounters` reads only `ability.optional_targeting` in its
-    // engine arms, so the stamped spec would be dropped and a declined target
-    // still demanded (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft
-    // Surgeon; Host of the Hereafter).
+    // `Effect::MoveCounters` stamps its own spec via the counter AST (all
+    // recipient-quantifier shapes, not just the up-to/any-number text scan),
+    // so the generic text fixup declines it to keep one stamping authority
+    // (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft Surgeon; Host of
+    // the Hereafter). The engine arms honor `targeting_is_optional()`.
     let move_text = "put its counters on up to one target creature you control";
     let move_counters = parse_effect(move_text);
     assert!(
@@ -24899,14 +24900,12 @@ fn razorgrass_invoker_subject_pump_keeps_base_behavior() {
 }
 
 #[test]
-fn heroic_sacrifice_compound_head_move_counters_keeps_base_behavior() {
-    // Residual (labelled, not a spec claim): `Effect::MoveCounters` has no
-    // representation for a declined optional target — its engine arms
-    // (`game/ability_utils.rs`) read only `ability.optional_targeting`, so a
-    // stamped min-0 spec would be dropped and the engine would still demand a
-    // target. The detector therefore excludes the effect and the compound head
-    // keeps base behavior (no announced count). Follow-up: move the
-    // MoveCounters arms to `targeting_is_optional()`, then lift the exclusion.
+fn heroic_sacrifice_compound_head_move_counters_announces_zero_inclusive_slot() {
+    // CR 115.6: "up to one target creature you control" announces a
+    // zero-inclusive recipient slot. The counter AST carries the spec (all
+    // recipient-quantifier shapes) and the engine arms honor
+    // `targeting_is_optional()`, so the delayed trigger resolves — and draws
+    // — with no other creature on the battlefield.
     let clause = parse_effect_clause(
         "put its counters on up to one target creature you control and draw a card",
         &mut ParseContext::default(),
@@ -24916,7 +24915,12 @@ fn heroic_sacrifice_compound_head_move_counters_keeps_base_behavior() {
         "{:?}",
         clause.effect
     );
-    assert_eq!(clause.multi_target, None, "{:?}", clause.multi_target);
+    assert_eq!(
+        clause.multi_target,
+        Some(MultiTargetSpec::fixed(0, 1)),
+        "{:?}",
+        clause.multi_target
+    );
     assert!(!clause.optional_targeting);
 }
 
@@ -25383,6 +25387,9 @@ fn exile_top_target_players_library_singular() {
 /// `Effect::ExileTop` so the card actually leaves the library (issue #1316).
 /// Building-block coverage independent of any trigger context — a bare chain
 /// resolves "that player's library" to `ParentTarget`.
+/// CR 608.2c: the named subject ("its controller") is neither the controller
+/// nor the library's owner, so it performs the exile — the actor is the
+/// subject, not the controller default.
 #[test]
 fn gonti_night_minister_look_and_exile_face_down_fuses_to_exile_top() {
     let def = parse_effect_chain(
@@ -25397,16 +25404,33 @@ fn gonti_night_minister_look_and_exile_face_down_fuses_to_exile_top() {
                 count: QuantityExpr::Fixed { value: 1 },
                 position: LibraryPosition::Top,
                 face_down: true,
-                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                actor: crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::ParentTargetController,
+                },
             }
         ),
         "expected fused look-and-exile to lower to ExileTop, got {:?}",
         def.effect
     );
-    let grant = def
+    let conceal = def
         .sub_ability
         .as_ref()
-        .expect("impulse-play grant must chain after exile");
+        .expect("the look conceal must chain after the exile");
+    assert!(
+        matches!(
+            &*conceal.effect,
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { id },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            } if id == &TrackedSetId(0)
+        ),
+        "conceal binds the just-published set, got {:?}",
+        conceal.effect
+    );
+    let grant = conceal
+        .sub_ability
+        .as_ref()
+        .expect("impulse-play grant must chain after the conceal");
     assert!(
         matches!(
             &*grant.effect,
@@ -25424,6 +25448,38 @@ fn gonti_night_minister_look_and_exile_face_down_fuses_to_exile_top() {
         ),
         "expected PlayFromExile grant on tracked set with any-mana permission, got {:?}",
         grant.effect
+    );
+}
+
+/// CR 608.2c: Audacious Swap (verbatim) — "The owner of target
+/// nonenchantment permanent shuffles it into their library, then exiles the
+/// top card of their library." The subject acts on its OWN library ("their"),
+/// so no `Player` actor is stamped: the shared possessive recognizer keeps
+/// the library-owner reading even though the owner filter is still the
+/// unbound `ParentTarget` at injection time. Companion to the Night Minister
+/// (third-party owner, stamped) and Vulcan Mind-Meld (your library, stamped)
+/// readings.
+#[test]
+fn audacious_swap_subject_owned_library_keeps_controller_actor() {
+    let def = parse_effect_chain(
+        "Casualty 2 (As you cast this spell, you may sacrifice a creature with power 2 or greater. When you do, copy this spell and you may choose a new target for the copy.)\nThe owner of target nonenchantment permanent shuffles it into their library, then exiles the top card of their library. If it's a land card, they put it onto the battlefield. Otherwise, they may cast it without paying its mana cost.",
+        AbilityKind::Spell,
+    );
+    let exiles: Vec<_> = collect_chain_effects(&def)
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::ExileTop { .. }))
+        .collect();
+    assert_eq!(exiles.len(), 1, "one exile step, got {exiles:?}");
+    assert!(
+        matches!(
+            exiles[0],
+            Effect::ExileTop {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                ..
+            }
+        ),
+        "subject-owned library keeps the default actor, got {:?}",
+        exiles[0]
     );
 }
 
@@ -25472,10 +25528,25 @@ fn exile_then_play_from_exile_grant_binds_to_tracked_set() {
         "Expected a face-down ExileTop head, got {:?}",
         def.effect
     );
-    let grant = def
+    let conceal = def
         .sub_ability
         .as_ref()
-        .expect("the impulse-play grant must chain after the exile");
+        .expect("the look conceal must chain after the exile");
+    assert!(
+        matches!(
+            &*conceal.effect,
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { id },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            } if id == &TrackedSetId(0)
+        ),
+        "conceal binds the just-published set, got {:?}",
+        conceal.effect
+    );
+    let grant = conceal
+        .sub_ability
+        .as_ref()
+        .expect("the impulse-play grant must chain after the conceal");
     assert!(
         matches!(
             &*grant.effect,
@@ -29255,6 +29326,49 @@ fn effect_koth_emblem_grants_activated_ability_to_mountains() {
         "granted ability must deal damage, got {:?}",
         definition.effect
     );
+}
+
+#[test]
+fn effect_teferi_who_slows_the_sunset_emblem_parses_two_sibling_statics() {
+    // CR 114.1 + CR 114.4 + CR 502.3 + CR 504.1: Teferi, Who Slows the Sunset's
+    // −7 emblem grants two static abilities quoted as siblings:
+    // "Untap all permanents you control during each opponent's untap step" and
+    // "You draw a card during each opponent's draw step."
+    let e = parse_effect(
+        "You get an emblem with \"Untap all permanents you control during each opponent's untap step\" and \"You draw a card during each opponent's draw step.\"",
+    );
+    let Effect::CreateEmblem { statics, triggers } = e else {
+        panic!("expected CreateEmblem, got {e:?}");
+    };
+    assert!(
+        triggers.is_empty(),
+        "Teferi emblem has two static abilities, not triggers: {triggers:?}"
+    );
+    assert_eq!(
+        statics.len(),
+        2,
+        "expected two sibling static abilities, got {statics:?}"
+    );
+    // CR 102.3: both clauses print "each opponent's", so both grants carry the
+    // team-aware `DuringOpponentsTurn` gate (a teammate's step is excluded).
+    assert_eq!(
+        statics[0].mode,
+        StaticMode::UntapsDuringEachOtherPlayersUntapStep
+    );
+    assert_eq!(
+        statics[0].condition,
+        Some(crate::types::ability::StaticCondition::DuringOpponentsTurn)
+    );
+    assert_eq!(statics[0].active_zones, vec![Zone::Command]);
+    assert_eq!(
+        statics[1].mode,
+        StaticMode::DrawsDuringEachOtherPlayersDrawStep
+    );
+    assert_eq!(
+        statics[1].condition,
+        Some(crate::types::ability::StaticCondition::DuringOpponentsTurn)
+    );
+    assert_eq!(statics[1].active_zones, vec![Zone::Command]);
 }
 
 #[test]
@@ -65667,6 +65781,7 @@ fn attach_just_moved_armored_skyhunter_dig_with_zone_changed_this_way() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: Some(Zone::Battlefield),
+            arrival_controller: None,
         }) => match filter {
             TargetFilter::Typed(t) => assert!(
                 t.type_filters.iter().any(
@@ -65732,6 +65847,7 @@ fn attach_just_moved_iron_man_put_from_hand_attach_equipment_to_source() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: None,
+            arrival_controller: None,
         }) => match filter {
             TargetFilter::Typed(t) => assert!(
                 t.type_filters.iter().any(
@@ -65793,6 +65909,7 @@ fn invincible_iron_man_trigger_parses_equipment_attach_via_parse_oracle_text() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: None,
+            arrival_controller: None,
         }) => match filter {
             TargetFilter::Typed(t) => assert!(t.type_filters.iter().any(
                 |f| matches!(f, TypeFilter::Subtype(s) if s.eq_ignore_ascii_case("Equipment"))
@@ -65892,6 +66009,7 @@ fn attach_just_moved_gilgamesh_any_number_equipment_reflexive_attach() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: Some(Zone::Battlefield),
+            arrival_controller: None,
         }) => match filter {
             TargetFilter::Typed(t) => assert!(
                 t.type_filters.iter().any(
@@ -67566,6 +67684,7 @@ fn reflexive_sacrifice_this_way_taps_and_draws_that_many() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter: TargetFilter::Typed(TypedFilter { ref type_filters, .. }),
             destination: None,
+            arrival_controller: None,
         }) if type_filters.iter().any(|f| matches!(f, TypeFilter::Artifact))
     ));
 
@@ -77584,6 +77703,7 @@ fn player_filter_has_chosen_color(pf: &PlayerFilter) -> bool {
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -108691,9 +108811,11 @@ fn put_those_cards_into_the_graveyard_after_a_look_reads_the_library() {
 
 /// SHAPE (Vulcan Mind-Meld, verbatim): CR 608.2c + CR 115.1 — the targeted
 /// subject performs the exile from the caster's library; "their library" binds
-/// to that declared player; CR 406.3a — each exiled card's grant binds to its
-/// exiling player; CR 609.4b — the standalone "this way" concession folds onto
-/// that grant.
+/// to that declared player; CR 406.3 — each look-then-exile fold keeps its
+/// look via a conceal on the just-published set, granted to the recorded
+/// exiler (the subject for sentence one, the controller for sentence two);
+/// CR 406.3a — each exiled card's play grant binds to its exiling player;
+/// CR 609.4b — the standalone "this way" concession folds onto that grant.
 #[test]
 fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
     let chain = parse_effect_chain(
@@ -108710,7 +108832,7 @@ fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
             .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
         "{effects:?}"
     );
-    assert_eq!(effects.len(), 3, "{effects:?}");
+    assert_eq!(effects.len(), 5, "{effects:?}");
     assert!(
         matches!(
             effects[0],
@@ -108734,6 +108856,17 @@ fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
     assert!(
         matches!(
             effects[1],
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { .. },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            }
+        ),
+        "{:?}",
+        effects[1]
+    );
+    assert!(
+        matches!(
+            effects[2],
             Effect::ExileTop {
                 player: TargetFilter::DeclaredPlayer { .. },
                 count: QuantityExpr::Fixed { value: 2 },
@@ -108743,11 +108876,22 @@ fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
             }
         ),
         "{:?}",
-        effects[1]
+        effects[2]
     );
     assert!(
         matches!(
-            effects[2],
+            effects[3],
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { .. },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            }
+        ),
+        "{:?}",
+        effects[3]
+    );
+    assert!(
+        matches!(
+            effects[4],
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
                     mode: Play,
@@ -108760,12 +108904,14 @@ fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
             }
         ),
         "{:?}",
-        effects[2]
+        effects[4]
     );
     assert!(chain.repeat_for.is_none());
     assert!(chain
         .sub_ability
         .as_deref()
+        .and_then(|sub| sub.sub_ability.as_deref())
+        .and_then(|sub| sub.sub_ability.as_deref())
         .and_then(|sub| sub.sub_ability.as_deref())
         .is_some_and(|grant| grant.repeat_for.is_none()));
 }
@@ -108796,7 +108942,17 @@ fn fused_subject_look_exile_preserves_or_rejects_the_complete_instruction() {
             ..
         }
     ));
-    assert!(printed.sub_ability.is_none());
+    let conceal = printed
+        .sub_ability
+        .as_ref()
+        .expect("the fused look-exile keeps the look via a conceal");
+    assert!(matches!(
+        conceal.effect.as_ref(),
+        Effect::HideawayConceal {
+            target: TargetFilter::TrackedSet { id },
+            grantee: Some(PermissionGrantee::ObjectExiler),
+        } if id == &TrackedSetId(0)
+    ));
 
     // Structural synthetic fixture, not a claimed printed card or counter feature.
     let fragment = "looks at the top card of your library, then exiles it face down with a hatching counter on it";
@@ -113628,4 +113784,202 @@ fn nahiri_ultimate_haste_binds_the_found_card() {
         "{:?}",
         delayed.effect
     );
+}
+
+#[test]
+fn promoted_non_return_clears_delayed_entry_antecedent() {
+    // Synthetic fixture: no printed card inserts a draw between this return and its
+    // entry-controller guard. Phelia, Exuberant Shepherd is the closest printed example.
+    let text = "Exile target creature. At the beginning of the next end step, return that card to the battlefield under its owner's control, then draw a card. If it entered under your control, put a +1/+1 counter on it.";
+    let ir = parse_effect_chain_ir(text, AbilityKind::Spell, &mut ParseContext::default());
+    let arrival_rider = ir
+        .clauses
+        .iter()
+        .find(|clause| is_arrival_controller_guard(clause.condition.as_ref()))
+        .expect("the final clause must parse as the entry controller guard");
+    assert!(
+        ir.clauses.iter().any(|clause| {
+            clause.placement == ClausePlacement::NestedInDelayedPayload
+                || clause_delayed_payload(clause, AbilityKind::Spell).is_some_and(|payload| {
+                    payload
+                        .sub_ability
+                        .as_deref()
+                        .is_some_and(|tail| matches!(tail.effect.as_ref(), Effect::Draw { .. }))
+                })
+        }),
+        "the non-return must be part of the delayed payload: {ir:#?}"
+    );
+    assert_eq!(arrival_rider.placement, ClausePlacement::Sibling);
+    let def = lower_effect_chain_ir(&ir);
+    let mut node = &def;
+    while let Some(sub) = node.sub_ability.as_deref() {
+        node = sub;
+    }
+    assert!(matches!(node.effect.as_ref(), Effect::Unimplemented { .. }));
+}
+
+#[test]
+fn each_of_them_binds_the_player_group_for_the_printed_tutor_chains() {
+    let text = "Choose two target players. Each of them searches their library for a card, then shuffles and puts that card on top.";
+    let spell = parse_oracle_text(text, "Scheming Symmetry", &[], &["Sorcery".into()], &[]);
+    let plane = parse_oracle_text(
+        "Change the text of each sorcery spell and sorcery card not on the stack by replacing \"sorcery\" with \"instant.\"\nWhenever chaos ensues, choose two target players. Each of them searches their library for a card, then shuffles and puts that card on top.",
+        "Deceptive Divination", &[], &["Plane".into()], &[],
+    );
+    let chaos = plane.triggers[0]
+        .execute
+        .as_deref()
+        .expect("chaos trigger body");
+    for root in [&spell.abilities[0], chaos] {
+        assert!(matches!(
+            root.effect.as_ref(),
+            Effect::TargetOnly {
+                target: TargetFilter::Player
+            }
+        ));
+        let group = root.declares_chosen_group.expect("announced player group");
+        assert_eq!(root.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+        let search = root.sub_ability.as_deref().expect("search");
+        assert_eq!(
+            search.player_scope,
+            Some(PlayerFilter::DeclaredPlayers { group })
+        );
+        assert_eq!(search.sub_link, SubAbilityLink::SequentialSibling);
+        assert!(matches!(
+            search.effect.as_ref(),
+            Effect::SearchLibrary {
+                count: QuantityExpr::Fixed { value: 1 },
+                reveal: false,
+                target_player: None,
+                ..
+            }
+        ));
+        let shuffle = search.sub_ability.as_deref().expect("shuffle");
+        assert_eq!(shuffle.player_scope, search.player_scope);
+        assert_eq!(shuffle.sub_link, SubAbilityLink::ContinuationStep);
+        assert!(matches!(
+            shuffle.effect.as_ref(),
+            Effect::Shuffle {
+                target: TargetFilter::Controller
+            }
+        ));
+        let placement = shuffle.sub_ability.as_deref().expect("placement");
+        assert_eq!(placement.player_scope, search.player_scope);
+        assert_eq!(placement.sub_link, SubAbilityLink::ContinuationStep);
+        assert!(matches!(
+            placement.effect.as_ref(),
+            Effect::PutAtLibraryPosition {
+                target: TargetFilter::Any,
+                count: QuantityExpr::Fixed { value: 1 },
+                position: LibraryPosition::Top,
+                arranger: None,
+            }
+        ));
+        assert!(placement.sub_ability.is_none());
+    }
+}
+
+#[test]
+fn each_of_them_binding_preserves_adjacent_target_shapes() {
+    let parse =
+        |text, name, card_type: &str| parse_oracle_text(text, name, &[], &[card_type.into()], &[]);
+
+    let hope = parse(
+        "Untap two target creatures. Each of them gets +1/+1 until end of turn.",
+        "Hope and Glory",
+        "Instant",
+    );
+    let head = &hope.abilities[0];
+    assert_eq!(head.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+    let pump = head
+        .sub_ability
+        .as_deref()
+        .expect("targeted creatures get +1/+1");
+    assert!(matches!(
+        pump.effect.as_ref(),
+        Effect::Pump {
+            target: TargetFilter::ParentTarget,
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+        }
+    ));
+
+    let huddle = parse_oracle_text(
+        "Assist (Another player can pay up to {2} of this spell's cost.)\nTwo target players each draw a card.",
+        "Huddle Up", &["Assist".into()], &["Sorcery".into()], &[],
+    );
+    let draw = &huddle.abilities[0];
+    assert_eq!(draw.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+    assert!(matches!(
+        draw.effect.as_ref(),
+        Effect::Draw {
+            target: TargetFilter::Player,
+            count: QuantityExpr::Fixed { value: 1 },
+        }
+    ));
+
+    let wheel = parse(
+        "Any number of target opponents each discard their hands, then draw seven cards.\nDraw a card.",
+        "Wheel and Deal", "Instant",
+    );
+    let discard = &wheel.abilities[0];
+    assert_eq!(discard.multi_target, Some(MultiTargetSpec::unlimited(0)));
+    assert!(matches!(discard.effect.as_ref(), Effect::Discard { .. }));
+    let redraw = discard.sub_ability.as_deref().expect("opponents redraw");
+    assert!(matches!(
+        redraw.effect.as_ref(),
+        Effect::Draw {
+            target: TargetFilter::ScopedPlayer,
+            count: QuantityExpr::Fixed { value: 7 },
+        }
+    ));
+    assert!(matches!(
+        redraw
+            .sub_ability
+            .as_deref()
+            .expect("controller draw")
+            .effect
+            .as_ref(),
+        Effect::Draw {
+            target: TargetFilter::Controller,
+            count: QuantityExpr::Fixed { value: 1 }
+        }
+    ));
+
+    let varragoth = parse_oracle_text(
+        "Deathtouch\nBoast — {1}{B}: Target player searches their library for a card, then shuffles and puts that card on top. (Activate only if this creature attacked this turn and only once each turn.)",
+        "Varragoth, Bloodsky Sire", &["Boast".into(), "Deathtouch".into()], &["Creature".into()], &["Demon".into(), "Rogue".into()],
+    );
+    assert!(matches!(
+        varragoth.abilities[0].effect.as_ref(),
+        Effect::SearchLibrary {
+            target_player: Some(TargetFilter::Player),
+            ..
+        }
+    ));
+
+    let kaboom = parse(
+        "Choose any number of target players or planeswalkers. For each of them, reveal cards from the top of your library until you reveal a nonland card, Kaboom! deals damage equal to that card's mana value to that player or planeswalker, then you put the revealed cards on the bottom of your library in any order.",
+        "Kaboom!", "Sorcery",
+    );
+    // The printed repeat includes players and planeswalkers. The current
+    // parser has a separate gap in that reading, but must not bind it as a
+    // plural-player subject.
+    assert_eq!(
+        kaboom.abilities[0].multi_target,
+        Some(MultiTargetSpec::unlimited(0))
+    );
+
+    for card in [hope, huddle, wheel, varragoth, kaboom] {
+        for root in &card.abilities {
+            let mut node = Some(root);
+            while let Some(ability) = node {
+                assert!(!matches!(
+                    ability.player_scope,
+                    Some(PlayerFilter::DeclaredPlayers { .. })
+                ));
+                node = ability.sub_ability.as_deref();
+            }
+        }
+    }
 }

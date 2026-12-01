@@ -4621,6 +4621,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: _,
+            arrival_controller,
         } => {
             let mut acc = Axes {
                 event: true,
@@ -4635,6 +4636,9 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
                 FilterReadContext::SnapshotOrEvent,
                 mode,
             ));
+            if let Some(controller) = arrival_controller {
+                acc = acc.or(scan_controller_ref(controller));
+            }
             acc
         }
         AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
@@ -6818,7 +6822,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             .fold(Axes::NONE, |acc, f| acc.or(scan_player_filter(f, mode))),
         // CR 115.1: a declared-target read, the same read as
         // `ControllerRef::TargetPlayer` (`scan_controller_ref`).
-        PlayerFilter::TargetPlayer => Axes::NONE,
+        PlayerFilter::TargetPlayer | PlayerFilter::DeclaredPlayers { group: _ } => Axes::NONE,
         PlayerFilter::HighestSpeed => Axes::NONE,
         PlayerFilter::ZoneChangedThisWay => Axes::NONE,
         PlayerFilter::PerformedActionThisWay {
@@ -7125,7 +7129,9 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             acc
         }
         ReplacementCondition::ClassLevelGE { level: _ } => Axes::NONE,
-        ReplacementCondition::DuringUntapStep => Axes::NONE,
+        ReplacementCondition::DuringUntapStep { step_owner } => {
+            step_owner.as_ref().map_or(Axes::NONE, scan_player_scope)
+        }
         ReplacementCondition::DuringDrawStep { .. } => Axes::NONE,
         ReplacementCondition::ControllerControlsSource {
             source: _,
@@ -9286,6 +9292,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountersCantBeRemoved { .. }
         | StaticMode::CountsAsNamed { .. }

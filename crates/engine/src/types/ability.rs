@@ -1852,12 +1852,22 @@ pub struct DiscardedCardResult {
     pub final_zone: Zone,
 }
 
+/// CR 110.2: One object a forwarded instruction put onto the battlefield, with
+/// the controller it entered under (the move's recorded arrival controller).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattlefieldArrival {
+    pub object: ObjectIncarnationRef,
+    pub controller: PlayerId,
+}
+
 /// CR 608.2c: Objects produced by a `forward_result` instruction, retained for
 /// the remainder of that resolution chain. This is distinct from declared
 /// targets: a producer may move zero objects (`Some(vec![])`), and that result
 /// must not fall back to an earlier target selection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardedResultContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battlefield_arrivals: Option<Vec<BattlefieldArrival>>,
     pub targets: Vec<TargetRef>,
     /// CR 400.7: Exact identities of object results at the moment the producer
     /// completed. A later continuation must not bind a new incarnation that
@@ -1886,6 +1896,7 @@ impl ForwardedResultContext {
                 .iter()
                 .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
                 .collect(),
+            battlefield_arrivals: None,
             phase_population: false,
         }
     }
@@ -2097,6 +2108,10 @@ pub enum DamageInstructionResult {
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 109.5 + CR 707.10: Controller of the resolving spell or ability,
+    /// captured when an instruction first rebinds its acting controller to a participant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolving_controller: Option<PlayerId>,
     /// CR 400.7 + CR 603.7c: The announced occurrence a death watcher names.
     /// The queued firing retains it to follow the recorded departure's split
     /// components. The move's target pin still names the graveyard arrival.
@@ -3806,8 +3821,8 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_player_target_slots: Vec<DeclaredPlayerTargetSlot>,
     pub controller: PlayerId,
-    /// CR 109.5: The controller of the spell or ability before any
-    /// resolution-time player-scope iteration rebinds the acting player.
+    /// CR 109.5: Controller captured for source observations, including
+    /// the trigger source's controller on a copied triggered ability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_controller: Option<PlayerId>,
     /// CR 115.10 + CR 608.2c: Runtime-only current player for an "each
@@ -6996,6 +7011,20 @@ impl ResolvedAbility {
         }
     }
 
+    /// Rebind the instruction's actor while retaining the controller of the
+    /// resolving spell or ability across nested scopes and continuations.
+    pub(crate) fn bind_resolution_actor_recursive(&mut self, player: PlayerId) {
+        fn bind(node: &mut ResolvedAbility, actor: PlayerId, cause: PlayerId) {
+            node.context.resolving_controller = Some(cause);
+            node.controller = actor;
+            for (_, child) in node.child_links_mut() {
+                bind(child, actor, cause);
+            }
+        }
+        let cause = self.context.resolving_controller.unwrap_or(self.controller);
+        bind(self, player, cause);
+    }
+
     /// CR 608.2: Rebind the acting controller across this ability and every
     /// sub/else branch. Used by the `player_scope` driver: when a compound
     /// "each player <verb1>, <verb2>, then <verb3>" instruction iterates, the
@@ -7467,6 +7496,7 @@ mod tests {
             Some(Box::new(ForwardedResultContext {
                 targets: vec![],
                 object_incarnations: vec![],
+                battlefield_arrivals: None,
                 phase_population: false,
             }))
         );

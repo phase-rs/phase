@@ -2571,6 +2571,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         PlayerFilter::ParentObjectTargetOwner => "the parent target's owner",
         PlayerFilter::GrantingObjectCaster => "the player who cast the granting object",
         PlayerFilter::TargetPlayer => "the target player",
+        PlayerFilter::DeclaredPlayers { .. } => "each of the target players",
         // CR 109.4 + CR 109.5: "each [player class] who controls [comparator]
         // [count] matching permanents"
         PlayerFilter::ControlsCount {
@@ -5319,10 +5320,21 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination,
-        } => match destination {
-            Some(zone) => format!("{} was put into {zone:?} this way", fmt_target(filter)),
-            None => format!("{} changed zones this way", fmt_target(filter)),
-        },
+            arrival_controller,
+        } => {
+            if let Some(controller) = arrival_controller {
+                format!(
+                    "{} entered with controller matching ({})",
+                    fmt_target(filter),
+                    fmt_controller(controller)
+                )
+            } else {
+                match destination {
+                    Some(zone) => format!("{} was put into {zone:?} this way", fmt_target(filter)),
+                    None => format!("{} changed zones this way", fmt_target(filter)),
+                }
+            }
+        }
         AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
             format!("cost-paid object is {}", fmt_target(filter))
         }
@@ -13080,6 +13092,7 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         // CR 115.1: resolved from the declared player target by
         // `speed_effects::players_for_filter`.
         PlayerFilter::TargetPlayer => ("TargetPlayer", Handled),
+        PlayerFilter::DeclaredPlayers { .. } => ("DeclaredPlayers", Handled),
         PlayerFilter::ControlsCount { .. } => ("ControlsCount", Handled),
         PlayerFilter::PlayerAttribute { attr, .. } => {
             ("PlayerAttribute", window_attr_support(attr))
@@ -28562,6 +28575,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 AbilityCondition::ZoneChangedThisWay {
                     filter: TargetFilter::Any,
                     destination: None,
+                    arrival_controller: None,
                 },
                 "ZoneChangedThisWay",
             ),

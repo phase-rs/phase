@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Jogador — {{life}} de vida)",
     "playerTargetProjected": "{{name}} (Jogador — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Jogador — {{life}} → {{projectedLife}} · Letal)",
+    "hordeTarget": "{{name}} (Horda — {{library}} cartas)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Batalha)",
     "you": "Você",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "libraryLabel": "CARTAS",
-    "libraryTooltip": "A Horda não tem total de vidas. Dano e perda de vida fazem com que ela moa o próprio grimório — ela é derrotada quando seu grimório acaba, então este número é seu verdadeiro relógio."
+    "libraryTooltip": "A Horda não tem total de vida — o dano faz com que ela moa seu grimório. A Horda perde quando seus grimórios estão vazios e ela não controla criaturas (este deck: {{library}} cartas, {{creatures}} criaturas).",
+    "creaturesLeft_one": "{{count}} criatura restante",
+    "creaturesLeft_few": "{{count}} criaturas restantes",
+    "creaturesLeft_many": "{{count}} criaturas restantes",
+    "creaturesLeft_other": "{{count}} criaturas restantes"
   },
   "phaseStop": {
     "untapLabel": "Etapa de desvirar",
@@ -833,8 +838,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Atribuir {{amount}} de Dano de Combate",
+    "noDamageToAssignTitle": "Nenhum Dano de Combate a Atribuir",
     "assignDamageSubtitle": "{{name}} — Restante: {{remaining}}",
     "assignDamageButton": "Atribuir Dano",
+    "damageAssignmentMode": "Modo de atribuição de dano",
+    "assignDamageNormally": "Atribuir dano normalmente",
+    "assignDamageAsThoughUnblocked": "Atribuir dano como se a criatura não tivesse sido bloqueada",
     "lethalLabel": "letal: {{amount}}",
     "lethalBadge": "Letal",
     "planeswalkerLoyalty": "Planeswalker (lealdade: {{loyalty}})",
@@ -865,7 +874,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pilha",
     "collapsePanel": "Recolher o painel da pilha",
-    "expandPanel": "Expandir o painel da pilha",
+    "expandPanelWithCount": "Mostrar a pilha ({{count}}), próximo: {{next}}",
+    "allTargets": "Todos os alvos",
+    "moreTargets_one": "+{{count}} mais",
+    "moreTargets_other": "+{{count}} mais",
+    "moreTargets_few": "+{{count}} mais",
+    "moreTargets_many": "+{{count}} mais",
     "dockLeft": "Encaixar a pilha à esquerda",
     "dockRight": "Encaixar a pilha à direita",
     "casting": "Conjurando…",
@@ -874,10 +888,6 @@
     "activated": "Ativada",
     "triggered": "Disparada",
     "triggeredFrom": "Disparada — De {{source}}",
-    "controllerYou": "Você",
-    "controllerOpp": "Op",
-    "controllerInitialYou": "V",
-    "controllerInitialOpp": "J{{seat}}",
     "targetingLabel": "Mirando {{label}}",
     "titleTargets": "Alvos: {{targets}}",
     "titlePaid": "Pago: {{paid}}",
@@ -2189,6 +2199,10 @@
   "entryController": {
     "title": "Escolher controlador ao entrar",
     "subtitle": "Escolha qual oponente controla esta permanente ao entrar."
+  },
+  "drawStepOrder": {
+    "title": "Escolher ordem de compra",
+    "subtitle": "Escolha qual companheiro de equipe compra a próxima carta durante esta etapa de compra."
   },
   "replacementDecisionOrder": {
     "title": "Escolha qual decisão tomar primeiro",
