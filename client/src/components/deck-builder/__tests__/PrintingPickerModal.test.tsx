@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { getCardPrintings } from "../../../services/scryfall";
 import { PrintingPickerModal } from "../PrintingPickerModal";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 
@@ -97,4 +98,19 @@ describe("PrintingPickerModal localized art", () => {
       expect(screen.getByRole("img")).toHaveAttribute("src", cardUrl(DE_ID));
     });
   });
+});
+
+it("labels Shelob LTR 785 as Surge foil in Choose Art", async () => {
+  const name = "Shelob, Child of Ungoliant";
+  vi.mocked(getCardPrintings).mockResolvedValueOnce([{
+    id: "8d2138bd-da85-46af-8f22-fe8b737f6080", set: "ltr", set_name: "The Lord of the Rings: Tales of Middle-earth",
+    collector_number: "785", finishes: ["foil"], promo_types: ["surgefoil"], games: ["paper", "mtgo"],
+    released_at: "2023-11-03", border_color: "black", frame_effects: [], full_art: false, faces: [],
+  }]);
+  const view = render(<PrintingPickerModal cardName={name} oracleId="8372115d-c963-4a41-8759-72f7f6a8935a"
+    entry={{ name, count: 1, sourcePrinting: { setCode: "ltr", collectorNumber: "785" } }}
+    onApplyPrinting={vi.fn()} onClose={vi.fn()}
+  />);
+  expect(await screen.findByRole("button", { name: "Surge foil" })).toBeEnabled();
+  view.unmount();
 });

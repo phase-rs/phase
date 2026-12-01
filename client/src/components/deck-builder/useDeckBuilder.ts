@@ -524,7 +524,10 @@ export function useDeckBuilder({
 
   const handleChangePrinting = useCallback(
     ({ entry, section }: DeckCardTarget, finishIntent: FinishIntent | undefined, sourcePrinting = entry.sourcePrinting) => {
-      const replacement = { name: entry.name, count: 1, sourcePrinting, finishIntent };
+      const replacement = {
+        name: entry.name, count: 1, finishIntent,
+        ...(sourcePrinting !== undefined || "sourcePrinting" in entry ? { sourcePrinting } : {}),
+      };
       const key = deckEntryKey(entry);
       if (key === deckEntryKey(replacement) || !deck[section].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
 

@@ -7,6 +7,7 @@ import {
 import { exportMtgaDeck, parseMtgaDeck } from "../../../services/deckParser";
 import { submitParsedDeck } from "../../../services/deckSubmission";
 import type { PrintingEntry, ScryfallCard } from "../../../services/scryfall";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { DeckCardContextMenu } from "../DeckCardContextMenu";
 import { PrintingPickerModal } from "../PrintingPickerModal";
 import { useDeckBuilder } from "../useDeckBuilder";
@@ -18,20 +19,24 @@ const mocks = vi.hoisted(() => ({
   commanderEligible: vi.fn(async (_name: string) => false),
   partners: vi.fn(async (..._args: unknown[]) => [] as string[]),
   printings: vi.fn(),
+  oracleId: "witness",
 }));
 
 vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => ({
     canonicalCardNames: mocks.canonicalCardNames,
-    getCardFaceData: async () => ({ scryfall_oracle_id: "witness" }),
+    getCardFaceData: async (name: string) => ({ scryfall_oracle_id: name === "Forest" ? "forest" : mocks.oracleId }),
     checkDeckPrintingsBounds: async () => undefined,
-    resolveDeckPrintingFinishes: async (inputs: readonly { intent?: unknown }[]) =>
-      inputs.map(({ intent }) => intent === "foil" ? { foil: "standard" } : "nonfoil"),
+    resolveDeckPrintingFinishes: async (inputs: readonly { intent?: unknown; finishes?: string[] }[]) =>
+      inputs.map(({ intent, finishes }) => intent === "foil" && finishes?.includes("foil") ? { foil: "standard" }
+        : finishes?.length === 1 && finishes[0] === "etched" ? "etched"
+        : "nonfoil"),
   }),
 }));
 vi.mock("../../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../services/scryfall")>(),
   getCardPrintings: mocks.printings,
+  getSingletonFinishPrinting: async () => undefined,
 }));
 vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: null, isLoading: false }),
@@ -58,11 +63,14 @@ beforeEach(async () => {
   mocks.commanderEligible.mockReset().mockResolvedValue(false);
   mocks.partners.mockReset().mockResolvedValue([]);
   mocks.printings.mockReset();
+  mocks.oracleId = "witness";
+  usePreferencesStore.setState({ artChain: [], artOverrides: {} });
 });
 afterEach(async () => {
   cleanup();
   uninstallWebLocks();
   await resetSavedDeckLibraryForTests();
+  usePreferencesStore.setState({ artChain: [], artOverrides: {} });
 });
 
 it("submits a name-based addition as an unmarked copy of the imported art", async () => {
@@ -213,7 +221,7 @@ it("changes one CMM 286 copy from Normal to Foil and submits both finishes", asy
   const menu = render(<DeckCardContextMenu x={20} y={20} cardName={name} entry={entry}
     oracleId="witness" hasAlternates hasOverride={false}
     onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()}
-    onFinish={(finish, source) => result.current.handleChangePrinting({ entry, section: "main" }, finish, source)}
+    onFinish={(finish) => result.current.handleChangePrinting({ entry, section: "main" }, finish)}
   />);
   expect(await screen.findByRole("menuitemradio", { name: "Normal" })).toBeChecked();
   fireEvent.click(screen.getByRole("menuitemradio", { name: "Foil" }));
@@ -236,15 +244,65 @@ it("changes one CMM 286 copy from Normal to Foil and submits both finishes", asy
   expect(result.current.deck.main).toEqual([entry]);
 });
 
+const medallionName = "Pearl Medallion";
+const medallionOracle = "19015380-1332-4960-8cc6-0732009525a2";
+const normalMedallion = {
+  ...witnessPrinting, id: "f256e868-92b5-4506-b409-9e1190b049dd", collector_number: "401",
+};
+const etchedMedallion = {
+  ...normalMedallion, id: "33eec8c7-0391-4d9d-a388-d4bbd11abf03", collector_number: "612", finishes: ["etched"],
+};
+
+it.each([
+  { control: "menu", source: " (CMM) 612" },
+  { control: "picker", source: " (CMM) 612" },
+  { control: "menu", source: "" },
+  { control: "picker", source: "" },
+])("submits a finish-only $control edit of '$source' without changing its source", async ({ control, source }) => {
+  mocks.oracleId = medallionOracle;
+  mocks.printings.mockResolvedValue([etchedMedallion, normalMedallion]);
+  if (source) {
+    usePreferencesStore.getState().setArtOverride(medallionOracle, {
+      scryfallId: normalMedallion.id, setCode: "cmm", collectorNumber: "401",
+    });
+  } else {
+    mocks.printings.mockResolvedValue([normalMedallion, etchedMedallion]);
+    usePreferencesStore.setState({ artChain: [{ type: "newest" }] });
+  }
+
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  act(() => result.current.handleImport(parseMtgaDeck(`Deck
+1 ${medallionName}${source}`)));
+  const [entry] = result.current.deck.main;
+  const target = { entry, section: "main" as const };
+  const ui = control === "menu"
+    ? render(<DeckCardContextMenu x={20} y={20} cardName={medallionName} entry={entry}
+        oracleId={medallionOracle} hasAlternates hasOverride={Boolean(source)}
+        onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()}
+        onFinish={(finish) => result.current.handleChangePrinting(target, finish)}
+      />)
+    : render(<PrintingPickerModal cardName={medallionName} entry={entry} oracleId={medallionOracle}
+        onClose={vi.fn()} onApplyPrinting={(finish, printing) => result.current.handleChangePrinting(target, finish, printing)}
+      />);
+  fireEvent.click(await screen.findByRole(control === "menu" ? "menuitemradio" : "button", { name: "Foil" }));
+  ui.unmount();
+  expect(result.current.deck.main).toStrictEqual([{ ...entry, finishIntent: "foil" }]);
+  const submitted = await submitParsedDeck(result.current.deck);
+  expect(submitted.printings).toEqual([{
+    section: "main_deck", name: medallionName, count: 1,
+    printing: { set_code: "cmm", collector_number: "401", finish: { foil: "standard" } },
+  }]);
+});
+
 it("saves and reopens the printing and finish selected in Choose Art for a sideboard copy", async () => {
-  const name = "Pearl Medallion";
-  const normal = {
-    ...witnessPrinting, id: "f256e868-92b5-4506-b409-9e1190b049dd", collector_number: "401",
-  };
-  const etched = {
-    ...normal, id: "33eec8c7-0391-4d9d-a388-d4bbd11abf03", collector_number: "612", finishes: ["etched"],
-  };
-  mocks.printings.mockResolvedValueOnce([normal, etched]);
+  const name = medallionName;
+  mocks.oracleId = medallionOracle;
+  mocks.printings.mockResolvedValue([normalMedallion, etchedMedallion]);
+  usePreferencesStore.getState().setArtOverride(medallionOracle, {
+    scryfallId: normalMedallion.id, setCode: "cmm", collectorNumber: "401",
+  });
   const { result } = renderHook(() => useDeckBuilder({
     format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
   }));
@@ -254,12 +312,13 @@ it("saves and reopens the printing and finish selected in Choose Art for a sideb
   });
   const [entry] = result.current.deck.sideboard;
   const onClose = vi.fn();
-  const picker = render(<PrintingPickerModal cardName={name} oracleId="19015380-1332-4960-8cc6-0732009525a2"
+  const picker = render(<PrintingPickerModal cardName={name} oracleId={medallionOracle}
     entry={entry} onClose={onClose}
     onApplyPrinting={(finish, source) => result.current.handleChangePrinting({ entry, section: "sideboard" }, finish, source)}
   />);
   expect(await screen.findByRole("button", { name: "Normal" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: /#612/ }));
+  expect(usePreferencesStore.getState().artOverrides[medallionOracle]?.scryfallId).toBe(etchedMedallion.id);
   expect(screen.queryByRole("button", { name: "Foil" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Etched" }));
   expect(onClose).toHaveBeenCalledOnce();
@@ -272,4 +331,8 @@ it("saves and reopens the printing and finish selected in Choose Art for a sideb
     { name, count: 1, sourcePrinting: { setCode: "cmm", collectorNumber: "612" }, finishIntent: "etched" },
   ]);
   expect(exportMtgaDeck(result.current.deck)).toContain(`1 ${name} (CMM) 612 *E*`);
+  expect((await submitParsedDeck(result.current.deck)).printings).toEqual([{
+    section: "sideboard", name, count: 2,
+    printing: { set_code: "cmm", collector_number: "612", finish: "etched" },
+  }]);
 });

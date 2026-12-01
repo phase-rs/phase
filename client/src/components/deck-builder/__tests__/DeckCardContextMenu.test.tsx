@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { getCardPrintings, type PrintingEntry } from "../../../services/scryfall";
 import { DeckCardContextMenu } from "../DeckCardContextMenu";
@@ -6,30 +6,45 @@ import { DeckCardContextMenu } from "../DeckCardContextMenu";
 vi.mock("../../../services/scryfall", async (original) => ({
   ...await original<typeof import("../../../services/scryfall")>(),
   getCardPrintings: vi.fn(),
+  getSingletonFinishPrinting: async () => undefined,
 }));
 
 afterEach(cleanup);
 
-it("offers Normal and Foil without alternate art for the catalog's Seal of Cleansing", async () => {
+it("keeps art actions available when finish metadata is unknown", async () => {
   const name = "Seal of Cleansing";
   const seal: PrintingEntry = {
     id: "fa7e69e8-a527-44b8-a8d8-79e09b92c7b2", set: "ema", set_name: "Eternal Masters",
-    collector_number: "26", finishes: ["nonfoil", "foil"], games: ["paper", "mtgo"],
+    collector_number: "26", games: ["paper", "mtgo"],
     released_at: "2016-06-10", border_color: "black", frame_effects: [], full_art: false, faces: [],
   };
   vi.mocked(getCardPrintings).mockResolvedValueOnce([seal]);
   const onFinish = vi.fn();
   render(<DeckCardContextMenu
-    x={20} y={20} cardName={name} entry={{ name, count: 1 }}
+    x={20} y={20} cardName={name} entry={{ name, count: 1, sourcePrinting: { setCode: "ema", collectorNumber: "26" } }}
     oracleId="a75dbe70-7e3e-446f-9a76-9fbb414f2e7c"
-    hasAlternates={false} hasOverride={false}
+    hasAlternates hasOverride={false}
     onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()} onFinish={onFinish}
   />);
+  expect(screen.getByRole("menuitem", { name: "Choose Art…" })).toBeEnabled();
+  await act(async () => { await vi.mocked(getCardPrintings).mock.results.at(-1)?.value; });
+  expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
+});
 
-  expect(await screen.findByRole("menuitemradio", { name: "Normal" })).toBeChecked();
-  expect(screen.queryByRole("menuitem", { name: "Choose Art…" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Foil" }));
-  expect(onFinish).toHaveBeenCalledWith("foil", { setCode: "ema", collectorNumber: "26" });
+it("shows the Surge foil treatment on Shelob LTR 785", async () => {
+  const name = "Shelob, Child of Ungoliant";
+  vi.mocked(getCardPrintings).mockResolvedValueOnce([{
+    id: "8d2138bd-da85-46af-8f22-fe8b737f6080", set: "ltr", set_name: "The Lord of the Rings: Tales of Middle-earth",
+    collector_number: "785", finishes: ["foil"], promo_types: ["surgefoil"], games: ["paper", "mtgo"],
+    released_at: "2023-11-03", border_color: "black", frame_effects: [], full_art: false, faces: [],
+  }]);
+  render(<DeckCardContextMenu
+    x={20} y={20} cardName={name}
+    entry={{ name, count: 1, sourcePrinting: { setCode: "ltr", collectorNumber: "785" } }}
+    oracleId="8372115d-c963-4a41-8759-72f7f6a8935a" hasAlternates hasOverride={false}
+    onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()} onFinish={vi.fn()}
+  />);
+  expect(await screen.findByRole("menuitemradio", { name: "Surge foil" })).toBeDisabled();
 });
 
 it("shows CMM 612 Pearl Medallion's Etched finish as fixed", async () => {

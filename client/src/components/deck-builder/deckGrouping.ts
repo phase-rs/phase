@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useLongPress } from "../../hooks/useLongPress";
-import { matchSourcePrinting, selectedPrinting } from "../../services/artSelection";
-import { findCanonicalPrinting, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
+import { selectSubmissionPrinting } from "../../services/artSelection";
+import { getCardPrintings, getSingletonFinishPrinting, type FinishPrintingEntry } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import type { DeckEntry, FinishIntent } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
@@ -167,53 +167,65 @@ export type ChangeDeckCardPrinting = (
   target: DeckCardTarget, finish: FinishIntent | undefined, source?: DeckEntry["sourcePrinting"],
 ) => void;
 
-export const finishLabels = {
+const finishLabels = {
   nonfoil: "finish.normal",
   foil: "card.finishFoil",
   etched: "card.finishEtched",
 } as const;
 
 type FinishChoice = keyof typeof finishLabels;
-
 const knownFinishChoices: FinishChoice[] = ["nonfoil", "foil", "etched"];
 
-export function printingFinishChoices(printing?: PrintingEntry): FinishChoice[] {
-  const supported = knownFinishChoices.filter((finish) => printing?.finishes?.includes(finish));
-  return supported.length > 0 ? supported : ["nonfoil", "foil"];
+export function printingFinishChoices(printing?: FinishPrintingEntry | null) {
+  if (!printing?.games?.includes("paper")) return [];
+  return knownFinishChoices
+    .filter((finish) => printing.finishes?.includes(finish))
+    .map((finish) => ({
+      finish,
+      label: finish === "foil" && printing.promo_types?.includes("surgefoil")
+        ? "card.finishSurge" as const
+        : finishLabels[finish],
+    }));
 }
 
-export function displayedDeckPrinting(
-  entry: DeckEntry, oracleId: string, printings: PrintingEntry[],
-  { artChain, artOverrides }: Pick<ReturnType<typeof usePreferencesStore.getState>, "artChain" | "artOverrides"> =
-    usePreferencesStore.getState(),
-): PrintingEntry | undefined {
-  return entry.sourcePrinting
-    ? matchSourcePrinting(printings, entry.sourcePrinting) ?? undefined
-    : selectedPrinting(oracleId, printings, artChain, artOverrides) ?? findCanonicalPrinting(entry.name, printings);
-}
-
-export function printingSource(printing: PrintingEntry): NonNullable<DeckEntry["sourcePrinting"]> {
+export function printingSource(printing: FinishPrintingEntry): NonNullable<DeckEntry["sourcePrinting"]> {
   return { setCode: printing.set, collectorNumber: printing.collector_number };
 }
 
 export function useFinishPrinting(entry: DeckEntry | undefined, oracleId: string | null) {
-  const [result, setResult] = useState<{ entry: DeckEntry; oracleId: string; printings: PrintingEntry[] }>();
+  const [result, setResult] = useState<{ oracleId: string; printings: Awaited<ReturnType<typeof getCardPrintings>> }>();
+  const [singleton, setSingleton] = useState<{ oracleId: string; printing?: FinishPrintingEntry }>();
   const artChain = usePreferencesStore((s) => s.artChain);
   const artOverrides = usePreferencesStore((s) => s.artOverrides);
+  const needsPrinting = entry !== undefined && oracleId !== null;
   useEffect(() => {
-    if (!entry || !oracleId) return;
+    if (!needsPrinting || !oracleId) return;
     let active = true;
-    const settle = (printings: PrintingEntry[]) => {
-      if (active) setResult({ entry, oracleId, printings });
+    const settle = (printings: Awaited<ReturnType<typeof getCardPrintings>>) => {
+      if (active) setResult({ oracleId, printings });
     };
     void getCardPrintings(oracleId).then(settle, () => settle([]));
     return () => { active = false; };
-  }, [entry, oracleId]);
-  const ready = !oracleId || !entry || (result?.entry === entry && result.oracleId === oracleId);
-  const printing = ready && entry && oracleId && result
-    ? displayedDeckPrinting(entry, oracleId, result.printings, { artChain, artOverrides })
+  }, [needsPrinting, oracleId]);
+
+  const printings = result?.oracleId === oracleId ? result.printings : undefined;
+  const art = entry && oracleId && printings
+    ? selectSubmissionPrinting(oracleId, printings, artChain, artOverrides, entry.sourcePrinting)
     : undefined;
-  return { ready, printing };
+  const needsSingleton = art === null && singleton?.oracleId !== oracleId;
+  useEffect(() => {
+    if (!needsSingleton || !oracleId) return;
+    let active = true;
+    void getSingletonFinishPrinting(oracleId).then((printing) => {
+      if (active) setSingleton({ oracleId, printing });
+    });
+    return () => { active = false; };
+  }, [needsSingleton, oracleId]);
+
+  return {
+    ready: !needsPrinting || art != null || (art === null && !needsSingleton),
+    printing: art ?? (art === null && singleton?.oracleId === oracleId ? singleton.printing : undefined),
+  };
 }
 
 export function useDeckCardMenuTrigger(open?: (x: number, y: number) => void) {

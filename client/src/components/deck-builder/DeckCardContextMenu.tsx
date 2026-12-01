@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { FinishIntent, DeckEntry } from "../../services/deckParser";
-import { finishLabels, printingFinishChoices, printingSource, useFinishPrinting } from "./deckGrouping";
+import { printingFinishChoices, useFinishPrinting } from "./deckGrouping";
 
 interface DeckCardContextMenuProps {
   x: number;
@@ -12,7 +12,7 @@ interface DeckCardContextMenuProps {
   hasAlternates: boolean;
   entry?: DeckEntry;
   oracleId?: string | null;
-  onFinish?: (finish: FinishIntent | undefined, source?: DeckEntry["sourcePrinting"]) => void;
+  onFinish?: (finish: FinishIntent | undefined) => void;
   onChooseArt: () => void;
   onClearOverride: () => void;
   onClose: () => void;
@@ -32,7 +32,7 @@ export function DeckCardContextMenu({
   onClose,
 }: DeckCardContextMenuProps) {
   const { t } = useTranslation("deck-builder");
-  const { ready, printing } = useFinishPrinting(entry, oracleId);
+  const { ready, printing } = useFinishPrinting(onFinish ? entry : undefined, oracleId);
   const choices = printingFinishChoices(printing);
   const current = entry?.finishIntent ?? "nonfoil";
   const ref = useRef<HTMLDivElement | null>(null);
@@ -99,10 +99,10 @@ export function DeckCardContextMenu({
           {t("contextMenu.chooseArt")}
         </button>
       )}
-      {onFinish && ready && (
+      {onFinish && choices.length > 0 && (
         <div role="group" aria-label={t("finish.label")}>
           <div className="px-3 pt-2 text-xs text-slate-400">{t("finish.label")}</div>
-          {choices.map((choice) => {
+          {choices.map(({ finish: choice, label }) => {
             const fixed = choices.length === 1;
             const checked = fixed || current === choice || (current === "surge" && choice === "foil");
             return (
@@ -114,15 +114,14 @@ export function DeckCardContextMenu({
                 disabled={fixed}
                 onClick={() => {
                   if (!checked) {
-                    onFinish(choice === "nonfoil" ? undefined : choice,
-                      entry?.sourcePrinting ?? (printing && printingSource(printing)));
+                    onFinish(choice === "nonfoil" ? undefined : choice);
                   }
                   onClose();
                 }}
                 className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-200 hover:bg-white/10 disabled:opacity-70"
               >
                 <span aria-hidden="true" className="w-3">{checked ? "✓" : ""}</span>
-                {t(finishLabels[choice])}
+                {t(label)}
               </button>
             );
           })}

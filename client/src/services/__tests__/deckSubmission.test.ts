@@ -21,6 +21,7 @@ vi.mock("../../adapter/wasm-adapter", () => ({
 vi.mock("../scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: io.printings,
+  getSingletonFinishPrinting: async () => undefined,
 }));
 vi.mock("../engineRuntime", () => ({ deckSupplyForFormat: io.supply }));
 
@@ -105,10 +106,10 @@ describe("finish submission", () => {
     expect(io.bounds.mock.calls).toEqual([[[expected]], [[finished, plain]]]);
   });
 
-  it("resolves a source-less request only when the base preferences select art", async () => {
+  it("resolves a source-less multi-printing request when the base preferences select art", async () => {
     const deck = detectAndParseDeck("Deck\n1 Eternal Witness *F*");
     expect((await submitParsedDeck(deck, snapshot)).printings).toBeUndefined();
-    expect(io.face).not.toHaveBeenCalled();
+    expect(io.face).toHaveBeenCalledWith("Eternal Witness");
     expect(io.resolveFinishes).not.toHaveBeenCalled();
     io.resolveFinishes.mockResolvedValue([{ foil: "standard" }]);
     const resolved = await submitParsedDeck(deck, { artChain: [{ type: "newest" }], artOverrides: {} });

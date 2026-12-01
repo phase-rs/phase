@@ -376,7 +376,7 @@ describe("DeckStack", () => {
     fireEvent.contextMenu(getTileByRemoveTitle(name));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Foil" }));
     expect(onChangePrinting).toHaveBeenCalledWith(
-      { entry: expect.objectContaining(sideboard), section: "sideboard" }, "foil", sideboard.sourcePrinting,
+      { entry: expect.objectContaining(sideboard), section: "sideboard" }, "foil",
     );
   });
 

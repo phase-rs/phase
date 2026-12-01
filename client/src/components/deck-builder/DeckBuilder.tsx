@@ -605,8 +605,8 @@ export function DeckBuilder({
           hasAlternates={hasAlternatePrintingsSync(resolveOracleIdSync(listContextMenu.cardName) ?? "")}
           entry={listContextMenu.target?.entry}
           oracleId={resolveOracleIdSync(listContextMenu.cardName)}
-          onFinish={listContextMenu.target && ((finish, source) => {
-            if (listContextMenu.target) handleChangePrinting(listContextMenu.target, finish, source);
+          onFinish={listContextMenu.target && ((finish) => {
+            if (listContextMenu.target) handleChangePrinting(listContextMenu.target, finish);
           })}
           onChooseArt={chooseListArtFromContextMenu}
           onClearOverride={handleListClearOverride}

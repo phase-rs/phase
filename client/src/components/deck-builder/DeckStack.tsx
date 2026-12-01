@@ -601,7 +601,7 @@ export function DeckStack({
           hasAlternates={hasAlternatePrintingsSync(contextOracleId ?? "")}
           entry={contextTarget?.entry}
           oracleId={contextOracleId}
-          onFinish={onChangePrinting && contextTarget && ((finish, source) => onChangePrinting(contextTarget, finish, source))}
+          onFinish={onChangePrinting && contextTarget && ((finish) => onChangePrinting(contextTarget, finish))}
           onChooseArt={handleChooseArt}
           onClearOverride={handleClearOverride}
           onClose={() => setContextMenu(null)}

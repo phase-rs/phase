@@ -9,8 +9,9 @@ import init, {
 } from "@wasm/engine";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
 import type { CardPrinting, GameAction, GameObject, GameState } from "../../adapter/types";
+import { DeckCardContextMenu } from "../../components/deck-builder/DeckCardContextMenu";
 import { CardImage } from "../../components/card/CardImage";
-import { parseMtgaDeck } from "../../services/deckParser";
+import { parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
 import type { PrintingEntry } from "../../services/scryfall";
 import type { VisualPackBackend } from "../../services/visualPacks/backend";
@@ -97,7 +98,14 @@ function requestsExact(keys: ResolutionKey[], id: string) {
 function exactRequested(id: string) {
   return resolveAssets.mock.calls.some(([keys]) => requestsExact(keys, id));
 }
+const singletonName = "Seedship Agrarian";
+const singletonOracle = "003d9c17-5d5c-469f-ad87-d78faf55e025";
 function response(input: string) {
+  if (input.endsWith("/scryfall-printings-singletons.json")) {
+    return Response.json({
+      [singletonOracle]: { set: "eoe", collector_number: "204", finishes: ["nonfoil", "foil"], games: ["paper", "arena", "mtgo"] },
+    });
+  }
   if (input.includes("scryfall-printings")) {
     return Response.json({
       [forestOracle]: entries, [witnessOracle]: [witnessPrinting], [shelobOracle]: [shelobPrinting],
@@ -289,6 +297,50 @@ async function realFinishCards(...extraNames: string[]) {
     ...Object.fromEntries(extraNames.map((name) => [name.toLowerCase(), cards[name.toLowerCase()]])),
   };
 }
+
+it("submits a real paper singleton from its menu and projects the foil in the opening hand", async () => {
+  const adapter = getSharedAdapter();
+  await adapter.warmCardDatabase();
+  expect(load_card_database(JSON.stringify(await realFinishCards(singletonName)))).toBe(3);
+  try {
+    const parsed = parseMtgaDeck(`Deck
+1 ${singletonName}
+6 Forest`);
+    const [entry, ...lands] = parsed.main;
+    const renderFinish = vi.fn<(finish: FinishIntent | undefined) => void>();
+    render(<DeckCardContextMenu x={20} y={20} cardName={singletonName} entry={entry}
+      oracleId={singletonOracle} hasAlternates={false} hasOverride={false}
+      onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()} onFinish={renderFinish}
+    />);
+
+    expect(await screen.findByRole("menuitemradio", { name: "Normal" })).toBeChecked();
+    expect(screen.queryByRole("menuitem", { name: "Choose Art…" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Foil" }));
+    expect(renderFinish).toHaveBeenCalledWith("foil");
+    expect(entry.sourcePrinting).toBeUndefined();
+
+    const printing = { set_code: "eoe", collector_number: "204", finish: { foil: "standard" } };
+    expect((await submitParsedDeck(parsed, plain)).printings).toBeUndefined();
+    const deck = await submitParsedDeck({
+      ...parsed, main: [{ ...entry, finishIntent: renderFinish.mock.calls[0][0] }, ...lands],
+    }, plain);
+    expect(deck.printings).toEqual([{ section: "main_deck", name: singletonName, count: 1, printing }]);
+    expect((await submitParsedDeck(parseMtgaDeck(`Deck
+1 ${singletonName} (EOE) 204 *F*`), plain)).printings)
+      .toEqual(deck.printings);
+
+    const initial = initialize_game({
+      player: deck,
+      opponent: { main_deck: Array<string>(7).fill("Forest"), sideboard: [] },
+    }, 42, FORMAT_DEFAULTS.Freeform, null, 2, 0);
+    expect(initial.error).toBeUndefined();
+    const state = get_game_state().state as GameState;
+    const hand = state.players[0].hand.map((id) => state.objects[id]);
+    expect(hand.find((card) => card.name === singletonName)?.printing).toEqual(printing);
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
 
 it("projects the unmarked LTR 785 commander as Surge and unmarked opening-hand finishes", async () => {
   const medallionName = "Pearl Medallion";

@@ -137,6 +137,8 @@ export interface PrintingEntry {
   faces: ScryfallImageFace[];
 }
 
+export type FinishPrintingEntry = Pick<PrintingEntry, "set" | "collector_number" | "finishes" | "promo_types" | "games">;
+
 type ScryfallDataMap = Record<string, ScryfallDataEntry>;
 type PrintingsDataMap = Record<string, PrintingEntry[]>;
 type TokenImagesDataMap = Record<string, ScryfallDataEntry & { scryfall_id: string; layout: string }>;
@@ -424,18 +426,37 @@ export async function getCardPrintings(oracleId: string): Promise<PrintingEntry[
   return printingsForOracle(await loadPrintingsData(), oracleId);
 }
 
+let singletonFinishesPromise: Promise<Record<string, unknown> | null> | undefined;
+
+/** The finish catalog is independent of alternate artwork and owner-art readiness. */
+export async function getSingletonFinishPrinting(oracleId: string): Promise<FinishPrintingEntry | undefined> {
+  if (!singletonFinishesPromise) {
+    const pending = (async () => {
+      const artCatalog = new URL(__SCRYFALL_PRINTINGS_URL__, document.baseURI);
+      const response = await fetch(new URL("scryfall-printings-singletons.json", artCatalog));
+      if (!response.ok) return null;
+      const data: unknown = await response.json();
+      return isNonEmptyRecord(data) ? data : null;
+    })().catch(() => null);
+    singletonFinishesPromise = pending;
+    void pending.then((data) => {
+      if (!data && singletonFinishesPromise === pending) singletonFinishesPromise = undefined;
+    });
+  }
+  const catalog = await singletonFinishesPromise;
+  const entry = catalog?.[oracleId.toLowerCase()];
+  if (!entry || typeof entry !== "object") return undefined;
+  const { set, collector_number, finishes, promo_types, games } = entry as Partial<FinishPrintingEntry>;
+  if (typeof set !== "string" || typeof collector_number !== "string" || !isStringArray(games)
+    || !isStringArray(finishes) || (promo_types !== undefined && !isStringArray(promo_types))) return undefined;
+  return { set, collector_number, finishes, promo_types, games };
+}
+
 export async function getCardPrintingsByName(cardName: string): Promise<PrintingEntry[]> {
   await loadScryfallData();
   const entry = lookupEntryByName(cardName);
   if (!entry) return [];
   return getCardPrintings(entry.oracle_id);
-}
-
-/** Find the catalog entry used by the name-based canonical image. */
-export function findCanonicalPrinting(cardName: string, printings: PrintingEntry[]): PrintingEntry | undefined {
-  const normal = lookupEntryByName(cardName)?.faces[0]?.normal;
-  if (normal) return printings.find((printing) => printing.faces[0]?.normal === normal);
-  return printings.length === 1 ? printings[0] : undefined;
 }
 
 export function resolvePrintingImageUrl(

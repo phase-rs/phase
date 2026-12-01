@@ -8,7 +8,7 @@ import {
 } from "../stores/preferencesStore";
 import { selectSubmissionPrinting } from "./artSelection";
 import { expandParsedDeck, type ExpandedDeck, type FinishIntent, type ParsedDeck } from "./deckParser";
-import { getCardPrintings, type PrintingEntry } from "./scryfall";
+import { getCardPrintings, getSingletonFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "./scryfall";
 
 export type SubmissionArtSnapshot = Readonly<{
   artChain: ArtChainEntry[];
@@ -64,7 +64,7 @@ type CanonicalDeckPrinting = DeckPrinting & {
   printing: Omit<DeckPrinting["printing"], "finish"> & { finish?: CardFinish };
 };
 
-function appendPrinting(rows: CanonicalDeckPrinting[], context: EntryContext, match: PrintingEntry, finish?: CardFinish) {
+function appendPrinting(rows: CanonicalDeckPrinting[], context: EntryContext, match: FinishPrintingEntry, finish?: CardFinish) {
   const last = rows.at(-1);
   const count = Math.ceil(context.count);
   const lastFinish = last?.printing.finish;
@@ -154,7 +154,7 @@ async function annotate<T extends SubmissionDeck>(
   printingPolicy: PrintingPolicy,
 ): Promise<SubmittedDeck<T>> {
   if (snapshot.artChain.length === 0 && Object.keys(snapshot.artOverrides).length === 0
-      && !contexts.some(({ source }) => source !== undefined)) return deck;
+      && !contexts.some(({ source, finishIntent }) => source !== undefined || finishIntent !== undefined)) return deck;
 
   const deadline = Date.now() + PREPARATION_MS;
   let timer: number | undefined;
@@ -190,39 +190,57 @@ async function annotate<T extends SubmissionDeck>(
     await Promise.all(identities.values());
     if (expired()) return deck;
     const rows: CanonicalDeckPrinting[] = [];
-    const selected: { context: EntryContext; match: PrintingEntry; finishIndex?: number }[] = [];
-    const inputs: FinishInput[] = [];
+    const selected: { context: EntryContext; oracleId: string; art: PrintingEntry | null }[] = [];
     for (const context of contexts) {
       const identity = await identities.get(context.name);
       if (!identity || !(context.count > 0)) continue;
-      const match = selectSubmissionPrinting(
+      const art = selectSubmissionPrinting(
         identity.oracleId, identity.printings, snapshot.artChain, snapshot.artOverrides, context.source,
       );
-      if (!match) continue;
-      const { section, finishIntent: intent } = context;
-      const canResolveFinish = printingPolicy === "resolve-finishes"
-        && (section === "main_deck" || section === "sideboard" || section === "commander")
-        && (intent !== undefined || match.finishes !== undefined);
-      const finishIndex = canResolveFinish ? inputs.push({
-        intent, games: match.games, finishes: match.finishes, promo_types: match.promo_types,
-      }) - 1 : undefined;
-      selected.push({ context, match, finishIndex });
-      appendPrinting(rows, context, match);
+      selected.push({ context, oracleId: identity.oracleId, art });
+      if (art) appendPrinting(rows, context, art);
     }
-    if (rows.length === 0 || expired()) return deck;
-    // The engine alone owns row and UTF-8 byte bounds. Never truncate a rejection.
-    await adapter.checkDeckPrintingsBounds(rows);
     if (expired()) return deck;
-    validatedBase = { ...deck, printings: rows };
+    // The engine alone owns row and UTF-8 byte bounds. Never truncate a rejection.
+    if (rows.length > 0) {
+      await adapter.checkDeckPrintingsBounds(rows);
+      if (expired()) return deck;
+      validatedBase = { ...deck, printings: rows };
+    }
+    if (printingPolicy === "art-only") return validatedBase;
+
+    // Preserve validated art on timeout. Concurrent lookups share one catalog request.
+    const matches = await Promise.all(selected.map(async ({ context, oracleId, art }) => {
+      const { section, source, finishIntent } = context;
+      const canResolveFinish = section === "main_deck" || section === "sideboard" || section === "commander";
+      const match = art ?? (canResolveFinish && (source || finishIntent)
+        ? await getSingletonFinishPrinting(oracleId)
+        : undefined);
+      return { context, art, match, canResolveFinish };
+    }));
+    if (expired()) return validatedBase;
+    const inputs: FinishInput[] = [];
+    const finishRows: { context: EntryContext; match: FinishPrintingEntry; art: PrintingEntry | null; finishIndex?: number }[] = [];
+    for (const { context, art, match, canResolveFinish } of matches) {
+      if (!match) continue;
+      const intent = context.finishIntent;
+      const finishIndex = canResolveFinish && (intent !== undefined || match.finishes !== undefined)
+        ? inputs.push({
+          intent, games: match.games, finishes: match.finishes, promo_types: match.promo_types,
+        }) - 1 : undefined;
+      finishRows.push({ context, match, art, finishIndex });
+    }
     if (inputs.length === 0) return validatedBase;
     const reply = await adapter.resolveDeckPrintingFinishes(inputs);
     if (expired()) return validatedBase;
     const finishes = decodeFinishes(reply, inputs.length);
     if (!finishes || finishes.every((finish) => finish === "nonfoil")) return validatedBase;
     const candidate: CanonicalDeckPrinting[] = [];
-    for (const { context, match, finishIndex } of selected) {
+    for (const { context, match, art, finishIndex } of finishRows) {
       const finish = finishIndex === undefined ? undefined : finishes[finishIndex];
-      appendPrinting(candidate, context, match, finish === "nonfoil" ? undefined : finish);
+      if (art || (finish && finish !== "nonfoil")) {
+        appendPrinting(candidate, context, match, finish === "nonfoil" ? undefined : finish);
+      }
     }
     await adapter.checkDeckPrintingsBounds(candidate);
     return expired() ? validatedBase : { ...deck, printings: candidate };

@@ -227,6 +227,16 @@ cmp "$catalog" "$dir/original-catalog.json"
 if [[ $# -eq 2 ]]; then
   # Compare the pinned real Scryfall snapshot to an index generated at the base SHA.
   generate "$1" "$dir/finish-index.json"
+  singleton=003d9c17-5d5c-469f-ad87-d78faf55e025 # Seedship Agrarian, EOE 204
+  jq -e --arg id "$singleton" '
+    [ .[] | select(.oracle_id == $id and (.games | index("paper"))) ] |
+    length == 1 and .[0].name == "Seedship Agrarian" and (.[0].finishes | index("foil")) != null
+  ' "$1" >/dev/null
+  jq -e --arg id "$singleton" 'has($id) | not' "$dir/finish-index.json" >/dev/null
+  jq -e --arg id "$singleton" '
+    .[$id] | .set == "eoe" and .collector_number == "204"
+      and .finishes == ["nonfoil", "foil"] and (.games | index("paper")) != null
+  ' "$dir/finish-index-singletons.json" >/dev/null
   jq -c 'map_values(map(del(.finishes, .promo_types, .games)))' "$dir/finish-index.json" > "$dir/art-only-index.json"
   jq -c . "$2" > "$dir/base-index.json"
   cmp "$dir/base-index.json" "$dir/art-only-index.json"
