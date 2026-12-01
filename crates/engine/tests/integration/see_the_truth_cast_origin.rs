@@ -175,10 +175,13 @@ fn see_the_truth_hand_cast_keeps_one_and_bottoms_two() {
 }
 
 /// CR 608.2c + CR 601.2a: a graveyard (flashback) cast takes the alternative
-/// branch — keep-all prompt, all 3 to hand, empty rest, Priority-empty.
-/// Reach-guards: the spell is exiled after resolution (proves the flashback
-/// vehicle fired) and the prompt shows keep-3 (proves the alt branch ran).
-/// Pre-fix this raised a keep-1 prompt plus a phantom second prompt.
+/// branch — keep-all covers the whole looked-at pile, so the engine resolves
+/// directly with NO DigChoice prompt: all 3 to hand, empty rest,
+/// Priority-empty. Reach-guards: the spell is exiled after resolution (proves
+/// the flashback vehicle fired) and hand_drawn is 3 (proves the alt branch
+/// ran). DISCRIMINATION: pre-fix this raised a keep-1 prompt plus a phantom
+/// second prompt, so resolve() halted at DigChoice — the Priority-halt assert
+/// fails pre-fix, and hand_drawn was 0 pre-fix.
 #[test]
 fn see_the_truth_graveyard_flashback_cast_keeps_all_three() {
     let mut scenario = GameScenario::new();
@@ -200,48 +203,30 @@ fn see_the_truth_graveyard_flashback_cast_keeps_all_three() {
         .cast(spell_id)
         .casting_variant(CastingVariant::Flashback)
         .resolve();
-    let looked_at = match outcome.final_waiting_for() {
-        WaitingFor::DigChoice {
-            player,
-            cards,
-            keep_count,
-            kept_destination,
-            up_to,
-            selectable_cards,
-            ..
-        } => {
-            assert_eq!(*player, P0, "P0 looks and chooses");
-            assert_eq!(cards.len(), 3, "look at the top three cards");
-            assert_eq!(
-                *keep_count, 3,
-                "a non-hand cast takes the keep-all alternative branch"
-            );
-            assert!(!up_to, "the keep-all is exact, not optional");
-            assert_eq!(*kept_destination, Some(Zone::Hand));
-            assert_eq!(
-                selectable_cards.len(),
-                3,
-                "the unfiltered keep offers every looked-at card"
-            );
-            assert!(
-                !cards.contains(&sentinel),
-                "the sentinel sits below the looked-at window"
-            );
-            cards.clone()
-        }
-        other => panic!("expected DigChoice, got {other:?}"),
-    };
-    runner
-        .act(GameAction::SelectCards {
-            cards: looked_at.clone(),
-        })
-        .expect("keeping all three must be accepted");
-
+    // A keep-3-of-3 resolves WITHOUT any DigChoice prompt: the engine
+    // correctly skips selection when keep-all covers the whole pile (no
+    // choice exists). DISCRIMINATION: pre-fix this raised a keep-1 prompt
+    // plus a phantom second prompt, so resolve() halted at DigChoice — the
+    // Priority-halt assert below fails pre-fix, and hand_drawn was 0 pre-fix.
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
+        "expected direct resolution to a Priority halt (no DigChoice when keep-all covers the pile), got {:?}",
+        outcome.final_waiting_for()
+    );
     assert_priority_empty(&runner);
+    outcome.assert_hand_drawn(P0, 3);
     runner.advance_until_stack_empty();
 
     let st = runner.state();
-    for id in &looked_at {
+    // The hand started empty (the spell was cast from the graveyard), so the
+    // three cards now in hand are exactly the looked-at pile.
+    let hand: Vec<ObjectId> = st.players[0].hand.iter().copied().collect();
+    assert_eq!(hand.len(), 3, "all three looked-at cards are in hand");
+    assert!(
+        !hand.contains(&sentinel),
+        "the sentinel sits below the looked-at window"
+    );
+    for id in &hand {
         assert_eq!(
             st.objects[id].zone,
             Zone::Hand,
