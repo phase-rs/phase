@@ -61,6 +61,25 @@ const lands = [
   gameObjectFactory.land().inLibrary().withId(11).named("Mountain")
     .params({ abilities: [{ description: "({T}: Add {R}.)" }] }).build(),
 ];
+// Susan Foreman: "If you would planeswalk, instead look at the top two
+// cards of your planar deck, put one on the bottom of your planar deck and
+// the other on top, then planeswalk."
+const planes = [
+  {
+    name: "The Eon Fog", subtype: "Equilor",
+    text: "Players skip their untap steps.\nWhenever chaos ensues, untap all permanents you control.",
+  },
+  {
+    name: "Sanctum of Serra", subtype: "Serra's Realm",
+    text: "When you planeswalk away from Sanctum of Serra, destroy all nonland permanents.\nWhenever chaos ensues, you may have your life total become 20.",
+  },
+].map(({ name, subtype, text }, index) =>
+  gameObjectFactory.inCommandZone().ownedBy(0).withId(30 + index).named(name)
+    .params({
+      card_types: { core_types: ["Plane"], subtypes: [subtype] },
+      abilities: [{ description: text }],
+    }).build(),
+);
 const ids = cards.map((card) => card.id);
 const scry: WaitingFor = { type: "ScryChoice", data: { player: 0, cards: ids } };
 const surveil: WaitingFor = { type: "SurveilChoice", data: { player: 0, cards: ids } };
@@ -127,7 +146,9 @@ async function pointerPress(target: HTMLElement, pointerType: string) {
 
 function mount(waitingFor: WaitingFor, displayCards = cards) {
   const state = gameStateFactory
-    .withPlayers(playerFactory.withId(0).withLibrary(...displayCards.map((card) => card.id)).build(), 1)
+    .withPlayers(playerFactory.withId(0).withLibrary(
+      ...displayCards.filter((card) => card.zone === "Library").map((card) => card.id),
+    ).build(), 1)
     .withObjects(...displayCards)
     .waitingFor(waitingFor)
     .build();
@@ -229,7 +250,10 @@ describe("library ordering click paths", () => {
         ? { type: "ArrangePlanarDeckTopChoice", data: { player: 0, cards: landIds, keep_on_top: 0 } }
         : { type: name === "Scry" ? "ScryChoice" : "SurveilChoice", data: { player: 0, cards: landIds } };
       mount(prompt, lands);
-      fireEvent.click(screen.getByRole("button", { name: "Move Island at position 1 later" }));
+      const moveLater = screen.getByRole("button", { name: "Move Island at position 1 later" });
+      if (name === "Planar") expect(moveLater).toBeDisabled();
+      else expect(moveLater).toBeEnabled();
+      fireEvent.click(moveLater);
       if (name !== "Planar") {
         confirm([11, 10]);
         dispatchMock.mockClear();
@@ -278,6 +302,56 @@ describe("library ordering click paths", () => {
     fireEvent.click(screen.getByRole("button", { name: "Bottom" }));
     fireEvent.click(screen.getByRole("button", { name: "Move Island at position 2 earlier" }));
     confirm([10, 11]);
+  });
+
+  it.each(planes)("Susan Foreman offers selection, not swaps, when keeping $name", async (kept) => {
+    const planeIds = planes.map((card) => card.id);
+    mount({
+      type: "ArrangePlanarDeckTopChoice",
+      data: { player: 0, cards: planeIds, keep_on_top: 1 },
+    }, planes);
+    expect(screen.getByRole("heading", { name: "Scry" })).toBeInTheDocument();
+    const assertNoSwaps = () => {
+      for (const plane of planes) {
+        const row = screen.getByRole("group", { name: plane.name });
+        for (const button of within(row).getAllByRole("button", { name: /^Move / })) {
+          expect(button).toBeDisabled();
+          fireEvent.click(button);
+        }
+        fireEvent.keyDown(row, { key: "ArrowLeft" });
+        fireEvent.keyDown(row, { key: "ArrowRight" });
+      }
+    };
+    // Both are initially marked Top; exact-count validation cannot accept that
+    // pair, so its apparent two-card ordering must not be offered.
+    expect(screen.getAllByRole("button", { name: "Top" })).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).not.toHaveBeenCalled();
+    assertNoSwaps();
+    for (const plane of planes) {
+      await pointerPress(screen.getByRole("group", { name: plane.name }), "mouse");
+    }
+    expect(dragStartMock).not.toHaveBeenCalled();
+    act(() => {
+      if (!latestOnReorder) throw new Error("Missing Reorder.Group drag handler");
+      latestOnReorder([...planeIds].reverse());
+    });
+    // A rejected permutation must not change the strip, even before a card
+    // has been sent to the bottom.
+    for (const [index, plane] of planes.entries()) {
+      expect(screen.getByRole("button", {
+        name: `Move ${plane.name} at position ${index + 1} later`,
+      })).toBeDisabled();
+    }
+    const other = planes.find((plane) => plane.id !== kept.id)!;
+    fireEvent.click(within(screen.getByRole("group", { name: other.name }))
+      .getByRole("button", { name: "Top" }));
+    expect(within(screen.getByRole("group", { name: kept.name }))
+      .getByRole("button", { name: "Top" })).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: other.name }))
+      .getByRole("button", { name: "Bottom" })).toBeInTheDocument();
+    assertNoSwaps();
+    confirm([kept.id]);
   });
 
   it("Planar enforces its exact keep count after clicks and selection changes", () => {

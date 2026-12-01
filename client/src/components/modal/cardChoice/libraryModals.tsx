@@ -153,6 +153,7 @@ export function ReorderableTopChoice({
   const { order, setOrder, move, canMove } = useReorderCards(cards);
   const [restSet, setRestSet] = useState<Set<ObjectId>>(new Set());
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
+  const allowsReordering = exactKeepCount === undefined || exactKeepCount > 1;
 
   const toggleRest = useCallback((id: ObjectId) => {
     const next = new Set(restSet);
@@ -169,19 +170,24 @@ export function ReorderableTopChoice({
 
   const canMoveKept = useCallback(
     (from: number, to: number) =>
-      canMove(from, to) && !restSet.has(order[from]) && !restSet.has(order[to]),
-    [canMove, order, restSet],
+      allowsReordering && canMove(from, to) && !restSet.has(order[from]) && !restSet.has(order[to]),
+    [allowsReordering, canMove, order, restSet],
   );
   const moveKept = useCallback((from: number, to: number) => {
     if (canMoveKept(from, to)) move(from, to);
   }, [canMoveKept, move]);
   const handleReorder = useCallback((next: ObjectId[]) => {
     // Drag permutations must leave the unsubmitted rest suffix untouched too.
-    if (next.some((id, index) =>
+    if (!allowsReordering || next.some((id, index) =>
       (restSet.has(id) || restSet.has(order[index])) && id !== order[index],
-    )) return;
+    )) {
+      // Framer releases its reorder guard only after the group renders.
+      // A fresh array commits the unchanged arrangement even on rejection.
+      setOrder([...order]);
+      return;
+    }
     setOrder(next);
-  }, [order, restSet, setOrder]);
+  }, [allowsReordering, order, restSet, setOrder]);
 
   const handleConfirm = useCallback(() => {
     const keep = order.filter((id) => !restSet.has(id));
@@ -270,7 +276,9 @@ export function ReorderableTopChoice({
         })}
         </Reorder.Group>
       </div>
-      <p className="mt-1 shrink-0 text-center text-xs text-slate-400">{reorderHint}</p>
+      {allowsReordering && (
+        <p className="mt-1 shrink-0 text-center text-xs text-slate-400">{reorderHint}</p>
+      )}
     </ChoiceOverlay>
   );
 }
@@ -830,10 +838,14 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
       }
       const settledTop = new Set(data.cards.slice(0, data.top_count));
       const proposedTop = next.slice(0, data.top_count);
-      if (proposedTop.some((id) => !settledTop.has(id))) return;
+      if (proposedTop.some((id) => !settledTop.has(id))) {
+        // Commit the unchanged arrangement to release Framer's reorder guard.
+        setOrder([...order]);
+        return;
+      }
       setOrder(next);
     },
-    [boundaryIsLocked, data.cards, data.top_count],
+    [boundaryIsLocked, data.cards, data.top_count, order, setOrder],
   );
 
   if (!objects) return null;
