@@ -2,7 +2,11 @@ use std::collections::HashSet;
 
 use crate::parser::oracle_nom::error::OracleError;
 use nom::branch::alt;
-use nom::bytes::complete::tag;
+use nom::bytes::complete::{tag, take_while1};
+use nom::character::complete::{space0, space1};
+use nom::combinator::{all_consuming, opt, verify};
+use nom::multi::separated_list1;
+use nom::sequence::{delimited, preceded};
 use nom::Parser;
 
 use crate::types::ability::{
@@ -24,6 +28,7 @@ use super::oracle_util::strip_reminder_text;
 ///
 /// Delegates to the shared `nom_primitives::parse_roman_numeral` combinator,
 /// but requires the entire input to be a roman numeral (no trailing non-roman text).
+#[cfg(test)]
 pub(crate) fn parse_roman_numeral(s: &str) -> Option<u32> {
     let (rest, val) = nom_primitives::parse_roman_numeral(s).ok()?;
     // The original function required the entire string to be a roman numeral.
@@ -44,16 +49,53 @@ pub(crate) fn parse_chapter_line(line: &str) -> Option<(Vec<u32>, String)> {
     // Split the line around the first chapter-separator (em dash preferred, hyphen fallback).
     let (prefix, effect) = split_on_chapter_separator(line)?;
 
-    let nums: Vec<u32> = prefix
-        .split(',')
-        .filter_map(|part| parse_roman_numeral(part.trim()))
-        .collect();
-
-    if nums.is_empty() {
-        return None;
-    }
+    let nums = parse_chapter_prefix(prefix)?;
 
     Some((nums, strip_chapter_title(effect.trim()).to_string()))
+}
+
+/// Parse the source-text prefix of a Saga chapter header.
+///
+/// Plain and comma-separated numeral headers are the historical form. Newer
+/// cards may put a mixed-case Title Case chapter label after one numeral (for
+/// example, `I Denial`), but that label must be structurally distinguishable
+/// from ordinary prose such as `I LOVE Squirrels!`.
+fn parse_chapter_prefix(prefix: &str) -> Option<Vec<u32>> {
+    let prefix = prefix.trim();
+    let mut numeral_list = all_consuming(separated_list1(
+        delimited(space0, tag(","), space0),
+        nom_primitives::parse_roman_numeral,
+    ));
+    if let Ok((_, nums)) = numeral_list.parse(prefix) {
+        return Some(nums);
+    }
+
+    let mut labeled_numeral = all_consuming((
+        nom_primitives::parse_roman_numeral,
+        opt(preceded(space1, parse_title_case_label)),
+    ));
+    let (_, (num, _)) = labeled_numeral.parse(prefix).ok()?;
+    Some(vec![num])
+}
+
+/// Parse a title-case label word. A word must start uppercase and continue in
+/// lowercase, so all-uppercase prose cannot be mistaken for a chapter label.
+fn parse_title_case_word(input: &str) -> crate::parser::oracle_nom::error::OracleResult<'_, &str> {
+    verify(
+        take_while1(|c: char| c.is_ascii_alphabetic()),
+        |word: &str| {
+            word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && word.chars().skip(1).any(|c| c.is_ascii_lowercase())
+                && word.chars().skip(1).all(|c| c.is_ascii_lowercase())
+        },
+    )
+    .parse(input)
+}
+
+fn parse_title_case_label(
+    input: &str,
+) -> crate::parser::oracle_nom::error::OracleResult<'_, Vec<&str>> {
+    separated_list1(space1, parse_title_case_word).parse(input)
 }
 
 /// Split a chapter line on its first chapter-separator (em dash `" — "` or hyphen
@@ -965,6 +1007,31 @@ mod tests {
     }
 
     #[test]
+    fn parse_chapter_line_labeled_single_numeral() {
+        for (line, expected_num, expected_effect) in [
+            (
+                "I Denial — Until your next turn, noncreature spells cost {2} more to cast.",
+                1,
+                "Until your next turn, noncreature spells cost {2} more to cast.",
+            ),
+            (
+                "V Acceptance — The next spell you cast has epic.",
+                5,
+                "The next spell you cast has epic.",
+            ),
+        ] {
+            let (nums, effect) = parse_chapter_line(line).unwrap();
+            assert_eq!(nums, vec![expected_num], "{line}");
+            assert_eq!(effect, expected_effect, "{line}");
+        }
+
+        assert!(parse_chapter_line(
+            "I LOVE Squirrels! — {1}{G}{G}{G}: Create X 1/1 green Squirrel creature tokens, where X is the number of Squirrels you control."
+        )
+        .is_none());
+    }
+
+    #[test]
     fn parse_chapter_line_multi() {
         let (nums, effect) = parse_chapter_line("I, II — Target creature gets +2/+0.").unwrap();
         assert_eq!(nums, vec![1, 2]);
@@ -1102,7 +1169,91 @@ mod tests {
         assert!(is_saga_chapter("VI — Something"));
         assert!(is_saga_chapter("VII — Something"));
         assert!(is_saga_chapter("i — something"));
+        assert!(is_saga_chapter(
+            "I Denial — Until your next turn, noncreature spells cost {2} more to cast."
+        ));
+        assert!(!is_saga_chapter("I LOVE Squirrels! — {1}{G}{G}{G}: Create X 1/1 green Squirrel creature tokens, where X is the number of Squirrels you control."));
         assert!(!is_saga_chapter("Draw a card."));
+    }
+
+    /// CR 714.2b: each printed chapter numeral creates a triggered chapter
+    /// ability. The real Five Stages of Grief text uses labeled single-numeral
+    /// headers; the full document must keep those bodies on the Saga trigger
+    /// path, including the durations and Food continuation.
+    #[test]
+    fn the_five_stages_of_grief_labeled_chapters_parse_as_triggers() {
+        use std::ops::ControlFlow;
+
+        let oracle = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after V.)\n\
+            I Denial — Until your next turn, noncreature spells cost {2} more to cast.\n\
+            II Anger — Goad target creature.\n\
+            III Bargaining — Each player sacrifices an artifact, enchantment, or token.\n\
+            IV Depression — Target creature loses all abilities until your next turn. Create a Food token.\n\
+            V Acceptance — The next spell you cast has epic.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle,
+            "The Five Stages of Grief",
+            &[],
+            &["Enchantment".to_string()],
+            &["Saga".to_string()],
+        );
+
+        let mut chapters = parsed
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.saga_chapter)
+            .collect::<Vec<_>>();
+        chapters.sort_unstable();
+        assert_eq!(chapters, vec![1, 2, 3, 4, 5]);
+        assert!(parsed.statics.is_empty(), "chapter labels became statics");
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "labeled chapter text was swallowed: {:?}",
+            parsed.parse_warnings
+        );
+
+        let chapter = |number| {
+            parsed
+                .triggers
+                .iter()
+                .find(|trigger| trigger.saga_chapter == Some(number))
+                .and_then(|trigger| trigger.execute.as_deref())
+                .unwrap_or_else(|| panic!("chapter {number} has an execute body"))
+        };
+        assert!(matches!(
+            chapter(1).duration,
+            Some(Duration::UntilNextTurnOf { .. })
+        ));
+        assert!(matches!(
+            chapter(4).duration,
+            Some(Duration::UntilNextTurnOf { .. })
+        ));
+
+        let effects_for = |number| {
+            let mut effects = Vec::new();
+            let execute = chapter(number);
+            let _ = crate::types::ability_visit::visit_ability_def(execute, &mut |effect| {
+                effects.push(effect.clone());
+                ControlFlow::Continue(())
+            });
+            effects
+        };
+        for number in [2, 3, 4] {
+            let effects = effects_for(number);
+            assert!(
+                effects
+                    .iter()
+                    .all(|effect| !matches!(effect, Effect::Unimplemented { .. })),
+                "supported chapter {number} contains an unimplemented fallback: {effects:#?}"
+            );
+        }
+        let effects = effects_for(4);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Token { name, .. } if name == "Food")),
+            "chapter IV must create a Food token: {effects:#?}"
+        );
     }
 
     /// CR 611.2a + CR 714.2b: Urza's Saga chapter I grants the Saga an activated

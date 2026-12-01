@@ -320,6 +320,7 @@ pub fn keyword_text(keyword: &Keyword) -> String {
                 None => name,
             },
             ProtectionTarget::FromPlayer(_) | ProtectionTarget::EachColor(_) => name,
+            ProtectionTarget::RingBearers => with_detail("from Ring-bearers".to_string()),
         },
         // The name already ends "hexproof from".
         Keyword::HexproofFrom(filter) => match filter {
@@ -1086,6 +1087,15 @@ mod protection_quality_text_tests {
         for (filter, printed) in cases {
             assert_eq!(keyword_text(&protection(filter)), printed);
         }
+    }
+
+    #[test]
+    fn lord_of_the_nazguls_ring_bearer_quality_prints_its_name() {
+        // Lord of the Nazgûl: "Wraiths you control have protection from Ring-bearers."
+        assert_eq!(
+            keyword_text(&Keyword::Protection(ProtectionTarget::RingBearers)),
+            "Protection from Ring-bearers"
+        );
     }
 
     /// A shape with no printed word here keeps the bare keyword name.

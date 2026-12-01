@@ -1519,6 +1519,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "コピーするクリーチャーを1体選択",
+      "singlePrompt": "選んだクリーチャーをコピーします。",
       "title": "コピーするクリーチャーを選択",
       "prompt": "最初に選んだクリーチャーをコピーします。2体目も選んだ場合、そのパワーに等しい数の+1/+1カウンターをコピーの上に置きます。",
       "confirm": "確認",
@@ -2307,7 +2309,17 @@
     "decline": "断る",
     "discoverDeclineSuffix": "（残りを一番下に置く）",
     "cascadeDeclineSuffix": "（追放されたカードをすべて一番下に置く）",
-    "graveyardPaidDeclineSuffix": "（墓地に残す）"
+    "graveyardPaidDeclineSuffix": "（墓地に残す）",
+    "alternativePaidEyebrow": "代替コスト",
+    "subtitleAlternativePaid": "マナ・コストを支払う代わりに{{cost}}ことで{{name}}を唱える。または断ってそのままにする。",
+    "castAlternativeSuffix": "（マナ・コストの代わりに{{cost}}）",
+    "alternativePaidDeclineSuffix": "（そのままにする）",
+    "altCostEnergyAmount": "{{amount}}個のエネルギーを支払う",
+    "altCostEnergyManaValue": "そのマナ総量に等しい量のエネルギーを支払う",
+    "altCostLifeAmount": "{{amount}}点のライフを支払う",
+    "altCostLifeManaValue": "そのマナ総量に等しい点数のライフを支払う",
+    "altCostDiscard": "カード1枚を捨てる",
+    "altCostGeneric": "代替コストを支払う"
   },
   "freeCastWindow": {
     "eyebrow": "無料で唱える",
@@ -2549,6 +2561,10 @@
     "dontAskAgainForSameCard": "このゲームではこのカードのすべてのコピーにこの選択を使用"
   },
   "keywordDetail": {
+    "protectionOr": "または",
+    "protectionYouControl": "あなたがコントロールする{{quality}}",
+    "protectionOpponentsControl": "対戦相手がコントロールする{{quality}}",
+    "protectionFrom": "{{quality}}からの",
     "selfManaCost": "そのマナ・コスト",
     "selfManaValue": "そのマナ総量",
     "manaCostReduced": "そのマナ・コストから{{reduction}}少ないコスト",

@@ -550,7 +550,10 @@ fn find_legal_targets_with_context(
         TargetFilter::Typed(tf)
             if tf.type_filters.is_empty()
                 && tf.controller.is_none()
-                && tf.properties.as_slice() == [FilterProp::Another]
+                && matches!(
+                    tf.properties.as_slice(),
+                    [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
+                )
     );
 
     // Check if filter could match players
@@ -665,15 +668,22 @@ fn find_legal_targets_with_context(
                 }
                 // CR 108.2 + CR 109.1: an exile-zone target is a card in
                 // exile; the CR 722.3c retained prepare copy is not one.
-                Zone::Exile => add_zone_targets(
-                    state,
-                    Zone::Exile,
-                    zone_card_ids(state, Zone::Exile),
-                    filter,
-                    source_controller,
-                    target_ctx,
-                    &mut targets,
-                ),
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership
+                // reads the link store once for the exile scan, not once per exile
+                // card.
+                Zone::Exile => {
+                    super::filter::with_scan_linked_pile(state, filter, target_ctx, |scan_ctx| {
+                        add_zone_targets(
+                            state,
+                            Zone::Exile,
+                            zone_card_ids(state, Zone::Exile),
+                            filter,
+                            source_controller,
+                            scan_ctx,
+                            &mut targets,
+                        )
+                    })
+                }
                 Zone::Graveyard => {
                     for player in &state.players {
                         add_zone_targets(
@@ -2944,12 +2954,22 @@ pub(crate) fn resolved_object_ids_for_filter_with_context(
                 }
                 _ => state.battlefield.iter().copied().collect(),
             };
-            target_ids
-                .into_iter()
-                .filter(|id| {
-                    super::filter::matches_target_filter(state, *id, &effective_filter, ctx)
-                })
-                .collect()
+            // CR 607.2a: a tracked set can hold exile cards; a pile filter over it reads
+            // direct `ExiledBySource` membership from the link store once for the scan, not
+            // per candidate.
+            super::filter::with_scan_linked_pile(state, &effective_filter, ctx, |scan_ctx| {
+                target_ids
+                    .into_iter()
+                    .filter(|id| {
+                        super::filter::matches_target_filter(
+                            state,
+                            *id,
+                            &effective_filter,
+                            scan_ctx,
+                        )
+                    })
+                    .collect()
+            })
         }
         TargetFilter::Any | TargetFilter::None | TargetFilter::Player => {
             object_targets(&ability.targets).collect()
@@ -4911,7 +4931,10 @@ impl<'a> TargetingProtectionSource<'a> {
         // read as it last was in its original zone, not at its current ID.
         // Prefer the activation epoch: paying the cost can itself move the source.
         let (characteristics, name, stack_ability_controller) =
-            if let Some(source) = context.trigger_source {
+            if let Some(source) = context
+                .trigger_source
+                .filter(|source| source.identity.reference.object_id == id)
+            {
                 let characteristics = match source.source_read(state) {
                     TriggerSourceRead::ExactLive(object) => ProtectionSourceRef::Live(object),
                     TriggerSourceRead::Latched(latched) => {
@@ -4927,11 +4950,10 @@ impl<'a> TargetingProtectionSource<'a> {
                     }
                 };
                 (characteristics, None, Some(controller))
-            } else if let Some(incarnation) = context.ability.and_then(|ability| {
-                ability
-                    .announced_source_incarnation
-                    .or(ability.source_incarnation)
-            }) {
+            } else if let Some(incarnation) = context
+                .ability
+                .and_then(|ability| ability.announced_source_incarnation)
+            {
                 // CR 400.7: a hidden-zone source has no exit LKI here; read the
                 // live object (or latest exit record), as on base. The pre-payment
                 // activation record is not present on a stacked ability and is not
@@ -5152,6 +5174,7 @@ fn can_target_from(
     }
     // Per-object (depends on `obj`) — correctly NOT hoisted out of the enumeration loop.
     if crate::game::keywords::protection_prevents_from_source(
+        state,
         obj,
         source.protection.characteristics,
         source.protection.name,

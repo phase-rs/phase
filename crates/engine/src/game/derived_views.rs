@@ -28,14 +28,14 @@ use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::{AttachTarget, DisplaySource, GameObject};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::stack::{
-    effective_stack_ability, stack_display_groups, stack_display_groups_revealing,
-    stack_revealed_card_names, StackDisplayGroup,
+    effective_stack_ability, stack_display_controller, stack_display_groups,
+    stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
 use crate::game::topology::Side;
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
     AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
-    ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope, TargetFilter, TargetRef,
+    ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
 use crate::types::attribution::EffectRef;
 use crate::types::card::{PrintedCardRef, TokenImageRef};
@@ -3188,14 +3188,13 @@ fn player_status_views(state: &GameState) -> Vec<PlayerStatusView> {
             // DamagePreventionDisabled has no per-player axis — see fn docs.
             continue;
         };
-        // CR 514.2 + CR 500.7: a `UntilEndOfNextTurnOf` prohibition (Kang's "during
-        // that [extra] turn, power-up abilities can't be activated") is created
-        // pre-armed and only takes force during the granted turn, after the untap
-        // step converts it to `EndOfTurn` (turns.rs). Suppress the HUD status badge
-        // while it is still dormant so this display seam agrees with the activation
-        // gate (`is_blocked_by_cant_activate_abilities`) — they share the expiry
-        // variant as the single source of truth.
-        if matches!(expiry, RestrictionExpiry::UntilEndOfNextTurnOf { .. }) {
+        // CR 514.2 + CR 500.7: suppress the HUD status badge while the expiry is
+        // dormant — a pre-armed `UntilEndOfNextTurnOf` ban before its arming turn,
+        // or a granted-turn window ("during that [extra] turn, power-up abilities
+        // can't be activated" — Kang) on any other turn. `restriction_is_in_force`
+        // is the same gate the activation enforcement reads, so the display seam
+        // cannot disagree with it.
+        if !super::turns::restriction_is_in_force(state, expiry) {
             continue;
         }
         let kind = match activity {
@@ -3358,27 +3357,9 @@ fn stack_entry_detail(state: &GameState, entry: &StackEntry) -> StackEntryDispla
             | StackEntryKind::CombatDamage { .. } => None,
         },
         // CR 109.4 + CR 601.2a: the live controller, EXCEPT during the
-        // announcement window. Between `announce_spell_on_stack` and cast
-        // finalization the `StackEntry` is already on the stack while the
-        // object is still in its ORIGIN zone, and an off-stack, off-battlefield
-        // object's `controller` is its OWNER — so for a cast from a zone the
-        // caster does not own (Gonti / Etali / Memory Plunder), reading the
-        // object there renders the row under the opponent's seat and inverts
-        // the You/Opp label for both players until finalization.
-        //
-        // `stack_object_controller`'s own doc records this window but argues it
-        // is unobservable because only the caster holds priority; that argument
-        // covers LEGALITY reads, and this is a display projection, which is
-        // exactly the non-legality observer that does see it. Guarded here
-        // rather than inside the accessor so the legality readers keep the
-        // semantics they were reasoned about with — `derive_views` takes
-        // `&GameState` and structurally cannot flush, so the projection is the
-        // one caller that needs the narrower answer.
-        controller: state
-            .objects
-            .get(&entry.id)
-            .filter(|obj| obj.zone == crate::types::zones::Zone::Stack)
-            .map_or(entry.controller, |obj| obj.controller),
+        // announcement window — see `stack::stack_display_controller`, the single
+        // authority both this row and the display group key read.
+        controller: stack_display_controller(state, entry),
     }
 }
 
@@ -7465,6 +7446,7 @@ mod tests {
                     }],
                     indicated_action: None,
                 },
+                alternative_cost: None,
             },
         };
 
@@ -7618,6 +7600,8 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         }];
 
         let mut modal_state = state.clone();

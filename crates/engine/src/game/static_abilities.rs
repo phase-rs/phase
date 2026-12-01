@@ -2038,6 +2038,7 @@ fn transient_player_protection_from(
                 _ => continue,
             };
             if crate::game::keywords::protection_quality_matches(
+                state,
                 quality,
                 crate::game::keywords::ProtectionBearer::Player {
                     state,
@@ -2411,7 +2412,9 @@ fn player_protection_from_source(
                 | ProtectionTarget::ChosenPlayer
                 | ProtectionTarget::Filter(_)
                 | ProtectionTarget::FromPlayer(_)
+                | ProtectionTarget::RingBearers
                 | ProtectionTarget::EachColor(_) => protection_quality_matches(
+                    state,
                     target,
                     ProtectionBearer::Player {
                         state,
@@ -2574,6 +2577,7 @@ fn all_matching_player_protections(
             };
             if let Some(resolved) =
                 crate::game::keywords::matching_protection_quality_with_controller(
+                    state,
                     quality,
                     crate::game::keywords::ProtectionBearer::Player {
                         state,
@@ -2695,6 +2699,18 @@ fn all_matching_player_protections(
                 // inert like the arms above (no quality to resolve). Object-level
                 // sets expand through `keywords::resolve_granted_protection`.
                 ProtectionTarget::EachColor(_) => None,
+                // CR 701.54b: the designation reads the same way for a player
+                // bearer as for an object (`keywords::matching_protection_quality`).
+                ProtectionTarget::RingBearers => crate::game::keywords::matching_protection_quality(
+                    state,
+                    target,
+                    crate::game::keywords::ProtectionBearer::Player {
+                        state,
+                        id: player_id,
+                    },
+                    source_ref,
+                    source_name,
+                ),
             };
             if let Some(quality) = matched {
                 if !out.contains(&quality) {
@@ -4681,8 +4697,11 @@ mod tests {
                     TypedFilter::default().controller(ControllerRef::You),
                 )),
             );
-        // Synthetic: a bare card object standing in for a channeled card whose
-        // announced (hand) incarnation left no exit record behind.
+        // Synthetic missing-incarnation fixture: no printed card combines this
+        // hand-discard shape with the later return under another controller.
+        // Nearest printed route: Ghost-Lit Raider, "Channel — {3}{R}, Discard
+        // this card: It deals 4 damage to target creature." Its public activation
+        // is covered by redirected_channel_damage_from_a_discarded_card_is_prevented.
         let discarded = create_object(
             &mut state,
             CardId(2),
@@ -4711,12 +4730,16 @@ mod tests {
             "a latched source name is not the fail-closed shape; no owner fallback"
         );
 
-        // CR 400.7 + CR 108.4a: reanimation does not change the card's owner.
-        // The pinned source is the discarded hand incarnation, while the
-        // storage object under the same ObjectId is now a battlefield
-        // incarnation (Shallow Grave in response to the Channel ability); the
-        // pinned source is still the original card, owned by its owner.
-        state.objects.get_mut(&discarded).unwrap().zone = Zone::Battlefield;
+        // CR 400.7 + CR 108.4a: a return under another controller does not change
+        // the original card's owner. The pinned missing hand incarnation has no
+        // exit record; this tests the static FromPlayer NameOnly owner fallback,
+        // not the transient continuous-effect controller branch.
+        let returned = state.objects.get_mut(&discarded).unwrap();
+        returned.zone = Zone::Battlefield;
+        returned.controller = PlayerId(0);
+        assert_eq!(returned.owner, PlayerId(1));
+        assert_eq!(returned.controller, PlayerId(0));
+        assert_ne!(returned.owner, returned.controller);
         assert_eq!(
             qualities(&state, None),
             vec![MatchedProtectionQuality::Player(PlayerId(1))],

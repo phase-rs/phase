@@ -229,6 +229,19 @@ export function defaultFlexLayout(): FlexLayoutConfig {
   };
 }
 
+function readableTrack(saved: unknown, fallback: CappedTrack): CappedTrack {
+  if (
+    saved !== null && typeof saved === "object" && !Array.isArray(saved) &&
+    "pct" in saved && typeof saved.pct === "number" &&
+    Number.isFinite(saved.pct) && saved.pct >= 0 && saved.pct <= 100 &&
+    "pxCap" in saved && typeof saved.pxCap === "number" &&
+    Number.isFinite(saved.pxCap) && saved.pxCap >= 0
+  ) {
+    return saved as CappedTrack;
+  }
+  return fallback;
+}
+
 /** Deep-clone a layout config so applying a preset constant can never let a
  *  later in-store mutation corrupt the shared preset object. */
 function cloneFlexLayout(config: FlexLayoutConfig): FlexLayoutConfig {
@@ -1251,9 +1264,25 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
         const saved = persisted && typeof persisted === "object"
           ? persisted as Partial<PreferencesState>
           : {};
+        const defaults = defaultFlexLayout();
+        const layout: unknown = saved.flexLayout;
+        const flexLayout = layout !== null && typeof layout === "object" && !Array.isArray(layout)
+          ? { ...defaults, ...layout }
+          : defaults;
+        const bands: unknown = flexLayout.gridBands;
+        const gridBands = bands !== null && typeof bands === "object" && !Array.isArray(bands)
+          ? bands
+          : {};
         return {
           ...current,
           ...saved,
+          flexLayout: {
+            ...flexLayout,
+            gridBands: {
+              top: readableTrack("top" in gridBands ? gridBands.top : undefined, defaults.gridBands.top),
+              bottom: readableTrack("bottom" in gridBands ? gridBands.bottom : undefined, defaults.gridBands.bottom),
+            },
+          },
           language: normalizeSupportedLng(saved.language, current.language),
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide

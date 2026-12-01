@@ -519,6 +519,7 @@ function formatProtection(val: unknown): string {
   if (typeof val === "string") {
     if (val === "Multicolored") return "from multicolored";
     if (val === "ChosenColor") return "from chosen color";
+    if (val === "RingBearers") return "from Ring-bearers";
     return `from ${val.toLowerCase()}`;
   }
   if (val && typeof val === "object") {
@@ -570,7 +571,7 @@ function formatProtectionProperty(prop: unknown): string | null {
       }
       const words = prop.props.map(formatProtectionProperty);
       if (words.some((word) => word === null)) return null;
-      return words.join(" or ");
+      return words.join(i18n.t("game:keywordDetail.protectionOr"));
     }
     case "ColorCount": {
       if (!("comparator" in prop) || !("count" in prop)) return null;
@@ -595,11 +596,9 @@ function formatProtectionProperty(prop: unknown): string | null {
 }
 
 /**
- * CR 702.16a: a typed protection quality prints as the noun phrase the engine
- * lowered it from: properties, then the type line (plural), then the controller
- * ("from non-Spirit creatures", "from snow", "from creatures your opponents
- * control"). Mirrors the engine's own keyword renderer; a shape with no printed
- * form here (a mana-value filter) prints nothing.
+ * CR 702.16a: a typed protection quality prints the engine-provided property
+ * and type words inside localized controller and protection templates. A shape
+ * with no printed form here (a mana-value filter) prints nothing.
  */
 function formatProtectionFilter(filter: unknown): string {
   if (!filter || typeof filter !== "object") return "";
@@ -643,14 +642,17 @@ function formatProtectionFilter(filter: unknown): string {
   if (typeLine) {
     words.push(typeLine.endsWith("y") ? `${typeLine.slice(0, -1)}ies` : `${typeLine}s`);
   }
+  const base = words.join(" ");
+  if (!base) return "";
+  let quality = base;
   if (typed.controller === "You") {
-    words.push("you control");
+    quality = i18n.t("game:keywordDetail.protectionYouControl", { quality: base }).trim();
   } else if (typed.controller === "Opponent") {
-    words.push("your opponents control");
+    quality = i18n.t("game:keywordDetail.protectionOpponentsControl", { quality: base }).trim();
   } else if (typed.controller != null) {
     return "";
   }
-  return words.length > 0 ? `from ${words.join(" ")}` : "";
+  return quality ? i18n.t("game:keywordDetail.protectionFrom", { quality }) : "";
 }
 
 function formatWard(val: unknown): string {

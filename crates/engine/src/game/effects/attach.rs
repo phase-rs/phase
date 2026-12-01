@@ -2106,7 +2106,8 @@ pub(crate) fn authority_is_aura(
         AttachmentAuthority::Stored => state.objects.get(&attachment_id),
         AttachmentAuthority::Projected(projection) => Some(projection),
     };
-    attachment.is_some_and(|obj| obj.card_types.subtypes.iter().any(|s| s == "Aura"))
+    attachment
+        .is_some_and(|obj| crate::types::token_spec::is_aura_subtype(&obj.card_types.subtypes))
 }
 
 /// [`can_attach_to_object`] against an explicit [`AttachmentAuthority`].
@@ -2611,7 +2612,9 @@ fn protection_blocks_attachment(
     attachment: &crate::game::game_object::GameObject,
 ) -> bool {
     crate::game::keywords::protection_qualities(host).any(|quality| {
-        if !crate::game::keywords::source_matches_protection_target(quality, host, attachment) {
+        if !crate::game::keywords::source_matches_protection_target(
+            state, quality, host, attachment,
+        ) {
             return false;
         }
         let mut instances = host
@@ -2668,6 +2671,7 @@ fn capture_protection_start_attachment_snapshot(
                 return None;
             }
             if !crate::game::keywords::source_matches_protection_target(
+                state,
                 resolved_pt,
                 host,
                 attachment,
