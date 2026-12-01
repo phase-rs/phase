@@ -2305,7 +2305,11 @@ fn minn_illusion_death_puts_only_from_the_controllers_hand() {
 /// are the paired positive control that the same readers report no misparse gap
 /// for a face that is claimed. Braids's Frightful Return now sits with them:
 /// chapter III binds one announced target opponent, so its `wrong_player` row
-/// and fixture marker were deleted with that change. Tell Me What You See also
+/// and fixture marker were deleted with that change. Chapter III only: chapter
+/// I's positive-only sacrifice picker still stalls on a concession exactly as
+/// on main (it is pinned by
+/// positive_only_braids_sacrifice_pickers_are_outside_departure_decline), so
+/// this row is not a claim about chapter I. Tell Me What You See also
 /// sits here: its draw-allowance defect is fixed, so its `condition_wrong` row
 /// was deleted with that change.
 #[test]

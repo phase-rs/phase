@@ -2001,11 +2001,8 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         // The only answer would already have completed the original walk.
         // Reopen the declaration even if exactly one legal target survives.
         let slots = vec![slot];
-        let selection = ability_utils::begin_target_selection(&slots, &[])
-            .expect("a nonempty keyword target slot admits an unconstrained walk");
-        Ok(Some(RebuiltDepartureTargetSelection::Walk(
-            slots, selection,
-        )))
+        ability_utils::begin_target_selection(&slots, &[])
+            .map(|selection| Some(RebuiltDepartureTargetSelection::Walk(slots, selection)))
     } else {
         // CR 800.4g + CR 601.2c + CR 115.1: a group whose announcer left goes
         // to the controller's replacement opponent, but only when exactly one
