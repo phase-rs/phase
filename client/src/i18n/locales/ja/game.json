@@ -2019,6 +2019,14 @@
       "moveLeft": "左へ移動",
       "moveRight": "右へ移動"
     },
+    "libraryArrangement": {
+      "title": "ライブラリーのカードを並べ替える",
+      "subtitle": "カードを束の間で移動し、それぞれの束を最初から最後まで並べ替えてください。",
+      "library": "{{player}}のライブラリー",
+      "moveEarlier": "前へ移動",
+      "moveToTop": "一番上へ",
+      "moveToBottom": "一番下へ"
+    },
     "heroEvent": {
       "chromeOverload": {
         "title": "Chrome Dome's Overload",

@@ -436,6 +436,7 @@ fn redundancy_delta(
         | Effect::DiscardCard { .. }
         | Effect::Mill { .. }
         | Effect::Scry { .. }
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::PumpAll { .. }
         | Effect::DamageAll { .. }

@@ -1978,6 +1978,14 @@
       "moveLeft": "Mover para a esquerda",
       "moveRight": "Mover para a direita"
     },
+    "libraryArrangement": {
+      "title": "Organizar cards do grimório",
+      "subtitle": "Mova cards entre as pilhas e ordene cada pilha do primeiro ao último.",
+      "library": "Grimório de {{player}}",
+      "moveEarlier": "Mover para antes",
+      "moveToTop": "Mover para o topo",
+      "moveToBottom": "Mover para o fundo"
+    },
     "heroEvent": {
       "chromeOverload": {
         "title": "Chrome Dome's Overload",

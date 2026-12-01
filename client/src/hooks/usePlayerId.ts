@@ -1,3 +1,4 @@
+import type { InteractionResponseSpec, ViewerInteraction } from "../adapter/generated/interaction";
 import type { GameAction, GameState, PlayerId, WaitingFor } from "../adapter/types";
 import { PLAYER_ID, SPECTATOR_PLAYER_ID } from "../constants/game";
 import type { GameMode } from "../stores/gameStore";
@@ -69,6 +70,7 @@ export function getPlayerId(): PlayerId {
  */
 export function waitingPlayer(waitingFor: WaitingFor | null): PlayerId | null {
   if (!waitingFor || waitingFor.type === "GameOver") return null;
+  if (waitingFor.type === "LibraryTopArrangement") return waitingFor.data.chooser;
   // `VoteChoice.actor` names who submits the next `ChooseOption`. Classic
   // Council's-dilemma votes carry `{ type: "SubjectActs" }` so the current
   // subject (`player`) acts for themselves. Battlebond friend-or-foe (no
@@ -124,6 +126,23 @@ function consentAnswerIssued(
   );
 }
 
+/**
+ * Whether the engine issued this viewer a submittable schema of the given type.
+ * CR 723.5 + CR 805.8: a player who controls another player's team makes that
+ * player's decisions, so the engine's issued opportunity, not the named
+ * chooser's seat, decides who answers. `undefined` when the projection is
+ * absent, leaving authorization to the engine-projected submitter fields.
+ */
+function schemaOpportunityIssued(
+  viewerInteraction: ViewerInteraction | null,
+  specType: InteractionResponseSpec["type"],
+): boolean | undefined {
+  if (!viewerInteraction) return undefined;
+  return viewerInteraction.canSubmit && viewerInteraction.opportunities.some(
+    ({ response }) => response.type === "schema" && response.data.spec.type === specType,
+  );
+}
+
 function canActForWaitingState(
   gameMode: GameMode | null,
   isSpectator: boolean,
@@ -131,12 +150,17 @@ function canActForWaitingState(
   gameState: GameState | null,
   waitingFor: WaitingFor | null,
   answerIssued: boolean,
+  arrangementIssued: boolean | undefined,
 ): boolean {
   if (gameMode === "spectate" || isSpectator) return false;
+  if (!gameState || playerId === SPECTATOR_PLAYER_ID) return false;
 
+  if (waitingFor?.type === "LibraryTopArrangement") {
+    const authorizedSubmitter = gameState.derived?.unique_authorized_submitter ?? gameState.priority_player;
+    return arrangementIssued ?? (authorizedSubmitter === playerId);
+  }
   const semanticPlayer = waitingPlayer(waitingFor);
-  if (!gameState || semanticPlayer == null) return false;
-  if (playerId === SPECTATOR_PLAYER_ID) return false;
+  if (semanticPlayer == null) return false;
   if (waitingFor?.type === "ResolveAllConsent") return answerIssued;
   if (semanticPlayer === playerId) return true;
   return gameState.turn_decision_controller === playerId && semanticPlayer === gameState.active_player;
@@ -159,6 +183,7 @@ export function getCanActForWaitingState(): boolean {
     gameStore.gameState,
     gameStore.waitingFor,
     consentAnswerIssued(gameStore.waitingFor, gameStore.legalActions),
+    schemaOpportunityIssued(gameStore.viewerInteraction, "libraryTopArrangement"),
   );
 }
 
@@ -176,6 +201,9 @@ export function useCanActForWaitingState(): boolean {
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const answerIssued = useGameStore((s) => consentAnswerIssued(s.waitingFor, s.legalActions));
+  const arrangementIssued = useGameStore((s) =>
+    schemaOpportunityIssued(s.viewerInteraction, "libraryTopArrangement"),
+  );
 
   return canActForWaitingState(
     gameMode,
@@ -184,5 +212,6 @@ export function useCanActForWaitingState(): boolean {
     gameState,
     waitingFor,
     answerIssued,
+    arrangementIssued,
   );
 }
