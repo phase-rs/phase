@@ -270,6 +270,30 @@ fn pact_of_negation_loses_the_game_when_upkeep_cost_goes_unpaid() {
     // P0's graveyard.
     assert_eq!(runner.state().objects[&pact].zone, Zone::Graveyard);
     assert!(runner.state().delayed_triggers.is_empty());
+
+    // CR 109.1 + CR 608.2n + CR 104.1: the unpaid upkeep trigger that caused the
+    // loss is still on the stack in the terminal state (its execution state is
+    // retired but its display row remains).
+    let pact_trigger_entries: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| {
+            matches!(
+                &entry.kind,
+                StackEntryKind::TriggeredAbility { source_id, .. } if *source_id == pact
+            )
+        })
+        .collect();
+    assert_eq!(
+        pact_trigger_entries.len(),
+        1,
+        "terminal stack must show the unpaid Pact upkeep trigger"
+    );
+    // No live carrier or pending payment.
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert!(runner.state().owed_spell_final_part().is_none());
+    assert!(runner.state().resolution_stack.is_empty());
 }
 
 #[test]
