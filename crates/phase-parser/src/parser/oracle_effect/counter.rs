@@ -287,8 +287,8 @@ pub(super) fn try_parse_put_counter_chain<'a>(
     Some((entries, target, remainder_text, multi_target))
 }
 
-/// CR 107.1c + CR 115.1 + CR 115.6: recognize a counter-recipient target
-/// quantifier at the head of `on_rest` (lowercase remainder after `on `).
+/// CR 107.1c + CR 115.1 + CR 115.6: recognize a counter-recipient quantifier
+/// at the head of `on_rest` (lowercase remainder after `on `).
 /// Returns the spec plus the remainder after the quantifier so the caller
 /// can map byte offsets back to the original-case target text. `None` when
 /// no quantifier heads the text — a single required target declares no spec.
@@ -450,11 +450,14 @@ fn resolve_counter_placement_target<'a>(
         return (bound, parsed_remainder, None);
     }
     // CR 107.1c + CR 115.1 + CR 115.6: a recipient quantifier ("[each of ]up
-    // to N target …", article-less "up to N <noun>", "each of N target …",
-    // "[each of ]one or two target …") announces a target set whose size the
-    // controller picks (CR 601.2c; CR 602.2b; CR 603.3d), zero included for
-    // the "up to" forms. The quantifier modifies the target count, not the
-    // counter count; `counter_recipient_quantifier` is its single authority.
+    // to N target …", "each of N target …", "[each of ]one or two target …",
+    // article-less "up to N <noun>") sets the size of the recipient set, zero
+    // included for the "up to" forms. An explicit target phrase announces
+    // those recipients as the spell or ability is put on the stack (CR 601.2c;
+    // CR 602.2b; CR 603.3d). CR 115.10a + CR 608.2d: the article-less form is
+    // untargeted, so its recipients are chosen during resolution. The
+    // quantifier modifies the recipient count, not the counter count;
+    // `counter_recipient_quantifier` is its single authority.
     let (target_text, multi) =
         if let Some((spec, after_quantifier)) = counter_recipient_quantifier(on_rest) {
             let on_offset = lower.len() - after_quantifier.len();

@@ -12165,10 +12165,10 @@ mod tests {
         let chunks = split_clause_sequence(heroic);
         assert_eq!(chunks.len(), 1, "{chunks:?}");
         assert_eq!(chunks[0].text, heroic.trim_end_matches('.'));
-        // Nearest printed grammar: Cruel Celebrant ("Whenever Cruel Celebrant
-        // or another creature you control dies, each opponent loses 1 life and
-        // you gain 1 life") — whenever-dies head with a bare-and payload; the
-        // exile-and-gain verbs here are unmatched.
+        // Nearest printed grammar: Cruel Celebrant ("Whenever this creature or
+        // another creature or planeswalker you control dies, each opponent
+        // loses 1 life and you gain 1 life.") — whenever-dies head with a
+        // bare-and payload; the exile-and-gain verbs here are unmatched.
         let whenever = "Whenever a creature dies this turn, exile it and you gain 1 life.";
         assert_eq!(split_clause_sequence(whenever).len(), 1, "{whenever}");
         // No when head: still splits.
