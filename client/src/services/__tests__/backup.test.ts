@@ -518,3 +518,42 @@ it("imports legacy profile and deck gallery choices", () => {
   expect(getDeckMeta("Legacy")?.sleeve).toEqual({ choice: { pattern: "Panel", color: "#171e2a" }, updatedAt: 10 });
   expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.defaultSleeve).toEqual({ pattern: "Panel", color: "#213626" });
 });
+
+it("keeps the local sleeve and custom overlay when merge skips a different same-name deck", () => {
+  const localDeck = JSON.stringify({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+  const incomingDeck = JSON.stringify({ main: [{ name: "Island", count: 24 }], sideboard: [] });
+  const sleeve = { choice: { pattern: "Panel", color: "#171e2a", custom: "a".repeat(64) }, updatedAt: 10 };
+  localStorage.setItem(STORAGE_KEY_PREFIX + "Personal", localDeck);
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({ Personal: { addedAt: 1, sleeve } }));
+  const backup = {
+    ...buildBackup(),
+    decks: { Personal: incomingDeck },
+    deckMetadata: JSON.stringify({
+      Personal: { addedAt: 2, sleeve: { choice: "profileDefault", updatedAt: 20 } },
+    }),
+  };
+
+  expect(applyBackup(testSavedDeckTxn, backup, "merge").decksImported).toBe(0);
+  expect(localStorage.getItem(STORAGE_KEY_PREFIX + "Personal")).toBe(localDeck);
+  expect(JSON.parse(localStorage.getItem(DECK_METADATA_KEY)!).Personal.sleeve).toEqual(sleeve);
+});
+
+it("strips extra custom hashes from profile-default deck sleeve resets in every backup path", () => {
+  const reset = { choice: "profileDefault", updatedAt: 20 };
+  const metadata = { Personal: { addedAt: 1, sleeve: reset } };
+  const raw = JSON.stringify({
+    Personal: { addedAt: 1, sleeve: { ...reset, custom: "a".repeat(64) } },
+  });
+  const backup = {
+    ...buildBackup(),
+    decks: { Personal: JSON.stringify({ main: [], sideboard: [] }) },
+    deckMetadata: raw,
+  };
+
+  expect(JSON.parse(projectCloudBackup(backup).deckMetadata!)).toEqual(metadata);
+  localStorage.setItem(DECK_METADATA_KEY, raw);
+  expect(JSON.parse(buildBackup().deckMetadata!)).toEqual(metadata);
+  applyBackup(testSavedDeckTxn, backup, "overwrite");
+  expect(JSON.parse(localStorage.getItem(DECK_METADATA_KEY)!)).toEqual(metadata);
+  expect(JSON.parse(buildCloudBackup().deckMetadata!)).toEqual(metadata);
+});

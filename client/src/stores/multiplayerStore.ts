@@ -130,6 +130,7 @@ import type {
   DeckListData,
   PlayerSlot,
   SeatDelta,
+  SeatKind,
   SeatMutation,
 } from "../multiplayer/seatTypes";
 export type { DeckChoice, PlayerSlot, SeatKind, SeatMutation } from "../multiplayer/seatTypes";
@@ -1970,36 +1971,95 @@ type PendingHostSleeveEdit = {
 };
 
 // The dedicated server acknowledges seat edits with its published layout.
-const pendingHostSleeveEdits = new WeakMap<HostSession, PendingHostSleeveEdit[]>();
+const pendingHostSleeveEdits = new WeakMap<PhaseSocketTransport, PendingHostSleeveEdit[]>();
 
-function applyPublishedHostSleeveEdit(room: HostSession, prior: PlayerSlot[], slots: PlayerSlot[]): boolean {
-  const edits = pendingHostSleeveEdits.get(room);
-  const edit = edits?.[0];
-  if (!edit) return false;
-  const { mutation, localSleeve } = edit;
-  const seat = mutation.data.seatIndex;
-  const previous = prior.find((slot) => slot.playerId === seat);
-  const published = slots.find((slot) => slot.playerId === seat)?.kind;
-  if (mutation.type === "Remove") {
-    if (slots.length !== prior.length - 1) return false;
-  } else {
-    const { kind, expectedKind } = mutation.data;
-    if (expectedKind && previous?.kind.type !== expectedKind.type) {
-      edits?.shift();
-      return false;
+function samePublishedSeatDeck(before: SeatKind, after: SeatKind): boolean {
+  if (before.type !== "Ai" || after.type !== "Ai") return before.type === after.type;
+  const a = before.data.deck;
+  const b = after.data.deck;
+  if (a.type === "DeckList" && b.type === "DeckList") {
+    return deckListIdentityKey(a.data) === deckListIdentityKey(b.data)
+      && a.data.sleeve?.pattern === b.data.sleeve?.pattern
+      && a.data.sleeve?.color === b.data.sleeve?.color;
+  }
+  if (a.type === "Named" && b.type === "Named") return a.data === b.data;
+  return a.type === b.type;
+}
+
+function applyPublishedHostSleeveEdit(
+  ws: PhaseSocketTransport, room: HostSession, prior: PlayerSlot[], slots: PlayerSlot[],
+): boolean {
+  const edits = pendingHostSleeveEdits.get(ws);
+  const previous = new Map(prior.map(({ playerId, kind }) => [playerId, kind]));
+  const published = new Map(slots.map(({ playerId, kind }) => [playerId, kind]));
+  const shrank = slots.length < prior.length;
+  // A single removal shifts every seat after it. Use the full layout to
+  // distinguish a confirmed removal from an unrelated update.
+  const removedSeats = slots.length === prior.length - 1 ? prior.filter(({ playerId: removed }) =>
+    prior.every(({ playerId, kind }) => {
+      if (playerId === removed) return true;
+      const after = published.get(playerId > removed ? playerId - 1 : playerId);
+      return after !== undefined && samePublishedSeatDeck(kind, after);
+    }),
+  ) : [];
+  const candidates = edits?.filter(({ mutation }) => {
+    const seat = mutation.data.seatIndex;
+    if (shrank) {
+      return mutation.type === "Remove" && removedSeats.some(({ playerId }) => playerId === seat);
     }
-    if (published?.type !== kind.type) return false;
-    if (published.type === "Ai" && kind.type === "Ai" && kind.data.deck.type === "DeckList") {
-      const submitted = kind.data.deck.data;
-      const accepted = published.data.deck;
-      if (accepted.type !== "DeckList" || deckListIdentityKey(accepted.data) !== deckListIdentityKey(submitted)
-        || accepted.data.sleeve?.pattern !== submitted.sleeve?.pattern
-        || accepted.data.sleeve?.color !== submitted.sleeve?.color) return false;
+    if (mutation.type === "Remove") return false;
+    const after = published.get(seat);
+    const { kind, expectedKind } = mutation.data;
+    return after !== undefined && (!expectedKind || previous.get(seat)?.type === expectedKind.type)
+      && samePublishedSeatDeck(kind, after);
+  });
+  // Prefer the seat the publication changed. An unchanged wire layout can
+  // still acknowledge an explicit selection with a different local image.
+  const accepted = candidates?.find(({ mutation }) => {
+    if (mutation.type === "Remove") return false;
+    const seat = mutation.data.seatIndex;
+    const before = previous.get(seat);
+    const after = published.get(seat);
+    return before && after && !samePublishedSeatDeck(before, after);
+  }) ?? candidates?.[0];
+  if (edits) {
+    const remaining = edits.filter((edit) => {
+      if (edit === accepted) return false;
+      const { mutation } = edit;
+      const seat = mutation.data.seatIndex;
+      const before = previous.get(seat);
+      const after = published.get(seat);
+      if (mutation.type === "Remove") return after !== undefined;
+      const { kind, expectedKind } = mutation.data;
+      if (!after || (expectedKind && before?.type !== expectedKind.type)) return false;
+      return after.type === kind.type || after.type === before?.type;
+    });
+    pendingHostSleeveEdits.set(ws, remaining);
+  }
+
+  const original = room.localSleeves;
+  let bindings = original;
+  const inferredRemoval = removedSeats.length === 1 ? removedSeats[0].playerId : undefined;
+  if (accepted?.mutation.type === "Remove") {
+    if (bindings) bindings = updateHostedGameSleeves(bindings, accepted.mutation, undefined);
+  } else if (bindings && inferredRemoval !== undefined) {
+    bindings = updateHostedGameSleeves(bindings, { type: "Remove", data: { seatIndex: inferredRemoval } }, undefined);
+  } else if (bindings) {
+    // A reconnect can publish changed decks or an ambiguous renumbering.
+    for (const seat of Object.keys(bindings).map(Number)) {
+      if (seat === 0) continue;
+      const before = previous.get(seat);
+      const after = published.get(seat);
+      if (shrank || after?.type !== "Ai" || (before && !samePublishedSeatDeck(before, after))) {
+        if (bindings === original) bindings = { ...original };
+        delete bindings[seat];
+      }
     }
   }
-  edits?.shift();
-  const bindings = updateHostedGameSleeves(room.localSleeves, mutation, localSleeve);
-  if (!bindings) return false;
+  if (accepted?.mutation.type === "SetKind") {
+    bindings = updateHostedGameSleeves(bindings, accepted.mutation, accepted.localSleeve) ?? bindings;
+  }
+  if (bindings === original) return false;
   room.localSleeves = bindings;
   return true;
 }
@@ -2825,7 +2885,7 @@ function handleServerHostMessage(
       return !before || before.kind.type !== "JoinedHuman";
     });
     const room = get().hostSession;
-    if (room && applyPublishedHostSleeveEdit(room, prior, data.slots)) {
+    if (room && ws === hostWs && applyPublishedHostSleeveEdit(ws, room, prior, data.slots)) {
       const stored = loadWsSession();
       if (stored?.hostSession && held.session && stored.gameCode === held.session.gameCode) {
         saveWsSession({ ...stored, hostSession: room }, held.session);
@@ -2837,8 +2897,7 @@ function handleServerHostMessage(
     }
   } else if (msg.type === "Error") {
     const data = msg.data as { message: string; code?: string };
-    const room = get().hostSession;
-    if (room) pendingHostSleeveEdits.get(room)?.shift();
+    pendingHostSleeveEdits.get(ws)?.shift();
     console.error("Host error:", data.message);
     get().showToast(
       data.code === "code_in_use"
@@ -2919,6 +2978,7 @@ async function openServerHostSocket(
     handleServerHostMessage(set, get, socket.ws, msg, url, held, requestedCode);
   };
   socket.ws.onerror = () => {
+    pendingHostSleeveEdits.delete(socket.ws);
     if (!gameStartedFired && hostWs === socket.ws) {
       hostWs = null;
       onReopen();
@@ -2926,6 +2986,7 @@ async function openServerHostSocket(
   };
   socket.ws.onclose = () => {
     stopPing();
+    pendingHostSleeveEdits.delete(socket.ws);
     if (!gameStartedFired && hostWs === socket.ws) {
       hostWs = null;
       onReopen();
@@ -3695,9 +3756,9 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
             data: { mutation },
           }));
           if (room && mutation.type !== "Start") {
-            const edits = pendingHostSleeveEdits.get(room) ?? [];
+            const edits = pendingHostSleeveEdits.get(serverSocket) ?? [];
             edits.push({ mutation, localSleeve });
-            pendingHostSleeveEdits.set(room, edits);
+            pendingHostSleeveEdits.set(serverSocket, edits);
           }
           return;
         }

@@ -295,14 +295,13 @@ function portableSleeveMetadata(raw: string | null): string | null {
   for (const entry of Object.values(metadata)) {
     if (!isRecord(entry) || !("sleeve" in entry)) continue;
     const sleeve = readDeckSleeve(entry.sleeve);
-    if (!sleeve) {
-      delete entry.sleeve;
-      changed = true;
-    } else if (sleeve.choice !== "profileDefault") {
+    if (!sleeve) delete entry.sleeve;
+    else if (sleeve.choice === "profileDefault") entry.sleeve = sleeve;
+    else {
       const { pattern, color } = sleeve.choice;
       entry.sleeve = { choice: { pattern, color }, updatedAt: sleeve.updatedAt };
-      changed = true;
     }
+    changed = true;
   }
   return changed ? JSON.stringify(metadata) : raw;
 }
@@ -502,7 +501,8 @@ export function applyBackup(
   const localPreferences = parseRecord(localStorage.getItem(PREFERENCES_KEY));
   const localProfile = localPreferences && isRecord(localPreferences.state)
     ? readProfileSleeve(localPreferences.state.defaultSleeve) : null;
-  const matchingLocalDecks = Object.entries(loadDeckMetaMap()).filter(([name, meta]) =>
+  const localMetadata = loadDeckMetaMap();
+  const matchingLocalDecks = Object.entries(localMetadata).filter(([name, meta]) =>
     typeof meta?.sleeve?.choice === "object" && meta.sleeve.choice.custom &&
     Object.prototype.hasOwnProperty.call(backup.decks, name) && localStorage.getItem(STORAGE_KEY_PREFIX + name) === backup.decks[name]);
 
@@ -533,9 +533,13 @@ export function applyBackup(
   let decksImported = 0;
   let decksSkippedMalformed = 0;
   const malformedKeys: string[] = [];
+  const conflictingDeckNames: string[] = [];
   for (const [name, raw] of Object.entries(backup.decks)) {
     const storageKey = STORAGE_KEY_PREFIX + name;
-    if (mode === "merge" && localStorage.getItem(storageKey) != null) continue;
+    if (localDeckNamesBeforeImport.has(name)) {
+      if (localStorage.getItem(storageKey) !== raw) conflictingDeckNames.push(name);
+      continue;
+    }
     if (!isParseableJson(raw)) {
       decksSkippedMalformed += 1;
       malformedKeys.push(storageKey);
@@ -596,6 +600,24 @@ export function applyBackup(
         if (remote && remoteSleeve) remote.sleeve = restoreDeckOverlay(remoteSleeve, entry.sleeve);
       }
       metadata = JSON.stringify(incoming);
+    }
+  }
+  if (metadata !== null && conflictingDeckNames.length > 0) {
+    const incoming = parseRecord<unknown>(metadata);
+    if (incoming) {
+      const entries = new Map(Object.entries(incoming));
+      for (const name of conflictingDeckNames) {
+        const local = Object.hasOwn(localMetadata, name) ? localMetadata[name] : undefined;
+        const sleeve = readDeckSleeve(local?.sleeve);
+        const remote = entries.get(name);
+        if (isRecord(remote)) {
+          if (sleeve) remote.sleeve = sleeve;
+          else delete remote.sleeve;
+        } else if (local && sleeve) {
+          entries.set(name, { addedAt: local.addedAt, sleeve });
+        }
+      }
+      metadata = JSON.stringify(Object.fromEntries(entries));
     }
   }
   writeValidated(DECK_METADATA_KEY, metadata, true);
