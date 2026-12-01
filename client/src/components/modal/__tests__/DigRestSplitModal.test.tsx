@@ -85,7 +85,7 @@ describe("DigRestSplitModal keyboard/button reordering", () => {
 
     // Move "Bravo" (index 1, bottom pile) one slot earlier — across the
     // boundary and onto the top.
-    fireEvent.click(screen.getByRole("button", { name: "Move Bravo earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Bravo at position 2 earlier" }));
     expect(submittedArrangement()).toEqual([42, 41]);
   });
 
@@ -103,7 +103,7 @@ describe("DigRestSplitModal keyboard/button reordering", () => {
     });
 
     // Focus lives on a per-card control; ArrowRight moves that card later.
-    const cosmoEarlier = screen.getByRole("button", { name: "Move Cosmo earlier" });
+    const cosmoEarlier = screen.getByRole("button", { name: "Move Cosmo at position 3 earlier" });
     fireEvent.keyDown(cosmoEarlier, { key: "ArrowLeft" });
     expect(submittedArrangement()).toEqual([41, 43, 42]);
   });
@@ -123,12 +123,12 @@ describe("DigRestSplitModal keyboard/button reordering", () => {
     });
 
     // Bravo is the first BOTTOM card; moving it earlier would put it on top.
-    expect(screen.getByRole("button", { name: "Move Bravo earlier" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Bravo at position 2 earlier" })).toBeDisabled();
     // Alpha is the only TOP card; moving it later would push it to the bottom.
-    expect(screen.getByRole("button", { name: "Move Alpha later" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Alpha at position 1 later" })).toBeDisabled();
 
     // Within the bottom pile the owner's CR 401.4 choice is still live.
-    fireEvent.click(screen.getByRole("button", { name: "Move Cosmo earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Cosmo at position 3 earlier" }));
     expect(submittedArrangement()).toEqual([41, 43, 42]);
   });
 

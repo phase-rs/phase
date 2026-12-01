@@ -31,7 +31,7 @@ use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
-use engine::types::statics::{ProhibitionScope, StaticMode};
+use engine::types::statics::{ProhibitionScope, SearchProhibitionSubject, StaticMode};
 use engine::types::zones::Zone;
 
 const PRISHE_ORACLE: &str = "Search your library for a basic land card or Town card, \
@@ -139,6 +139,7 @@ fn prishe_wanderings_muzzled_search_discards_unmatched_reflexive() {
         .add_creature(P0, "Muzzle", 1, 1)
         .with_static(StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         });
     scenario.add_card_to_library_top(P0, "Some Card");
 

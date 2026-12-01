@@ -1110,6 +1110,7 @@ fn set_copied_kind_controller(kind: &mut StackEntryKind, controller: PlayerId) {
 }
 
 fn set_resolved_controller_recursive(ability: &mut ResolvedAbility, controller: PlayerId) {
+    ability.context.resolving_controller = None;
     ability.controller = controller;
     for (_, child) in ability.child_links_mut() {
         set_resolved_controller_recursive(child, controller);

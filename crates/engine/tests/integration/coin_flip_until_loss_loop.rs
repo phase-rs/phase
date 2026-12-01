@@ -15,8 +15,11 @@
 //!   reject the old parser's unsupported stub. The no-Thumb runtime already looped
 //!   through the first loss and paid one trigger per won flip.
 //! * THUMB REGRESSIONS (fail on revert): won-flip observers across repeated keep prompts
-//!   (Zndrsplt, Okaun) and a zone-change observer when the kept win's flip run completes
-//!   and the parent continuation pauses on a draw replacement (Strongbox + dredge).
+//!   (Zndrsplt, Okaun); a zone-change observer when the kept win's own outcome pauses on a
+//!   draw replacement (Strongbox + dredge: "sacrifice this artifact and draw three cards" is
+//!   one outcome); and a won-flip observer when the kept win's run completes and the parent
+//!   continuation pauses on a draw replacement (Chaotic Strike + Toothy and Zndrsplt +
+//!   dredge).
 //! * LOGICAL-OWNER REGRESSION: Joint Exploration's resumed scry passes an Enduring
 //!   Renewal creature move before pausing on optional land placement. Konrad observes
 //!   that move once, using the queued context as the collection witness (no ledger claim).
@@ -34,7 +37,9 @@ use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::parse_oracle_text;
-use engine::types::ability::{CoinFlipResult, CoinFlipRun, Effect, TargetFilter, TargetRef};
+use engine::types::ability::{
+    CoinFlipResult, CoinFlipRun, Effect, EffectKind, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::counter::CounterType;
@@ -52,6 +57,7 @@ const ZNDRSPLT: &str = "Partner with Okaun, Eye of Chaos (When this creature ent
 const OKAUN: &str = "Partner with Zndrsplt, Eye of Wisdom (When this creature enters, target player may put Zndrsplt into their hand from their library, then shuffle.)\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhenever a player wins a coin flip, double Okaun's power and toughness until end of turn.";
 const TOOTHY: &str = "Whenever you win a coin flip, put a +1/+1 counter on Toothy and Zndrsplt.\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhen Toothy and Zndrsplt leaves the battlefield, draw a card for each +1/+1 counter on Toothy and Zndrsplt.";
 const KRARK: &str = "If you would flip a coin, instead flip two coins and ignore one.";
+const CHAOTIC_STRIKE: &str = "Cast this spell only during combat after blockers are declared.\nFlip a coin. If you win the flip, target creature gets +1/+1 until end of turn.\nDraw a card.";
 
 const ZNDRSPLT_NAME: &str = "Zndrsplt, Eye of Wisdom";
 const OKAUN_NAME: &str = "Okaun, Eye of Chaos";
@@ -987,6 +993,15 @@ fn strongbox_zone_observer(dredge: bool) {
             if *object_id == strongbox
     )), "the kept win sacrificed Strongbox");
     if dredge {
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved { kind: EffectKind::FlipCoins, source_id, .. }
+                    if *source_id == strongbox
+            )),
+            "CR 608.2c: the draw belongs to the won outcome, so its dredge choice pauses \
+             the coin run before it completes"
+        );
         let WaitingFor::ReplacementChoice {
             player, candidates, ..
         } = runner.state().waiting_for.clone()
@@ -1020,12 +1035,88 @@ fn strongbox_zone_observer(dredge: bool) {
     assert_eq!(
         hand_size(&runner, P0) - hand_before,
         3,
-        "the parent draw completed"
+        "the won outcome drew three cards"
     );
     assert_eq!(
         life_before - runner.state().players[1].life,
         1,
         "CR 603.2c: Strongbox's sacrifice triggers exactly one opponent life loss"
+    );
+}
+
+/// CR 603.2c + CR 603.3: a won-flip observer waits through the parent instruction's draw
+/// choice after the kept run completes. Chaotic Strike's "Draw a card." is its own sentence,
+/// outside the outcome (CR 608.2c), so the kept win's pump completes the run and the parent
+/// draw pauses on dredge (CR 614.1a, CR 705.2).
+#[test]
+fn krarks_thumb_chaotic_strike_keeps_won_flip_observer_through_parent_dredge() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::EndCombat);
+    stock_libraries(&mut scenario);
+    let toothy = add_toothy(&mut scenario, P0);
+    scenario.add_artifact_from_oracle(P0, "Krark's Thumb", KRARK);
+    scenario.add_creature_to_graveyard(P0, "Stinkweed Imp", 1, 2)
+        .from_oracle_text_with_keywords(&["Flying", "Dredge"], "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)");
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Chaotic Strike", true, CHAOTIC_STRIKE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(toothy).commit();
+    let hand_before = hand_size(&runner, P0);
+    pin(&mut runner, &[W, L]);
+
+    let mut events = resolve_combat_trigger(&mut runner, spell);
+    let keep_events = keep_mixed_coin(&mut runner, W);
+    assert!(
+        keep_events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved { kind: EffectKind::FlipCoins, source_id, .. }
+                if *source_id == spell
+        )),
+        "the kept win's run completed before the parent draw"
+    );
+    events.extend(keep_events);
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "required dredge prompt on the parent draw: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.source_name == "Stinkweed Imp"));
+    events.extend(
+        runner
+            .act(GameAction::ChooseReplacement { index: 1 })
+            .expect("decline dredge and draw the card")
+            .events,
+    );
+    events.extend(drive_to_rest(&mut runner));
+
+    assert_eq!(flips(&events), vec![(P0, W)]);
+    assert_eq!(
+        hand_size(&runner, P0) - hand_before,
+        1,
+        "the parent draw completed"
+    );
+    assert_eq!(
+        plus_counters(&runner, toothy),
+        1,
+        "CR 603.2c: the kept win triggers Toothy and Zndrsplt once"
     );
 }
 
