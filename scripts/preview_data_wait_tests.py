@@ -336,7 +336,7 @@ class PublishWiringTests(unittest.TestCase):
         for run in _run_strings(self.build) + _run_strings(self.publication):
             self.assertNotRegex(run, r"data_deadline_epoch")
 
-    def publish(self, contract: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+    def publish(self, contract: str, attempt: int = 1) -> tuple[subprocess.CompletedProcess, list[str]]:
         """Runs the shipped publish step over a checkout holding `contract`, and
         returns it with every upload the step managed to make."""
         runs = [run for run in _run_strings(self.publication) if "binaries=(" in run]
@@ -360,6 +360,7 @@ class PublishWiringTests(unittest.TestCase):
                 ["bash", "-c", self.publication["jobs"]["publish"]["steps"][0]["run"] + "\n" + runs[0]],
                 cwd=work,
                 env={**env, "PATH": f"{stubs}:{os.environ['PATH']}", "TMPDIR": tmp, "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": str(work / "outputs"),
+                     "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": str(attempt),
                      "BUCKET": str(Path(tmp, "bucket")), "UPLOAD_LOG": str(log)},
                 capture_output=True,
                 text=True,
@@ -386,6 +387,16 @@ class PublishWiringTests(unittest.TestCase):
         self.assertEqual(self.printed_set(result.stdout, "desktop-platforms.txt"), built)
         self.assertEqual(self.printed_set(result.stdout, "this job publishes"), built)
         self.assertIn("put phase-rs-data/desktop/preview-server.json", uploads)
+
+    def test_republishing_one_fingerprint_uses_fresh_immutable_objects(self) -> None:
+        published = []
+        for attempt in (1, 2):
+            result, uploads = self.publish(CONTRACT.read_text(encoding="utf-8"), attempt)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            objects = {key for key in uploads if key.startswith("put phase-rs-data/desktop/preview-server/")}
+            self.assertEqual(len(objects), 8)
+            published.append(objects)
+        self.assertTrue(published[0].isdisjoint(published[1]))
 
     def test_a_listed_triple_publish_does_not_carry_stops_before_publication(self) -> None:
         # A triple this job builds and the contract lists, absent from the step's
