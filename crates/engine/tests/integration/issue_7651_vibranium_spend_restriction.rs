@@ -16,7 +16,8 @@
 //! restricted `{T}: Add {C}` ability (CR 111.3, CR 106.6). These tests drive
 //! that chain through the production pipeline for each printed creator —
 //! Mound activation, Mech entry, and crewed Mech attack — and prove the
-//! resulting mana pays for artifact spells only.
+//! resulting mana can't be spent to cast a nonartifact spell (it still pays
+//! for artifact spells and for activation costs).
 
 use engine::game::casting::can_cast_object_now;
 use engine::game::combat::AttackTarget;
@@ -175,7 +176,8 @@ fn assert_printed_vibranium_token(runner: &GameRunner, token: ObjectId) {
 
 /// CR 106.6 + CR 605.1a: untap the token, activate its catalog-injected
 /// `{T}: Add {C}` mana ability, and prove the pool holds exactly one
-/// artifact-only `{C}` — the ability a lookup revert would leave absent.
+/// restricted `{C}` (barred only from nonartifact spells) — the ability a
+/// lookup revert would leave absent.
 fn activate_token_for_restricted_mana(board: &mut Board) {
     board
         .runner
@@ -284,8 +286,8 @@ fn vibranium_floating_mana_pays_for_artifact_spells_only() {
 
 /// CR 111.10w + CR 106.6 + CR 111.3 (V4): activating printed The Great
 /// Mound's `{3}, {T}` ability creates one tapped Indestructible Vibranium
-/// token through the catalog path, and its `{C}` pays for artifact spells
-/// only.
+/// token through the catalog path, and its `{C}` can't be spent to cast a
+/// nonartifact spell.
 #[test]
 fn printed_great_mound_activation_creates_restricted_vibranium() {
     let Some(db) = shared_card_db() else { return };
@@ -340,8 +342,8 @@ fn printed_great_mound_activation_creates_restricted_vibranium() {
 
 /// CR 603.6a + CR 111.10w + CR 106.6 (V5): casting printed Vibranium Mining
 /// Mech resolves it to the battlefield and its enters trigger creates one
-/// tapped Indestructible Vibranium token whose `{C}` pays for artifact
-/// spells only.
+/// tapped Indestructible Vibranium token whose `{C}` can't be spent to
+/// cast a nonartifact spell.
 #[test]
 fn printed_mech_entry_creates_restricted_vibranium() {
     let Some(db) = shared_card_db() else { return };
@@ -387,8 +389,8 @@ fn printed_mech_entry_creates_restricted_vibranium() {
 
 /// CR 702.122a + CR 508.3a + CR 111.10w (V6): a printed Vibranium Mining
 /// Mech crewed by Grizzly Bears attacks and its attack trigger creates one
-/// more tapped Indestructible Vibranium token whose `{C}` pays for artifact
-/// spells only. The attack token is selected by set-difference against the
+/// more tapped Indestructible Vibranium token whose `{C}` can't be spent to
+/// cast a nonartifact spell. The attack token is selected by set-difference against the
 /// baseline battlefield snapshot, so the test holds whether or not setup
 /// entry queued the ETB: asserting the setup token cannot pass.
 #[test]

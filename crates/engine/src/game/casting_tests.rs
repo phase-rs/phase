@@ -58635,7 +58635,7 @@ fn has_source_controller_cant_cast(state: &GameState) -> bool {
 /// Printed-Conduit board for the gate/completion tests (V1/V2/V3): a real
 /// Conduit of Worlds on the battlefield, real Grizzly Bears in the graveyard
 /// (a funded `{1}{G}` target), a real Memnite in hand (the `{0}` prior-cast
-/// probe), and two real Forests. CR 305.1 + CR 602.5d: the `{T}` ability
+/// probe), and two real Forests. CR 307.1 + CR 602.5d: the `{T}` ability
 /// activates only as a sorcery, so the board sits at P0's pre-combat main
 /// with priority. Returns the runner plus the Conduit, Bears, and Memnite ids.
 fn setup_printed_conduit() -> (
