@@ -39476,15 +39476,16 @@ fn is_blocked_by_cant_be_cast_with(
         return false;
     }
     crate::game::perf_counters::record_static_full_scan();
-    // CR 702.26b + CR 604.1: Functioning gate owned by `battlefield_active_statics`
-    // — including the per-static `condition` check; no inline duplication needed.
-    for (bf_obj, def) in super::functioning_abilities::battlefield_active_statics(state) {
+    // CR 113.6p + CR 311.2 + CR 604.1: Functioning gate owned by
+    // `game_active_statics` — including command-zone Planes and the per-static
+    // `condition` check; no inline duplication needed.
+    for (source_obj, def) in super::functioning_abilities::game_active_statics(state) {
         let StaticMode::CantBeCast { ref who } = def.mode else {
             continue;
         };
 
         // CR 101.2: Check if the caster is in the affected scope.
-        if !casting_prohibition_scope_matches(who, caster, bf_obj, state) {
+        if !casting_prohibition_scope_matches(who, caster, source_obj, state) {
             continue;
         }
 
@@ -39495,7 +39496,7 @@ fn is_blocked_by_cant_be_cast_with(
                     state,
                     spell_obj,
                     affected,
-                    bf_obj,
+                    source_obj,
                     caster,
                     fused,
                     announced_x,
@@ -39524,10 +39525,10 @@ fn is_blocked_by_cant_be_cast_with(
         // Angelic Arbiter restricts only opponents who attacked with a creature
         // this turn. Evaluated against the CASTER (CR 109.5), not the source's
         // controller. The source-relative `def.condition` functioning gate is
-        // already applied upstream by `battlefield_active_statics`, so this is the
+        // already applied upstream by `game_active_statics`, so this is the
         // only additional gate needed — do NOT re-evaluate `def.condition` here.
         if let Some(ref cond) = def.per_player_condition {
-            if !restrictions::evaluate_condition(state, caster, bf_obj.id, cond) {
+            if !restrictions::evaluate_condition(state, caster, source_obj.id, cond) {
                 continue;
             }
         }

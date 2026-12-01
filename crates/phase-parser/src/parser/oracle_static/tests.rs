@@ -26447,6 +26447,9 @@ fn prahv_exact_oracle_preserves_restrictions_and_chaos_hand_size_trigger() {
     );
 }
 
+// Synthetic boundary case: no printed card has this exact paid-tail shape;
+// Prahv is the nearest printed witness. This checks parser ownership and
+// fail-closed rejection, not support for a card's semantics.
 #[test]
 fn unsupported_leading_if_attack_restriction_does_not_become_unconditional() {
     let def = parse_static_line(

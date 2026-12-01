@@ -1304,7 +1304,84 @@ fn parse_leading_if_per_player_condition(text: &str) -> Option<ParsedCondition> 
         } if filter.is_none() || filter == Some(TargetFilter::Typed(TypedFilter::creature())) => {
             Some(ParsedCondition::YouAttackedThisTurn)
         }
-        other => Some(other),
+        // Keep every other parsed condition explicit. This is deliberately
+        // exhaustive: adding a new ParsedCondition variant must force its
+        // per-player restriction semantics to be classified here instead of
+        // silently inheriting this parser's fallback behavior.
+        other @ ParsedCondition::SourceMatchesFilter { .. }
+        | other @ ParsedCondition::SourceInZone { .. }
+        | other @ ParsedCondition::SourceIsAttacking
+        | other @ ParsedCondition::SourceIsAttackingOrBlocking
+        | other @ ParsedCondition::SourceIsBlocked
+        | other @ ParsedCondition::SourcePowerAtLeast { .. }
+        | other @ ParsedCondition::SourceHasCounterAtLeast { .. }
+        | other @ ParsedCondition::SourceHasNoCounter { .. }
+        | other @ ParsedCondition::SourceEnteredThisTurn
+        | other @ ParsedCondition::SourceAttackedThisTurn
+        | other @ ParsedCondition::SourceIsCreature
+        | other @ ParsedCondition::SourceAttachedTo { .. }
+        | other @ ParsedCondition::SourceUntappedAttachedTo { .. }
+        | other @ ParsedCondition::SourceLacksKeyword { .. }
+        | other @ ParsedCondition::SourceIsColor { .. }
+        | other @ ParsedCondition::FirstSpellThisGame
+        | other @ ParsedCondition::OpponentSearchedLibraryThisTurn
+        | other @ ParsedCondition::BeenAttackedThisStep
+        | other @ ParsedCondition::ZoneCardCountAtLeast { .. }
+        | other @ ParsedCondition::ZoneCardTypeCountAtLeast { .. }
+        | other @ ParsedCondition::ZoneCoreTypeCardCountAtLeast { .. }
+        | other @ ParsedCondition::ZoneSubtypeCardCountAtLeast { .. }
+        | other @ ParsedCondition::OpponentPoisonAtLeast { .. }
+        | other @ ParsedCondition::HandSizeExact { .. }
+        | other @ ParsedCondition::HandSizeOneOf { .. }
+        | other @ ParsedCondition::QuantityVsEachOpponent { .. }
+        | other @ ParsedCondition::QuantityComparison { .. }
+        | other @ ParsedCondition::CreaturesYouControlTotalPowerAtLeast { .. }
+        | other @ ParsedCondition::YouControlLandSubtypeAny { .. }
+        | other @ ParsedCondition::YouControlSubtypeCountAtLeast { .. }
+        | other @ ParsedCondition::YouControlCoreTypeCountAtLeast { .. }
+        | other @ ParsedCondition::YouControlColorPermanentCountAtLeast { .. }
+        | other @ ParsedCondition::YouControlSubtypeOrGraveyardCardSubtype { .. }
+        | other @ ParsedCondition::YouControlLegendaryCreature
+        | other @ ParsedCondition::YouControlNamedPlaneswalker { .. }
+        | other @ ParsedCondition::ControlsCreatureWithKeyword { .. }
+        | other @ ParsedCondition::YouControlCreatureWithPowerAtLeast { .. }
+        | other @ ParsedCondition::YouControlCreatureWithPt { .. }
+        | other @ ParsedCondition::YouControlAnotherColorlessCreature
+        | other @ ParsedCondition::YouControlSnowPermanentCountAtLeast { .. }
+        | other @ ParsedCondition::YouControlDifferentPowerCreatureCountAtLeast { .. }
+        | other @ ParsedCondition::YouControlLandsWithSameNameAtLeast { .. }
+        | other @ ParsedCondition::YouControlNoCreatures
+        | other @ ParsedCondition::YouAttackedThisTurn
+        | other @ ParsedCondition::YouAttackedSourceControllerThisTurn
+        | other @ ParsedCondition::YouAttackedWithAtLeast { .. }
+        | other @ ParsedCondition::YouPlayedLandThisTurn
+        | other @ ParsedCondition::YouCastSpellThisTurn { .. }
+        | other @ ParsedCondition::YouCastNoncreatureSpellThisTurn
+        | other @ ParsedCondition::YouCastSpellCountAtLeast { .. }
+        | other @ ParsedCondition::YouGainedLifeThisTurn
+        | other @ ParsedCondition::YouCreatedTokenThisTurn
+        | other @ ParsedCondition::YouDiscardedCardThisTurn
+        | other @ ParsedCondition::YouSacrificedArtifactThisTurn
+        | other @ ParsedCondition::CreatureDiedThisTurn
+        | other @ ParsedCondition::YouHadCreatureEnterThisTurn
+        | other @ ParsedCondition::YouHadAngelOrBerserkerEnterThisTurn
+        | other @ ParsedCondition::YouHadArtifactEnterThisTurn
+        | other @ ParsedCondition::BattlefieldEntriesThisTurn { .. }
+        | other @ ParsedCondition::CardsLeftYourGraveyardThisTurnAtLeast { .. }
+        | other @ ParsedCondition::PlayerCountAtLeast { .. }
+        | other @ ParsedCondition::HasCityBlessing
+        | other @ ParsedCondition::HasEnduringStory
+        | other @ ParsedCondition::CompletedDungeon { .. }
+        | other @ ParsedCondition::IsMonarch
+        | other @ ParsedCondition::HasMaxSpeed
+        | other @ ParsedCondition::IsYourTurn
+        | other @ ParsedCondition::IsOpponentsTurn
+        | other @ ParsedCondition::CurrentPhaseIs { .. }
+        | other @ ParsedCondition::SpellTargetsFilter { .. }
+        | other @ ParsedCondition::ControlsCommander { .. }
+        | other @ ParsedCondition::And { .. }
+        | other @ ParsedCondition::Or { .. }
+        | other @ ParsedCondition::Not { .. } => Some(other),
     }
 }
 
@@ -4982,6 +5059,9 @@ mod per_player_conditional_prohibition_tests {
         assert_eq!(def.condition, None);
     }
 
+    // Synthetic boundary case: no printed card has this exact paid-tail shape;
+    // Prahv is the nearest printed witness. This checks parser ownership and
+    // fail-closed rejection, not support for a card's semantics.
     #[test]
     fn leading_if_unsupported_attack_tail_declines() {
         let text =
