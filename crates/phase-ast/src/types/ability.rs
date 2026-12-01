@@ -15662,10 +15662,14 @@ pub enum QuantityRef {
     /// payments made for the source spell. Used by Squad so its payment count
     /// remains distinct from Kicker's CR 702.33 payment model.
     AdditionalCostPaymentCount,
-    /// CR 113.2c + CR 702.153b/702.56b/702.157b/702.175b: Number of
-    /// non-kicker additional-cost payments made for one independently
-    /// functioning keyword origin on the source spell/permanent.
+    /// Payment facts for independently tracked additional costs of the
+    /// source spell or the spell that became the source permanent.
     AdditionalCostPaymentCountFor {
+        #[serde(
+            default,
+            skip_serializing_if = "AdditionalCostPaymentMeasure::is_elections"
+        )]
+        measure: AdditionalCostPaymentMeasure,
         origin: AdditionalCostOrigin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin_ordinal: Option<u32>,
@@ -20579,6 +20583,8 @@ impl TapCreaturesRequirement {
 pub struct SacrificeCost {
     pub target: TargetFilter,
     pub requirement: SacrificeRequirement,
+    /// Set by the spell parser when a subsequent clause refers to this cost.
+    pub printed_additional_cost_ordinal: Option<u32>,
 }
 
 impl SacrificeCost {
@@ -20586,14 +20592,12 @@ impl SacrificeCost {
         Self {
             target,
             requirement,
+            printed_additional_cost_ordinal: None,
         }
     }
 
     pub fn count(target: TargetFilter, count: u32) -> Self {
-        Self {
-            target,
-            requirement: SacrificeRequirement::count(count),
-        }
+        Self::new(target, SacrificeRequirement::count(count))
     }
 }
 
@@ -20603,7 +20607,7 @@ impl serde::Serialize for SacrificeCost {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let field_count = 2;
+        let field_count = 2 + usize::from(self.printed_additional_cost_ordinal.is_some());
         let mut st = serializer.serialize_struct("SacrificeCost", field_count)?;
         st.serialize_field("target", &self.target)?;
         match &self.requirement {
@@ -20613,6 +20617,9 @@ impl serde::Serialize for SacrificeCost {
             | SacrificeRequirement::All => {
                 st.serialize_field("requirement", &self.requirement)?;
             }
+        }
+        if let Some(ordinal) = self.printed_additional_cost_ordinal {
+            st.serialize_field("printed_additional_cost_ordinal", &ordinal)?;
         }
         st.end()
     }
@@ -20639,27 +20646,35 @@ impl<'de> serde::Deserialize<'de> for SacrificeCost {
                 let mut target: Option<TargetFilter> = None;
                 let mut count: Option<u32> = None;
                 let mut requirement: Option<SacrificeRequirement> = None;
+                let mut printed_additional_cost_ordinal = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "target" => target = Some(map.next_value()?),
                         "count" => count = Some(map.next_value()?),
                         "requirement" => requirement = Some(map.next_value()?),
+                        "printed_additional_cost_ordinal" => {
+                            printed_additional_cost_ordinal = Some(map.next_value()?);
+                        }
                         other => {
                             return Err(de::Error::unknown_field(
                                 other,
-                                &["target", "count", "requirement"],
+                                &[
+                                    "target",
+                                    "count",
+                                    "requirement",
+                                    "printed_additional_cost_ordinal",
+                                ],
                             ))
                         }
                     }
                 }
                 let target = target.ok_or_else(|| de::Error::missing_field("target"))?;
-                if let Some(req) = requirement {
-                    return Ok(SacrificeCost {
-                        target,
-                        requirement: req,
-                    });
-                }
-                Ok(SacrificeCost::count(target, count.unwrap_or(1)))
+                Ok(SacrificeCost {
+                    target,
+                    requirement: requirement
+                        .unwrap_or_else(|| SacrificeRequirement::count(count.unwrap_or(1))),
+                    printed_additional_cost_ordinal,
+                })
             }
         }
 
@@ -22261,6 +22276,8 @@ pub enum AdditionalCostOrigin {
     /// dedicated origin distinguishes a promised gift from an unrelated optional
     /// additional cost and lets the UI present Gift-specific promise copy.
     Gift,
+    /// An additional cost declared by the spell's own rules text.
+    Printed,
     #[default]
     Other,
 }
@@ -22269,6 +22286,22 @@ impl AdditionalCostOrigin {
     #[allow(clippy::trivially_copy_pass_by_ref)]
     pub fn is_other(value: &Self) -> bool {
         matches!(value, AdditionalCostOrigin::Other)
+    }
+}
+
+/// Which fact to read from an additional-cost payment record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum AdditionalCostPaymentMeasure {
+    #[default]
+    Elections,
+    /// Number of objects attributed to completed sacrifice payments.
+    ObjectsPaid,
+}
+
+impl AdditionalCostPaymentMeasure {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn is_elections(value: &Self) -> bool {
+        matches!(value, Self::Elections)
     }
 }
 

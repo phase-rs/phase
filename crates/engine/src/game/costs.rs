@@ -4052,6 +4052,7 @@ pub(crate) fn single_choice_payment(cost: &AbilityCost) -> Option<SingleChoicePa
         AbilityCost::Sacrifice(SacrificeCost {
             target,
             requirement: SacrificeRequirement::Count { count: 1 },
+            ..
         }) => Some(SingleChoicePayment::SacrificeOne { target }),
         AbilityCost::Discard {
             count: QuantityExpr::Fixed { value: 1 },

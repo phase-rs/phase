@@ -22,19 +22,20 @@ use super::ability::is_zero_usize;
 use super::ability::{
     default_target_filter_permanent, legacy_trigger_entry_list,
     materialize_legacy_printed_trigger_entries, AbilityCost, AbilityDefinition, AdditionalCost,
-    AdditionalCostInstance, AdditionalCostInstancePayment, AttackSubject, BeholdCostAction,
-    CastTimingPermission, CastVariantPaid, CastingPermission, CategoryChooserScope, ChoiceType,
-    ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute, CoinFlipResult, ContinuousModification,
-    ControlWindow, CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose,
-    CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot, DelayedTriggerCondition,
-    DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
-    EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
-    LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
-    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
-    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
-    TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
+    AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid, CastingPermission,
+    CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
+    CoinFlipResult, ContinuousModification, ControlWindow, CopiableValues, CopyChooseScope,
+    CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection,
+    DamageContextSnapshot, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
+    DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
+    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
+    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
+    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TargetFilter, TargetRef,
+    ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
+    TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -12597,6 +12598,8 @@ pub enum DeferredSpellSacrifice {
     Selected {
         object_id: ObjectId,
         filter: TargetFilter,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<AdditionalCostInstanceKey>,
     },
     /// CR 701.21a: "sacrifice all <filter>"; membership is read at the commit.
     All { filter: TargetFilter },
@@ -12976,6 +12979,10 @@ pub struct PendingCast {
     /// per-variant payments in `SpellContext::kickers_paid`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_cost_queue: Vec<AdditionalCostInstance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_cost_prompt: Option<AdditionalCostInstanceKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paying_additional_cost: Option<AdditionalCostInstanceKey>,
     /// CR 601.2b + CR 702.48c: Source of the currently pending additional-cost
     /// component. This disambiguates same-shaped costs when a later object
     /// selection resumes payment.
@@ -14132,6 +14139,8 @@ impl PendingCast {
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -70024,6 +70033,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 additional_cost_flow: None,
                 deferred_required_additional_cost: None,
                 additional_cost_queue: Vec::new(),
+                additional_cost_prompt: None,
+                paying_additional_cost: None,
                 additional_cost_source: SpellCostSource::Other,
                 additional_cost_payment_mode: None,
                 deferred_modal_choice: None,
@@ -70775,6 +70786,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,

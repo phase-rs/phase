@@ -7173,6 +7173,22 @@ fn parse_normalized_oracle_ir(
             }
             let cost_lower = cost_line.to_lowercase();
             result.additional_cost = parse_additional_cost_line(&cost_lower, cost_line);
+            if let Some(AdditionalCost::Optional {
+                cost: AbilityCost::Sacrifice(cost),
+                ..
+            }) = &mut result.additional_cost
+            {
+                if trailing_trigger.is_some()
+                    && matches!(
+                        cost.requirement,
+                        crate::types::ability::SacrificeRequirement::ObjectCount { .. }
+                    )
+                {
+                    // A spell face currently exports one printed additional-cost slot.
+                    cost.printed_additional_cost_ordinal = Some(0);
+                }
+            }
+
             if result.additional_cost.is_some() {
                 additional_cost_line.get_or_insert(item_line);
             }

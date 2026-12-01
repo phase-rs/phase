@@ -12449,10 +12449,7 @@ fn ability_cost_reads_filter_population(
     });
     counts_population
         || match cost {
-            AbilityCost::Sacrifice(SacrificeCost {
-                target,
-                requirement: _,
-            }) => has_filter(target),
+            AbilityCost::Sacrifice(SacrificeCost { target, .. }) => has_filter(target),
             AbilityCost::Discard { filter, .. }
             | AbilityCost::Exile { filter, .. }
             | AbilityCost::ReturnToHand { filter, .. }
@@ -37115,6 +37112,7 @@ pub(crate) fn expand_per_counter(base: &AbilityCost, n: u32) -> AbilityCost {
             AbilityCost::Sacrifice(SacrificeCost {
                 target: cost.target.clone(),
                 requirement,
+                printed_additional_cost_ordinal: cost.printed_additional_cost_ordinal,
             })
         }
         AbilityCost::OneOf { costs } => AbilityCost::Composite {

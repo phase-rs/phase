@@ -2304,6 +2304,7 @@ fn turn_face_up_rejects_unsupported_aggregate_and_random_discard_costs() {
 
     // 1. Aggregate sacrifice requirement
     let aggregate_sac_cost = AbilityCost::Sacrifice(SacrificeCost {
+        printed_additional_cost_ordinal: None,
         target: TargetFilter::Any,
         requirement: SacrificeRequirement::Aggregate {
             stat: SacrificeAggregateStat::TotalPower,

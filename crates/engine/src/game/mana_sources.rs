@@ -1536,6 +1536,7 @@ pub(crate) fn has_unambiguous_self_sacrifice_component(cost: &Option<AbilityCost
                     AbilityCost::Sacrifice(SacrificeCost {
                         target: TargetFilter::SelfRef,
                         requirement: SacrificeRequirement::Count { count: 1 },
+                        ..
                     })
                 )
             }) == 1
@@ -6438,6 +6439,7 @@ mod tests {
                 AbilityCost::Sacrifice(SacrificeCost {
                     target: TargetFilter::SelfRef,
                     requirement: SacrificeRequirement::Count { count: 1 },
+                    ..
                 })
             )
         };

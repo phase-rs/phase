@@ -2705,6 +2705,7 @@ pub(crate) fn finalize_persisted_restore(
 ) -> Result<(), PersistedRestoreError> {
     finalize_rules_state(state);
     super::casting_costs::restore_conspire_payment_origin(state);
+    super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_replicate_payment(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
     restore_engine_derived_retarget_prompts(state)?;

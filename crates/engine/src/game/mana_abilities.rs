@@ -11621,6 +11621,7 @@ mod tests {
         pending
             .deferred_sacrificed_permanents
             .push(DeferredSpellSacrifice::Selected {
+                instance: None,
                 object_id: reserved,
                 filter: TargetFilter::Typed(TypedFilter::permanent()),
             });

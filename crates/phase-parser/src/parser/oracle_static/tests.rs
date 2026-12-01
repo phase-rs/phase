@@ -19450,6 +19450,7 @@ fn graveyard_cast_permission_composite_gerund_pay_life_and_sacrifice() {
             AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Or { .. },
                 requirement: SacrificeRequirement::Count { count: 1 },
+                ..
             })
         ),
         "the sacrifice leg must union artifact/creature at count 1, got {:?}",
@@ -19539,6 +19540,7 @@ fn graveyard_cast_permission_maestros_cost_and_exile_rider() {
             AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(TypedFilter { type_filters, .. }),
                 requirement: SacrificeRequirement::Count { count: 1 },
+                ..
             }) if type_filters == &[TypeFilter::Creature]
         ),
         "expected an additional sacrifice-a-creature cost, got {cost:?}"

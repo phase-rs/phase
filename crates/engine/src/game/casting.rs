@@ -22638,11 +22638,11 @@ fn continue_with_prepared(
             }
         }
 
-        // CR 601.2b: Casualty (optional sacrifice) must be declared before targets are
-        // chosen. Detect an effective Casualty cost and route through the deferred target
-        // selection path so the sacrifice prompt appears first.
+        // CR 601.2b: Declare optional sacrifices before choosing targets.
         if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
             .is_some()
+            || casting_costs::printed_linked_additional_cost_instance(state, prepared.object_id)
+                .is_some()
         {
             return casting_costs::begin_keyword_queue_before_targets(
                 state,
@@ -23237,9 +23237,11 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     // targets the spell requires.
     let mut target_slots = build_target_slots(state, &resolved)?;
     if !target_slots.is_empty() {
-        // CR 601.2b: Casualty is an optional sacrifice declared before targets.
+        // CR 601.2b: Declare optional sacrifices before choosing targets.
         if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
             .is_some()
+            || casting_costs::printed_linked_additional_cost_instance(state, prepared.object_id)
+                .is_some()
         {
             return Ok(Vec::new());
         }

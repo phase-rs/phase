@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Spell additional sacrifice costs can carry a typed object-count requirement in card data and pending payment state. Legacy sacrifice count payloads retain their existing encoding."
+  "reason": "Spell additional sacrifice costs can carry a typed object-count requirement in card data and pending payment state. Card data and pending casts can also carry printed additional-cost identity, and the cast snapshot records object counts separately from elections. Legacy sacrifice and election counts retain their existing encoding."
 }

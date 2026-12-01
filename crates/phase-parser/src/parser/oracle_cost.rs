@@ -3340,6 +3340,7 @@ mod tests {
         let AbilityCost::Sacrifice(SacrificeCost {
             target: plain_t,
             requirement,
+            ..
         }) = &plain
         else {
             panic!("expected a Sacrifice cost, got {plain:?}");
@@ -3829,6 +3830,7 @@ mod tests {
                 AbilityCost::Sacrifice(SacrificeCost {
                     target: TargetFilter::Or { .. },
                     requirement: SacrificeRequirement::Count { count: 1 },
+                    ..
                 })
             ),
             "the sacrifice leg must union artifact/creature at count 1, got {:?}",
@@ -3867,6 +3869,7 @@ mod tests {
             let AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(TypedFilter { type_filters, .. }),
                 requirement,
+                ..
             }) = leg
             else {
                 panic!("S6 leg must be a typed Sacrifice, got {leg:?}");
@@ -4511,6 +4514,7 @@ mod tests {
             matches!(&digger, AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(tf),
                 requirement,
+                ..
             }) if requirement.fixed_count() == Some(1)
                 && tf.type_filters == vec![TypeFilter::Land]
                 && !tf.properties.is_empty()),

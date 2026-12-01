@@ -11,17 +11,17 @@ use crate::parser::oracle_util::{apply_bracket_mode, strip_reminder_text, Bracke
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
-    ActivationRestriction, AdditionalCost, AdditionalCostOrigin, AdditionalCostPaymentSource,
-    AggregateFunction, AttachCardinality, AttachSelection, AttackSubject, CardPlayMode,
-    CastFromZoneDriver, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, ChoiceType,
-    ChooseOneOfKind, CombatHistoryScope, Comparator, ContinuousModification, ControllerRef,
-    CopyRetargetPermission, CounterTriggerFilter, DamageChannel, DamageKindFilter,
-    DamageModification, DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp,
-    KickerVariant, ManaContribution, ManaProduction, ModalSelectionCondition,
-    ModalSelectionConstraint, NinjutsuVariant, ObjectScope, ParsedCondition, PlayerFilter,
-    PlayerScope, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef, RenownSubject,
-    ReplacementCondition, ReplacementDefinition, RuntimeHandler, SacrificeCost,
-    SearchSelectionConstraint, StaticCondition, StaticDefinition, TapStateChange,
+    ActivationRestriction, AdditionalCost, AdditionalCostOrigin, AdditionalCostPaymentMeasure,
+    AdditionalCostPaymentSource, AggregateFunction, AttachCardinality, AttachSelection,
+    AttackSubject, CardPlayMode, CastFromZoneDriver, CastManaObjectScope, CastManaSpentMetric,
+    CastVariantPaid, ChoiceType, ChooseOneOfKind, CombatHistoryScope, Comparator,
+    ContinuousModification, ControllerRef, CopyRetargetPermission, CounterTriggerFilter,
+    DamageChannel, DamageKindFilter, DamageModification, DelayedTriggerCondition, Duration, Effect,
+    EffectScope, FilterProp, KickerVariant, ManaContribution, ManaProduction,
+    ModalSelectionCondition, ModalSelectionConstraint, NinjutsuVariant, ObjectScope,
+    ParsedCondition, PlayerFilter, PlayerScope, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, RenownSubject, ReplacementCondition, ReplacementDefinition, RuntimeHandler,
+    SacrificeCost, SearchSelectionConstraint, StaticCondition, StaticDefinition, TapStateChange,
     TargetChoiceTiming, TargetFilter, TokenAttackDestination, TriggerCondition, TriggerDefinition,
     TypeFilter, TypedFilter, UnlessPayModifier,
 };
@@ -3076,6 +3076,7 @@ pub(crate) fn replicate_copy_ability_definition_for_ordinal(
     // (`SpellContext::additional_cost_payment_count`).
     def.repeat_for = Some(QuantityExpr::Ref {
         qty: QuantityRef::AdditionalCostPaymentCountFor {
+            measure: AdditionalCostPaymentMeasure::Elections,
             origin: AdditionalCostOrigin::Replicate,
             origin_ordinal,
         },
@@ -4217,6 +4218,7 @@ pub fn synthesize_squad(face: &mut CardFace) {
             min_count: 1,
             count: QuantityExpr::Ref {
                 qty: QuantityRef::AdditionalCostPaymentCountFor {
+                    measure: AdditionalCostPaymentMeasure::Elections,
                     origin: AdditionalCostOrigin::Squad,
                     origin_ordinal: Some(squad_ordinal),
                 },
@@ -21113,6 +21115,7 @@ mod squad_synthesis_tests {
                     count,
                     QuantityExpr::Ref {
                         qty: QuantityRef::AdditionalCostPaymentCountFor {
+                            measure: AdditionalCostPaymentMeasure::Elections,
                             origin: AdditionalCostOrigin::Squad,
                             origin_ordinal: Some(0),
                         },
@@ -21178,6 +21181,7 @@ mod squad_synthesis_tests {
                     count,
                     QuantityExpr::Ref {
                         qty: QuantityRef::AdditionalCostPaymentCountFor {
+                            measure: AdditionalCostPaymentMeasure::Elections,
                             origin: AdditionalCostOrigin::Squad,
                             origin_ordinal: Some(found_ordinal),
                         },
@@ -21253,6 +21257,7 @@ mod replicate_synthesis_tests {
             execute.repeat_for,
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::AdditionalCostPaymentCountFor {
+                    measure: AdditionalCostPaymentMeasure::Elections,
                     origin: AdditionalCostOrigin::Replicate,
                     origin_ordinal: Some(0),
                 },
@@ -21318,6 +21323,7 @@ mod replicate_synthesis_tests {
                 execute.repeat_for,
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::AdditionalCostPaymentCountFor {
+                        measure: AdditionalCostPaymentMeasure::Elections,
                         origin: AdditionalCostOrigin::Replicate,
                         origin_ordinal: Some(found_ordinal),
                     },

@@ -51659,6 +51659,7 @@ pub mod tests {
                     origin: AdditionalCostOrigin::Replicate,
                     origin_ordinal: 0,
                     count: 1,
+                    objects_paid: 0,
                     grant_source: None,
                 },
             );

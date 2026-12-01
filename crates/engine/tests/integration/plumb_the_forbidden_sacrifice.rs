@@ -1,8 +1,12 @@
 use engine::game::engine::EngineError;
+use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetRef;
+use engine::types::ability::{
+    AdditionalCostInstancePayment, AdditionalCostOrigin, AdditionalCostPaymentMeasure,
+    QuantityExpr, QuantityRef, TargetRef,
+};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PayCostKind, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
@@ -272,4 +276,221 @@ fn eliminate_the_competition_preserves_announced_x() {
     assert!(targets
         .iter()
         .all(|id| runner.state().objects[id].zone == Zone::Graveyard));
+}
+
+const SILVERQUILL: &str = "Flying, vigilance
+Each instant and sorcery spell you cast has casualty 1. (As you cast that spell, you may sacrifice a creature with power 1 or greater. When you do, copy the spell and you may choose new targets for the copy.)";
+const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.
+If a card or token would be put into a graveyard from anywhere, exile it instead.";
+const LEYLINE_OF_THE_VOID: &str =
+    "If this card is in your opening hand, you may begin the game with it on the battlefield.
+If a card would be put into an opponent's graveyard from anywhere, exile it instead.";
+
+fn plumb_with_mana(scenario: &mut GameScenario) -> ObjectId {
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Black);
+    scenario.add_basic_land(P0, ManaColor::Black);
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Plumb the Forbidden", true, PLUMB)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 1,
+        })
+        .id()
+}
+
+fn assert_paid(
+    runner: &GameRunner,
+    spell: ObjectId,
+    origin: AdditionalCostOrigin,
+    objects_paid: i32,
+) {
+    for (measure, expected) in [
+        (AdditionalCostPaymentMeasure::Elections, 1),
+        (AdditionalCostPaymentMeasure::ObjectsPaid, objects_paid),
+    ] {
+        let qty = QuantityExpr::Ref {
+            qty: QuantityRef::AdditionalCostPaymentCountFor {
+                origin,
+                origin_ordinal: Some(0),
+                measure,
+            },
+        };
+        assert_eq!(
+            resolve_quantity(runner.state(), &qty, P0, spell),
+            expected,
+            "{origin:?} {measure:?}"
+        );
+    }
+}
+
+#[test]
+fn plumb_and_granted_casualty_record_separate_payments() {
+    let mut scenario = GameScenario::new();
+    let spell = plumb_with_mana(&mut scenario);
+    let silverquill = scenario
+        .add_creature_from_oracle(P0, "Silverquill, the Disputant", 4, 4, SILVERQUILL)
+        .id();
+    let fodder = add_fodder(&mut scenario);
+    let mut runner = scenario.build();
+
+    cast(&mut runner, spell);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice {
+            origin: AdditionalCostOrigin::Casualty,
+            ..
+        }
+    ));
+    elect_optional_cost(&mut runner);
+    let WaitingFor::PayCost {
+        player: P0,
+        kind: PayCostKind::Sacrifice,
+        count: 1,
+        min_count: 1,
+        choices,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected casualty's one-creature payment");
+    };
+    assert!(choices.contains(&silverquill));
+    // Paying with the grant source leaves only the original spell on the stack.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![silverquill],
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice {
+            origin: AdditionalCostOrigin::Printed,
+            ..
+        }
+    ));
+    elect_optional_cost(&mut runner);
+    pay_sacrifice(&mut runner, &fodder, 1, 2, &fodder);
+
+    assert_cast(&runner, spell);
+    assert_paid(&runner, spell, AdditionalCostOrigin::Casualty, 1);
+    assert_paid(&runner, spell, AdditionalCostOrigin::Printed, 2);
+    for id in [silverquill, fodder[0], fodder[1]] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+}
+
+#[test]
+fn plumb_payment_count_survives_replacement_pause_and_restore() {
+    let mut scenario = GameScenario::new();
+    let spell = plumb_with_mana(&mut scenario);
+    let rest = scenario
+        .add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE)
+        .id();
+    let leyline = scenario
+        .add_enchantment_from_oracle(P1, "Leyline of the Void", LEYLINE_OF_THE_VOID)
+        .id();
+    let fodder = add_fodder(&mut scenario);
+    let mut runner = scenario.build();
+
+    cast(&mut runner, spell);
+    elect_optional_cost(&mut runner);
+    pay_sacrifice(&mut runner, &fodder, 1, 2, &fodder);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
+
+    let saved = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let restored = serde_json::from_value::<PersistedGameState>(saved)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    runner = GameRunner::from_state(restored);
+    for replacement in [rest, leyline] {
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected an ordering choice for each sacrifice");
+        };
+        assert_eq!(candidates.len(), 2);
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == replacement)
+            .unwrap();
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
+    }
+
+    assert_cast(&runner, spell);
+    assert_paid(&runner, spell, AdditionalCostOrigin::Printed, 2);
+    for id in fodder {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+    }
+}
+
+#[test]
+fn linked_sacrifice_is_offered_once_when_a_spell_has_targets() {
+    // Give the spell a target to exercise the pre-target declaration route.
+    let text = PLUMB.replace(
+        "You draw a card and lose 1 life.",
+        "Target player draws a card.",
+    );
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Targeted sacrifice fixture", true, &text)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let fodder = add_fodder(&mut scenario);
+    let mut runner = scenario.build();
+
+    cast(&mut runner, spell);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice {
+            origin: AdditionalCostOrigin::Printed,
+            ..
+        }
+    ));
+    elect_optional_cost(&mut runner);
+    pay_sacrifice(&mut runner, &fodder, 1, 2, &fodder[..1]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .unwrap();
+
+    assert_cast(&runner, spell);
+    assert_paid(&runner, spell, AdditionalCostOrigin::Printed, 1);
+}
+
+#[test]
+fn legacy_additional_cost_quantity_and_payment_decode_as_elections() {
+    let json = serde_json::json!({
+        "type": "AdditionalCostPaymentCountFor", "origin": "Replicate", "origin_ordinal": 0
+    });
+    let qty: QuantityRef = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(
+        qty,
+        QuantityRef::AdditionalCostPaymentCountFor {
+            origin: AdditionalCostOrigin::Replicate,
+            origin_ordinal: Some(0),
+            measure: AdditionalCostPaymentMeasure::Elections,
+        }
+    );
+    assert_eq!(serde_json::to_value(qty).unwrap(), json);
+
+    let json = serde_json::json!({ "origin": "Replicate", "count": 3 });
+    let payment: AdditionalCostInstancePayment = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(
+        payment,
+        AdditionalCostInstancePayment::new(AdditionalCostOrigin::Replicate, 3)
+    );
+    assert_eq!(serde_json::to_value(payment).unwrap(), json);
 }

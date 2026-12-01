@@ -2369,11 +2369,17 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         QuantityRef::AdditionalCostPaymentCountFor {
             origin,
             origin_ordinal,
+            measure,
         } => {
+            use crate::types::ability::AdditionalCostPaymentMeasure;
+            let metric = match measure {
+                AdditionalCostPaymentMeasure::Elections => "additional cost payments",
+                AdditionalCostPaymentMeasure::ObjectsPaid => "objects paid for additional cost",
+            };
             if let Some(ordinal) = origin_ordinal {
-                format!("{origin:?} additional cost payments for instance {ordinal}")
+                format!("{origin:?} {metric} for instance {ordinal}")
             } else {
-                format!("{origin:?} additional cost payments for this spell")
+                format!("{origin:?} {metric} for this spell")
             }
         }
         QuantityRef::ConvokedCreatureCount => "creatures that convoked this spell".into(),
