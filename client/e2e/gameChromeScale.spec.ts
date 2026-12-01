@@ -36,7 +36,7 @@ const battle = gameObjectFactory.named("Invasion of Kamigawa").onBattlefield().w
 });
 const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, index) =>
   forest.inLibrary().ownedBy(seat).withId(200 + seat * 20 + index).params({ card_id: 1 }).build()));
-type ReviewScene = "stack" | "combat" | "access" | "tapped" | "empty";
+type ReviewScene = "stack" | "combat" | "access" | "tapped" | "tap-animation" | "empty";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -75,7 +75,7 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene) {
       ...opponents.map((seat) => forest.onBattlefield().ownedBy(seat).withId(110 + seat).params({
         card_id: 1, ...(scene === "tapped" ? { tapped: true } : {}),
       }).build()),
-      ...(scene === "tapped" && !withBattle ? [] : opponents.map((seat) => needle.ownedBy(seat).withId(120 + seat).params({
+      ...((scene === "tapped" || scene === "tap-animation") && !withBattle ? [] : opponents.map((seat) => needle.ownedBy(seat).withId(120 + seat).params({
         card_id: 3, ...(scene ? { chosen_attributes: [{ type: "CardName" as const, value: "Forest" }] } : {}),
       }).build())),
       ...(withBattle ? opponents.map((seat) => battle.ownedBy(seat).withId(130 + seat).params({
@@ -147,30 +147,31 @@ const database = {
 
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
-  display = "full_card", tapRotation = "mtga",
+  display = "full_card", tapRotation = "mtga", motion = "reduced",
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic";
+  motion?: "normal" | "reduced";
 } = {}) {
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", cardSize, multiplayerBoardLayout: layout,
-        multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
+        multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: motion === "normal" ? 1 : 0,
         battlefieldCardDisplay: display, tapRotation,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
         ...(scene ? { priorityPassingMode: "FullControl" } : {}),
         ...(bands ? { flexLayout: { gridBands: bands } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene)));
@@ -406,6 +407,105 @@ test("2 seats, compact height: focused opponent bounds Battle/support and preser
 
 for (const display of ["art_crop", "full_card"] as const) {
   for (const tapRotation of ["mtga", "classic"] as const) {
+    test(`4K ${display}, ${tapRotation}: live Forest tap and untap stay painted throughout the spring`, async ({ page }) => {
+      // Install before Motion captures RAF/performance. Keep the real spring,
+      // but advance its frames explicitly while the WASM command is in flight.
+      await page.clock.install();
+      await page.setViewportSize({ width: 3840, height: 2160 });
+      await loadBoard(page, { seats: 2, scene: "tap-animation", display, tapRotation, motion: "normal" });
+      expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(false);
+      expect(await page.evaluate(() => {
+        const saved: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
+        if (!saved || typeof saved !== "object" || !("state" in saved)
+          || !saved.state || typeof saved.state !== "object" || !("animationSpeedMultiplier" in saved.state)) {
+          throw new Error("No saved animation speed");
+        }
+        return saved.state.animationSpeedMultiplier;
+      })).toBe(1);
+      const area = page.getByTestId("player-area-1");
+      const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
+      const land = area.locator('[data-permanent-card="111"]');
+      await expect(rows.locator("[data-permanent-card]")).toHaveCount(1);
+      await expect(area.locator('[data-permanent-card="121"], [data-permanent-card="131"]')).toHaveCount(0);
+      await expect(land).not.toHaveAttribute("data-tap-angle");
+      const face = await land.evaluate((element) => {
+        if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
+        const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+        return { width: element.offsetWidth, height: element.offsetHeight, angle: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI };
+      });
+      expect(face.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
+      expect(face.height).toBeGreaterThan(180);
+      expect(face.angle).toBeCloseTo(0, 1);
+      await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+      await rows.evaluate((element) => { element.scrollTop = 0; });
+
+      // Shipped Sandbox Click Mode -> Debug/SetTapped -> real WASM snapshot ->
+      // the mounted PermanentCard's spring. No DOM transform or store injection.
+      // Local Full Control holds priority so the AI cannot advance this scene.
+      await page.keyboard.press("k");
+      const tapAngle = tapRotation === "mtga" ? 17 : 90;
+      for (const { label, target } of [{ label: "Tap", target: tapAngle }, { label: "Untap", target: 0 }]) {
+        await land.click();
+        const command = page.getByRole("menu", { name: "Forest", exact: true }).getByRole("menuitem", { name: label, exact: true });
+        await expect(command).toBeVisible();
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+        await expect(command).toBeEnabled();
+        const commandBox = await command.boundingBox();
+        if (!commandBox) throw new Error(`No ${label} command bounds`);
+        // Arm RAF sampling BEFORE dispatch. Polling just the final rectangle
+        // would miss Classic's tallest pose near 36 degrees.
+        const sampler = await land.evaluateHandle((element) => {
+          const viewport = element.closest("[data-opponent-rows-scroller]");
+          if (!viewport) throw new Error("No opponent scrollport");
+          const samples: { angle: number; clipping: number; scrollTop: number; connected: boolean }[] = [];
+          let frame = 0;
+          const sample = () => {
+            const card = element.getBoundingClientRect();
+            const band = viewport.getBoundingClientRect();
+            const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+            samples.push({
+              angle: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI,
+              clipping: Math.max(band.top - card.top, card.bottom - band.bottom, band.left - card.left, card.right - band.right),
+              scrollTop: viewport.scrollTop,
+              connected: element.isConnected && element === viewport.querySelector('[data-permanent-card="111"]'),
+            });
+            frame = requestAnimationFrame(sample);
+          };
+          sample();
+          return { samples, stop: () => cancelAnimationFrame(frame) };
+        });
+        try {
+          // Native pointer input needs no actionability RAF while paused.
+          // Enter is a global auto-pass shortcut on this game-surface menu;
+          // it prevents the button's native click instead of dispatching Tap.
+          await page.mouse.click(commandBox.x + commandBox.width / 2, commandBox.y + commandBox.height / 2);
+          await expect.poll(async () => {
+            await page.clock.runFor(16);
+            return land.getAttribute("data-tap-angle");
+          }).toBe(target === 0 ? null : String(target));
+          // runFor delivers every scheduled frame; fastForward would skip the
+          // very intermediate poses this regression must observe.
+          await page.clock.runFor(1200);
+          const samples = await sampler.evaluate((sampler) => { sampler.stop(); return sampler.samples; });
+          // This is the discriminating premise: observe multiple real in-flight
+          // frames, including the clipping angle, on BOTH tap and untap.
+          const moving = samples.filter(({ angle }) => angle > 1 && angle < tapAngle - 1);
+          expect(moving.length, `${label}: observe the production spring in flight`).toBeGreaterThanOrEqual(2);
+          expect(moving.some(({ angle }) => tapRotation === "classic"
+            ? angle > 25 && angle < 50 : angle > 3 && angle < 15)).toBe(true);
+          expect(samples.slice(-12).every(({ angle }) => Math.abs(angle - target) < 0.1),
+            `${label}: reach and settle at the destination`).toBe(true);
+          expect(samples.every(({ connected }) => connected), `${label}: sample the mounted card`).toBe(true);
+          expect(Math.max(...samples.map(({ clipping }) => clipping))).toBeLessThan(0.6);
+          expect(samples.every(({ scrollTop }) => scrollTop === 0)).toBe(true);
+        } finally {
+          await sampler.evaluate((sampler) => sampler.stop());
+          await sampler.dispose();
+          await page.clock.resume();
+        }
+      }
+    });
+
     test(`4K ${display}, ${tapRotation}: the first tapped Forest fits at scroll origin and support stays reachable`, async ({ page }) => {
       await page.setViewportSize({ width: 3840, height: 2160 });
       await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation });
@@ -624,6 +724,73 @@ test("Tab skips empty opponent rows, then enters populated overflowing rows and 
     Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
   )).toBeLessThan(1);
   await expect.poll(() => supportIsPainted(support)).toBe(true);
+});
+
+test("Tab eligibility follows overflow in both directions on the same mounted opponent scroller", async ({ page }) => {
+  // Keep width and the non-compact React layout fixed; only the available row
+  // cap changes. The roomy scene fits Battle + lands/support without scrolling.
+  const roomy = { width: 1920, height: 2600 };
+  await page.setViewportSize(roomy);
+  await loadBoard(page, {
+    seats: 2, scene: "access", withBattle: true, cardSize: "large",
+    bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
+  });
+  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]");
+  const support = rows.locator('[data-permanent-card="121"]');
+  const mountedRows = await rows.elementHandle();
+  if (!mountedRows) throw new Error("No mounted opponent scroller");
+  try {
+    await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+    await expect(rows).toHaveAttribute("tabindex", "-1");
+    await expect(rows).not.toHaveAttribute("role", "region");
+    await expect.poll(() => supportIsPainted(support)).toBe(true);
+    await rows.evaluate((element) => { if (element instanceof HTMLElement) element.focus(); });
+    await expect(rows).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(rows).not.toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(rows).not.toBeFocused();
+
+    // No loadBoard/reload/restore between these states. The retained DOM handle
+    // rules out satisfying the assertions with another mount-time measurement.
+    await page.setViewportSize({ width: roomy.width, height: 600 });
+    expect(await rows.evaluate((element, original) => element === original && original.isConnected, mountedRows)).toBe(true);
+    await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(20);
+    await rows.evaluate((element) => { element.scrollTop = 0; });
+    await expect.poll(async () => {
+      const geometry = await targetGeometry(support);
+      return geometry.top - geometry.bandBottom;
+    }).toBeGreaterThan(10);
+    await expect.poll(() => supportIsPainted(support)).toBe(false);
+    await expect(rows).toHaveAttribute("tabindex", "0");
+    await expect(rows).toHaveRole("region");
+    await expect(rows).toHaveAccessibleName("Battlefield");
+    for (let tabs = 0; tabs < 80; tabs++) {
+      await page.keyboard.press("Tab");
+      if (await rows.evaluate((element) => element === document.activeElement)) break;
+    }
+    await expect(rows).toBeFocused();
+    await page.keyboard.press("End");
+    await expect.poll(() => rows.evaluate((element) =>
+      Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
+    )).toBeLessThan(1);
+    await expect.poll(() => supportIsPainted(support)).toBe(true);
+
+    await page.setViewportSize(roomy);
+    expect(await rows.evaluate((element, original) => element === original && original.isConnected, mountedRows)).toBe(true);
+    await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+    await expect(rows).toHaveAttribute("tabindex", "-1");
+    await expect(rows).not.toHaveAttribute("role", "region");
+    await expect.poll(() => supportIsPainted(support)).toBe(true);
+    await rows.evaluate((element) => { if (element instanceof HTMLElement) element.focus(); });
+    await expect(rows).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(rows).not.toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(rows).not.toBeFocused();
+  } finally {
+    await mountedRows.dispose();
+  }
 });
 
 test.describe("compact opponent scroll-region input", () => {

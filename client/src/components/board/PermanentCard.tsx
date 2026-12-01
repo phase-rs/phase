@@ -57,6 +57,7 @@ import {
   collectObjectActions,
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
+import { PERMANENT_SPRING, permanentTapAngle } from "./tapGeometry.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -464,11 +465,7 @@ export const PermanentCard = memo(function PermanentCard({
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
 
-  // On compact-height (landscape phones), use a subtler 12° rotation:
-  // 17° (MTGA) widens the card's bounding box by ~26px on a 70px-wide
-  // creature, which crowds tightly-packed attacker rows. 12° widens by
-  // ~18px while still clearly reading as rotated.
-  const tapAngle = isCompactHeight ? 12 : tapRotation === "mtga" ? 17 : 90;
+  const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
 
   const exileLinks = useGameStore(
     (s) => s.gameState?.derived?.linked_exile_ids?.[String(objectId)] ?? EMPTY_LINKED_EXILE_IDS,
@@ -653,7 +650,7 @@ export const PermanentCard = memo(function PermanentCard({
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
   const cardTransition = useMemo(() => {
-    const spring = { type: "spring" as const, stiffness: 300, damping: 20 };
+    const spring = PERMANENT_SPRING;
     if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring };
     // The spring stays on rotate/opacity (attackers tap while they slide); only
     // y and scale run keyframes.

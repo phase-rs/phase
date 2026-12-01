@@ -26,6 +26,7 @@ import { ColumnEdgeHandle } from "../flexlayout/ColumnEdgeHandle.tsx";
 import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { groupCardScale } from "./groupRenderMode.ts";
+import { permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -260,20 +261,18 @@ export function PlayerArea({
   const isPhasedOut = player?.status?.type === "PhasedOut";
   const isMirrored = mode === "focused";
   const constrainOpponentRows = isMirrored && !splitOverview;
-  // PermanentCard rotates about its center by 12°, 17°, or 90°. Reserve
-  // (w sin(a) + h cos(a) - h) / 2 at BOTH scroll-content edges, using each
-  // row's own CSS dimensions rather than a fixed pixel gutter.
-  const angle = (isCompactHeight ? 12 : tapRotation === "mtga" ? 17 : 90) * Math.PI / 180;
+  // Reserve the largest painted bounds during BOTH tap and untap, not just
+  // the resting pose. Resolve dimensions inside each row's own CSS context.
+  const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
   const faceVar = battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card";
-  const tapClearance = `max(0px, calc(var(${faceVar}-w) * ${Math.sin(angle) / 2} - var(${faceVar}-h) * ${(1 - Math.cos(angle)) / 2}))`;
-  const tapInlineClearance = `max(0px, calc(var(${faceVar}-h) * ${Math.sin(angle) / 2} - var(${faceVar}-w) * ${(1 - Math.cos(angle)) / 2}))`;
+  const tapClearance = tapSweepClearance(faceVar, tapAngle);
   const tapPadding = (groups: GroupedPermanent[]): CSSProperties => {
     const scale = groups.reduce((largest, group) => Math.max(largest, groupCardScale(group)), 1);
     return {
-      paddingBlock: `calc(${tapClearance} * ${scale})`,
+      paddingBlock: `calc(${tapClearance.block} * ${scale})`,
       // The scroller clips horizontally too. Keep the old lands gutter as a
       // floor, and include oversized melded faces in both rotation envelopes.
-      paddingInline: `max(0.5rem, calc(${tapInlineClearance} * ${scale}))`,
+      paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale}))`,
     };
   };
   // The viewer's own area (mode "full"). Only this area exposes the lands↔support
