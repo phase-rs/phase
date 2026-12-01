@@ -1855,14 +1855,12 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
     recipient.map(|_| next_player)
 }
 
-/// CR 800.4g + CR 601.2c + CR 115.1: re-elect a departed announcing opponent,
-/// but only when exactly one choosable opponent survives. With two or more the
-/// controller must choose the replacement and a target prompt cannot raise that
-/// election, so the ability is left untouched and the dead-actor repoint settles
-/// the prompt exactly as the base branch does. `0` decided slots: the accepted
-/// prefix is not known before the rebuild (a stale prefix restarts the walk and
-/// re-asks its slots), so every departed announcer group is treated as possibly
-/// undecided. A group the rebuilt walk keeps decided is never re-asked.
+/// CR 800.4g + CR 601.2c + CR 115.1: record the replacement for a departed
+/// announcing opponent before replay when exactly one choosable opponent
+/// survives. Pass `0` decided slots because replay may reject the old prefix
+/// and reopen it. When replay retains a decided slot, it is not re-asked.
+/// With multiple candidates, an ordinary cast can reopen the election after
+/// replay proves that its target walk can continue.
 fn reelect_unambiguous_announcer(state: &mut GameState, pending_cast: &mut PendingCast) {
     if super::effects::copy_choice::unambiguous_announcer_replacement(
         state,
@@ -1929,14 +1927,12 @@ fn capture_cast_target_answers(state: &GameState) -> Option<PendingCastDeparture
 /// control) or lose one. Replay already-decided answers by declaration when
 /// their provenance can be proved; otherwise keep the live prompt. Route the
 /// next announcement to the rebuilt cursor's chooser (CR 601.2c + CR 115.1).
-/// Per-slot labels stay put when the slot shape is unchanged. A departed announcing
-/// opponent is re-elected before the rebuild only when exactly one choosable
-/// opponent survives (CR 800.4g), so that opponent announces the slot the
-/// leaver owed. With two or more survivors the controller must choose the
-/// replacement (CR 800.4g), and this reconciler has no announcing-opponent
-/// election to raise, so the ability is left as the departure found it and the
-/// dead-actor repoint below drops the prompt to priority exactly as the base
-/// branch does.
+/// Per-slot labels stay put when the slot shape is unchanged. CR 800.4g:
+/// record a singleton replacement before replay. If an unfinished spell walk
+/// still owes a target from a departed announcer and there are multiple
+/// candidates, reopen the controller's election before publishing the walk.
+/// The deferred election has no target progress, so the new walk starts at
+/// slot zero even if replay retained a legal prefix.
 ///
 /// Preconditions: `waiting_for` is `TargetSelection` and the pending cast's
 /// controller is alive — `abandon_pending_casts` already removed a departing
@@ -2004,12 +2000,9 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         ability_utils::begin_target_selection(&slots, &[])
             .map(|selection| Some(RebuiltDepartureTargetSelection::Walk(slots, selection)))
     } else {
-        // CR 800.4g + CR 601.2c + CR 115.1: a group whose announcer left goes
-        // to the controller's replacement opponent, but only when exactly one
-        // choosable opponent survives (see `reelect_unambiguous_announcer`).
-        // With two or more survivors the controller must choose. This
-        // reconciler can't raise that election, so the dead-actor repoint
-        // drops the prompt to priority without handing off the declaration.
+        // CR 800.4g: a singleton replacement is known before replay. With
+        // multiple candidates, let replay prove an unfinished walk before
+        // reopening the controller's election.
         reelect_unambiguous_announcer(state, &mut pending_cast);
         let WaitingFor::TargetSelection { selection, .. } = &state.waiting_for else {
             return DepartureResume::Settled;
@@ -2085,12 +2078,45 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             events,
         );
     }
+    // CR 800.4g: the spell's controller chooses the replacement when an
+    // opponent still owes an announcement. Check the entire unanswered suffix:
+    // a living chooser at the cursor can precede a departed one.
+    let controller = pending_cast.ability.controller;
+    if pending_cast.activation_ability_index.is_none()
+        && target_slots[selection.current_slot..].iter().any(|slot| {
+            slot.chooser
+                .is_some_and(|chooser| !players::is_alive(state, chooser))
+        })
+        && players::choosable_opponents(state, controller).len() >= 2
+        // The helper clears only the groups whose announcer left and keeps live
+        // nominations. The election restarts from zero, so none of the rebuilt
+        // target answers are carried into it.
+        && super::effects::copy_choice::reelect_departed_announcers(
+            state,
+            &mut pending_cast.ability,
+            0,
+        )
+        .is_ok()
+        && super::casting_costs::next_announcing_opponent_choice(&pending_cast.ability).is_some()
+    {
+        pending_cast.deferred_target_selection = true;
+        // The candidate and unassigned-group guards guarantee the election
+        // return, before this routine can build slots or enter payment.
+        state.waiting_for = super::casting_costs::begin_deferred_target_selection(
+            state,
+            controller,
+            *pending_cast,
+            events,
+        )
+        .expect("a cast with multiple candidates and an unassigned group reopens the election");
+        return DepartureResume::Settled;
+    }
     // CR 601.2c + CR 115.1: the rebuilt cursor, not the pre-departure prompt's
     // actor, owns the next announcement.
     let player = super::ability_utils::prompt_actor_for_selection(
         &target_slots,
         selection.current_slot,
-        pending_cast.ability.controller,
+        controller,
     );
     // CR 700.2 / CR 601.2b: mode labels are display-only and parallel to the
     // slots; keep the old labels only when the rebuilt slot shape matches.

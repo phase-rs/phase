@@ -373,15 +373,13 @@ pub(crate) fn unambiguous_announcer_replacement(
 /// whose recorded announcer has left the game (or was never recorded). The
 /// controller of the object chooses another opponent; when exactly one
 /// choosable opponent remains there is no decision, so that opponent is
-/// recorded directly. With two or more the announcer is cleared: the copy walk
-/// re-raises the announcing-opponent election. The cast reconciler calls this
-/// only when [`unambiguous_announcer_replacement`] answers, so it never clears
-/// a live cast prompt's announcer.
+/// recorded directly. With two or more the announcer is cleared so the copy
+/// walk or an unfinished ordinary spell announcement can reopen the election.
 ///
 /// `decided_slots` is the number of leading slots already answered: a group
 /// whose slots are all decided is not re-asked. The copy walk passes its
-/// replayed prefix; a cast prompt passes `0` when the accepted prefix is not
-/// known before the rebuild (a stale prefix restarts the walk).
+/// replayed prefix. Cast reconciliation passes `0` before replay for a singleton
+/// replacement, or after replay when a new election restarts the whole walk.
 pub(crate) fn reelect_departed_announcers(
     state: &GameState,
     ability: &mut ResolvedAbility,

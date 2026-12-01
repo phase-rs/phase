@@ -31,6 +31,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, CastingPermission, Effect, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
+use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
@@ -47,6 +48,7 @@ use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
+const P4: PlayerId = PlayerId(4);
 
 const MU_ORACLE: &str = "[+1]: Until your next turn, up to one target creature gets -5/-0.\n[−3]: Return up to two target creatures to their owners' hands.\n[−7]: Creatures you control with flying get +5/+5 until end of turn.";
 const AJANI_ORACLE: &str = "Whenever you activate a loyalty ability, create a 2/2 colorless Wizard Soldier creature token named Cadet.\n[+1]: Creatures you control get +1/+0 and gain haste until end of turn.\n[−2]: Discard your hand, then draw a card for each creature you control.\n[−3]: Ajani deals 4 damage to each creature except for tokens you control.";
@@ -702,17 +704,9 @@ fn t5_a_departed_announcer_is_re_elected_to_the_surviving_opponent() {
     );
 }
 
-/// T5b (CR 800.4g narrowing): P0 elects P1 as the announcing opponent of
-/// Volcanic Offering's opponent-choice groups, then P1 concedes while
-/// announcing the land slot. Two opponents (P2 and P3) survive, so CR 800.4g
-/// leaves the replacement to P0 ("the controller of the object chooses another
-/// player ... that player chooses another opponent if possible"). The cast
-/// reconciler cannot yet raise `ChooseAnnouncingOpponent` here, so it must not
-/// silently hand the declaration to the first opponent in seat order. The test
-/// asserts only that floor; the legal end states (an election for P0, or the
-/// documented unrepaired drop) are both left unpinned so a rules-correct
-/// election does not break it. Follow-up: surface the announcing-opponent
-/// election for a pending cast.
+/// T5b (CR 800.4g): two opponents survive when the elected announcer leaves,
+/// so neither is silently handed the declaration. O2 below checks the
+/// controller's election and restart with a still-legal first answer.
 #[test]
 fn t5b_two_surviving_opponents_are_not_silently_narrowed_to_one_announcer() {
     let Some(db) = shared_card_db() else {
@@ -783,11 +777,7 @@ fn t5b_two_surviving_opponents_are_not_silently_narrowed_to_one_announcer() {
     assert!(!runner.state().players[P3.0 as usize].is_eliminated);
     assert!(runner.state().game_end.is_none());
 
-    // CR 800.4g: two choosable opponents remain, so the spell's controller
-    // chooses the replacement. Whether the engine elects (a prompt for the
-    // controller) or does not yet rebuild the announcement is not asserted;
-    // only the rules-safe floor is: the game continues, and neither surviving
-    // opponent is silently handed the announcement without that election.
+    // This row only guards against silent handoff to either survivor.
     assert!(
         !matches!(
             &runner.state().waiting_for,
@@ -799,6 +789,251 @@ fn t5b_two_surviving_opponents_are_not_silently_narrowed_to_one_announcer() {
          got {:?}",
         runner.state().waiting_for
     );
+}
+
+struct OfferingAnnouncement {
+    runner: GameRunner,
+    spell: ObjectId,
+    mountains: [ObjectId; 5],
+    first_land: ObjectId,
+    lands: [ObjectId; 2],
+    bears: [ObjectId; 2],
+}
+
+impl OfferingAnnouncement {
+    fn with_first_land_announced(
+        opponents: &[PlayerId],
+        first_land_owner: PlayerId,
+        target_owners: [PlayerId; 2],
+        creature_announcer: PlayerId,
+    ) -> Self {
+        let db = shared_card_db().expect("printed Volcanic Offering test card database");
+        let player_count = u8::try_from(opponents.len() + 1).unwrap();
+        let mut scenario = GameScenario::new_n_player(player_count, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        let mountains = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Red));
+        let first_land =
+            scenario.add_real_card(first_land_owner, "Evolving Wilds", Zone::Battlefield, db);
+        let lands = target_owners
+            .map(|owner| scenario.add_real_card(owner, "Evolving Wilds", Zone::Battlefield, db));
+        let bears =
+            target_owners.map(|owner| scenario.add_real_card(owner, VICTIM, Zone::Battlefield, db));
+        let spell = scenario.add_real_card(P0, "Volcanic Offering", Zone::Hand, db);
+        let mut runner = scenario.build();
+        assert_priority(&runner, P0);
+        cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+
+        let mut cast = Self {
+            runner,
+            spell,
+            mountains,
+            first_land,
+            lands,
+            bears,
+        };
+        cast.elect(opponents, 1, CoreType::Land, P1);
+        cast.elect(opponents, 2, CoreType::Creature, creature_announcer);
+        cast.choose(0, P0, first_land);
+        cast.assert_target_prompt(1, P1, lands[0]);
+        cast
+    }
+
+    fn elect(&mut self, expected: &[PlayerId], index: usize, kind: CoreType, opponent: PlayerId) {
+        let WaitingFor::ChooseAnnouncingOpponent {
+            player,
+            candidates,
+            choice_index,
+            choice_count,
+            target_type,
+            pending_cast,
+        } = &self.runner.state().waiting_for
+        else {
+            panic!(
+                "expected the {kind:?} announcing-opponent election, got {:?}",
+                self.runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        assert_eq!(pending_cast.ability.controller, P0);
+        assert_eq!(pending_cast.object_id, self.spell);
+        assert_eq!((*choice_index, *choice_count), (index, 2));
+        assert_eq!(*target_type, Some(kind));
+        assert_eq!(candidates.as_slice(), expected);
+        self.assert_unpaid();
+        self.runner
+            .act(GameAction::ChooseAnnouncingOpponent { opponent })
+            .expect("P0 elects the announcing opponent");
+    }
+
+    fn assert_target_prompt(
+        &self,
+        slot: usize,
+        actor: PlayerId,
+        legal: ObjectId,
+    ) -> &[TargetSelectionSlot] {
+        let waiting_for = &self.runner.state().waiting_for;
+        assert_eq!(
+            current_announcer(waiting_for),
+            actor,
+            "announcer for slot {slot}"
+        );
+        let WaitingFor::TargetSelection {
+            pending_cast,
+            target_slots,
+            selection,
+            ..
+        } = waiting_for
+        else {
+            unreachable!("current_announcer already checked the prompt");
+        };
+        assert_eq!(pending_cast.ability.controller, P0);
+        assert_eq!(pending_cast.object_id, self.spell);
+        assert_eq!(target_slots.len(), 4);
+        assert_eq!(selection.current_slot, slot);
+        assert_eq!(selection.selected_slots.len(), slot);
+        assert!(
+            selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(legal)),
+            "expected {legal:?} to be legal for slot {slot}, got {selection:?}"
+        );
+        self.assert_unpaid();
+        target_slots
+    }
+
+    fn choose(&mut self, slot: usize, actor: PlayerId, target: ObjectId) {
+        self.assert_target_prompt(slot, actor, target);
+        answer_target_slot(&mut self.runner, Some(TargetRef::Object(target)));
+    }
+
+    fn concede(&mut self, player_id: PlayerId) {
+        self.runner
+            .act(GameAction::Concede { player_id })
+            .expect("concede during the Offering announcement");
+        assert!(self.runner.state().players[player_id.0 as usize].is_eliminated);
+        assert!(self.runner.state().game_end.is_none());
+    }
+
+    fn assert_unpaid(&self) {
+        assert!(
+            self.mountains
+                .iter()
+                .all(|id| !self.runner.state().objects[id].tapped),
+            "the cast must not tap Mountains before all targets are declared"
+        );
+    }
+
+    fn finish(
+        &mut self,
+        [land_announcer, creature_announcer]: [PlayerId; 2],
+        picks: [ObjectId; 4],
+    ) {
+        for (slot, (actor, target)) in [P0, land_announcer, P0, creature_announcer]
+            .into_iter()
+            .zip(picks)
+            .enumerate()
+        {
+            self.choose(slot, actor, target);
+        }
+
+        let stack = &self.runner.state().stack;
+        assert_eq!(stack.len(), 1, "exactly one completed Offering");
+        let entry = &stack[0];
+        assert_eq!(entry.source_id, self.spell);
+        assert_eq!(entry.controller, P0);
+        assert!(matches!(
+            entry.kind,
+            StackEntryKind::Spell {
+                actual_mana_spent: 5,
+                ..
+            }
+        ));
+        let ability = entry.ability().expect("the finalized Offering ability");
+        assert_eq!(
+            declared_targets_in_chain(ability),
+            picks.map(TargetRef::Object)
+        );
+        assert!(self
+            .mountains
+            .iter()
+            .all(|id| self.runner.state().objects[id].tapped));
+        assert_priority(&self.runner, P0);
+
+        resolve_stack(&mut self.runner);
+        for id in picks.into_iter().chain([self.spell]) {
+            let object = &self.runner.state().objects[&id];
+            assert_eq!(object.zone, Zone::Graveyard);
+            assert!(self.runner.state().players[object.owner.0 as usize]
+                .graveyard
+                .contains(&id));
+        }
+        assert!(self.runner.state().stack.is_empty());
+        assert_priority(&self.runner, P0);
+    }
+}
+
+/// O1: losing the accepted land and both announcers still leaves a feasible cast.
+#[test]
+fn r28_departed_announcer_and_first_land_restart_offering() {
+    let mut cast = OfferingAnnouncement::with_first_land_announced(&[P1, P2, P3], P1, [P2, P3], P1);
+    let [land_p2, land_p3] = cast.lands;
+    let [bear_p2, bear_p3] = cast.bears;
+    cast.concede(P1);
+    assert!(!cast.runner.state().battlefield.contains(&cast.first_land));
+
+    cast.elect(&[P2, P3], 1, CoreType::Land, P3);
+    cast.elect(&[P2, P3], 2, CoreType::Creature, P2);
+    cast.finish([P3, P2], [land_p2, land_p3, bear_p3, bear_p2]);
+}
+
+/// O2: the election keeps the cast but re-asks its still-legal first answer.
+#[test]
+fn r28_offering_chooser_first_reasks_a_still_legal_prefix() {
+    let mut cast =
+        OfferingAnnouncement::with_first_land_announced(&[P1, P2, P3, P4], P2, [P3, P4], P1);
+    let [land_p3, land_p4] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    cast.concede(P1);
+    assert!(cast.runner.state().battlefield.contains(&cast.first_land));
+
+    cast.elect(&[P2, P3, P4], 1, CoreType::Land, P3);
+    cast.elect(&[P2, P3, P4], 2, CoreType::Creature, P4);
+    cast.assert_target_prompt(0, P0, cast.first_land);
+
+    cast.concede(P2);
+    assert!(!cast.runner.state().battlefield.contains(&cast.first_land));
+    cast.finish([P3, P4], [land_p4, land_p3, bear_p3, bear_p4]);
+}
+
+/// O3: a live creature announcer is not reopened by the land election.
+#[test]
+fn r28_offering_replaces_only_the_departed_land_announcer() {
+    let mut cast = OfferingAnnouncement::with_first_land_announced(&[P1, P2, P3], P1, [P2, P3], P3);
+    let [land_p2, land_p3] = cast.lands;
+    let [bear_p2, bear_p3] = cast.bears;
+    cast.concede(P1);
+    assert!(!cast.runner.state().battlefield.contains(&cast.first_land));
+
+    cast.elect(&[P2, P3], 1, CoreType::Land, P2);
+    cast.finish([P2, P3], [land_p3, land_p2, bear_p2, bear_p3]);
+}
+
+/// O4: while the controller re-answers slot zero, a later announcer leaves.
+#[test]
+fn r28_offering_target_owner_then_chooser_depart_while_restarting() {
+    let mut cast =
+        OfferingAnnouncement::with_first_land_announced(&[P1, P2, P3, P4], P2, [P3, P4], P1);
+    let [land_p3, land_p4] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    cast.concede(P2);
+    assert!(!cast.runner.state().battlefield.contains(&cast.first_land));
+    let slots = cast.assert_target_prompt(0, P0, land_p4);
+    assert_eq!(slots[1].chooser, Some(P1));
+
+    cast.concede(P1);
+    cast.elect(&[P3, P4], 1, CoreType::Land, P3);
+    cast.elect(&[P3, P4], 2, CoreType::Creature, P4);
+    cast.finish([P3, P4], [land_p4, land_p3, bear_p3, bear_p4]);
 }
 
 /// T6 (hostile/precedence): Bloodbraid Elf cascades into A Good Day to Pie

@@ -2158,10 +2158,11 @@ pub fn choose_target_for_ability(
 /// that slot's `chooser` ("of an opponent's choice"), else `default_actor` (the
 /// ability's controller at both call sites).
 ///
-/// A departed chooser is NOT re-elected here. Re-electing a surviving opponent
-/// for an "of an opponent's choice" slot is a separate rules decision left to
-/// the existing dead-actor repoint in `eliminate_players`; this helper reports
-/// the slot's recorded announcer, so behaviour is unchanged from `main`.
+/// A departed chooser is not re-elected by this helper;
+/// `elimination.rs::rebuild_cast_target_selection_prompt_after_departure`
+/// re-elects before it publishes a prompt only for an unfinished spell walk
+/// with two or more surviving opponents; a single survivor is restamped
+/// earlier, and the keep-the-old-prompt legs re-elect nothing.
 ///
 /// Callers pass a live cursor: `current_slot < target_slots.len()`. A walk that
 /// reached its end must complete first (see `complete_cast_target_selection`).
