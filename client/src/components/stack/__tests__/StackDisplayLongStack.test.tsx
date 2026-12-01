@@ -31,33 +31,28 @@ const VIEWPORT_WIDTH = 844;
 const VIEWPORT_HEIGHT = 390;
 // At 844x390 the cards scale by 0.648 (0.72 for the width times 0.9 for the
 // height): two entries draw 132x185 cards, and three or more draw the 112x156
-// size floor. Entries stagger 44px down and 10px across, the pile has 14px of
-// padding above and below, the header is 36px tall, the border takes 2px, and
+// size floor. Entries stagger 72px down and 10px across, the pile has 14px of
+// padding above and below, the header is 44px tall, the border takes 2px, and
 // a right-docked panel ends 28px from the right edge.
 const PADDING_Y = 14;
-const HEADER_HEIGHT = 36;
+const HEADER_HEIGHT = 44;
 const BORDER_HEIGHT = 2;
 const DOCK_OFFSET = 28;
 const VIEWPORT_INSET = 12;
 const RAIL_GAP = 8;
-// Eleven entries make a 596px pile in a 660px panel, taller than the viewport.
 // The entry that resolves next is drawn last.
 const DEEP_STACK = 11;
 const FLOOR_CARD_HEIGHT = 156;
 const NEXT_TO_RESOLVE_ID = 100 + DEEP_STACK - 1;
-// Under the rail at 300px, the deep panel pins at the 12px top inset and ends
-// at 292px: 280px tall, with 242px of room under the header for a 622px pile
-// box (with its margin), so it scrolls 380px to its end.
+// The deep panel pins at the top inset and ends above the rail.
 const DEEP_CAPPED_HEIGHT = 280;
-const DEEP_SCROLL_END = 380;
+const DEEP_SCROLL_END = 668;
 // With nothing under it, the deep panel runs to the bottom inset: 366px.
 const DEEP_INSET_HEIGHT = VIEWPORT_HEIGHT - VIEWPORT_INSET - VIEWPORT_INSET;
-// Two entries make a 293px panel. Centred on 43% of the height, its top lands
-// at 21.2px and its bottom at 314.2px.
+// Two entries make a 329px panel; a short viewport caps it.
 const SHORT_STACK = 2;
 const SHORT_CARD_HEIGHT = 185;
-const SHORT_PANEL_HEIGHT = 293;
-const SHORT_PANEL_TOP = VIEWPORT_HEIGHT * 0.43 - SHORT_PANEL_HEIGHT / 2;
+const SHORT_PANEL_HEIGHT = 329;
 // The rail's top as a landscape phone docks it, with the status row above
 // Resolve and Resolve All, and its span: the bottom-right corner in
 // landscape, the whole width in portrait.
@@ -348,12 +343,12 @@ describe("StackDisplay with a stack taller than its room", () => {
       ["no action rail", false],
       ["the action rail well below it", true],
     ] as const)("leaves a short stack that fits at its centred anchor, with %s", (_case, rail) => {
-      // The rail starts well below the panel's centred bottom at 314.2px.
-      railTopPx = 340;
+      setViewport(VIEWPORT_WIDTH, 500);
+      railTopPx = 440;
       seed(SHORT_STACK);
       render(board({ rail }));
 
-      expect(panelTop()).toBeCloseTo(SHORT_PANEL_TOP);
+      expect(panelTop()).toBeCloseTo(500 * 0.43 - SHORT_PANEL_HEIGHT / 2);
       expect(panelHeight()).toBe(SHORT_PANEL_HEIGHT);
       // The pile fills its room exactly, and the body clips it rather than
       // scrolling it, so there is nothing to scroll and no scrollbar.
@@ -366,23 +361,20 @@ describe("StackDisplay with a stack taller than its room", () => {
     });
 
     it("holds a short stack up so it ends above the action rail", () => {
-      // The rail holds the panel above its centred bottom, without capping it.
-      railTopPx = 318;
+      setViewport(VIEWPORT_WIDTH, 500);
+      railTopPx = 360;
       seed(SHORT_STACK);
       render(board());
 
       expect(panelHeight()).toBe(SHORT_PANEL_HEIGHT);
-      expect(panelTop()).toBe(318 - RAIL_GAP - SHORT_PANEL_HEIGHT);
+      expect(panelTop()).toBe(360 - RAIL_GAP - SHORT_PANEL_HEIGHT);
     });
 
-    // At 844x700 the two-entry panel centres at 154.5px. A rail starting at
-    // or below that top is under the panel, which moves up to end above it; a
-    // rail starting higher, which Flex Layout can move it to, leaves the panel
-    // be.
+    // A rail above the centred panel leaves it alone; one below caps it.
     it.each([
-      ["100px, above the panel", 100, 154.5, SHORT_PANEL_HEIGHT],
-      ["154px, just above the panel's top", 154, 154.5, SHORT_PANEL_HEIGHT],
-      ["155px, just below the panel's top", 155, VIEWPORT_INSET, 155 - RAIL_GAP - VIEWPORT_INSET],
+      ["100px, above the panel", 100, 136.5, SHORT_PANEL_HEIGHT],
+      ["136px, just above the panel's top", 136, 136.5, SHORT_PANEL_HEIGHT],
+      ["137px, just below the panel's top", 137, VIEWPORT_INSET, 137 - RAIL_GAP - VIEWPORT_INSET],
     ] as const)("with a rail starting at %s, places a short panel accordingly", (_case, railTop, top, height) => {
       setViewport(VIEWPORT_WIDTH, 700);
       railTopPx = railTop;
@@ -393,12 +385,10 @@ describe("StackDisplay with a stack taller than its room", () => {
       expect(panelHeight()).toBe(height);
     });
 
-    // The deep panel's 38px header (inside its border) needs a rail starting
-    // at least 12px + 38px + the 8px gap = 58px down. A rail at 57px cannot be
-    // cleared, so the inset bounds the panel.
+    // The header, border, viewport inset and rail gap must all fit.
     it.each([
-      ["58px, leaving room for the header", 58, HEADER_HEIGHT + BORDER_HEIGHT],
-      ["57px, too near the top to clear", 57, DEEP_INSET_HEIGHT],
+      ["66px, leaving room for the header", 66, HEADER_HEIGHT + BORDER_HEIGHT],
+      ["65px, too near the top to clear", 65, DEEP_INSET_HEIGHT],
     ] as const)("with a rail starting at %s, sizes a deep panel accordingly", (_case, railTop, height) => {
       railTopPx = railTop;
       seed(DEEP_STACK);
@@ -441,7 +431,7 @@ describe("StackDisplay with a stack taller than its room", () => {
 
     it("keeps the whole header when a targeting prompt leaves less room than it", () => {
       // Under a prompt ending at 280px the panel starts at 288px, 4px above
-      // the bottom limit. It keeps its 36px header and the border around it,
+      // the bottom limit. It keeps its 44px header and the border around it,
       // the controls that collapse the panel or move it to the other side.
       useTargetingPromptStore.setState({ topPx: 4, bottomPx: 280 });
       seed(DEEP_STACK);
@@ -586,7 +576,8 @@ describe("StackDisplay with a stack taller than its room", () => {
       render(board());
       pileScroller().scrollTop = 0;
 
-      // The player scales the stack up: 113x159 cards, a 599px pile.
+      // The player scales the stack up: the card grows from 156px to 159px
+      // while the controller-clearance fan step stays the same.
       act(() => {
         usePreferencesStore.setState((state) => ({
           flexLayout: { ...state.flexLayout, scales: { ...state.flexLayout.scales, stack: 1.25 } },
@@ -628,7 +619,8 @@ describe("StackDisplay with a stack taller than its room", () => {
     });
 
     it("gives a pile that fits no scroll while its resolved top entry animates out", () => {
-      // Four entries fit in a 352px panel, and three in a 308px one.
+      // Use enough vertical room for the four-entry pile before resolution.
+      setViewport(VIEWPORT_WIDTH, 500);
       seed(4);
       render(board({ rail: false }));
       expect(pileScrollEnd()).toBe(0);
@@ -662,7 +654,7 @@ describe("StackDisplay with a stack taller than its room", () => {
     it("draws a target arc from the part of its entry the pile shows, following the scroll", () => {
       vi.useFakeTimers();
       // The oldest entry targets the opponent. At the pile's end it is
-      // scrolled out above the pile's band, which runs from 49px to 291px.
+      // scrolled out above the pile's visible band.
       seed(DEEP_STACK, {
         "100": {
           source_name: "Test Trigger",
@@ -675,30 +667,30 @@ describe("StackDisplay with a stack taller than its room", () => {
         vi.advanceTimersByTime(ARC_SETTLE_MS);
       });
       settle();
-      expect(arcStart()).toEqual({ x: ENTRY_CENTRE_X, y: 49 });
-
-      // The arcs have stopped measuring. The player scrolls up, and the lower
-      // part of the entry's card shows, from 49px to 179px.
       const scroller = pileScroller();
-      scroller.scrollTop = 40;
-      fireEvent.scroll(scroller);
-      settle();
-      expect(arcStart()).toEqual({ x: ENTRY_CENTRE_X, y: 114 });
+      const band = scroller.getBoundingClientRect();
+      expect(stackEntry(100).getBoundingClientRect().bottom).toBeLessThan(band.top);
+      expect(arcStart()).toEqual({ x: ENTRY_CENTRE_X, y: band.top });
 
-      // Scrolled back down a little, less of it shows, from 49px to 139px: its
-      // visible part keeps its top edge and only gets shorter.
-      scroller.scrollTop = 80;
-      fireEvent.scroll(scroller);
-      settle();
-      expect(arcStart()).toEqual({ x: ENTRY_CENTRE_X, y: 94 });
+      // The arcs have stopped measuring. Each scroll exposes only the card's
+      // lower part; its arc must follow the centre of that visible part.
+      for (const scrollTop of [40, 80]) {
+        scroller.scrollTop = scrollTop;
+        fireEvent.scroll(scroller);
+        settle();
+        const card = stackEntry(100).getBoundingClientRect();
+        expect(card.top).toBeLessThan(band.top);
+        expect(card.bottom).toBeGreaterThan(band.top);
+        expect(card.bottom).toBeLessThan(band.bottom);
+        expect(arcStart()).toEqual({ x: ENTRY_CENTRE_X, y: (band.top + card.bottom) / 2 });
+      }
     });
 
-    // At the oldest entries, the pile's band (49px to 291px) shows the sixth
-    // entry from 283px down and none of the top entry.
+    // At the oldest entries, the fourth entry crosses the band's bottom.
     it.each([
-      ["partly", 105, (283 + 291) / 2],
-      ["wholly", NEXT_TO_RESOLVE_ID, 291],
-    ] as const)("draws a target arc from an entry scrolled %s below the pile's band", (_case, entryId, y) => {
+      ["partly", 103],
+      ["wholly", NEXT_TO_RESOLVE_ID],
+    ] as const)("draws a target arc from an entry scrolled %s below the pile's band", (extent, entryId) => {
       vi.useFakeTimers();
       seed(DEEP_STACK, {
         [String(entryId)]: {
@@ -717,7 +709,17 @@ describe("StackDisplay with a stack taller than its room", () => {
       scroller.scrollTop = 0;
       fireEvent.scroll(scroller);
       settle();
-      expect(arcStart()).toEqual({ x: ENTRY_CENTRE_X, y });
+      const band = scroller.getBoundingClientRect();
+      const card = stackEntry(entryId).getBoundingClientRect();
+      if (extent === "partly") {
+        expect(card.top).toBeGreaterThan(band.top);
+        expect(card.top).toBeLessThan(band.bottom);
+        expect(card.bottom).toBeGreaterThan(band.bottom);
+        expect(arcStart()).toEqual({ x: ENTRY_CENTRE_X, y: (card.top + band.bottom) / 2 });
+      } else {
+        expect(card.top).toBeGreaterThanOrEqual(band.bottom);
+        expect(arcStart()).toEqual({ x: ENTRY_CENTRE_X, y: band.bottom });
+      }
     });
   });
 });

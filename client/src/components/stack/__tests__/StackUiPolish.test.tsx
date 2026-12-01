@@ -129,10 +129,12 @@ describe("stack target overflow", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it.each([0, 1, 2])("has no overflow control for %i targets (preservation)", (count) => {
-    mountEntry({ ...details, targets: details.targets?.slice(0, count) });
+  it("has no target dialog without targets", () => {
+    mountEntry({ ...details, targets: [] });
+    expect(screen.queryByRole("button", { name: "All targets" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /more/ })).not.toBeInTheDocument();
   });
+
 });
 
 describe("stack keyboard and name controls", () => {
@@ -313,7 +315,7 @@ describe("stack count and fan", () => {
     // Happy DOM has no layout. Compare the actual rendered CSS lengths, not a
     // copy of stackLayout's formula; changing only the tag's top must fail.
     const tagBottom = Number.parseFloat(covered.style.top)
-      + Number.parseFloat(tag.style.top) + Number.parseFloat(tag.style.lineHeight);
+      + Number.parseFloat(tag.style.top) + Number.parseFloat(tag.style.height);
     expect(tagBottom).toBeGreaterThan(0);
     expect(Number.parseFloat(next.style.top)).toBeGreaterThanOrEqual(tagBottom);
   });

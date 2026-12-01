@@ -23,7 +23,7 @@ import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
-import { STACK_NAME_TAG_HEIGHT_PX, stackFanStepPx, stackNameTagTopPx } from "./stackLayout.ts";
+import { STACK_ABILITY_RAIL_WIDTH_PX, STACK_NAME_TAG_HEIGHT_PX, stackFanStepPx, stackNameTagTopPx } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -274,6 +274,60 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     onFocusChange?.(false);
   };
 
+  const targetsControlLabel = hiddenTargetCount > 0
+    ? t("stack.moreTargets", { count: hiddenTargetCount })
+    : t("stack.allTargets");
+  const metadata = (stormCopyCount !== undefined || revealedLabel !== undefined || targetLabels.length > 0 || paidLabels.length > 0 || contextLabels.length > 0) && (
+    <div
+      className={`${isSpell ? "" : "mt-1 "}flex flex-wrap items-start gap-1`}
+    >
+      {stormCopyCount !== undefined && (
+        <span
+          className="max-w-full rounded bg-violet-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-violet-100 shadow"
+          title={t("storm.copies", { count: stormCopyCount })}
+        >
+          {t("storm.copies", { count: stormCopyCount })}
+        </span>
+      )}
+      {revealedLabel !== undefined && (
+        <span
+          data-testid="stack-revealed-cards"
+          className="max-w-full truncate rounded bg-emerald-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-emerald-100 shadow"
+          title={revealedLabel}
+        >
+          {revealedLabel}
+        </span>
+      )}
+      {targetLabels.slice(0, 2).map((label, targetIndex) => (
+        <span
+          key={`target-${targetIndex}-${label}`}
+          className="max-w-full truncate rounded bg-cyan-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-cyan-100 shadow"
+          title={t("stack.targetingLabel", { label })}
+        >
+          → {label}
+        </span>
+      ))}
+      {paidLabels.slice(0, 2).map((label) => (
+        <span
+          key={`paid-${label}`}
+          className="max-w-full rounded bg-amber-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-amber-100 shadow"
+          title={label}
+        >
+          {label}
+        </span>
+      ))}
+      {targetLabels.length === 0 && contextLabels.slice(0, 1).map((label) => (
+        <span
+          key={`context-${label}`}
+          className="max-w-full rounded bg-slate-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-slate-100 shadow"
+          title={label}
+        >
+          {label}
+        </span>
+      ))}
+    </div>
+  );
+
   return (
     <motion.div
       layout
@@ -400,21 +454,23 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {/* Ability badge overlay (non-spell entries: triggered/activated) */}
       {!isSpell && (
         <div
-          className="absolute inset-x-0 bottom-0 z-10 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
+          className="absolute inset-x-0 bottom-0 z-10 overflow-y-auto rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
+          style={{ top: stackFanStepPx(cardSize.height) }}
           title={stackEntryTitle(abilityLabel, triggerDescription, targetLabels, paidLabels, contextLabels, t)}
         >
           <RichLabel
             text={abilityLabel}
             size="xs"
-            className="block truncate pr-8 text-[10px] font-semibold text-purple-300"
+            className="block truncate text-[10px] font-semibold text-purple-300"
           />
           {triggerDescription && (
             <RichLabel
               text={triggerDescription}
               size="xs"
-              className="mt-0.5 line-clamp-3 pr-6 text-[10px] leading-tight text-gray-300"
+              className="mt-0.5 block break-words text-[10px] leading-tight text-gray-300"
             />
           )}
+          {metadata}
         </div>
       )}
 
@@ -431,8 +487,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             }
           }}
           renderTrigger={({ ref, open, toggle }) => (
-            // The reader owns the middle-right slot. Overflow and yield have
-            // separate bottom-corner slots, independent of chip wrapping.
+            // The reserved side rail keeps all three controls off the text.
             <button
               ref={ref}
               type="button"
@@ -443,7 +498,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               title={t("stack.readAbility")}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={toggle}
-              className="absolute right-1 top-1/2 z-30 flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-full bg-slate-800/90 text-slate-100 shadow-md ring-1 ring-white/25 hover:bg-slate-700"
+              className="absolute top-1 z-30 flex h-11 w-11 items-center justify-center rounded-full bg-slate-800/90 text-slate-100 shadow-md ring-1 ring-white/25 hover:bg-slate-700"
+              style={{ left: cardSize.width + 4 }}
             >
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true" className="h-4 w-4">
                 <path d="M3 3h5l2 2 2-2h5v13h-5l-2 2-2-2H3V3Zm7 2v13" />
@@ -470,75 +526,34 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </PopoverMenu>
       )}
 
-      {selectedModeLabels.length > 0 && (
-        <section
-          aria-label={t("stack.selectedModes")}
-          className="absolute inset-x-0 bottom-0 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
-        >
-          <span className="block text-[9px] font-semibold uppercase tracking-wide text-purple-300">
-            {t("stack.selectedModes")}
-          </span>
-          <ul className="mt-0.5 list-inside list-disc text-[8px] leading-tight text-gray-300">
-            {selectedModeLabels.map((label, index) => (
-              <li key={`${index}-${label}`}>{renderDescription(label, sourceName)}</li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {(stormCopyCount !== undefined || revealedLabel !== undefined || targetLabels.length > 0 || paidLabels.length > 0 || contextLabels.length > 0) && (
+      {isSpell && (
+        // One scrolling flow keeps every metadata row above the modes, even at
+        // the compact floor. The gutter leaves the target button off all text.
         <div
-          className={`absolute left-1 right-1 isolate flex flex-wrap items-start gap-1 ${!isSpell ? "pr-12" : ""}`}
+          data-testid="stack-spell-details"
+          className={`absolute bottom-0 left-1 right-1 isolate overflow-y-auto ${targetLabels.length > 0 ? "pl-12" : ""}`}
           style={{ top: stackFanStepPx(cardSize.height) }}
         >
-          {stormCopyCount !== undefined && (
-            <span
-              className="max-w-full rounded bg-violet-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-violet-100 shadow"
-              title={t("storm.copies", { count: stormCopyCount })}
+          {metadata}
+          {selectedModeLabels.length > 0 && (
+            <section
+              aria-label={t("stack.selectedModes")}
+              className="mt-1 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
             >
-              {t("storm.copies", { count: stormCopyCount })}
-            </span>
+              <span className="block break-words text-[9px] font-semibold uppercase tracking-wide text-purple-300">
+                {t("stack.selectedModes")}
+              </span>
+              <ul className="mt-0.5 list-inside list-disc break-words text-[8px] leading-tight text-gray-300">
+                {selectedModeLabels.map((label, index) => (
+                  <li key={`${index}-${label}`}>{renderDescription(label, sourceName)}</li>
+                ))}
+              </ul>
+            </section>
           )}
-          {revealedLabel !== undefined && (
-            <span
-              data-testid="stack-revealed-cards"
-              className="max-w-full truncate rounded bg-emerald-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-emerald-100 shadow"
-              title={revealedLabel}
-            >
-              {revealedLabel}
-            </span>
-          )}
-          {targetLabels.slice(0, 2).map((label, targetIndex) => (
-            <span
-              key={`target-${targetIndex}-${label}`}
-              className="max-w-full truncate rounded bg-cyan-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-cyan-100 shadow"
-              title={t("stack.targetingLabel", { label })}
-            >
-              → {label}
-            </span>
-          ))}
-          {paidLabels.slice(0, 2).map((label) => (
-            <span
-              key={`paid-${label}`}
-              className="max-w-full rounded bg-amber-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-amber-100 shadow"
-              title={label}
-            >
-              {label}
-            </span>
-          ))}
-          {targetLabels.length === 0 && contextLabels.slice(0, 1).map((label) => (
-            <span
-              key={`context-${label}`}
-              className="max-w-full rounded bg-slate-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-slate-100 shadow"
-              title={label}
-            >
-              {label}
-            </span>
-          ))}
         </div>
       )}
 
-      {hiddenTargetCount > 0 && (
+      {targetLabels.length > 0 && (
         <PopoverMenu
           ariaLabel={t("stack.allTargets")}
           variant="dialog"
@@ -549,13 +564,14 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               type="button"
               aria-haspopup="dialog"
               aria-expanded={open}
-              aria-label={t("stack.moreTargets", { count: hiddenTargetCount })}
+              aria-label={targetsControlLabel}
               title={t("stack.titleTargets", { targets: targetLabels.join(", ") })}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={toggle}
-              className="absolute bottom-1 left-1 z-30 flex h-11 w-11 items-center justify-center rounded bg-cyan-800/95 px-1 text-[8px] font-semibold text-cyan-50 shadow ring-1 ring-cyan-400/60 hover:bg-cyan-700"
+              className={`absolute z-30 flex h-11 w-11 items-center justify-center rounded bg-cyan-800/95 px-1 text-[8px] font-semibold text-cyan-50 shadow ring-1 ring-cyan-400/60 hover:bg-cyan-700 ${isSpell ? "bottom-1 left-1" : ""}`}
+              style={isSpell ? undefined : { left: cardSize.width + 4, top: 4 + STACK_ABILITY_RAIL_WIDTH_PX }}
             >
-              <span className="truncate">{t("stack.moreTargets", { count: hiddenTargetCount })}</span>
+              <span className="truncate">{targetsControlLabel}</span>
             </button>
           )}
         >
@@ -600,8 +616,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             }
           }}
           renderTrigger={({ ref, open, toggle }) => {
-            // A standing yield stays amber without expanding into the reader
-            // or target controls at the compact card minimum.
+            // A standing yield keeps the same independent side-rail slot.
             const active = matchingYield != null;
             return (
               <button
@@ -614,7 +629,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
                 title={active ? t("priorityYield.menuButtonActive") : t("priorityYield.menuButton")}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={toggle}
-                className={`absolute bottom-1 right-1 z-30 flex h-11 w-11 items-center justify-center rounded-full p-2 shadow-md ring-1 backdrop-blur-sm transition-colors ${
+                style={{ left: cardSize.width + 4, top: 4 + 2 * STACK_ABILITY_RAIL_WIDTH_PX }}
+                className={`absolute z-30 flex h-11 w-11 items-center justify-center rounded-full p-2 shadow-md ring-1 backdrop-blur-sm transition-colors ${
                   active
                     ? "bg-amber-500/95 text-black ring-amber-300"
                     : open
@@ -702,8 +718,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </PopoverMenu>
       )}
 
-      {/* The fan step and name tag share geometry so covered entries retain
-          their complete controller line. Player names remain engine/lobby data. */}
+      {/* The fan step reserves the entire touch target, not just its label.
+          Player names remain engine/lobby data. */}
       <button
         type="button"
         data-testid="stack-controller-name"
@@ -718,10 +734,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           setShowControllerName((shown) => !shown);
         }}
         onBlur={() => setShowControllerName(false)}
-        className="absolute left-[7px] z-20 max-w-[65%] truncate rounded-full px-1.5 text-[10px] font-bold text-black shadow"
-        style={{ top: stackNameTagTopPx(cardSize.height), lineHeight: `${STACK_NAME_TAG_HEIGHT_PX}px`, backgroundColor: seatColor }}
+        className="absolute left-[7px] z-20 flex min-w-11 max-w-[65%] items-center rounded-full px-1.5 text-[10px] font-bold text-black shadow"
+        style={{ top: stackNameTagTopPx(cardSize.height), height: STACK_NAME_TAG_HEIGHT_PX, backgroundColor: seatColor }}
       >
-        {controllerName}
+        <span className="truncate leading-4">{controllerName}</span>
       </button>
       {showControllerName && (
         <span role="tooltip" className="pointer-events-none absolute bottom-2 left-2 z-40 max-w-[calc(100%-8px)] break-words rounded-md bg-slate-950/95 px-2 py-1 text-[10px] font-semibold text-white shadow-lg ring-1 ring-white/20">

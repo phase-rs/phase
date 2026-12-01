@@ -15,8 +15,17 @@ const elderText = "Flash\nEmerge {5}{U}{U} (You may cast this spell by sacrifici
 const elderJapanese = "瞬速\n現出{5}{U}{U}（あなたはこの呪文を、クリーチャー１体を生け贄に捧げるとともに{X}だけ減らした現出コストを支払って唱えてもよい。Ｘはそのクリーチャーの点数で見たマナ・コストに等しい。）\nあなたが老いたる深海鬼を唱えたとき、パーマネント最大４つを対象とし、それらをタップする。";
 const triggerText = "When you cast this spell, tap up to four target permanents.";
 const mountainName = "Snow-Covered Mountain";
+const longControllerName = "Asmoranomardicadaistinaculdacar";
 const targetIds = [10, 11, 12];
 const triggerId = 100;
+const modalId = 3;
+// Oracle text verified at https://api.scryfall.com/cards/named?exact=Cryptic%20Command.
+const crypticModes = [
+  "Counter target spell.",
+  "Return target permanent to its owner's hand.",
+  "Tap all creatures your opponents control.",
+  "Draw a card.",
+];
 const cost = (generic: number, shards: string[] = []) => ({ type: "Cost", generic, shards });
 const permanent = { type: "Typed", type_filters: ["Permanent"], properties: [] };
 const tapEffect = { type: "SetTapState", target: permanent, scope: { type: "Single" }, state: { type: "Tap" } };
@@ -39,19 +48,40 @@ const database = {
     power: null, toughness: null, loyalty: null, defense: null, oracle_text: "Shock deals 2 damage to any target.",
     abilities: [{ kind: "Spell", effect: shockEffect }],
   },
+  asmoranomardicadaistinaculdacar: {
+    ...emptyDefinitions, name: longControllerName, mana_cost: { type: "NoCost" },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
+    power: "3", toughness: "3", loyalty: null, defense: null,
+    oracle_text: "As long as you've discarded a card this turn, you may pay {B/R} to cast this spell.\nWhen Asmoranomardicadaistinaculdacar enters, you may search your library for a card named The Underworld Cookbook, reveal it, put it into your hand, then shuffle.\nSacrifice two Foods: Target creature deals 6 damage to itself.",
+  },
+  "cryptic command": {
+    ...emptyDefinitions, name: "Cryptic Command", mana_cost: cost(1, ["Blue", "Blue", "Blue"]),
+    card_type: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: `Choose two —\n${crypticModes.map((mode) => `• ${mode}`).join("\n")}`,
+  },
 };
 
 // A post-cast, post-target-selection authoritative save, NOT a derived-view
 // injection. Real WASM restores it and authors the target labels and groups.
-// Elder Deep-Fiend is below its own cast trigger; optional Shock is above both.
-function boardState(withShock: boolean) {
+// Optional Shock is either above the trigger or was cast before Elder Deep-Fiend.
+function boardState(withShock: boolean, targetCount: number, coveredShock: boolean) {
+  const selectedTargets = targetIds.slice(0, targetCount);
+  const shockEntry = { id: 2, source_id: 2, controller: 1, kind: { type: "Spell", data: {
+    card_id: 3, actual_mana_spent: 1,
+    ability: { source_id: 2, controller: 1, effect: shockEffect, targets: [{ Player: 0 }] },
+  } } };
   const objects = [
     { id: 1, card_id: 1, owner: 0, name: "Elder Deep-Fiend", zone: "Stack", card: database["elder deep-fiend"] },
     ...targetIds.map((id) => ({ id, card_id: 2, owner: 1, name: mountainName, zone: "Battlefield", card: database["snow-covered mountain"] })),
     ...(withShock ? [{ id: 2, card_id: 3, owner: 1, name: "Shock", zone: "Stack", card: database.shock }] : []),
+    // The normal commander-identity path supplies a deterministic long name;
+    // no store/app imports or injected display rows are involved.
+    ...(coveredShock ? [{ id: 20, card_id: 4, owner: 1, name: longControllerName, zone: "Command", card: database.asmoranomardicadaistinaculdacar }] : []),
   ].map(({ card, ...object }) => ({
     ...object, controller: object.owner, tapped: false, face_down: false, flipped: false, transformed: false,
     damage_marked: 0, dealt_deathtouch_damage: false, attached_to: null, attachments: [], counters: {},
+    is_commander: object.id === 20,
     power: card.power === null ? null : Number(card.power), toughness: card.toughness === null ? null : Number(card.toughness),
     base_power: card.power === null ? null : Number(card.power), base_toughness: card.toughness === null ? null : Number(card.toughness),
     loyalty: null, card_types: card.card_type, mana_cost: card.mana_cost, keywords: [], base_keywords: [],
@@ -63,32 +93,66 @@ function boardState(withShock: boolean) {
     ...contract.data.state,
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: targetIds, next_object_id: 101, next_timestamp: 101,
+    command_zone: coveredShock ? [20] : [],
     priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
     // Hold this UI fixture at human priority, including before preference sync.
     // Manual Space still passes priority (the positive guard exercises it).
     priority_passing_modes: { 0: "FullControl" },
     stack: [
+      ...(coveredShock ? [shockEntry] : []),
       { id: 1, source_id: 1, controller: 0, kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 8 } } },
       { id: triggerId, source_id: 1, controller: 0, kind: { type: "TriggeredAbility", data: {
         source_id: 1, source_name: "Elder Deep-Fiend", description: triggerText,
         ability: {
           source_id: 1, controller: 0, effect: tapEffect, description: triggerText,
-          targets: targetIds.map((Object) => ({ Object })),
+          targets: selectedTargets.map((Object) => ({ Object })),
           multi_target: { min: 0, max: { type: "Fixed", value: 4 } },
         },
       } } },
-      ...(withShock ? [{ id: 2, source_id: 2, controller: 1, kind: { type: "Spell", data: {
-        card_id: 3, actual_mana_spent: 1,
-        ability: { source_id: 2, controller: 1, effect: shockEffect, targets: [{ Player: 0 }] },
-      } } }] : []),
+      ...(withShock && !coveredShock ? [shockEntry] : []),
     ],
+  };
+}
+
+function modalBoardState(targetCount: 1 | 2, paid: boolean) {
+  const state = boardState(true, targetIds.length, false);
+  const second = targetCount === 2 ? {
+    effect: { type: "ChangeZone", origin: "Battlefield", destination: "Hand", target: permanent },
+    targets: [{ Object: targetIds[0] }], description: crypticModes[1],
+  } : {
+    effect: { type: "Draw", count: { type: "Fixed", value: 1 } },
+    targets: [], description: crypticModes[3],
+  };
+  return {
+    ...state,
+    objects: {
+      ...state.objects,
+      [modalId]: {
+        ...state.objects[2], id: modalId, card_id: 5, owner: 0, controller: 0, timestamp: modalId,
+        name: "Cryptic Command", mana_cost: database["cryptic command"].mana_cost, color: ["Blue"], base_color: ["Blue"],
+        abilities: database["cryptic command"].abilities,
+      },
+    },
+    stack: [...state.stack, {
+      id: modalId, source_id: modalId, controller: 0, kind: { type: "Spell", data: {
+        card_id: 5, actual_mana_spent: 4,
+        ability: {
+          source_id: modalId, controller: 0, effect: { type: "Counter" }, targets: [{ Object: 2 }],
+          description: crypticModes[0],
+          selected_mode_labels: [crypticModes[0], second.description],
+          sub_ability: { source_id: modalId, controller: 0, ...second },
+        },
+      } },
+    }],
+    stack_paid_facts: paid ? { [modalId]: { actual_mana_spent: 4, distinct_colors_spent: 1 } } : {},
   };
 }
 
 test.use({ hasTouch: true });
 
-async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, withShock = false, logPanelLastChoice = "open" }: {
+async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, withShock = false, logPanelLastChoice = "open", targetCount = targetIds.length, coveredShock = false, modal }: {
   language?: "en" | "ja"; dock?: "left" | "right"; dx?: number; withShock?: boolean; logPanelLastChoice?: "open" | "closed";
+  targetCount?: number; coveredShock?: boolean; modal?: { targetCount: 1 | 2; paid: boolean };
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -146,10 +210,10 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   }, { language, dock, dx, logPanelLastChoice });
   await page.goto("/");
   await page.getByRole("button", { name: language === "ja" ? "ゲーム状態を読み込む" : "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(withShock)));
+  await page.getByRole("textbox").fill(JSON.stringify(modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
   await page.getByRole("button", { name: language === "ja" ? "読み込む" : "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  await expect(page.locator("[data-stack-entry]")).toHaveCount(withShock ? 3 : 2);
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(modal ? 4 : withShock ? 3 : 2);
   await expect(page.locator(`[data-stack-entry="${triggerId}"]`)).toContainText(triggerText);
   await expect.poll(() => page.evaluate(() => {
     const observation = window as unknown as EngineObservation;
@@ -171,6 +235,15 @@ async function rectangle(control: Locator) {
   const box = await control.boundingBox();
   if (!box) throw new Error("Visible stack control has no bounding box");
   return box;
+}
+
+async function expectCompactEntry(entry: Locator) {
+  // Browser rectangles retain subpixel noise and entrance/layout transforms.
+  // Wait for the compact premise; do not require float identity with CSS sizes.
+  await expect.poll(async () => {
+    const box = await rectangle(entry);
+    return Math.max(Math.abs(box.width - 112), Math.abs(box.height - 156));
+  }).toBeLessThan(0.05);
 }
 
 async function hitTest(control: Locator) {
@@ -201,9 +274,7 @@ test("F1: compact Japanese trigger controls have separate touch hit areas", asyn
   await page.setViewportSize({ width: 390, height: 740 });
   await loadBoard(page, { language: "ja" });
   const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
-  const box = await rectangle(entry);
-  expect(box.width).toBe(112);
-  expect(box.height).toBe(156);
+  await expectCompactEntry(entry);
   const reader = entry.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true });
   const more = entry.getByRole("button", { name: "他1件", exact: true });
   const yieldControl = entry.getByRole("button", { name: "この誘発を自動パス", exact: true });
@@ -240,22 +311,31 @@ for (const dock of ["left", "right"] as const) {
       const saved = JSON.parse(localStorage.getItem("phase-preferences")!);
       return { version: saved.version, dock: saved.state.stackDockSide, offset: saved.state.flexLayout.widgets.stackPanel };
     })).toEqual({ version: 41, dock, offset: { dx, dy: 0 } });
-    const before = await rectangle(panel);
-    const expanded = await panel.evaluate((element, dockSide) => {
+    const measureExpanded = () => panel.evaluate((element, dockSide) => {
       const widget = element.closest<HTMLElement>('[data-flex-zone="stackPanel"]');
       const board = widget?.closest<HTMLElement>(".contain-paint");
       if (!widget || !board) throw new Error("Stack widget has no paint-contained board");
       const boardBox = board.getBoundingClientRect();
       const widgetBox = widget.getBoundingClientRect();
+      const panelBox = element.getBoundingClientRect();
       const style = getComputedStyle(widget);
       const transform = new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform);
       const inset = Number.parseFloat(dockSide === "left" ? style.left : style.right);
       return {
         dx: transform.e, dy: transform.f, inset,
+        before: { x: panelBox.x, y: panelBox.y, width: panelBox.width, height: panelBox.height },
         homeX: dockSide === "left" ? boardBox.left + inset : boardBox.right - inset - widgetBox.width,
         boardLeft: boardBox.left, boardRight: boardBox.right,
       };
     }, dock);
+    // Sample all rectangles in one frame and wait for the rendered baseline,
+    // not just one of the nested motion transforms.
+    let expanded = await measureExpanded();
+    await expect.poll(async () => {
+      expanded = await measureExpanded();
+      return expanded.before.x - expanded.homeX;
+    }).toBeCloseTo(dx, 1);
+    const before = expanded.before;
     // Storage alone proves nothing: require the rendered, unclamped saved offset
     // relative to the untransformed dock anchor before testing its suspension.
     expect(expanded.boardLeft).toBeCloseTo(0, 3);
@@ -263,7 +343,6 @@ for (const dock of ["left", "right"] as const) {
     expect(expanded.inset).toBeCloseTo(112, 3);
     expect(expanded.dx).toBeCloseTo(dx, 3);
     expect(expanded.dy).toBeCloseTo(0, 3);
-    expect(before.x - expanded.homeX).toBeCloseTo(dx, 1);
     expect(before.x).toBeGreaterThanOrEqual(0);
     expect(before.x + before.width).toBeLessThanOrEqual(viewport.width);
     // Reviewed head: collapse removes the inset and retains this measured dx.
@@ -370,4 +449,239 @@ for (const key of ["Enter", "Space"]) {
     await page.keyboard.press("Space");
     await expect.poll(() => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toContain("PassPriority");
   });
+}
+
+for (const count of [1, 2]) {
+  test(`review F1: touch reads ${count} long target names without selecting the compact entry`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await loadBoard(page, { targetCount: count });
+    const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
+    await expectCompactEntry(entry);
+    // Premise: real WASM projected exactly the selected long permanent labels.
+    const chips = entry.getByText(`→ ${mountainName}`, { exact: true });
+    await expect(chips).toHaveCount(count);
+    expect(await chips.first().evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect().width;
+    })).toBeGreaterThan(56); // the reviewed compact row's available width
+    await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    const all = entry.getByRole("button", { name: "All targets", exact: true });
+    await tap(page, all);
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
+    await expect(dialog.locator("li")).toHaveText(Array.from({ length: count }, () => `→ ${mountainName}`));
+    for (const item of await dialog.locator("li").all()) {
+      expect(await item.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const box = element.getBoundingClientRect();
+        return Array.from(range.getClientRects()).every((rect) => rect.left >= box.left && rect.right <= box.right + 1);
+      })).toBe(true);
+    }
+    expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(all).toBeFocused();
+    // Positive guard: activating the entry itself really opens its preview.
+    await entry.tap();
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+  });
+}
+
+test("review F2: compact English ability glyphs stay readable beside both touch controls", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  await loadBoard(page);
+  const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
+  await expectCompactEntry(entry);
+  // The save selects three distinct permanents; real WASM projects two chips
+  // and one additional target into the production entry.
+  await expect(entry.getByText(`→ ${mountainName}`, { exact: true })).toHaveCount(2);
+  await expect(entry.getByTestId("stack-read-ability")).toHaveCount(0);
+  const more = entry.getByRole("button", { name: "+1 more", exact: true });
+  const yieldControl = entry.getByRole("button", { name: "Auto-pass this trigger", exact: true });
+  await hitTest(more);
+  await hitTest(yieldControl);
+  const description = entry.getByText(triggerText, { exact: true });
+  await expect(description).toBeVisible();
+  // Inspect every non-space glyph's painted location. Text presence alone
+  // passes when z-30 corner buttons cover the z-10 description at this head.
+  expect(await description.evaluate((element) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let glyphs = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent ?? "";
+      for (let index = 0; index < text.length; index++) {
+        if (!text[index].trim()) continue;
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        const rect = range.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        if (!hit || !element.contains(hit)) return false;
+        glyphs++;
+      }
+    }
+    return glyphs > 0;
+  })).toBe(true);
+  await tap(page, more);
+  const targets = page.getByRole("dialog", { name: "All targets", exact: true });
+  await expect(targets.locator("li")).toHaveText(targetIds.map(() => `→ ${mountainName}`));
+  await page.keyboard.press("Escape");
+  await tap(page, yieldControl);
+  await expect(page.getByRole("menu", { name: "Auto-pass this trigger", exact: true })).toBeVisible();
+});
+
+test("review F3: narrowest panel keeps title/count and independent 44px header controls", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await loadBoard(page, { withShock: true });
+  const panel = page.getByTestId("stack-panel");
+  await expect(page.locator('[data-stack-entry="2"]')).toContainText("Shock");
+  // Reach the narrow configuration before checking the actual hit boxes.
+  // Width alone must not reject the reviewed head's even narrower panel.
+  expect((await rectangle(panel)).width).toBeLessThanOrEqual(200);
+  for (const side of ["left", "right"] as const) {
+    const dock = page.getByRole("button", { name: `Dock stack on the ${side}`, exact: true });
+    const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
+    const a = await rectangle(dock);
+    const b = await rectangle(collapse);
+    for (const box of [a, b]) {
+      expect(box.width).toBeGreaterThanOrEqual(43.99); // Subpixel layout noise.
+      expect(box.height).toBeGreaterThanOrEqual(43.99);
+    }
+    expect(a.x + a.width).toBeLessThanOrEqual(b.x);
+    await hitTest(dock);
+    await hitTest(collapse);
+    const header = collapse.locator("..").locator("..");
+    const title = await rectangle(header.getByText("Stack", { exact: true }));
+    const count = await rectangle(header.getByText("3", { exact: true }));
+    expect(title.x + title.width).toBeLessThanOrEqual(count.x);
+    expect(count.x + count.width).toBeLessThanOrEqual(a.x);
+    await tap(page, dock);
+  }
+  await tap(page, page.getByRole("button", { name: "Collapse stack panel", exact: true }));
+  const tab = page.getByTestId("stack-collapsed-tab");
+  // The tab appears while the collapse spring is still moving it. A tap aimed
+  // at a position it is leaving would miss, so wait until it holds still.
+  await expect.poll(() => tab.evaluate(async (element) => {
+    const first = element.getBoundingClientRect();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const second = element.getBoundingClientRect();
+    return Math.abs(first.x - second.x) + Math.abs(first.y - second.y);
+  })).toBeLessThan(0.05);
+  await tap(page, tab);
+  await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true })).toBeFocused();
+});
+
+test("review F4: covered Shock exposes a full 44px controller trigger without stealing adjacent controls", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  await loadBoard(page, { withShock: true, coveredShock: true });
+  const shock = page.locator('[data-stack-entry="2"]');
+  const next = page.locator(`[data-stack-entry="${triggerId}"]`);
+  expect(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)))
+    .toBeLessThan(await next.evaluate((element) => Number(getComputedStyle(element).zIndex)));
+  await expect(shock).toContainText("Shock");
+  const tag = shock.getByRole("button", { name: longControllerName, exact: true });
+  const box = await rectangle(tag);
+  // The old name tooltip worked, but this production trigger was only 16px tall.
+  expect(box.width).toBeGreaterThanOrEqual(43.99); // Subpixel layout noise.
+  expect(box.height).toBeGreaterThanOrEqual(43.99);
+  await hitTest(tag);
+  await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + 40);
+  await expect(shock.getByRole("tooltip")).toHaveText(longControllerName);
+  await expect(tag).toBeFocused();
+  expect(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)))
+    .toBeGreaterThan(await next.evaluate((element) => Number(getComputedStyle(element).zIndex)));
+  // Player-target labels come from WASM, not the controller-name helper's
+  // viewer-relative "You". Verify the projected label before opening its dialog.
+  await expect(shock.getByText("→ Player 0", { exact: true })).toHaveCount(1);
+  const targets = shock.getByRole("button", { name: "All targets", exact: true });
+  const targetBox = await rectangle(targets);
+  expect(box.y + box.height).toBeLessThanOrEqual(targetBox.y);
+  await hitTest(targets);
+  await hitTest(page.getByRole("button", { name: "Collapse stack panel", exact: true }));
+  await tap(page, targets);
+  await expect(page.getByRole("dialog", { name: "All targets", exact: true }).locator("li")).toHaveText(["→ Player 0"]);
+  expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+});
+
+for (const targetCount of [1, 2] as const) {
+  for (const paid of [false, true]) {
+    test(`prereview F1: compact modal spell separates ${targetCount} targets, ${paid ? "paid chips" : "no paid chips"} and every selected mode`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 740 });
+      await loadBoard(page, { modal: { targetCount, paid } });
+      const entry = page.locator(`[data-stack-entry="${modalId}"]`);
+      await expectCompactEntry(entry);
+      await expect(entry).toContainText("Cryptic Command");
+      const modes = entry.getByRole("region", { name: "Selected modes", exact: true });
+      const expectedModes = [crypticModes[0], crypticModes[targetCount === 2 ? 1 : 3]];
+      const expectedTargets = targetCount === 2 ? ["Shock", mountainName] : ["Shock"];
+      await expect(modes.locator("li")).toHaveText(expectedModes);
+      const chipLabels = [...expectedTargets.map((label) => `→ ${label}`), ...(paid ? ["4 mana", "1 colors"] : [])];
+      for (const label of chipLabels) {
+        const chip = entry.getByText(label, { exact: true });
+        await expect(chip).toHaveCount(1);
+        // The old independently anchored footer crosses the target/paid band.
+        // Permit only subpixel noise, not a positive-area intersection.
+        await expect.poll(async () => {
+          const a = await rectangle(chip);
+          const b = await rectangle(modes);
+          return Math.min(
+            Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x),
+            Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y),
+          );
+        }).toBeLessThanOrEqual(0.05);
+      }
+      const all = entry.getByRole("button", { name: "All targets", exact: true });
+      const control = await rectangle(all);
+      expect(control.width).toBeGreaterThanOrEqual(43.99);
+      expect(control.height).toBeGreaterThanOrEqual(43.99);
+      await hitTest(all);
+      // The modes heading and every mode must be readable, not just present
+      // in the DOM. Scroll the bounded details as each glyph needs it;
+      // native hit testing rejects clipping, horizontal overflow and occlusion.
+      const texts = [
+        // Target chips may truncate; their full text is asserted in the dialog.
+        modes.getByText("Selected modes", { exact: true }),
+        ...await modes.locator("li").all(),
+      ];
+      for (const text of texts) {
+        expect(await text.evaluate((element) => {
+          const viewport = element.closest<HTMLElement>('[data-testid="stack-spell-details"]')!;
+          const box = viewport.getBoundingClientRect();
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          let glyphs = 0;
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const content = node.textContent ?? "";
+            for (let index = 0; index < content.length; index++) {
+              if (!content[index].trim()) continue;
+              const range = document.createRange();
+              range.setStart(node, index);
+              range.setEnd(node, index + 1);
+              const before = range.getBoundingClientRect();
+              viewport.scrollTop += Math.ceil(Math.max(0, before.bottom - box.bottom)) - Math.ceil(Math.max(0, box.top - before.top));
+              const rect = range.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0
+                || rect.left < box.left - 0.05 || rect.right > box.right + 0.05
+                || rect.top < box.top - 0.05 || rect.bottom > box.bottom + 0.05) return false;
+              const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+              if (!hit || !element.contains(hit)) return false;
+              glyphs++;
+            }
+          }
+          return glyphs > 0;
+        })).toBe(true);
+      }
+      await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
+      await tap(page, all);
+      const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
+      await expect(dialog.locator("li")).toHaveText(expectedTargets.map((label) => `→ ${label}`));
+      await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(all).toBeFocused();
+      expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+    });
+  }
 }

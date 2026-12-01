@@ -36,10 +36,10 @@ vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
 // A landscape phone, the device class of the report (#11004).
 const VIEWPORT_WIDTH = 844;
 const VIEWPORT_HEIGHT = 390;
-// Two entries at 844x390 make a 293px panel: 204x285 cards scaled by 0.648
-// to 132x185, a 44px fan step, 14px padding on each side and a 36px header.
-// The centred anchor is retained whenever no prompt overlaps the header.
-const UNCOVERED_TOP = VIEWPORT_HEIGHT * 0.43 - 293 / 2;
+// Two entries at 844x390 make a 329px panel: 132x185 cards, a 72px
+// fan step, 14px padding on each side and a 44px header.
+// The viewport inset wins over the centred anchor on this short viewport.
+const UNCOVERED_TOP = 12;
 // The focused layout starts the prompt 0.25rem down; the split layout starts
 // it 4.25rem down on a phone, below the seat panes. These fixtures give the
 // block a round 60px in both; a one-line block measures about 55px.
@@ -205,7 +205,7 @@ describe("StackDisplay under a targeting prompt", () => {
 
   it("leaves a panel that already sits below the prompt where it is", () => {
     // The centred panel remains well below the prompt's 64px bottom edge.
-    const lowerTop = 700 * 0.43 - 293 / 2;
+    const lowerTop = 700 * 0.43 - 329 / 2;
     setViewport(VIEWPORT_WIDTH, 700);
     mockPromptEdges(() => FOCUSED_PROMPT);
     seed();
@@ -218,7 +218,7 @@ describe("StackDisplay under a targeting prompt", () => {
   });
 
   it("moves a deep stack pinned at the top inset below the prompt", () => {
-    // Ten entries make a 616px panel, taller than this viewport. It pins at
+    // Ten entries make a panel taller than this viewport. It pins at
     // the 12px top inset and its pile scrolls.
     mockPromptEdges(() => FOCUSED_PROMPT);
     seed({ entryCount: 10 });
@@ -242,7 +242,7 @@ describe("StackDisplay under a targeting prompt", () => {
     render(board());
     expect(panelTop()).toBe(FOCUSED_PROMPT.bottom + PROMPT_GAP);
 
-    // Below the expanded prompt the 293px panel no longer fits above the
+    // Below the expanded prompt the panel no longer fits above the
     // bottom inset, so it pins under the prompt with its header in view and
     // its pile scrolls in the room left above the inset.
     fireEvent.click(screen.getByRole("button", { name: `Show the full description: ${DESCRIPTION}` }));
@@ -289,14 +289,14 @@ describe("StackDisplay under a targeting prompt", () => {
   });
 
   // Exercise the header's gap boundary, not just wholly separated prompts.
-  // Seven entries make a 484px panel; six make 440px; two make 293px.
+  // Seven entries make a 660px panel; six make 588px; two make 329px.
   it.each([
     ["is pinned at the top inset, well clear of", 10, 390, 12, 12],
-    ["ends with room to spare above", 7, 510, 14, 14],
-    ["ends exactly the gap above", 7, 520, 24, 24],
-    ["ends inside the gap above", 7, 524, 28, SPLIT_PROMPT.bottom + PROMPT_GAP],
-    ["overlaps the top of", 6, 490, 38, SPLIT_PROMPT.bottom + PROMPT_GAP],
-    ["sits under", 2, 390, 79.7, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["ends with room to spare above", 7, 686, 14, 14],
+    ["ends exactly the gap above", 7, 688, 16, 16],
+    ["ends inside the gap above", 7, 700, 28, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["overlaps the top of", 6, 638, 38, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["sits under", 2, 390, 49, SPLIT_PROMPT.bottom + PROMPT_GAP],
   ] as const)(
     "split layout: a header that %s the prompt",
     (_case, entryCount, viewportHeight, uncoveredTop, promptedTop) => {

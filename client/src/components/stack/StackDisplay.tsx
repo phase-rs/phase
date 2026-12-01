@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { StackEntry } from "./StackEntry.tsx";
-import { stackFanStepPx } from "./stackLayout.ts";
+import { STACK_ABILITY_RAIL_WIDTH_PX, stackFanStepPx } from "./stackLayout.ts";
 import { pressureMultiplier } from "../../utils/stackPressure.ts";
 import { effectiveStackPressure } from "../../utils/stackThroughput.ts";
 import { StackTargetArcs } from "./StackTargetArcs.tsx";
@@ -55,7 +55,7 @@ function shouldSplitStackGroup(
 const STAGGER_X = 10;
 const PANEL_PADDING_X = 16;
 const PANEL_PADDING_Y = 14;
-const PANEL_HEADER_HEIGHT = 36;
+const PANEL_HEADER_HEIGHT = 44;
 // The entire collapsed tab remains on screen at either dock edge.
 const COLLAPSED_PEEK_PX = 44;
 const STACK_RIGHT_OFFSET_PX = 112;
@@ -391,9 +391,13 @@ export function StackDisplay({
     : viewport.width < 640 ? 0.38 :
       viewport.width < 1024 ? 0.43 : 0.5;
 
-  const pileWidth = cardSize.width + staggerX * (displayStack.length - 1);
+  const abilityRailWidth = displayStack.some((entry) => entry.kind.type !== "Spell")
+    ? STACK_ABILITY_RAIL_WIDTH_PX
+    : 0;
+  const pileWidth = cardSize.width + staggerX * (displayStack.length - 1) + abilityRailWidth;
   const pileHeight = cardSize.height + staggerY * (displayStack.length - 1);
-  const panelWidth = pileWidth + panelPaddingX * 2;
+  // Keep the title/count and two real 44px controls visible at the size floor.
+  const panelWidth = Math.max(200, pileWidth + panelPaddingX * 2);
   // The height that shows the whole pile.
   const fullPanelHeight = pileHeight + panelPaddingY * 2 + PANEL_HEADER_HEIGHT;
   const collapsedOffset = Math.max(0, panelWidth - COLLAPSED_PEEK_PX);
@@ -582,7 +586,7 @@ export function StackDisplay({
               className="relative z-20 flex shrink-0 items-center justify-between border-b border-white/10 px-3"
               style={{ height: PANEL_HEADER_HEIGHT }}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.24em] text-gray-400">
                   {t("stack.title")}
                 </span>
@@ -590,11 +594,11 @@ export function StackDisplay({
                   {stack.length}
                 </span>
               </div>
-              <div className="flex items-center">
+              <div className="flex shrink-0 items-center">
                 <button
                   type="button"
                   onClick={() => setStackDockSide(dockedLeft ? "right" : "left")}
-                  className="relative flex h-9 w-[34px] items-center justify-center rounded-md text-gray-400 transition-colors before:absolute before:inset-x-0 before:top-0 before:h-11 before:content-[''] hover:bg-white/8 hover:text-white"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-white/8 hover:text-white"
                   aria-label={t(dockedLeft ? "stack.dockRight" : "stack.dockLeft")}
                   title={t(dockedLeft ? "stack.dockRight" : "stack.dockLeft")}
                 >
@@ -606,7 +610,7 @@ export function StackDisplay({
                   type="button"
                   ref={toggleRef}
                   onClick={(event) => toggleCollapsed(event.currentTarget)}
-                  className="relative flex h-9 w-[34px] items-center justify-center rounded-md text-gray-400 transition-colors before:absolute before:inset-x-0 before:top-0 before:h-11 before:content-[''] hover:bg-white/8 hover:text-white"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-white/8 hover:text-white"
                   aria-label={t("stack.collapsePanel")}
                 >
                   {/* Points toward the docked edge — the direction it collapses. */}
