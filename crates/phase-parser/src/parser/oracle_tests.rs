@@ -16132,9 +16132,10 @@ fn cast_clause_splits_correctly() {
 }
 
 /// CR 406.3: Scarlet Witch's "look at the top two cards of your library, then
-/// exile them face down" keeps the controller's look via a conceal on the
-/// just-published exiled set, so the trailing "cast from among them" can
-/// choose. Direct face-down exile with no look (Bomat Courier) chains nothing.
+/// exile them face down" chains a conceal on the just-published exiled set.
+/// Concealment retains the controller's look. This test checks that the parsed
+/// cast instruction remains in the chain. Direct face-down exile with no look
+/// (Bomat Courier) chains nothing.
 #[test]
 fn scarlet_witch_look_then_exile_keeps_the_look() {
     use crate::types::ability::PermissionGrantee;
