@@ -105,6 +105,11 @@ export function selectedPrinting(
   return null;
 }
 
+/** Identities eligible for the engine's automatic basic-land library art. */
+export function hasAutomaticBasicLandArt(oracleId: string): boolean {
+  return Object.prototype.hasOwnProperty.call(basicLandArtCatalog.lands, oracleId);
+}
+
 /** Preserve the owner's pin or imported art before applying general preferences to covered basics. */
 export function selectSubmissionPrinting(
   oracleId: string,
@@ -113,7 +118,7 @@ export function selectSubmissionPrinting(
   artOverrides: Record<string, CardArtOverride>,
   source?: SourcePrinting,
 ): PrintingEntry | null {
-  if (!Object.prototype.hasOwnProperty.call(basicLandArtCatalog.lands, oracleId)) {
+  if (!hasAutomaticBasicLandArt(oracleId)) {
     return selectedPrinting(oracleId, printings, artChain, artOverrides, source);
   }
 

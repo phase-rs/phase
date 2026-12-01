@@ -15,7 +15,7 @@ import { CardImage } from "../../components/card/CardImage";
 import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { addOneCopy, parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
-import { fetchCardImageByOracleId, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
+import { fetchCardImageByOracleId, getCanonicalFinishPrinting, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
 import type { VisualPackBackend } from "../../services/visualPacks/backend";
 import { encodeCandidateKey } from "../../services/visualPacks/candidateKeys";
 import { assetKey, catalogRoot, decodeCandidateKey, installedRevision, packId } from "../../services/visualPacks/types";
@@ -36,6 +36,13 @@ const slotOne = "a4df3e89-610c-4f42-a93a-e694342307cc";
 const alias = "5ac2dbbc-8bf4-45fd-a5c1-7597c885fc6b";
 const newest = "b460f5f7-c7c9-400c-8419-23d614f45bf9";
 const viewer = "a305e44f-4253-4754-b83f-1e34103d77b0";
+const canonicalForest: PrintingEntry = {
+  id: "2e781bfd-f8cb-4d20-b977-4359f3a21311", set: "mdd", collector_number: "301",
+  set_name: "Marvel: Darkhold Destiny", released_at: "2027-04-09",
+  games: ["paper", "mtgo", "arena"], finishes: ["nonfoil", "foil"],
+  border_color: "black", frame_effects: [], full_art: false,
+  faces: [{ normal: imageUrl("2e781bfd-f8cb-4d20-b977-4359f3a21311") }],
+};
 const entries: PrintingEntry[] = [
   { id: newest, set: "ecl", collector_number: "273", released_at: "2026-01-23" },
   { id: viewer, set: "tla", collector_number: "286", released_at: "2025-11-21" },
@@ -136,13 +143,14 @@ function response(input: string) {
   }
   if (input.includes("scryfall-printings")) {
     return Response.json({
-      [forestOracle]: entries, [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
+      [forestOracle]: [...entries, canonicalForest], [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
       [palinchronOracle]: [palinchronDigital, palinchronPaper],
       [medallionOracle]: [medallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
     });
   }
   if (input.includes("scryfall-data")) return Response.json({
-    [forestOracle]: oracleEntry, forest: oracleEntry,
+    [forestOracle]: canonicalEntry("Forest", forestOracle, canonicalForest.id),
+    forest: canonicalEntry("Forest", forestOracle, canonicalForest.id),
     [singletonOracle]: canonicalEntry(singletonName, singletonOracle, singletonId),
     [palinchronOracle]: canonicalEntry(palinchronName, palinchronOracle, palinchronDigitalId),
     [witnessOracle]: canonicalEntry(witnessName, witnessOracle, witnessPrinting.id),
@@ -829,6 +837,61 @@ async function expectArt(card: GameObject, url: string, asset: string) {
 function printingRow(set_code: string, collector_number: string, count: number) {
   return { section: "main_deck" as const, name: "Forest", count, printing: { set_code, collector_number } };
 }
+
+it.each(["menu", "picker"] as const)("requires a Forest art choice before offering a finish in the %s", async (control) => {
+  usePreferencesStore.setState({ artOverrides: {} });
+  const parsed = parseMtgaDeck("Deck\n2 Forest");
+  const [entry] = parsed.main;
+  expect(entry.sourcePrinting).toBeUndefined();
+  const printings = await getCardPrintings(forestOracle);
+  expect(await getCanonicalFinishPrinting(forestOracle, printings)).toMatchObject(canonicalForest);
+
+  const onFinish = vi.fn<(finish: FinishIntent | undefined, source?: typeof entry.sourcePrinting) => void>();
+  if (control === "menu") {
+    const chooseArt = vi.fn();
+    await act(async () => {
+      render(<DeckCardContextMenu x={20} y={20} cardName="Forest" entry={entry}
+        oracleId={forestOracle} hasAlternates hasOverride={false}
+        onChooseArt={chooseArt} onClearOverride={vi.fn()} onClose={vi.fn()} onFinish={onFinish} />);
+    });
+    expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Choose Art…" }));
+    expect(chooseArt).toHaveBeenCalledOnce();
+  } else {
+    await act(async () => {
+      render(<PrintingPickerModal cardName="Forest" oracleId={forestOracle} entry={entry}
+        onClose={vi.fn()} onApplyPrinting={onFinish} />);
+    });
+    const art = await screen.findByRole("button", { name: /Marvel: Darkhold Destiny.*#301/i });
+    expect(screen.queryByRole("button", { name: "Foil" })).not.toBeInTheDocument();
+    fireEvent.click(art);
+    fireEvent.click(await screen.findByRole("button", { name: "Foil" }));
+    expect(onFinish).toHaveBeenCalledExactlyOnceWith("foil", { setCode: "mdd", collectorNumber: "301" });
+    const [finishIntent, sourcePrinting] = onFinish.mock.calls[0];
+    const submitted = await submitParsedDeck({
+      ...parsed, main: [{ ...entry, count: 1, finishIntent, sourcePrinting }, { ...entry, count: 1 }],
+    }, plain);
+    const explicit = { ...printingRow("mdd", "301", 1).printing, finish: { foil: "standard" } };
+    expect(submitted.printings).toEqual([{ ...printingRow("mdd", "301", 1), printing: explicit }]);
+    expect((await initializeDeck(submitted)).map((card) => card.printing)).toContainEqual(explicit);
+  }
+});
+
+it("keeps source-less Forests in the automatic art rotation even with a saved finish marker", async () => {
+  const parsed = parseMtgaDeck("Deck\n1 Forest *F*\n1 Forest");
+  expect(parsed.main[0]).toMatchObject({ name: "Forest", count: 1, finishIntent: "foil" });
+  expect(parsed.main[0].sourcePrinting).toBeUndefined();
+  const submitted = await submitParsedDeck(parsed, plain);
+  expect(submitted.main_deck).toEqual(list.main_deck);
+  expect(submitted.printings).toBeUndefined();
+  const cards = await initializeDeck(submitted);
+  expect(cards.map((card) => card.printing).sort((a, b) =>
+    a!.collector_number.localeCompare(b!.collector_number))).toEqual(
+    ["272", "273"].map((collector_number) => ({
+      set_code: "m21", collector_number, automatic_art_catalog_version: 1,
+    })),
+  );
+});
 
 it("submits plain and unresolved lists as vacancies and renders both catalog choices", async () => {
   for (const snapshot of [plain, {

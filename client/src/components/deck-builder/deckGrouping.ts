@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useLongPress } from "../../hooks/useLongPress";
-import { selectSubmissionPrinting } from "../../services/artSelection";
+import { hasAutomaticBasicLandArt, selectSubmissionPrinting } from "../../services/artSelection";
 import { getCardPrintings, getCanonicalFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import type { DeckEntry, FinishIntent } from "../../services/deckParser";
@@ -219,7 +219,8 @@ export function useFinishPrinting(
   const art = entry && oracleId && printings
     ? selectSubmissionPrinting(oracleId, printings, artChain, artOverrides, entry.sourcePrinting)
     : undefined;
-  const canonicalPrintings = art === null ? printings : undefined;
+  const automaticArt = art === null && oracleId !== null && hasAutomaticBasicLandArt(oracleId);
+  const canonicalPrintings = art === null && !automaticArt ? printings : undefined;
   useEffect(() => {
     if (!oracleId || !canonicalPrintings) return;
     let active = true;
@@ -234,8 +235,8 @@ export function useFinishPrinting(
     ? canonical : undefined;
   return {
     art,
-    ready: !needsPrinting || art != null || (art === null && resolvedCanonical !== undefined),
-    printing: art ?? (art === null ? resolvedCanonical?.printing : undefined),
+    ready: !needsPrinting || art != null || automaticArt || (art === null && resolvedCanonical !== undefined),
+    printing: art ?? (canonicalPrintings ? resolvedCanonical?.printing : undefined),
   };
 }
 

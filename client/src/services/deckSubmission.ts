@@ -6,7 +6,7 @@ import {
   type ArtChainEntry,
   type CardArtOverride,
 } from "../stores/preferencesStore";
-import { selectSubmissionPrinting } from "./artSelection";
+import { hasAutomaticBasicLandArt, selectSubmissionPrinting } from "./artSelection";
 import { expandParsedDeck, type ExpandedDeck, type FinishIntent, type ParsedDeck } from "./deckParser";
 import { getCardPrintings, getCanonicalFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "./scryfall";
 
@@ -214,7 +214,9 @@ async function annotate<T extends SubmissionDeck>(
     const matches = await Promise.all(selected.map(async ({ context, oracleId, printings, art }) => {
       const { section } = context;
       const canResolveFinish = section === "main_deck" || section === "sideboard" || section === "commander";
-      const match = art ?? (canResolveFinish
+      // A vacant library copy gets rotating art, including after sideboarding.
+      const canUseCanonical = canResolveFinish && (section === "commander" || !hasAutomaticBasicLandArt(oracleId));
+      const match = art ?? (canUseCanonical
         ? await getCanonicalFinishPrinting(oracleId, printings)
         : undefined);
       return { context, art, match, canResolveFinish };
