@@ -241,7 +241,7 @@ fn park_discard_batch(
         fan_out: None,
         preceding_events,
     }));
-    crate::game::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+    crate::game::triggers::defer_observer_triggers_for_paused_choice(
         state,
         events,
         events_before_self,
