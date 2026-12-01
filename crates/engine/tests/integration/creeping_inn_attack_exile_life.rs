@@ -10,8 +10,8 @@
 //! creature does not. Life is captured around each trigger resolution so
 //! combat damage cannot pollute the deltas. REVERT-FAIL: if the attack
 //! continuation dropped the same-resolution exile, the second attack's
-//! deltas read ±1 instead of ±2; with an unfiltered count the unrelated
-//! card inflates both attacks' deltas.
+//! deltas read ±1 instead of ±2; if the count included unrelated exile
+//! cards, the unrelated card would inflate both attacks' deltas.
 
 use super::rules::{GameScenario, Phase, P0, P1};
 use engine::game::combat::AttackTarget;
