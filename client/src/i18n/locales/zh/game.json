@@ -217,7 +217,6 @@
     "playerTargetLethal": "{{name}}（牌手 —— {{life}} → {{projectedLife}} · 致命）",
     "playerTargetProjected": "{{name}}（牌手 —— {{life}} → {{projectedLife}}）",
     "hordeTarget": "{{name}}（Horde —— {{library}}张牌）",
-    "hordeTargetProjected": "{{name}}（Horde —— {{library}} → {{projected}}张牌，磨{{milled}}张）",
     "removeOne": "从{{label}}移除一个",
     "resetAssignments": "重置",
     "restoreDialog": "恢复对话框",

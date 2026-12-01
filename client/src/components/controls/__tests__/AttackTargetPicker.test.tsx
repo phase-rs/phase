@@ -677,7 +677,11 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       ).toBeInTheDocument();
     });
 
-    it("projects the mill without Lethal while Horde creatures remain", () => {
+    it("shows the current deck count with no mill projection for a Horde seat", () => {
+      // Mill replacements (Bruvac doubles) apply in the engine pipeline after
+      // the pre-replacement preview this draft reads, so any client-side mill
+      // projection can contradict the engine result. The picker shows the
+      // deck count only — no `N → M`, no mills claim, no Lethal.
       const state = makeHordeState(3, 2);
       useGameStore.setState({
         gameState: {
@@ -689,20 +693,19 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       enterDistribute();
 
       fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
-      expect(screen.getAllByText("Opp 2 (Horde — 3 → 1 cards, mills 2)").length).toBeGreaterThan(0);
-
       fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
-      // Projected to zero, but creatures remain — still not lethal. The mill
-      // itself is clamped to the three cards the library holds (CR 701.17b).
-      expect(screen.getAllByText("Opp 2 (Horde — 3 → 0 cards, mills 3)").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Opp 2 (Horde — 3 cards)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/→/).length).toBe(0);
+      expect(screen.queryAllByText(/mills/).length).toBe(0);
       expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
+      // The engine-previewed damage totals still show beneath the label.
+      expect(attackTotals().getByText("2 attackers · 4 damage")).toBeInTheDocument();
     });
 
-    it("never shows Lethal for a Horde seat, even a Two Towers seat projecting to empty", () => {
-      // Two-Horde shape: BOTH seats 1 and 2 are Horde seats. Seat 1's deck
-      // projects to empty with no creatures on seat 1, but seat 2 still holds
-      // cards — the side survives, so no Lethal may display (F1). A per-seat
-      // lethal call can't see the other deck, so the picker makes none at all.
+    it("shows each Horde deck count with no projection in a two-Horde game", () => {
+      // Two-Horde shape: BOTH seats 1 and 2 are Horde seats. Assigning lethal
+      // damage to seat 1's two-card deck must not produce any mill outcome —
+      // the other deck still holds cards and the side survives.
       const state = makeHordeState(2, 0);
       state.players = state.players.map((player) =>
         player.id === 2
@@ -727,7 +730,9 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       expect(screen.getAllByText("Opp 3 (Horde — 30 cards)").length).toBeGreaterThan(0);
 
       fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
-      expect(screen.getAllByText("Opp 2 (Horde — 2 → 0 cards, mills 2)").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Opp 2 (Horde — 2 cards)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/→/).length).toBe(0);
+      expect(screen.queryAllByText(/mills/).length).toBe(0);
       expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
     });
   });

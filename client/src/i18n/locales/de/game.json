@@ -419,7 +419,6 @@
     "playerTargetProjected": "{{name}} (Spieler — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Spieler — {{life}} → {{projectedLife}} · Tödlich)",
     "hordeTarget": "{{name}} (Horde — {{library}} Karten)",
-    "hordeTargetProjected": "{{name}} (Horde — {{library}} → {{projected}} Karten, millt {{milled}})",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Schlacht)",
     "you": "Du",

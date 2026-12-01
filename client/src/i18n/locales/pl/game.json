@@ -419,7 +419,6 @@
     "playerTargetProjected": "{{name}} (Gracz — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Gracz — {{life}} → {{projectedLife}} · Śmiertelne)",
     "hordeTarget": "{{name}} (Horda — {{library}} kart)",
-    "hordeTargetProjected": "{{name}} (Horda — {{library}} → {{projected}} kart, mieli {{milled}})",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Bitwa)",
     "you": "Ty",

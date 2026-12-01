@@ -186,30 +186,16 @@ export function AttackTargetPicker({
         : teamBased && Math.floor(target.data / 2) === Math.floor(myId / 2)
           ? t("attackTargetPicker.ally")
           : playerNames.get(target.data) ?? `Opp ${target.data + 1}`;
-      // A seat with no life total (the Horde) has no life to project: damage
-      // mills its library instead. Label the deck and project the mill — the
-      // engine preview's `life_loss` is pre-redirect, so it doubles as the
-      // milled count (same before-blockers caveat as life projections). There
-      // is deliberately NO Lethal prediction for Horde seats: defeat needs
-      // every Horde library empty AND no Horde creatures anywhere, and mill
-      // replacements can still change the outcome, so any per-seat lethal
-      // call over-claims (a Two Towers seat at `1 → 0` while the other deck
-      // holds cards is the sharp case). The milled count is clamped to what
-      // the library holds (CR 701.17b).
+      // A seat with no life total (the Horde) gets its current deck count and
+      // NO mill projection: damage mills instead of reducing life, and mill
+      // replacements (Bruvac doubles) apply in the engine pipeline after the
+      // pre-replacement preview this draft reads — so any client-side `N → M`
+      // or Lethal call can contradict the engine result. The per-target
+      // attacker/damage totals below still show (engine-previewed damage).
       if (seatHasNoLifeTotal(gameState, target.data)) {
-        const library = hordeLibraryCount(gameState, target.data);
-        const assignedDamage = showProjectedLife
-          ? (assignedTotalsByTarget.get(attackTargetKey(target))?.lifeLoss ?? 0)
-          : 0;
-        if (assignedDamage <= 0) {
-          return t("attackTargetPicker.hordeTarget", { name, library });
-        }
-        const projected = Math.max(0, library - assignedDamage);
-        return t("attackTargetPicker.hordeTargetProjected", {
+        return t("attackTargetPicker.hordeTarget", {
           name,
-          library,
-          projected,
-          milled: Math.min(assignedDamage, library),
+          library: hordeLibraryCount(gameState, target.data),
         });
       }
       const readout = lifeReadout(gameState, target.data);
