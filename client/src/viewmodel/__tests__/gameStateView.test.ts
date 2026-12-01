@@ -1733,14 +1733,34 @@ describe("shared pile resolution", () => {
 });
 
 describe("isTeammateSeat", () => {
-  const twoHeadedGiant = () =>
+  const teamGame = (derived?: GameState["derived"]) =>
     buildGameState({
       players: buildPlayers([0, 1, 2, 3]),
       format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+      ...(derived === undefined ? {} : { derived }),
     });
 
-  it("pairs adjacent seats in Two-Headed Giant", () => {
-    const state = twoHeadedGiant();
+  it("reads engine-declared teammates, not seat pairs", () => {
+    // Non-pair teammates (0↔2): the engine projection rules, so this is true
+    // where seat arithmetic would say false.
+    const state = teamGame({ teammates: { 0: [2], 2: [0] } });
+    expect(isTeammateSeat(state, 0, 2)).toBe(true);
+    expect(isTeammateSeat(state, 2, 0)).toBe(true);
+    // The undeclared pair seat stays an opponent on the same fixture.
+    expect(isTeammateSeat(state, 0, 1)).toBe(false);
+  });
+
+  it("reports no teammates for a derived-absent pair", () => {
+    // Pair seats absent from the projection are opponents, where seat
+    // arithmetic would call them teammates.
+    const state = teamGame({ teammates: { 0: [2], 1: [], 2: [0] } });
+    expect(isTeammateSeat(state, 0, 1)).toBe(false);
+    // Reach guard: the same reader still answers true for a declared mate.
+    expect(isTeammateSeat(state, 0, 2)).toBe(true);
+  });
+
+  it("characterizes the natural-shape 2HG pair", () => {
+    const state = teamGame({ teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } });
     expect(isTeammateSeat(state, 0, 1)).toBe(true);
     expect(isTeammateSeat(state, 1, 0)).toBe(true);
     expect(isTeammateSeat(state, 2, 3)).toBe(true);
@@ -1749,20 +1769,31 @@ describe("isTeammateSeat", () => {
     expect(isTeammateSeat(state, 0, 3)).toBe(false);
   });
 
-  it("pairs adjacent seats in Two-Headed Giant Commander", () => {
-    const state = buildGameState({
-      players: buildPlayers([0, 1, 2, 3]),
-      format_config: buildFormatConfig({ format: "TwoHeadedGiantCommander", team_based: true }),
-    });
-    expect(isTeammateSeat(state, 0, 1)).toBe(true);
-    expect(isTeammateSeat(state, 2, 3)).toBe(true);
-    expect(isTeammateSeat(state, 1, 2)).toBe(false);
-  });
-
   it("never pairs a seat with itself", () => {
-    const state = twoHeadedGiant();
+    const state = teamGame({ teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } });
     expect(isTeammateSeat(state, 0, 0)).toBe(false);
     expect(isTeammateSeat(state, 2, 2)).toBe(false);
+  });
+
+  it("reports no teammates when derived membership is missing", () => {
+    // Pair seats with no projection at all: absent means no teammates, where
+    // seat arithmetic would say true.
+    expect(isTeammateSeat(teamGame(), 0, 1)).toBe(false);
+    // Reach guard: the same seats pair once the projection arrives.
+    const seeded = teamGame({ teammates: { 0: [1], 1: [0] } });
+    expect(isTeammateSeat(seeded, 0, 1)).toBe(true);
+  });
+
+  it("hides projected heroes behind the team_based presentation gate", () => {
+    // Archenemy heroes are projected but deliberately display no pill: only
+    // the 2HG family sets `team_based`. Pinned policy, not changed here.
+    const state = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      format_config: buildFormatConfig({ format: "Archenemy", team_based: false }),
+      derived: { teammates: { 1: [2, 3], 2: [1, 3], 3: [1, 2] } },
+    });
+    expect(isTeammateSeat(state, 1, 2)).toBe(false);
+    expect(isTeammateSeat(state, 2, 1)).toBe(false);
   });
 
   it("has no teammates outside team formats", () => {

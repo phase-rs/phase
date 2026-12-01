@@ -78,11 +78,11 @@ export function isOneOnOne(gameState: GameState | null): boolean {
 
 /**
  * Whether two seats are teammates — the single client-side team-membership
- * authority for display (ally tags, teammate chrome). Only the 2HG family
- * sets `team_based` (Archenemy/Horde deliberately read `false`), so this is
- * the engine's FixedTeams pairing: adjacent seat pairs (0+1 team A, 2+3
- * team B). A seat is never its own teammate; non-team formats (and missing
- * state) have no teammates.
+ * authority for display (ally tags, teammate chrome). Membership is the
+ * engine's `derived.teammates` projection; `team_based` stays the
+ * presentation gate (only the 2HG family sets it, so Archenemy heroes are
+ * projected but deliberately display no pill). A seat is never its own
+ * teammate; missing state or missing derived data means no teammates.
  */
 export function isTeammateSeat(
   gameState: GameState | null,
@@ -91,7 +91,7 @@ export function isTeammateSeat(
 ): boolean {
   if (!gameState || a === b) return false;
   if (!(gameState.format_config?.team_based ?? false)) return false;
-  return Math.floor(a / 2) === Math.floor(b / 2);
+  return gameState.derived?.teammates?.[a]?.includes(b) ?? false;
 }
 
 /**

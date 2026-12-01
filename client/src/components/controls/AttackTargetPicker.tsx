@@ -13,6 +13,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
+import { isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import {
   type AttackerStack,
   attackTargetKey,
@@ -97,7 +98,6 @@ export function AttackTargetPicker({
   const myId = usePlayerId();
   const hoverProps = useInspectHoverProps();
   const seatOrder = gameState?.seat_order;
-  const teamBased = gameState?.format_config?.team_based ?? false;
 
   const sortTargets = useCallback(
     (targets: AttackTarget[]): AttackTarget[] => {
@@ -183,7 +183,7 @@ export function AttackTargetPicker({
       const readout = lifeReadout(gameState, target.data);
       const name = target.data === myId
         ? t("attackTargetPicker.you")
-        : teamBased && Math.floor(target.data / 2) === Math.floor(myId / 2)
+        : isTeammateSeat(gameState, myId, target.data)
           ? t("attackTargetPicker.ally")
           : playerNames.get(target.data) ?? `Opp ${target.data + 1}`;
       if (readout.magnitude === "Unbounded") {

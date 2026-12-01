@@ -3,7 +3,7 @@ import i18n from "i18next";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackTarget, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
+import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
 import polish from "../../../i18n/locales/pl/game.json";
 import { AttackTargetPicker } from "../AttackTargetPicker.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -13,7 +13,7 @@ import {
   buildGameObjectWithCoreTypes,
   buildObjectMap,
 } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildFormatConfig, buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
 
 const P1: AttackTarget = { type: "Player", data: 1 };
 const P2: AttackTarget = { type: "Player", data: 2 };
@@ -540,6 +540,48 @@ describe("AttackTargetPicker", () => {
     fireEvent.click(screen.getByRole("button", { name: /Declare 3 Attackers/ }));
     expect(onConfirm).toHaveBeenCalledExactlyOnceWith([[101, P1], [102, P2], [103, P2]]);
     expect(useGameStore.getState().gameState).toBe(state);
+  });
+
+  describe("teammate labels", () => {
+    function teamPickerState(derived?: GameState["derived"]) {
+      return buildGameState({
+        players: buildPlayers([0, 1, 2, 3]),
+        seat_order: [0, 1, 2, 3],
+        objects: buildObjectMap(
+          makeCreature(101, "Goblin"),
+          makeCreature(102, "Goblin"),
+          makeCreature(103, "Goblin"),
+        ),
+        format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+        ...(derived === undefined ? {} : { derived }),
+      });
+    }
+
+    it("labels an engine-declared non-pair teammate as Ally", () => {
+      // Seat 2 is seat 0's teammate only per the engine projection — seat
+      // arithmetic would call it an opponent.
+      useGameStore.setState({ gameState: teamPickerState({ teammates: { 0: [2], 2: [0] } }) });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Ally \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      // Reach guard: the undeclared pair seat keeps its opponent name.
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+    });
+
+    it("falls back to the opponent name for a derived-absent pair seat", () => {
+      // Pair seat 1 is absent from the projection: opponent name, not Ally.
+      useGameStore.setState({ gameState: teamPickerState({ teammates: { 0: [], 1: [] } }) });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Ally/ })).not.toBeInTheDocument();
+    });
+
+    it("falls back to the opponent name when derived membership is missing", () => {
+      // Pair seat 1 with no projection at all: absent means no teammates.
+      useGameStore.setState({ gameState: teamPickerState() });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Ally/ })).not.toBeInTheDocument();
+    });
   });
 });
 

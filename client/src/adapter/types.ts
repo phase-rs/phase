@@ -5026,6 +5026,13 @@ export interface DerivedViews {
    * Mirrors `engine::game::derived_views::DerivedViews::combat_damage_suggestion`.
    */
   combat_damage_suggestion?: CombatDamageSplit;
+  /**
+   * CR 102.3 + CR 805.1: teammate membership per seat — the other seats on the
+   * seat's side of the engine's team grouping, in side order. Absent entirely
+   * when no seat has mates; an absent map or entry means no teammates, never a
+   * crash. Mirrors `engine::game::derived_views::DerivedViews::teammates`.
+   */
+  teammates?: Record<number, PlayerId[]>;
 }
 
 /** Mirrors `engine::types::game_state::CombatDamageSplit`. */

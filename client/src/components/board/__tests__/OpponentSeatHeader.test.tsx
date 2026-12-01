@@ -270,6 +270,7 @@ describe("OpponentSeatHeader", () => {
       return {
         ...createGameState(waitingFor),
         format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+        derived: { teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
       };
     }
 
@@ -307,6 +308,29 @@ describe("OpponentSeatHeader", () => {
       render(<OpponentSeatHeader playerId={1} />);
 
       expect(screen.queryByText("Ally")).not.toBeInTheDocument();
+    });
+
+    it("tags nothing when derived membership is missing, even on pair seats", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({
+        gameState: {
+          ...createGameState(waitingFor),
+          format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+        },
+        waitingFor,
+      });
+
+      const { unmount } = render(<OpponentSeatHeader playerId={1} />);
+
+      // Pair seat 1 would read as a teammate under seat arithmetic; absent
+      // derived data means no teammates, so no pill.
+      expect(screen.queryByText("Ally")).not.toBeInTheDocument();
+      unmount();
+
+      // Reach guard: the same seat tags once the engine projection arrives.
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+      render(<OpponentSeatHeader playerId={1} />);
+      expect(screen.getByText("Ally")).toBeInTheDocument();
     });
   });
 });
