@@ -16382,7 +16382,7 @@ fn effect_krark_win_flip_chunk_includes_retarget_clause() {
 }
 
 /// CR 705.2 + CR 608.2c: Negative Zone Portal's verbatim flip body through
-/// the effect-chain entry (the upkeep gate ships separately): "If you lose
+/// the effect-chain entry, omitting the printed upkeep gate: "If you lose
 /// the flip, sacrifice this artifact and return a card exiled with it at
 /// random to its owner's hand" keeps BOTH conjuncts inside the lose branch;
 /// the return must not escape as an unconditional sibling.
