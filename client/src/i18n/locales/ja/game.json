@@ -456,7 +456,6 @@
     "playerTargetLethal": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}} · 致死）",
     "hordeTarget": "{{name}}（Horde — 残り{{library}}枚）",
     "hordeTargetProjected": "{{name}}（Horde — 残り{{library}} → {{projected}}枚、{{milled}}枚切削）",
-    "hordeTargetLethal": "{{name}}（Horde — 残り{{library}} → {{projected}} · 致死）",
     "planeswalkerTarget": "{{name}}（プレインズウォーカー）",
     "battleTarget": "{{name}}（バトル）",
     "you": "あなた",

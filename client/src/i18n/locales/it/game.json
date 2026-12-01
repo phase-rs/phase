@@ -420,7 +420,6 @@
     "playerTargetLethal": "{{name}} (Giocatore — {{life}} → {{projectedLife}} · Letale)",
     "hordeTarget": "{{name}} (Orda — {{library}} carte)",
     "hordeTargetProjected": "{{name}} (Orda — {{library}} → {{projected}} carte, macina {{milled}})",
-    "hordeTargetLethal": "{{name}} (Orda — {{library}} → {{projected}} · Letale)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Battaglia)",
     "you": "Tu",

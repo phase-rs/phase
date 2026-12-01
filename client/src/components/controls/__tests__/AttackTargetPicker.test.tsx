@@ -692,13 +692,28 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       expect(screen.getAllByText("Opp 2 (Horde — 3 → 1 cards, mills 2)").length).toBeGreaterThan(0);
 
       fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
-      // Projected to zero, but creatures remain — still not lethal.
-      expect(screen.getAllByText("Opp 2 (Horde — 3 → 0 cards, mills 4)").length).toBeGreaterThan(0);
+      // Projected to zero, but creatures remain — still not lethal. The mill
+      // itself is clamped to the three cards the library holds (CR 701.17b).
+      expect(screen.getAllByText("Opp 2 (Horde — 3 → 0 cards, mills 3)").length).toBeGreaterThan(0);
       expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
     });
 
-    it("marks Lethal only when the mill empties the deck with no creatures left", () => {
+    it("never shows Lethal for a Horde seat, even a Two Towers seat projecting to empty", () => {
+      // Two-Horde shape: BOTH seats 1 and 2 are Horde seats. Seat 1's deck
+      // projects to empty with no creatures on seat 1, but seat 2 still holds
+      // cards — the side survives, so no Lethal may display (F1). A per-seat
+      // lethal call can't see the other deck, so the picker makes none at all.
       const state = makeHordeState(2, 0);
+      state.players = state.players.map((player) =>
+        player.id === 2
+          ? {
+              ...player,
+              life: 100,
+              has_no_life_total: true,
+              library: Array.from({ length: 30 }, (_, n) => 700 + n),
+            }
+          : player,
+      );
       useGameStore.setState({
         gameState: {
           ...state,
@@ -708,8 +723,12 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       renderPicker();
       enterDistribute();
 
+      // Reach guard: the second Horde deck is really in the scenario.
+      expect(screen.getAllByText("Opp 3 (Horde — 30 cards)").length).toBeGreaterThan(0);
+
       fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
-      expect(screen.getAllByText("Opp 2 (Horde — 2 → 0 · Lethal)").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Opp 2 (Horde — 2 → 0 cards, mills 2)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
     });
   });
 });
