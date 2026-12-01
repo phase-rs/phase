@@ -1737,8 +1737,11 @@ pub fn parse_target_with_syntax<'a>(
         // is recognized as a typed-phrase prefix inside `parse_type_phrase_folding_with_ctx`
         // — it pushes `IsCommander` and composes uniformly with the existing
         // suffix machinery (ownership, control, counters, "with X", etc.).
-        let (filter, rest_after_type_phrase) =
-            parse_type_phrase_folding_with_ctx(&text[target_offset..], ctx);
+        let (filter, rest_after_type_phrase) = parse_type_phrase_folding_with_referent(
+            &text[target_offset..],
+            ctx,
+            ThresholdReferent::Candidate,
+        );
         let type_phrase_end = lower.len() - rest_after_type_phrase.len();
         let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
         // CR 109.2b: a "spell" reference targets a spell on the stack. An
@@ -3559,8 +3562,16 @@ pub fn parse_type_phrase_folding_with_ctx<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
 ) -> (TargetFilter, &'a str) {
+    parse_type_phrase_folding_with_referent(text, ctx, ThresholdReferent::Source)
+}
+
+fn parse_type_phrase_folding_with_referent<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+    referent: ThresholdReferent,
+) -> (TargetFilter, &'a str) {
     let (mut filter, rest) =
-        parse_type_phrase_folding_unbound(text, ctx, AttackDefenderMatch::DefendingSide);
+        parse_type_phrase_folding_unbound(text, ctx, AttackDefenderMatch::DefendingSide, referent);
     exclude_parent_target_from_its_controllers_others(&mut filter);
     (filter, rest)
 }
@@ -3619,6 +3630,7 @@ pub(crate) fn parse_direct_attacker_target(input: &str) -> OracleResult<'_, Targ
         phrase,
         &mut ParseContext::default(),
         AttackDefenderMatch::DirectPlayer,
+        ThresholdReferent::Source,
     );
     if matches!(&filter, TargetFilter::Typed(typed)
     if typed.type_filters == [TypeFilter::Creature]
@@ -3637,6 +3649,7 @@ fn parse_type_phrase_folding_unbound<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
     attack_defender_scope: AttackDefenderMatch,
+    referent: ThresholdReferent,
 ) -> (TargetFilter, &'a str) {
     let lower = text.to_lowercase();
     let mut pos = 0;
@@ -4576,7 +4589,10 @@ fn parse_type_phrase_folding_unbound<'a>(
     }
 
     // Check "with power N or less/greater" suffix
-    if let Some((prop, consumed)) = parse_mana_value_suffix(&lower[pos..], ctx) {
+    if let Some((prop, consumed)) = match referent {
+        ThresholdReferent::Candidate => parse_candidate_mana_value_suffix(&lower[pos..], ctx),
+        ThresholdReferent::Source => parse_mana_value_suffix(&lower[pos..], ctx),
+    } {
         properties.push(prop);
         pos += consumed;
     }
@@ -5108,7 +5124,10 @@ fn parse_type_phrase_folding_unbound<'a>(
     // `game/ability_utils.rs`: `collect_target_slots_inner` +
     // `additional_cost_instead_spell_has_legal_targets`; `game/casting.rs`'s
     // pre-target deferral gates.
-    if let Some((prop, consumed)) = parse_mana_value_suffix(&lower[pos..], ctx) {
+    if let Some((prop, consumed)) = match referent {
+        ThresholdReferent::Candidate => parse_candidate_mana_value_suffix(&lower[pos..], ctx),
+        ThresholdReferent::Source => parse_mana_value_suffix(&lower[pos..], ctx),
+    } {
         properties.push(prop);
         pos += consumed;
     }
@@ -8681,6 +8700,38 @@ pub(crate) fn parse_mana_value_suffix(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<(FilterProp, usize)> {
+    parse_mana_value_suffix_with_referent(text, ctx, ThresholdReferent::Source)
+}
+
+#[derive(Clone, Copy)]
+enum ThresholdReferent {
+    Candidate,
+    Source,
+}
+
+fn parse_candidate_mana_value_suffix(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<(FilterProp, usize)> {
+    parse_mana_value_suffix_with_referent(text, ctx, ThresholdReferent::Candidate)
+}
+
+fn parse_mana_value_suffix_with_referent(
+    text: &str,
+    ctx: &mut ParseContext,
+    referent: ThresholdReferent,
+) -> Option<(FilterProp, usize)> {
+    fn candidate_quantity(
+        phrase: &str,
+        referent: ThresholdReferent,
+    ) -> Option<(&str, QuantityRef)> {
+        match referent {
+            ThresholdReferent::Candidate => {
+                nom_quantity::parse_recipient_controller_graveyard_count(phrase).ok()
+            }
+            ThresholdReferent::Source => None,
+        }
+    }
     let trimmed = text.trim_start();
     // CR 202.3: try the more specific superlative head ("with the
     // greatest/highest mana value among ...") before the comparator forms.
@@ -8917,7 +8968,13 @@ pub(crate) fn parse_mana_value_suffix(
         // "the number of cards in your graveyard", "the amount of life you
         // gained this turn", etc.). The two forms are mutually exclusive at
         // this position; try anaphoric first, then fall through.
-        let (qty, after) = if let Ok((a2, _)) = tag::<_, _, Vbe>("that ").parse(a) {
+        let (qty, after) = if let Some((after, qty)) =
+            candidate_quantity(a, referent).filter(|(after, _)| {
+                nom_primitives::peek_clause_terminator(after.trim_start()).is_ok()
+                    || parse_zone_suffix(after.trim_start()).is_some()
+            }) {
+            (qty, after)
+        } else if let Ok((a2, _)) = tag::<_, _, Vbe>("that ").parse(a) {
             // CR 120.3: "that damage" — the damage amount captured by the trigger
             // (DamageDone events stamp `EventContextAmount`).
             if let Ok((a3, _)) = tag::<_, _, Vbe>("damage").parse(a2) {
@@ -9021,14 +9078,19 @@ pub(crate) fn parse_mana_value_suffix(
                 .ok()?;
         let parse_value = |phrase: &str| -> Option<QuantityExpr> {
             let phrase = phrase.trim();
-            crate::parser::oracle_quantity::parse_cda_quantity_with_context(
-                phrase,
-                &mut ctx.clone_player_antecedents(),
-            )
-            .or_else(|| {
-                parse_mana_value_reference_expr(phrase)
-                    .and_then(|(value, after)| after.trim().is_empty().then_some(value))
-            })
+            candidate_quantity(phrase, referent)
+                .filter(|(after, _)| after.trim().is_empty())
+                .map(|(_, qty)| QuantityExpr::Ref { qty })
+                .or_else(|| {
+                    crate::parser::oracle_quantity::parse_cda_quantity_with_context(
+                        phrase,
+                        &mut ctx.clone_player_antecedents(),
+                    )
+                })
+                .or_else(|| {
+                    parse_mana_value_reference_expr(phrase)
+                        .and_then(|(value, after)| after.trim().is_empty().then_some(value))
+                })
         };
         // CR 119.3 + CR 400.1 + CR 108.3: Resolve the dynamic quantity, preferring
         // the FULL phrase first. A quantity whose own grammar already includes a
@@ -13295,6 +13357,59 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    #[test]
+    fn recipient_graveyard_threshold_is_licensed_at_target_mana_value() {
+        use crate::types::ability::PlayerScope;
+
+        let quantity = "the number of cards in its controller's graveyard";
+        let modifier = format!("with mana value less than or equal to {quantity}");
+        let target = format!("target spell {modifier}");
+        let (filter, rest) = parse_target(&target);
+        assert!(rest.is_empty(), "{rest}");
+        let bound = QuantityRef::GraveyardSize {
+            player: PlayerScope::RecipientController,
+        };
+        assert!(crate::types::ability::filter_grammar_any(
+            &filter,
+            &|node| {
+                matches!(node, crate::types::ability::FilterGrammarNode::Prop(FilterProp::Cmc { comparator: Comparator::LE, value: QuantityExpr::Ref { qty } }) if qty == &bound)
+            }
+        ));
+        assert!(parse_mana_value_suffix(&modifier, &mut ParseContext::default()).is_none());
+        assert!(parse_candidate_mana_value_suffix(
+            "with mana value less than or equal to the number of creature cards in its controller's graveyard",
+            &mut ParseContext::default(),
+        ).is_none());
+
+        let serialized_scope = serde_json::to_string(&PlayerScope::RecipientController)
+            .expect("serializable player scope");
+        for (text, card_type) in [
+            (format!("You may cast spells {modifier} without paying their mana costs."), "Enchantment"),
+            (format!("Whenever you cast a spell {modifier}, draw a card."), "Enchantment"),
+            ("Whenever a creature dies, exile cards from the top of your library equal to the number of cards in that creature's controller's graveyard.".to_string(), "Creature"),
+        ] {
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                &text, "Test Source", &[], &[card_type.to_string()], &[],
+            );
+            let output = serde_json::to_string(&parsed).expect("serializable parser AST");
+            assert!(!output.contains(&serialized_scope), "{text}: {output}");
+        }
+        let (_, hand_count) = nom_quantity::parse_quantity_ref
+            .parse("the number of cards in that creature's controller's hand")
+            .expect("Flunk's hand quantity parses");
+        assert_eq!(
+            hand_count,
+            QuantityRef::HandSize {
+                player: PlayerScope::RecipientController
+            }
+        );
+        assert!(parse_mana_value_suffix(
+            "with mana value less than or equal to the number of lands you control",
+            &mut ParseContext::default(),
+        )
+        .is_some());
+    }
 
     #[test]
     fn pr_a_opponent_ownership_suffix_preserves_zone_and_control_axes() {

@@ -20954,6 +20954,7 @@ fn dynamic_pt_in_text_x_over_0_without_where_clause_defaults_to_cost_x_paid() {
     let mods = parse_dynamic_pt_in_text(
         "target creature gets +x/+0 and gains trample until end of turn.",
         None,
+        None,
     )
     .expect("dynamic-PT helper must emit modifications without a where-X clause");
 
@@ -20988,8 +20989,9 @@ fn dynamic_pt_in_text_x_over_x_without_where_clause_defaults_both_to_cost_x_paid
     // CR 107.3i: When neither leg has a "where X is …" binding, both
     // AddDynamicPower and AddDynamicToughness must default to
     // `QuantityRef::CostXPaid`. Covers the symmetric +X/+X pump variant.
-    let mods = parse_dynamic_pt_in_text("target creature gets +x/+x until end of turn.", None)
-        .expect("symmetric +X/+X must emit modifications without a where-X clause");
+    let mods =
+        parse_dynamic_pt_in_text("target creature gets +x/+x until end of turn.", None, None)
+            .expect("symmetric +X/+X must emit modifications without a where-X clause");
 
     let dyn_pow = mods
         .iter()
@@ -21036,6 +21038,7 @@ fn dynamic_pt_in_text_x_over_0_with_where_clause_still_uses_where_clause() {
     let mods = parse_dynamic_pt_in_text(
         "target creature gets +x/+0 until end of turn",
         Some("the number of creatures you control"),
+        None,
     )
     .expect("where-X branch must still emit modifications");
 
@@ -21081,8 +21084,9 @@ fn dynamic_pt_in_text_minus_x_over_0_without_where_clause_defaults_to_cost_x_pai
     // `QuantityExpr::Multiply { factor: -1, .. }` per the sign-handling
     // block in `parse_dynamic_pt_in_text`. The `-0` leg must NOT emit an
     // `AddDynamicToughness` modification.
-    let mods = parse_dynamic_pt_in_text("target creature gets -x/-0 until end of turn.", None)
-        .expect("dynamic-PT helper must emit modifications for -X/-0 without a where-X clause");
+    let mods =
+        parse_dynamic_pt_in_text("target creature gets -x/-0 until end of turn.", None, None)
+            .expect("dynamic-PT helper must emit modifications for -X/-0 without a where-X clause");
 
     let dyn_pow = mods
         .iter()
@@ -21126,6 +21130,7 @@ fn dynamic_pt_in_text_mixed_dynamic_power_fixed_toughness() {
     let mods = parse_dynamic_pt_in_text(
         "equipped creature gets +x/+1",
         Some("the number of artifacts you control"),
+        None,
     )
     .expect("mixed +X/+1 grant must emit modifications");
 
@@ -21154,8 +21159,9 @@ fn dynamic_pt_in_text_minus_x_over_minus_x_without_where_clause_defaults_both_to
     // legs to `QuantityRef::CostXPaid` wrapped in
     // `QuantityExpr::Multiply { factor: -1, .. }` per the sign-handling
     // block in `parse_dynamic_pt_in_text`.
-    let mods = parse_dynamic_pt_in_text("target creature gets -x/-x until end of turn.", None)
-        .expect("symmetric -X/-X must emit modifications without a where-X clause");
+    let mods =
+        parse_dynamic_pt_in_text("target creature gets -x/-x until end of turn.", None, None)
+            .expect("symmetric -X/-X must emit modifications without a where-X clause");
 
     let dyn_pow = mods
         .iter()
@@ -21208,8 +21214,9 @@ fn dynamic_pt_in_text_plus_0_over_plus_x_without_where_clause_defaults_to_cost_x
     // `AddDynamicToughness` carrying `Ref(CostXPaid)` and NOT emit
     // `AddDynamicPower` — the +0 power leg must drop out per the
     // `if p_is_x` guard in `parse_dynamic_pt_in_text`.
-    let mods = parse_dynamic_pt_in_text("target creature gets +0/+x until end of turn.", None)
-        .expect("dynamic-PT helper must emit modifications for +0/+X without a where-X clause");
+    let mods =
+        parse_dynamic_pt_in_text("target creature gets +0/+x until end of turn.", None, None)
+            .expect("dynamic-PT helper must emit modifications for +0/+X without a where-X clause");
 
     let dyn_tou = mods
         .iter()

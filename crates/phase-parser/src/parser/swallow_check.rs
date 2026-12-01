@@ -10896,9 +10896,6 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// direction that hides a regression, and it was measured at 21 faces before units
     /// were made to partition the source by line.
     ///
-    /// Drown in the Loch's dynamic quantity ("less than or equal to the number of cards
-    /// in its controller's graveyard") lives only on the bullets. It is reported as a
-    /// swallowed DynamicQty in the shipped card data; it must stay reported.
     /// A card the parser drops ENTIRELY must still be audited — the most dangerous
     /// false green there is.
     ///
@@ -11017,17 +11014,23 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
     }
 
-    #[test]
-    fn modal_bullet_lines_are_audited_not_orphaned() {
-        let parsed = parse_named(
+    // The typed graveyard count is still unsupported and keeps the detector's
+    // modal-bullet fixture meaningful after the untyped count was implemented.
+    fn parse_modal_with_dropped_graveyard_count() -> crate::parser::oracle::ParsedAbilities {
+        parse_named(
             "Choose one \u{2014}\n\
              \u{2022} Counter target spell with mana value less than or equal to the number of \
-             cards in its controller's graveyard.\n\
+             creature cards in its controller's graveyard.\n\
              \u{2022} Destroy target creature with mana value less than or equal to the number of \
-             cards in its controller's graveyard.",
-            "Drown in the Loch",
+             creature cards in its controller's graveyard.",
+            "Test Modal",
             &["Instant"],
-        );
+        )
+    }
+
+    #[test]
+    fn modal_bullet_lines_are_audited_not_orphaned() {
+        let parsed = parse_modal_with_dropped_graveyard_count();
         assert!(
             has_swallowed_detector(&parsed, "DynamicQty"),
             "the modal bullets' dynamic quantity must still be audited: text no unit \
@@ -13478,17 +13481,8 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
     fn dynamic_qty_accepts_ward_pay_life_equal_to_power() {
         // Detector-liveness control, same run: a fixture whose dynamic quantity
         // is genuinely dropped still warns, so the two greens below cannot be
-        // produced by a detector that never fires. (Drown in the Loch's modal
-        // bullets are the suite's pinned DynamicQty positive.)
-        let dropped = parse_named(
-            "Choose one \u{2014}\n\
-             \u{2022} Counter target spell with mana value less than or equal to the number of \
-             cards in its controller's graveyard.\n\
-             \u{2022} Destroy target creature with mana value less than or equal to the number of \
-             cards in its controller's graveyard.",
-            "Drown in the Loch",
-            &["Instant"],
-        );
+        // produced by a detector that never fires.
+        let dropped = parse_modal_with_dropped_graveyard_count();
         assert!(
             has_swallowed_detector(&dropped, "DynamicQty"),
             "control: the DynamicQty detector must be live in this test"
@@ -14058,15 +14052,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
     #[test]
     fn dynamic_qty_accepts_mockingbird_copy_mana_value_limit() {
         // Detector-liveness control, same run.
-        let dropped = parse_named(
-            "Choose one \u{2014}\n\
-             \u{2022} Counter target spell with mana value less than or equal to the number of \
-             cards in its controller's graveyard.\n\
-             \u{2022} Destroy target creature with mana value less than or equal to the number of \
-             cards in its controller's graveyard.",
-            "Drown in the Loch",
-            &["Instant"],
-        );
+        let dropped = parse_modal_with_dropped_graveyard_count();
         assert!(
             has_swallowed_detector(&dropped, "DynamicQty"),
             "control: the DynamicQty detector must be live in this test"

@@ -37141,6 +37141,7 @@ pub(crate) fn evaluate_condition(
                 trigger_source: ability.trigger_source.clone(),
                 stack_trigger_context: None,
                 recipient: None,
+                threshold_candidate: None,
                 scoped_player: ability.scoped_player,
                 damage_source: None,
                 // No spell scope at a condition gate; a resolving ability is

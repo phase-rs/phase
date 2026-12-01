@@ -17,7 +17,7 @@ use crate::game::filter::{
     target_filter_characteristic_reads_at, type_filter_matches, CharacteristicKinds, FilterContext,
     ParkedTargets,
 };
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::speed::effective_speed;
 use crate::game::targeting::StackTriggerContext;
 use crate::game::targeting::TriggeringSpell;
@@ -78,6 +78,10 @@ pub struct QuantityContext<'a> {
     /// evaluator when the dynamic modification's filter contains
     /// `FilterProp::AttachedTo { to: AttachmentReferent::Recipient }`; `None` otherwise.
     pub recipient: Option<ObjectId>,
+    /// CR 109.4 + CR 608.2c: The object a live filter is comparing. Only
+    /// recipient-controller reads use this binding. Population identity and
+    /// other quantity references retain their original antecedents.
+    pub threshold_candidate: Option<ObjectId>,
     /// Current player for an "each player/opponent" resolution pass. Distinct
     /// from `controller`, which remains the printed ability's controller.
     pub scoped_player: Option<PlayerId>,
@@ -115,6 +119,7 @@ impl<'a> QuantityContext<'a> {
             trigger_source: None,
             stack_trigger_context: None,
             recipient: None,
+            threshold_candidate: None,
             scoped_player: None,
             damage_source: None,
             spell: None,
@@ -4162,7 +4167,7 @@ fn resolve_event_scoped_ref(
                 state,
                 id,
                 metric,
-                &FilterContext::from_source(state, filter_source),
+                &FilterContext::from_source(state, filter_source).for_quantity_population(),
                 None,
             )
         }
@@ -4368,7 +4373,7 @@ pub fn resolve_quantity_with_targets(
     expr: &QuantityExpr,
     ability: &ResolvedAbility,
 ) -> i32 {
-    resolve_quantity_with_targets_and_trigger_context(state, expr, ability, None)
+    resolve_quantity_with_targets_and_trigger_context(state, expr, ability, None, None)
 }
 
 /// CR 603.2 + CR 400.7: resolve a quantity against an explicitly selected
@@ -4379,6 +4384,7 @@ pub(crate) fn resolve_quantity_with_targets_and_trigger_context(
     expr: &QuantityExpr,
     ability: &ResolvedAbility,
     trigger_context: Option<StackTriggerContext<'_>>,
+    threshold_candidate: Option<ObjectId>,
 ) -> i32 {
     let controller = ability.original_controller.unwrap_or(ability.controller);
     match expr {
@@ -4387,7 +4393,10 @@ pub(crate) fn resolve_quantity_with_targets_and_trigger_context(
             state,
             qty,
             controller,
-            ability_quantity_context(ability).with_stack_trigger_context(trigger_context),
+            QuantityContext {
+                threshold_candidate,
+                ..ability_quantity_context(ability).with_stack_trigger_context(trigger_context)
+            },
             &ability.targets,
             ability.chosen_x,
             Some(ability),
@@ -4399,6 +4408,7 @@ pub(crate) fn resolve_quantity_with_targets_and_trigger_context(
                 inner,
                 ability,
                 trigger_context,
+                threshold_candidate,
             )
         }),
     }
@@ -4414,6 +4424,7 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
         trigger_source: ability.trigger_source.clone(),
         stack_trigger_context: None,
         recipient: None,
+        threshold_candidate: None,
         scoped_player: ability.scoped_player,
         damage_source: None,
         event_amount: None,
@@ -4595,6 +4606,7 @@ pub fn resolve_quantity_with_parked_targets(
                 trigger_source: None,
                 stack_trigger_context: None,
                 recipient: None,
+                threshold_candidate: None,
                 scoped_player: parked.scoped_player,
                 damage_source: None,
                 spell: None,
@@ -5410,7 +5422,8 @@ fn resolve_ref(
                 |source| FilterContext::from_trigger_source_with_controller(source, controller),
             )
             .with_granting_object(ctx.granting_object),
-    };
+    }
+    .for_quantity_population();
     filter_ctx.scoped_iteration_player = ctx.scoped_player;
     filter_ctx.recipient_id = ctx.recipient;
     filter_ctx.stack_trigger_context = ctx.stack_trigger_context;
@@ -6009,7 +6022,8 @@ fn resolve_ref(
                 .then(|| {
                     let scoped = ability.scoped_player.unwrap_or(ability.controller);
                     let mut scoped_ctx =
-                        FilterContext::from_ability_with_controller(ability, scoped);
+                        FilterContext::from_ability_with_controller(ability, scoped)
+                            .for_quantity_population();
                     scoped_ctx.recipient_id = ctx.recipient;
                     scoped_ctx.scoped_iteration_player = ctx.scoped_player;
                     scoped_ctx
@@ -6094,7 +6108,8 @@ fn resolve_ref(
                         None => FilterContext::from_source_with_controller(source_id, p.id)
                             .with_granting_object(ctx.granting_object),
                     }
-                    .with_pre_entry_battlefield(filter_ctx.pre_entry_battlefield);
+                    .with_pre_entry_battlefield(filter_ctx.pre_entry_battlefield)
+                    .for_quantity_population();
                     // CR 607.2a: a pile filter's direct `ExiledBySource`
                     // membership reads the link store once per player's scan.
                     let pile = crate::game::filter::scan_linked_pile(state, filter, &pctx);
@@ -8528,6 +8543,7 @@ pub(crate) fn distinct_counter_kinds_among(
             trigger_source: filter_ctx.trigger_source.cloned(),
             stack_trigger_context: filter_ctx.stack_trigger_context,
             recipient: None,
+            threshold_candidate: None,
             scoped_player: None,
             damage_source: None,
             spell: None,
@@ -10279,14 +10295,15 @@ pub(crate) fn resolve_single_player_scope(
             _ => None,
         }),
         PlayerScope::RecipientController => {
-            let object_id = ctx.recipient.or_else(|| {
+            // CR 108.4a + CR 109.4: use the referred object's owner when it has no controller.
+            let object_id = ctx.recipient.or(ctx.threshold_candidate).or_else(|| {
                 targets.iter().find_map(|target| match target {
                     TargetRef::Object(id) => Some(*id),
                     _ => None,
                 })
             });
             object_id
-                .and_then(|id| state.objects.get(&id).map(|object| object.controller))
+                .and_then(|id| state.objects.get(&id).map(GameObject::controller_or_owner))
                 .or_else(|| source_controller_for_context(state, &ctx))
         }
         // CR 508.5 / CR 508.7a: the player the source's attack relates to,
@@ -10391,14 +10408,15 @@ where
             })
             .map_or(0, &mut extract),
         PlayerScope::RecipientController => {
-            let object_id = ctx.recipient.or_else(|| {
+            // CR 108.4a + CR 109.4: use the referred object's owner when it has no controller.
+            let object_id = ctx.recipient.or(ctx.threshold_candidate).or_else(|| {
                 targets.iter().find_map(|target| match target {
                     TargetRef::Object(id) => Some(*id),
                     _ => None,
                 })
             });
             let recipient_controller = object_id
-                .and_then(|id| state.objects.get(&id).map(|object| object.controller))
+                .and_then(|id| state.objects.get(&id).map(GameObject::controller_or_owner))
                 .or_else(|| source_controller_for_context(state, &ctx));
             recipient_controller
                 .and_then(|pid| state.players.iter().find(|p| p.id == pid))
@@ -10917,7 +10935,8 @@ pub(crate) fn opponent_dealt_damage_matches(
             }
         }
     }
-    let ctx = FilterContext::from_source_with_controller(ability_source_id, controller);
+    let ctx = FilterContext::from_source_with_controller(ability_source_id, controller)
+        .for_quantity_population();
     let record_matches = |r: &crate::types::game_state::DamageRecord| {
         damage_record_matches_kind(r, kind)
             && matches!(r.target, TargetRef::Player(pid) if pid == player)
@@ -10995,7 +11014,8 @@ pub(crate) fn possessed_tracked_set_member(
     {
         return true;
     }
-    let filter_ctx = FilterContext::from_source_with_controller(source_id, controller);
+    let filter_ctx =
+        FilterContext::from_source_with_controller(source_id, controller).for_quantity_population();
     ids.iter().any(|&oid| {
         // CR 608.2c + CR 614.6: an action-bound population ("a creature
         // sacrificed this way") admits only members whose recorded producer

@@ -1530,6 +1530,7 @@ pub(crate) fn is_blocked_by_cant_play_lands(
             && match land_filter {
                 Some(filter) => {
                     let ctx = super::filter::FilterContext {
+                        threshold_binding: crate::game::filter::ThresholdBinding::Candidate,
                         source_id: *source,
                         source_controller,
                         ability: None,
@@ -28974,6 +28975,7 @@ fn apply_mana_spell_grants(
             // `SharesQuality` reference filter would have resolved via an object scan
             // only and could miss a registered-but-uninstantiated commander.
             let filter_ctx = crate::game::filter::FilterContext {
+                threshold_binding: crate::game::filter::ThresholdBinding::Candidate,
                 source_id: unit.source_id,
                 source_controller: Some(caster),
                 ability: None,
