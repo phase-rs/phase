@@ -597,6 +597,7 @@ fn find_first_filter_after_deferred(ability: &ResolvedAbility) -> Option<&Target
 /// (callers that don't need labels read `slots` and discard `labels`).
 struct SlotAccumulator {
     slots: Vec<TargetSelectionSlot>,
+    has_required_target: bool,
     labels: Vec<Option<String>>,
     /// Mode label applied to every slot pushed until reset. Set by
     /// `build_target_slots_labelled` before collecting each mode; `None` for
@@ -623,7 +624,7 @@ struct SlotAccumulator {
     /// recursed, scoped exactly like `current_effect_kind`.
     current_group: Option<crate::types::ability::ChosenGroupId>,
     /// `groups[i]` is the group `slots[i]` was announced under; index-parallel with
-    /// `slots` by construction (`push` is the only writer).
+    /// `slots` by construction (`push_slot` is the only writer).
     groups: Vec<Option<crate::types::ability::ChosenGroupId>>,
     /// CR 608.2c: only coin paths use lexical object antecedents; other paths
     /// retain the established full-prefix lookup.
@@ -648,6 +649,7 @@ impl Default for SlotAccumulator {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
+            has_required_target: false,
             labels: Vec::new(),
             current_label: None,
             current_chooser: None,
@@ -676,7 +678,26 @@ impl SlotAccumulator {
     /// push time, keeping `labels` and `slots` index-parallel by construction.
     /// The slot's `chooser` is stamped from `current_chooser` unless the slot
     /// already carries one (no producer sets it today, so the default path wins).
-    fn push(&mut self, filter: &TargetFilter, mut slot: TargetSelectionSlot) {
+    fn push(&mut self, filter: &TargetFilter, slot: TargetSelectionSlot) {
+        self.has_required_target |= !slot.optional;
+        self.push_slot(filter, slot);
+    }
+
+    /// CR 115.10a: the pinned player is a binding for its object slot.
+    fn push_fanout_header(&mut self, player: PlayerId) {
+        self.push_slot(
+            &TargetFilter::Player,
+            TargetSelectionSlot {
+                legal_targets: vec![TargetRef::Player(player)],
+                optional: false,
+                chooser: None,
+                effect_kind: self.current_effect_kind,
+                effect_detail: self.current_effect_detail,
+            },
+        );
+    }
+
+    fn push_slot(&mut self, filter: &TargetFilter, mut slot: TargetSelectionSlot) {
         if slot.chooser.is_none() {
             slot.chooser = self.current_chooser;
         }
@@ -838,6 +859,16 @@ pub(crate) fn build_target_slots_for_announcement(
         Err(TargetSlotBuildError::RequiresChosenX) => Ok(TargetSlotBuildOutcome::RequiresChosenX),
         Err(TargetSlotBuildError::Engine(error)) => Err(error),
     }
+}
+
+/// CR 115.6 + CR 601.2c: Report whether any actual target must be chosen.
+pub(crate) fn has_required_target_slot(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<bool, EngineError> {
+    let mut acc = SlotAccumulator::for_ability(ability);
+    collect_target_slots(state, ability, &mut acc)?;
+    Ok(acc.has_required_target)
 }
 
 /// CR 601.2c / CR 602.2b: Collect all target slots for an ability chain. Each targeting
@@ -8689,17 +8720,7 @@ fn collect_per_player_target_fanout_slots(
                 "No legal targets available".to_string(),
             ));
         }
-        let player_targets = vec![TargetRef::Player(player)];
-        acc.push(
-            &TargetFilter::Player,
-            TargetSelectionSlot {
-                legal_targets: player_targets,
-                optional: false,
-                chooser: None,
-                effect_kind: acc.current_effect_kind,
-                effect_detail: acc.current_effect_detail,
-            },
-        );
+        acc.push_fanout_header(player);
         acc.push(
             &per_player_fanout_object_filter(ability).expect("object filter checked above"),
             TargetSelectionSlot {

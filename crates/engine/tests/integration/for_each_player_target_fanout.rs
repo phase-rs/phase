@@ -1,8 +1,7 @@
 use engine::database::card_db::CardDatabase;
-use engine::game::ability_utils::{declared_targets_in_chain, validate_targets_in_chain};
+use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::targeting::check_fizzle;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -380,49 +379,49 @@ fn nils_keeps_other_targets_after_a_player_concedes() {
     );
 }
 
-#[test]
-fn nils_all_declined_resolves_but_all_illegal_does_not() {
-    for decline in [true, false] {
-        let (mut runner, nils, ids, bolt) = setup_nils(false, Some("Lightning Bolt"));
-        let ids = ids.map(Option::unwrap);
-        all_nils_slots(&runner, nils, ids);
-        choose_seats(
-            &mut runner,
-            &[(P0, (!decline).then_some(ids[0])), (P1, None), (P2, None)],
-        );
-        let (trigger, announced) = targets(&runner, nils);
-        assert_eq!(announced.is_empty(), decline);
-        if !decline {
-            runner.cast(bolt.unwrap()).target_object(ids[0]).commit();
-            for _ in 0..16 {
-                if runner.state().objects[&ids[0]].zone == Zone::Graveyard {
-                    break;
-                }
-                pass(&mut runner);
-            }
-            assert_eq!(runner.state().objects[&ids[0]].zone, Zone::Graveyard);
-        }
-        // CR 608.2b: these two terminal paths both emit StackResolved, and
-        // declining every target skips the counter instruction. Read the
-        // same revalidation/fizzle authorities the stack uses before passing.
-        let state = runner.state();
-        let ability = state
-            .stack
-            .iter()
-            .find(|entry| entry.id == trigger)
-            .and_then(|entry| entry.ability())
-            .expect("Nils is still on the stack");
-        let validated = validate_targets_in_chain(state, ability);
-        let legal = declared_targets_in_chain(&validated);
-        assert!(legal.is_empty());
-        assert_eq!(check_fizzle(&announced, &legal), !decline);
+fn helvault_chapter_resolved(runner: &mut GameRunner, saga: ObjectId, chapter: ObjectId) -> bool {
+    assert!(runner.state().stack.iter().any(|entry| entry.id == chapter));
+    let events = complete(runner);
+    assert!(events.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == chapter)
+    ));
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::SagaChapterAbilityResolved { saga: context, chapter: 1, .. }
+                if context.identity.reference.object_id == saga
+        )
+    })
+}
 
-        let events = complete(&mut runner);
-        assert!(events.iter().any(
-            |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == trigger)
-        ));
-        assert_eq!(ids.map(|id| counters(&runner, id)), [0, 0, 0]);
+/// CR 601.2c + CR 603.3d: declining every optional slot leaves no announced
+/// targets, so chapter I resolves.
+#[test]
+fn helvault_all_declined_resolves() {
+    let (mut runner, saga, _, creatures) = saga_table(HELVAULT, "Evacuation");
+    assert_slots(&runner, &[(P0, &[creatures[0]]), (P1, &[creatures[1]])]);
+    choose_seats(&mut runner, &[(P0, None), (P1, None)]);
+    let (chapter, announced) = targets(&runner, saga);
+    assert!(announced.is_empty());
+    assert!(helvault_chapter_resolved(&mut runner, saga, chapter));
+}
+
+/// CR 608.2b: chapter I is removed without resolving if all announced targets
+/// become illegal.
+#[test]
+fn helvault_all_illegal_does_not_resolve() {
+    let (mut runner, saga, evacuation, creatures) = saga_table(HELVAULT, "Evacuation");
+    assert_slots(&runner, &[(P0, &[creatures[0]]), (P1, &[creatures[1]])]);
+    let chapter = announce_two_targets(&mut runner, saga, creatures);
+    cast(&mut runner, evacuation);
+    for _ in 0..16 {
+        if zones(&runner, creatures) == [Zone::Hand; 2] {
+            break;
+        }
+        pass(&mut runner);
     }
+    assert_eq!(zones(&runner, creatures), [Zone::Hand; 2]);
+    assert!(!helvault_chapter_resolved(&mut runner, saga, chapter));
 }
 
 /// CR 115.7d: existing targets may stay unchanged, but a replacement must be legal.
@@ -760,4 +759,29 @@ fn desecrate_reality_still_announces_only_opponent_slots() {
         creatures.map(|id| runner.state().objects[&id].zone),
         [Zone::Battlefield, Zone::Exile, Zone::Exile]
     );
+}
+
+/// CR 115.6: declining every optional slot leaves the Adamant instruction
+/// free to resolve.
+#[test]
+fn desecrate_reality_all_declined_resolves_adamant() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..7)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(9900), false, vec![]))
+            .collect(),
+    );
+    let spell = printed(&mut scenario, P0, DESECRATE, Zone::Hand);
+    let returned = printed(&mut scenario, P0, "Elvish Mystic", Zone::Graveyard);
+    let creatures = [bear(&mut scenario, P1), bear(&mut scenario, P2)];
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    assert_slots(&runner, &[(P1, &[creatures[0]]), (P2, &[creatures[1]])]);
+    choose_seats(&mut runner, &[(P1, None), (P2, None)]);
+    assert!(targets(&runner, spell).1.is_empty());
+    complete(&mut runner);
+    assert_eq!(zones(&runner, creatures), [Zone::Battlefield; 2]);
+    assert_eq!(runner.state().objects[&returned].zone, Zone::Battlefield);
 }

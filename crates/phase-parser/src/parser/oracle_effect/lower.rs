@@ -38,7 +38,7 @@ use super::super::oracle_util::{
 };
 use super::gap_diagnosis::clause_gap_unimplemented;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{ParseContext, PlayerAntecedents};
+use crate::parser::oracle_ir::context::{HeadWindowProbe, ParseContext, PlayerAntecedents};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::{
     AcceptingPlayerBinding, ClauseIr, EffectChainIr, RepeatCount,
@@ -6584,12 +6584,26 @@ pub(super) fn parse_for_each_multiplier_prefix(text: &str) -> Option<QuantityExp
     parse_for_each_clause_expr(clause_lower.trim_end_matches('.').trim())
 }
 
-/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice before the
-/// player-subject peel. The normal fanout branch commits the clause later.
+pub(super) struct EachPlayerTargetFanout {
+    clause: ParsedEffectClause,
+    spec: MultiTargetSpec,
+    head_window: HeadWindowProbe,
+}
+
+impl EachPlayerTargetFanout {
+    pub(super) fn lower(self, ctx: &mut ParseContext) -> (ParsedEffectClause, MultiTargetSpec) {
+        ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
+        ctx.head_window = self.head_window;
+        (self.clause, self.spec)
+    }
+}
+
+/// CR 601.2c + CR 603.3d: admit and parse a seat-bound stack choice before the
+/// player-subject peel. Carry the parsed clause through chunk preparation.
 pub(super) fn probe_each_player_target_fanout<'a>(
     text: &'a str,
     ctx: &ParseContext,
-) -> Option<(&'a str, MultiTargetSpec)> {
+) -> Option<(&'a str, EachPlayerTargetFanout)> {
     let ((), body) = nom_on_lower(text, &text.to_lowercase(), |input| {
         value((), tag("for each player, ")).parse(input)
     })?;
@@ -6603,24 +6617,41 @@ pub(super) fn probe_each_player_target_fanout<'a>(
     }
     let mut scratch = ctx.clone();
     scratch.relative_player_scope = Some(ControllerRef::TargetPlayer);
+    scratch.head_window = HeadWindowProbe::Armed;
     let clause = parse_effect_clause(&stripped, &mut scratch);
-    is_per_player_target_fanout_clause(&clause, &PlayerFilter::All).then_some((body, spec))
+    let population = PlayerFilter::All;
+    is_per_player_target_fanout_clause(&clause, &population).then(|| {
+        (
+            body,
+            EachPlayerTargetFanout {
+                clause,
+                spec: player_target_fanout_spec(spec.min, population),
+                head_window: scratch.head_window,
+            },
+        )
+    })
 }
 
 fn is_optional_single_target(spec: &MultiTargetSpec) -> bool {
     spec.min_is_fixed_zero() && spec.max == Some(QuantityExpr::Fixed { value: 1 })
 }
 
-pub(super) fn parse_for_each_player_target_fanout_clause(
+fn player_target_fanout_spec(min: QuantityExpr, population: PlayerFilter) -> MultiTargetSpec {
+    MultiTargetSpec::bounded_expr(
+        min,
+        QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount { filter: population },
+        },
+    )
+}
+
+pub(super) fn parse_for_each_opponent_target_fanout_clause(
     text: &str,
     repeat_for: Option<&QuantityExpr>,
     stripped_multi_target: Option<&MultiTargetSpec>,
-    each_player_admission: Option<&MultiTargetSpec>,
     ctx: &ParseContext,
 ) -> Option<(ParsedEffectClause, MultiTargetSpec, ParseContext)> {
-    let population = if each_player_admission.is_some() {
-        PlayerFilter::All
-    } else if matches!(
+    if !matches!(
         repeat_for,
         Some(QuantityExpr::Ref {
             qty: QuantityRef::PlayerCount {
@@ -6628,11 +6659,10 @@ pub(super) fn parse_for_each_player_target_fanout_clause(
             }
         })
     ) {
-        PlayerFilter::Opponent
-    } else {
         return None;
-    };
+    }
 
+    let population = PlayerFilter::Opponent;
     let mut scoped_ctx = ctx.clone();
     scoped_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
     let clause = parse_effect_clause(text, &mut scoped_ctx);
@@ -6640,19 +6670,14 @@ pub(super) fn parse_for_each_player_target_fanout_clause(
         return None;
     }
 
+    let min = stripped_multi_target
+        .map(|spec| spec.min.clone())
+        .unwrap_or_else(|| QuantityExpr::Fixed {
+            value: per_opponent_target_fanout_min(text) as i32,
+        });
     Some((
         clause,
-        MultiTargetSpec::bounded_expr(
-            each_player_admission
-                .or(stripped_multi_target)
-                .map(|spec| spec.min.clone())
-                .unwrap_or_else(|| QuantityExpr::Fixed {
-                    value: per_opponent_target_fanout_min(text) as i32,
-                }),
-            QuantityExpr::Ref {
-                qty: QuantityRef::PlayerCount { filter: population },
-            },
-        ),
+        player_target_fanout_spec(min, population),
         scoped_ctx,
     ))
 }

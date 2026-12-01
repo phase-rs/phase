@@ -53,7 +53,7 @@ use lower::{
     extract_put_counter_multi_target, extract_remove_counter_multi_target,
     extract_switch_pt_multi_target, instruction_spine_is_continuation, is_token_creating_effect,
     parse_contextual_bare_card_aggregate, parse_damage_player_scope,
-    parse_for_each_player_target_fanout_clause, rebind_clause_recipients_with,
+    parse_for_each_opponent_target_fanout_clause, rebind_clause_recipients_with,
     rebind_decline_body_recipient, rebind_subject_only_body_recipient,
     rewrite_else_parent_target_to_self_ref, scan_until_next_same_source_exile_invalidation,
     split_difference_repeat_suffix, strip_any_number_quantifier, strip_each_player_subject,
@@ -55261,15 +55261,17 @@ fn parse_effect_chain_ir_body(
             // conditional strip ("a number of times equal to the difference").
             .or(difference_repeat.map(RepeatCount::sequential))
             .or_else(|| pending_repeat_for.take().map(RepeatCount::sequential));
-        let (each_player_fanout_body, each_player_fanout_spec) = match early_player_scope {
-            None => lower::probe_each_player_target_fanout(&text, ctx)
-                .map_or((None, None), |(body, spec)| {
-                    (Some(body.to_string()), Some(spec))
-                }),
-            Some(_) => (None, None),
-        };
         let owner_relative_player_scope = chain_parent_target_owner_scope_for_chunk
             .zip(strip_owner_relative_each_other_player_subject(&text));
+        let (each_player_fanout_body, each_player_fanout) =
+            if early_player_scope.is_none() && owner_relative_player_scope.is_none() {
+                lower::probe_each_player_target_fanout(&text, ctx)
+                    .map_or((None, None), |(body, fanout)| {
+                        (Some(body.to_string()), Some(fanout))
+                    })
+            } else {
+                (None, None)
+            };
         let (player_scope, text, subject_worded_exile) = match (
             early_player_scope,
             owner_relative_player_scope,
@@ -56846,7 +56848,11 @@ fn parse_effect_chain_ir_body(
         // parser reports the window it actually lowers at the clause's head (see
         // `ParseContext::head_window`). Lifted onto the clause's `ClauseIr` below.
         ctx.head_window = HeadWindowProbe::Armed;
-        let (clause, repeat_for) = if let Some(retained_type_clause) = retained_type_clause {
+        let (clause, repeat_for) = if let Some(fanout) = each_player_fanout {
+            let (clause, spec) = fanout.lower(ctx);
+            multi_target = Some(spec);
+            (clause, None)
+        } else if let Some(retained_type_clause) = retained_type_clause {
             let duration_binding = retained_type_duration_binding(builder.clauses());
             (retained_type_clause.lower(duration_binding), repeat_for)
         } else if let Some(draw) = difference_draw {
@@ -56895,11 +56901,10 @@ fn parse_effect_chain_ir_body(
                     repeat_for.or(suffix_repeat_for.map(RepeatCount::sequential)),
                 )
             } else if let Some((fanout_clause, fanout_spec, fanout_ctx)) =
-                parse_for_each_player_target_fanout_clause(
+                parse_for_each_opponent_target_fanout_clause(
                     &text_no_qty,
                     repeat_for.as_ref().map(RepeatCount::count),
                     multi_target.as_ref(),
-                    each_player_fanout_spec.as_ref(),
                     ctx,
                 )
             {
