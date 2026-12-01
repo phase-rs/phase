@@ -2923,11 +2923,10 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     }
     // A period whose second cycle did not come round has one pair of frames, read as any pair is;
     // CR 800.4a: so has one a seat left in, whose pair spans a board change.
-    // `past` is how many repetitions `current` lies beyond the asking frame.
-    let (prior, current, past) = if second == CycleEnd::CameRound && !end.departed(&replay) {
-        (&s_n1, &replay, 2)
+    let (prior, current) = if second == CycleEnd::CameRound && !end.departed(&replay) {
+        (&s_n1, &replay)
     } else {
-        (&s_n, &s_n1, 1)
+        (&s_n, &s_n1)
     };
     let (verdict, growth) = certify_object_growth_frames(
         [&s_n, &s_n1, current],
@@ -2985,11 +2984,13 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         }
         sign => sign,
     };
-    // CR 800.4a + CR 732.2a: a loss period a seat left in is the threshold authority's, read on its
-    // first cycle alone, however its second cycle ended: it may have stopped at a board the record
-    // does not answer, such as a target announced among the remaining seats (CR 603.3d +
-    // CR 601.2c).
-    let loss_departed = matches!(sign, Ok(PeriodSign::LossAxis(_))) && end.departed(&replay);
+    // CR 800.4a + CR 732.2a: a loss period another seat left in, its holder still in the game, is
+    // the threshold authority's, read on its first cycle alone, however its second cycle ended: it
+    // may have stopped at a board the record does not answer, such as a target announced among the
+    // remaining seats (CR 603.3d + CR 601.2c). A cycle its holder left in is counted by replay.
+    let loss_departed = matches!(sign, Ok(PeriodSign::LossAxis(_)))
+        && end.departed(&replay)
+        && crate::game::players::is_alive(&replay, holder);
     // CR 608.2c: the two replayed repetitions' priority frames, the second's absent when a seat
     // left in it (CR 800.4a); every reader of a difference between the repetitions reads these.
     let repetition_frames = std::cell::OnceCell::new();
@@ -3121,49 +3122,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             parts,
         ))
     };
-    // CR 732.2a + CR 704.3: an unbounded period is offered short of the first repetition the
-    // breakpoint authority names that cannot be taken with its proposer alive.
-    let unbounded_count = |delta: &ResourceVector,
-                           choices: &[PinnedDecision]|
-     -> Result<UnboundedRoad, OfferRefusal> {
-        let self_multiplying = derived_fodder_class(&s_n, &s_n1)
-            .is_some_and(|(class, _)| admitted_only_as_self_multiplying(&class));
-        let certified = crate::analysis::repetition_delta::certify(
-            [&s_n, &s_n1, current],
-            |state| normalize_period_frame(state, &items, &Written::NONE),
-            holder,
-        );
-        // CR 732.2a: a self-multiplying period is offered only with its law certified.
-        let multiplying = if self_multiplying {
-            Some(
-                certified
-                    .as_ref()
-                    .and_then(|certified| certified.object_law())
-                    .ok_or(OfferRefusal::UncertifiedMultiplier)?,
-            )
-        } else {
-            None
-        };
-        let Some(certified) = certified else {
-            return Ok(UnboundedRoad::Budget(multiplying));
-        };
-        let growth = ResourceVector::delta(&ResourceVector::period(&s_n, &s_n1), delta);
-        let horizon = crate::game::engine::repetition_budget(
-            frame,
-            &delta.advanced_by(&growth, -1),
-            &growth,
-            multiplying,
-        )
-        .saturating_sub(past);
-        match crate::analysis::repetition_delta::first_breakpoint(&certified, current, horizon) {
-            None => Ok(UnboundedRoad::Budget(multiplying)),
-            // CR 732.2a: the counting replay is a road a self-multiplying period does not take.
-            Some(_) if self_multiplying => Err(OfferRefusal::UncertifiedMultiplier),
-            Some(_) => {
-                count_by_replay(choices).map(|counted| UnboundedRoad::Counted(Box::new(counted)))
-            }
-        }
-    };
     let mut performed_reaches = Vec::new();
     let mut recorded = None;
     let mut multiplying = None;
@@ -3177,9 +3135,19 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         }
         Ok(PeriodSign::Unbounded(unbounded)) => {
             let (delta, departure) = *unbounded;
-            match unbounded_count(&delta, &choices)? {
-                UnboundedRoad::Counted(counted) => return Ok(*counted),
-                UnboundedRoad::Budget(law) => multiplying = law,
+            // CR 732.2a: a self-multiplying period is offered only with its law certified.
+            if derived_fodder_class(&s_n, &s_n1)
+                .is_some_and(|(class, _)| admitted_only_as_self_multiplying(&class))
+            {
+                multiplying = Some(
+                    crate::analysis::repetition_delta::certify(
+                        [&s_n, &s_n1, current],
+                        |state| normalize_period_frame(state, &items, &Written::NONE),
+                        holder,
+                    )
+                    .and_then(|certified| certified.object_law())
+                    .ok_or(OfferRefusal::UncertifiedMultiplier)?,
+                );
             }
             (delta, departure, None, growth, CountedBy::Threshold)
         }
@@ -3312,10 +3280,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 // No threshold: the unbounded road's.
                 None => {
                     let (delta, departure) = *unbounded;
-                    match unbounded_count(&delta, &choices)? {
-                        UnboundedRoad::Counted(counted) => return Ok(*counted),
-                        UnboundedRoad::Budget(law) => multiplying = law,
-                    }
                     (delta, departure, None, growth, CountedBy::Threshold)
                 }
             }
@@ -3386,13 +3350,6 @@ fn counted_confirmation(
         bounded: Some(parts),
         multiplying: None,
     }
-}
-
-/// CR 732.2a: the unbounded road's count: performed short of a named breakpoint, or the budget,
-/// with a self-multiplying period's certified object law.
-enum UnboundedRoad {
-    Counted(Box<Confirmation>),
-    Budget(Option<crate::analysis::repetition_delta::ObjectLaw>),
 }
 
 /// CR 614.1a + CR 614.15 + CR 608.2c: the in-class comparisons read at `frames` — each functioning

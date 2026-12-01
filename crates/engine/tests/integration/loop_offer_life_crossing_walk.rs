@@ -7,8 +7,8 @@
 //! the game."). Each time the offer or a take asks, a player's life charge is read once for each
 //! stretch the switch points cut the repetitions into, up to the stretch in which that player
 //! crosses, so a player who crosses in an earlier stretch is read fewer times than one who crosses
-//! later. On an untargeted drain with P0 at 4,000,000 or ten short of `i32::MAX` life or P1 at
-//! 4,000,000, and on a targeted drain with the loop's controller at 4,000,000 or 1,000,000,000
+//! later. On an untargeted drain with P0 at 4,000,000 life or P1 at 4,000,000, and on a targeted
+//! drain with the loop's controller at 4,000,000 or 1,000,000,000
 //! life, the offer and a `Fixed(3)` take read exactly as many life charges as they read at an
 //! ordinary life total.
 
@@ -137,8 +137,9 @@ impl AltarBoard {
 }
 
 /// CR 704.5a + CR 732.2a: an untargeted drain loop's offer and a `Fixed(3)` take of it read the
-/// same number of life charges with P0 at 40, at 4,000,000 and ten short of `i32::MAX`, and with
-/// P1 at 4,000,000. Each take ends where the shortcut ends (CR 732.2a: "The ending point of this
+/// same number of life charges with P0 at 40 and at 4,000,000, and with P1 at 4,000,000. Ten short
+/// of `i32::MAX`, where P0's life total saturates, the offer still counts P1's 19 life and reads two
+/// more. Each take ends where the shortcut ends (CR 732.2a: "The ending point of this
 /// sequence must be a place where a player has priority"), P0's priority on an empty stack, with
 /// P0 up 4 and P1 down 4 (the cycle that offers the shortcut and the three taken).
 ///
@@ -158,6 +159,10 @@ fn a_drain_shortcut_reads_as_many_life_charges_at_a_large_life_total() {
         let mut board = AltarBoard::new(db, lives);
         perf_counters::reset_declared_life_charge_counters();
         board.cycle_to_the_offer();
+        let WaitingFor::LoopShortcut { schema, .. } = &board.runner.state().waiting_for else {
+            unreachable!("the cycle offers the loop");
+        };
+        let offered = schema.iteration_count.clone();
         assert!(
             offered_period(board.runner.state()).victim_slot.is_empty(),
             "REACH-GUARD, lives {lives:?}: the offer comes by the recorded road, whose certified \
@@ -180,19 +185,27 @@ fn a_drain_shortcut_reads_as_many_life_charges_at_a_large_life_total() {
             [lives[0] + 4, lives[1] - 4],
             "lives {lives:?}: four cycles each gain P0 1 and cost P1 1"
         );
-        perf_counters::declared_life_charge_snapshot().reads
+        (
+            offered,
+            perf_counters::declared_life_charge_snapshot().reads,
+        )
     };
-    let ordinary = reads_at([40, 20]);
+    let (count, ordinary) = reads_at([40, 20]);
     assert!(ordinary > 0, "REACH-GUARD: the offer reads life charges");
-    for lives in [[4_000_000, 20], [i32::MAX - 10, 20], [40, 4_000_000]] {
+    assert_eq!(count, IterationCount::Fixed(19));
+    for lives in [[4_000_000, 20], [40, 4_000_000]] {
         assert_eq!(
-            reads_at(lives),
+            reads_at(lives).1,
             ordinary,
             "the reads with P0 at {} and P1 at {}",
             lives[0],
             lives[1]
         );
     }
+    assert_eq!(
+        reads_at([i32::MAX - 10, 20]),
+        (IterationCount::Fixed(19), ordinary + 2)
+    );
 }
 
 /// CR 704.5a + CR 732.2a: a targeted drain loop's offer and a `Fixed(3)` take of it read the same

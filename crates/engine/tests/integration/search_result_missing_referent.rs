@@ -1279,3 +1279,40 @@ fn analyze_the_pollen_folded_searches_reveal_their_own_result() {
         assert!(reveal < delivery && delivery < shuffle);
     }
 }
+
+/// CR 701.23a + CR 608.2c + CR 609.3: Dovin's Dismissal's search finds no Dovin, Architect of
+/// Law, so "put it into your hand" has no card to move, and the creature its first sentence put
+/// on top of its owner's library stays there.
+#[test]
+fn dovins_dismissal_empty_search_leaves_the_returned_creature_on_the_library() {
+    const DOVIN: &str = "Put up to one target tapped creature on top of its owner's library. You may search your library and/or graveyard for a card named Dovin, Architect of Law, reveal it, and put it into your hand. If you search your library this way, shuffle.";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Dovin's Dismissal", false, DOVIN)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let bear = scenario.add_creature(P1, "Tapped Bear", 2, 2).id();
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&bear).unwrap().tapped = true;
+    let outcome = runner
+        .cast(spell)
+        .target_object(bear)
+        .accept_optional()
+        .resolve();
+    assert!(
+        outcome.events().iter().any(|e| matches!(
+            e,
+            GameEvent::EffectResolved {
+                kind: EffectKind::SearchLibrary,
+                source_id,
+                ..
+            } if *source_id == spell
+        )),
+        "reach: the search resolved"
+    );
+    assert_complete(&runner);
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Library);
+    assert_eq!(runner.state().players[1].library.iter().next(), Some(&bear));
+    assert!(runner.state().players[1].hand.is_empty());
+}

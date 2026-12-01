@@ -1589,12 +1589,13 @@ fn an_entry_row_takes_its_entry_time_types_live_and_replayed() {
 /// creature you control dies, each opponent loses 1 life and you gain 1 life.") beside Phial of
 /// Galadriel ("If you would gain life while you have 5 or less life, you gain twice that much life
 /// instead."): each sacrifice gains P0 1 life, doubled at 5 or less. A resolution's leftover "that
-/// much" is not a precondition of the next, so a take from 3 or 5 life applies as many repetitions
-/// as from above Phial's threshold.
+/// much" is not a precondition of the next, so a take applies every repetition past its measured
+/// ones and its doubled ones. From 3 the loop is offered at 5 (P1 at 199), so 15 repetitions leave
+/// P0 at 5 + 2 + 14 = 21 and P1 at 184.
 #[test]
 fn a_resolutions_leftover_amount_does_not_refuse_the_next_repetition() {
     let payoffs = ["Zulaport Cutthroat", "Phial of Galadriel"];
-    for (life, applied, p1) in [(3, 12, Some(183)), (5, 12, None), (1, 9, None)] {
+    for (life, applied, p1) in [(3, 10, Some(184)), (5, 12, None), (1, 9, None)] {
         let offer = altar_offer_at(&payoffs, Some(life));
         let (batched, performed, record) = take_both_ways(&offer, 15);
         assert!(record.applied > 0, "reach: P0 at {life}");
@@ -1605,8 +1606,8 @@ fn a_resolutions_leftover_amount_does_not_refuse_the_next_repetition() {
             "P0 at {life}"
         );
         if let Some(p1) = p1 {
-            assert_eq!(offer.players[0].life, 7, "the offer stands at 7");
-            assert_eq!(batched.players[0].life, 22);
+            assert_eq!(offer.players[0].life, 5, "the offer stands at 5");
+            assert_eq!(batched.players[0].life, 21);
             assert_eq!(batched.players[1].life, p1);
         }
     }

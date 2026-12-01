@@ -2230,6 +2230,13 @@ fn winning_choice_loop_is_offered(board: Board, drive: Drive) {
     let Some(played) = run(board, LoopDetectionMode::Interactive, drive, 400) else {
         return;
     };
+    // CR 603.3b: a drive that takes every priority frame is offered at the one between a
+    // repetition's two Tremors damages, which `UntilStackEmpty` passes through.
+    let (count, life) = if matches!(drive, Drive::UntilStackEmpty) {
+        (9, 18)
+    } else {
+        (10, 19)
+    };
     assert_eq!(
         (
             &played.terminal,
@@ -2241,8 +2248,8 @@ fn winning_choice_loop_is_offered(board: Board, drive: Drive) {
                 predicted_winner: Some(P0),
                 mandatory: false
             },
-            IterationCount::Fixed(9),
-            18
+            IterationCount::Fixed(count),
+            life
         ),
         "{leg}: CR 120.3a: each repetition's Dragon and Banisher Priest entries deal P1 2"
     );

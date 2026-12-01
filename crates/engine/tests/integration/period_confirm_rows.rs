@@ -1,8 +1,6 @@
 //! CR 732.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
 
-use engine::analysis::decision_template::{
-    IterationCount, PinnedDecision, RepetitionBound, ReplayMode,
-};
+use engine::analysis::decision_template::{IterationCount, PinnedDecision, ReplayMode};
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
@@ -13623,8 +13621,8 @@ fn a_vengeance_mission_that_never_crosses_counts_two_a_repetition() {
 
 /// CR 603.3b + CR 603.3d: Blood Artist ("Whenever this creature or another creature dies,
 /// target player loses 1 life and you gain 1 life.") aimed at its controller beside Zulaport and
-/// Phial on two seats: each death asks P0 to order the two triggers and to aim Blood Artist, and
-/// the batch's ordering marker is gone at the priority frame that follows.
+/// Phial on two seats: a death asks P0 to order the two triggers and then Blood Artist's target,
+/// whose answer finishes the batch with its ordering marker gone at the priority frame that follows.
 #[test]
 fn a_trigger_batch_finished_by_its_target_prompt_leaves_no_ordering_marker() {
     let Some(db) = shared_card_db() else { return };
@@ -13639,6 +13637,13 @@ fn a_trigger_batch_finished_by_its_target_prompt_leaves_no_ordering_marker() {
     );
     let score = board.score();
     let mut runner = board.runner;
+    let ephemeral = |state: &GameState| {
+        state
+            .decision_templates
+            .iter()
+            .filter(|template| template.key.is_ephemeral())
+            .count()
+    };
     cast(
         &mut runner,
         board.gravecrawler,
@@ -13648,32 +13653,33 @@ fn a_trigger_batch_finished_by_its_target_prompt_leaves_no_ordering_marker() {
     settle(&mut runner, &score);
     let index = ability(runner.state(), board.altar, true);
     activate(&mut runner, board.altar, index);
-    let mut ordered = false;
+    let mut prompts = Vec::new();
     while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-        ordered |= matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. });
+        prompts.push((
+            runner.state().waiting_for.variant_name(),
+            ephemeral(runner.state()),
+        ));
         let best = engine::ai_support::legal_actions(runner.state())
             .into_iter()
             .filter(|action| !matches!(action, GameAction::PassPriority | GameAction::CancelCast))
-            .max_by_key(|action| score(action))
+            .enumerate()
+            .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
+            .map(|(_, action)| action)
             .expect("an answer");
         act(&mut runner, best);
     }
+    assert!(
+        prompts.ends_with(&[("OrderTriggers", 0), ("TriggerTargetSelection", 1)]),
+        "reach: the chosen order marks the batch until its target prompt: {prompts:?}"
+    );
     let state = runner.state();
-    assert!(ordered, "reach: the order prompt was raised");
     let triggers = state
         .stack
         .iter()
         .filter(|entry| matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }))
         .count();
     assert_eq!(triggers, 2, "reach: the batch holds both triggers");
-    assert!(
-        state
-            .decision_templates
-            .iter()
-            .all(|template| !template.key.is_ephemeral()),
-        "{:?}",
-        state.decision_templates
-    );
+    assert_eq!(ephemeral(state), 0, "{:?}", state.decision_templates);
 }
 
 /// CR 603.3b + CR 732.2a: on that board from P0 at 7, P1 loses 1 a repetition to Zulaport and
@@ -13721,139 +13727,6 @@ fn a_four_seat_blood_artist_period_keeps_its_threshold_reach() {
     let after = taken(state, 59);
     assert_eq!(lives(&after), vec![64, 0, 0, 0]);
     assert_eq!(winner(&after), Some(P0));
-}
-
-/// CR 732.2a + CR 704.3 + CR 119.3: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1
-/// life for each spell you've cast this turn.") and Rug of Smothering ("Whenever a player casts a
-/// spell, they lose 1 life for each spell they've cast this turn.") beside Genesis Chamber on
-/// board B, P0 at 8, the record resolving the Rug's trigger first: for the n-th spell P0 loses n,
-/// then gains n, so P0 is at 8 after every repetition until the cast whose loss is 8. With one
-/// spell cast the count is 6, then 5, then 4; the take leaves P0 at 8, and the next cast
-/// eliminates P0.
-#[test]
-fn an_unbounded_period_is_counted_short_of_its_first_breakpoint() {
-    let Some(db) = shared_card_db() else { return };
-    let mut board = AltarLoop::new(
-        db,
-        &[
-            "Genesis Chamber",
-            "Aetherflux Reservoir",
-            "Rug of Smothering",
-        ],
-        &[],
-        &[],
-        &[8, 20],
-        &[],
-        None,
-    );
-    let offers = board.offers(2);
-    assert_eq!(offers, vec![(6, vec![8, 20]), (5, vec![8, 20])]);
-    assert_eq!(board.offer_at(None), Some(4));
-    let mut after = GameRunner::from_state(taken(board.state(), 4));
-    assert_eq!(lives(after.state()), vec![8, 20]);
-    cast(
-        &mut after,
-        board.gravecrawler,
-        vec![],
-        CastPaymentMode::Auto,
-    );
-    let score = board.score();
-    settle(&mut after, &score);
-    assert_eq!(winner(after.state()), Some(P1));
-}
-
-/// CR 101.2 + CR 732.2a: Ward of Bones ("Each opponent who controls more creatures than you
-/// can't cast creature spells. …") with Grizzly Bears on P1's side; Genesis Chamber gives P0 a
-/// Myr each repetition, so P0's creatures rise by 1 a repetition and the cast past P1's count is
-/// refused. With five Bears the counts are 4, 3, 2; with seven, 6, 5, 4, 3, 2; with no Ward the
-/// budget.
-#[test]
-fn a_prohibition_crossing_bounds_an_unbounded_period() {
-    let Some(db) = shared_card_db() else { return };
-    for (bears, ward, expected) in [
-        (5, true, vec![4, 3, 2]),
-        (7, true, vec![6, 5, 4, 3, 2]),
-        (7, false, vec![1000, 1000]),
-    ] {
-        let p1: Vec<&str> = ward
-            .then_some("Ward of Bones")
-            .into_iter()
-            .chain(std::iter::repeat_n("Grizzly Bears", bears))
-            .collect();
-        let mut board = AltarLoop::new(db, &["Genesis Chamber"], &[], &p1, &[20, 20], &[], None);
-        let mut counts: Vec<u32> = board
-            .offers(expected.len() - 1)
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        let count = board.offer_at(None).expect("the last offer");
-        counts.push(count);
-        assert_eq!(counts, expected, "{bears} Bears, Ward {ward}");
-        if ward {
-            let mut after = GameRunner::from_state(taken(board.state(), count));
-            let card_id = after.state().objects[&board.gravecrawler].card_id;
-            let cast = after.act(GameAction::CastSpell {
-                object_id: board.gravecrawler,
-                card_id,
-                targets: vec![],
-                payment_mode: CastPaymentMode::Auto,
-            });
-            assert!(
-                cast.is_err(),
-                "the cast past P1's creature count is refused"
-            );
-        }
-    }
-}
-
-/// CR 704.5g + CR 603.3d + CR 601.2c: Mayhem Devil ("Whenever a player sacrifices a permanent,
-/// this creature deals 1 damage to any target.") pinging P1's Steel Wall ("Defender (This
-/// creature can't attack.)", 0/4) with one damage marked: offered 3, and the take's third ping
-/// destroys the wall.
-#[test]
-fn a_survival_crossing_of_an_opponents_permanent_bounds_an_unbounded_period() {
-    let Some(db) = shared_card_db() else { return };
-    let (runner, wall) = altar_devil_offered(LoopDetectionMode::Interactive, P1, "Steel Wall", db);
-    let state = runner.state();
-    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
-        panic!("no offer");
-    };
-    assert_eq!(schema.iteration_count, IterationCount::Fixed(3));
-    assert_eq!(state.objects[&wall].damage_marked, 1);
-    let after = taken(state, 3);
-    assert_eq!(after.objects[&wall].zone, Zone::Graveyard);
-}
-
-/// CR 702.11b + CR 732.2a: Samwise Gamgee ("Whenever another nontoken creature you control
-/// enters, create a Food token. …") beside Shimmer Dragon ("As long as you control four or more
-/// artifacts, this creature has hexproof. …"): each repetition makes a Food, so P0's artifact
-/// count crosses four, which changes nothing the period does. The first frame's breakpoint is
-/// counted by replay to the budget; later frames keep today's unbounded offer.
-#[test]
-fn a_breakpoint_that_changes_nothing_keeps_the_budget() {
-    let Some(db) = shared_card_db() else { return };
-    let mut board = AltarLoop::new(
-        db,
-        &["Samwise Gamgee", "Shimmer Dragon"],
-        &[],
-        &[],
-        &[20, 20],
-        &[],
-        None,
-    );
-    let mut bounds = Vec::new();
-    for _ in 0..2 {
-        assert_eq!(board.offer_at(None), Some(1000));
-        let WaitingFor::LoopShortcut { schema, .. } = &board.state().waiting_for else {
-            unreachable!()
-        };
-        bounds.push(schema.repetition_bound);
-        board.decline();
-    }
-    assert_eq!(
-        bounds,
-        vec![RepetitionBound::Measured, RepetitionBound::Unmeasured]
-    );
 }
 
 /// CR 603.3b + CR 603.3d + CR 704.5a: Zulaport Cutthroat beside Extractor Demon ("Whenever
