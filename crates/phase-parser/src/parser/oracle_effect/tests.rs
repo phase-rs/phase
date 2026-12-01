@@ -113848,6 +113848,46 @@ III — Target Mutant fights another target creature named Fenric."#,
     );
 }
 
+#[test]
+fn each_player_target_fanout_rejects_unparsed_reminder_text_qualifier() {
+    let parsed = parse_oracle_text(
+        "−3: For each player, return up to one target nonland permanent that player controls without reminder text to its owners hand.",
+        "The Gaming Explainer",
+        &[],
+        &["Planeswalker".to_string()],
+        &["Explainer".to_string()],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected the printed loyalty ability: {parsed:#?}");
+    };
+    assert_eq!(ability.cost, Some(AbilityCost::Loyalty { amount: -3 }));
+    assert_eq!(
+        ability.player_scope,
+        Some(PlayerFilter::All),
+        "{ability:#?}"
+    );
+    assert_eq!(ability.multi_target, Some(MultiTargetSpec::fixed(0, 1)));
+    assert!(matches!(
+        &*ability.effect,
+        Effect::Bounce { target, .. }
+            if target_filter_controller_ref(target) == Some(ControllerRef::ScopedPlayer)
+    ));
+    assert!(
+        parsed.parse_warnings.iter().any(is_unparsed_player_count),
+        "expected the legacy coverage warning: {:?}",
+        parsed.parse_warnings,
+    );
+}
+
+fn is_unparsed_player_count(warning: &OracleDiagnostic) -> bool {
+    matches!(
+        warning,
+        OracleDiagnostic::SwallowedClause {
+            detector, gap: Some(ClauseGap::Quantity { operand }), ..
+        } if detector == "DynamicQty" && operand == "player"
+    )
+}
+
 fn assert_each_player_fanout(
     name: &str,
     oracle: &str,
@@ -113892,12 +113932,7 @@ fn assert_each_player_fanout(
         );
     }
     assert!(
-        !parsed.parse_warnings.iter().any(|warning| matches!(
-            warning,
-            OracleDiagnostic::SwallowedClause {
-                detector, gap: Some(ClauseGap::Quantity { operand }), ..
-            } if detector == "DynamicQty" && operand == "player"
-        )),
+        !parsed.parse_warnings.iter().any(is_unparsed_player_count),
         "{name}: {:?}",
         parsed.parse_warnings
     );

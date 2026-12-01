@@ -397,6 +397,57 @@ fn nils_keeps_other_targets_after_a_player_concedes() {
     );
 }
 
+/// CR 800.4a + CR 603.3d: remove the departed seat's choice and continue
+/// the surviving controller's trigger announcement.
+#[test]
+fn nils_keeps_announcing_after_the_middle_player_concedes() {
+    let (mut runner, nils, ids, _) = setup_nils(false, None);
+    let ids = ids.map(Option::unwrap);
+    all_nils_slots(&runner, nils, ids);
+    choose_seats(&mut runner, &[(P0, Some(ids[0])), (P1, Some(ids[1]))]);
+
+    let departure = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes during target announcement");
+    assert!(departure
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::PlayerEliminated { player_id: P1, .. })));
+    assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Exile);
+    assert_slots(&runner, &[(P0, &[nils, ids[0]]), (P2, &[ids[2]])]);
+    choose_seats(&mut runner, &[(P2, Some(ids[2]))]);
+
+    assert_eq!(
+        targets(&runner, nils).1,
+        [ids[0], ids[2]].map(TargetRef::Object)
+    );
+    complete(&mut runner);
+    assert_eq!(
+        [counters(&runner, ids[0]), counters(&runner, ids[2])],
+        [1, 1]
+    );
+}
+
+/// CR 800.4a + CR 603.3d: a departure can leave the trigger ready to place.
+#[test]
+fn nils_finishes_announcement_when_the_last_unanswered_seat_concedes() {
+    let (mut runner, nils, ids, _) = setup_nils(false, None);
+    let ids = ids.map(Option::unwrap);
+    all_nils_slots(&runner, nils, ids);
+    choose_seats(&mut runner, &[(P0, None), (P1, Some(ids[1]))]);
+
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("the last unanswered seat concedes");
+
+    assert_eq!(targets(&runner, nils).1, [TargetRef::Object(ids[1])]);
+    complete(&mut runner);
+    assert_eq!(
+        [counters(&runner, ids[0]), counters(&runner, ids[1])],
+        [0, 1]
+    );
+}
+
 fn helvault_chapter_resolved(runner: &mut GameRunner, saga: ObjectId, chapter: ObjectId) -> bool {
     assert!(runner.state().stack.iter().any(|entry| entry.id == chapter));
     let events = complete(runner);
@@ -563,7 +614,7 @@ fn announce_two_targets(
     id
 }
 
-fn zones(runner: &GameRunner, ids: [ObjectId; 2]) -> [Zone; 2] {
+fn zones<const N: usize>(runner: &GameRunner, ids: [ObjectId; N]) -> [Zone; N] {
     ids.map(|id| runner.state().objects[&id].zone)
 }
 
@@ -768,6 +819,58 @@ fn junker_announces_each_players_creature_to_destroy() {
 #[test]
 fn absence_announces_each_players_permanent_to_exile() {
     assert_targets_then_move(ABSENCE, false, Zone::Exile);
+}
+
+/// CR 800.4a + CR 601.2c: a departure can complete a spell's target choices.
+#[test]
+fn absence_finishes_casting_when_the_last_unanswered_seat_concedes() {
+    for pick_middle in [false, true] {
+        let mut scenario = table(3, Phase::PreCombatMain);
+        let spell = printed(&mut scenario, P0, ABSENCE, Zone::Hand);
+        let pyromancer = printed(&mut scenario, P0, "Young Pyromancer", Zone::Battlefield);
+        let creatures = [P0, P1, P2].map(|player| bear(&mut scenario, player));
+        let mut runner = scenario.build();
+        cast(&mut runner, spell);
+        assert_slots(
+            &runner,
+            &[
+                (P0, &[creatures[0], pyromancer]),
+                (P1, &[creatures[1]]),
+                (P2, &[creatures[2]]),
+            ],
+        );
+        let pick = pick_middle.then_some(creatures[1]);
+        choose_seats(&mut runner, &[(P0, None), (P1, pick)]);
+
+        runner
+            .act(GameAction::Concede { player_id: P2 })
+            .expect("the last unanswered seat concedes");
+
+        assert_eq!(
+            targets(&runner, spell).1,
+            pick.map(TargetRef::Object).as_slice()
+        );
+        // CR 603.2: completing the cast inside the departure still triggers Pyromancer once.
+        assert_eq!(
+            runner
+                .state()
+                .stack
+                .iter()
+                .filter(|entry| entry.source_id == pyromancer)
+                .count(),
+            1,
+        );
+        complete(&mut runner);
+        let middle_zone = if pick_middle {
+            Zone::Exile
+        } else {
+            Zone::Battlefield
+        };
+        assert_eq!(
+            zones(&runner, creatures),
+            [Zone::Battlefield, middle_zone, Zone::Exile]
+        );
+    }
 }
 
 #[test]

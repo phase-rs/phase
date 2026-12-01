@@ -63,6 +63,10 @@ Their other instructions still have separate gaps:
   and put the remaining exiled cards on the bottom of their owners’ libraries. The current parse
   loses the count and bottom placement and reads the wrong tracked set for the remainder.
 
+The Gaming Explainer’s −3 remains unsupported. Its legacy parse drops the
+“without reminder text” target restriction, so the clause is excluded from
+per-player target announcement.
+
 ## Ranked root causes
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |

@@ -2028,6 +2028,25 @@ pub fn choose_target_for_ability(
     progress: &TargetSelectionProgress,
     target: Option<TargetRef>,
 ) -> Result<TargetSelectionAdvance, EngineError> {
+    // CR 800.4a: A departure can complete a fanout by removing its last unanswered
+    // slot. Run the same validation and assignment path without a new pick.
+    if progress.current_slot == target_slots.len()
+        && progress.selected_slots.len() == progress.current_slot
+        && target.is_none()
+        && ability.targeting_is_optional()
+        && per_player_target_fanout_population(ability).is_some()
+    {
+        validate_selected_slots_for_ability(
+            state,
+            ability,
+            target_slots,
+            &progress.selected_slots,
+            constraints,
+        )?;
+        return Ok(TargetSelectionAdvance::Complete(
+            progress.selected_slots.clone(),
+        ));
+    }
     if progress.current_slot >= target_slots.len() {
         return Err(EngineError::InvalidAction(
             "No target slot is currently active".to_string(),
@@ -8807,6 +8826,93 @@ fn collect_per_player_target_fanout_specs(
             path: Vec::new(),
         });
     }
+}
+
+/// The root fanout's structural headers in announcement order. The same
+/// spec builder supplies the seat layout used for validation.
+pub(super) fn optional_fanout_announcement_seats(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Vec<PlayerId>> {
+    if !ability.targeting_is_optional() || per_player_target_fanout_population(ability).is_none() {
+        return None;
+    }
+    Some(root_fanout_seats(&target_slot_specs(state, ability)).collect())
+}
+
+fn root_fanout_seats(specs: &[TargetSlotSpec]) -> impl Iterator<Item = PlayerId> + '_ {
+    specs
+        .iter()
+        .take_while(|spec| spec.path.is_empty())
+        .step_by(2)
+        .filter_map(|spec| match spec.filter {
+            TargetFilter::SpecificPlayer { id } => Some(id),
+            _ => None,
+        })
+}
+
+/// CR 800.4a + CR 601.2c: rebuild slots after the leave-game sweep. A
+/// seat's header and object slot travel together, so removing a seat
+/// cannot shift an announced target into another seat's slot.
+pub(super) fn rebuild_fanout_announcement(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    old_seats: &[PlayerId],
+    target_slots: &mut Vec<TargetSelectionSlot>,
+    mode_labels: &mut Vec<Option<String>>,
+    selection: &mut TargetSelectionProgress,
+    constraints: &[TargetSelectionConstraint],
+) -> Result<(), EngineError> {
+    let slots = build_target_slots(state, ability)?;
+    let specs = target_slot_specs(state, ability);
+    let seats: Vec<_> = root_fanout_seats(&specs).collect();
+    let old_fanout_end = old_seats.len() * 2;
+    let fanout_end = seats.len() * 2;
+    let prior_indices = (0..slots.len()).map(|index| {
+        if index < fanout_end {
+            old_seats
+                .iter()
+                .position(|seat| *seat == seats[index / 2])
+                .map(|old| old * 2 + index % 2)
+        } else {
+            Some(old_fanout_end + index - fanout_end)
+        }
+    });
+
+    let mut prefix = Vec::new();
+    for previous in prior_indices.clone() {
+        let Some(pick) = previous.and_then(|index| selection.selected_slots.get(index)) else {
+            break;
+        };
+        prefix.push(pick.clone());
+        if validate_selected_slots_with_specs(state, ability, &specs, &slots, &prefix, constraints)
+            .is_err()
+        {
+            // The departure can also invalidate a target of a surviving seat,
+            // for example when its owner leaves. Resume at that choice.
+            prefix.pop();
+            break;
+        }
+    }
+    let progress = build_target_selection_progress_for_ability(
+        state,
+        ability,
+        &slots,
+        constraints,
+        prefix.len(),
+        prefix,
+    )?;
+    if !mode_labels.is_empty() {
+        *mode_labels = prior_indices
+            .map(|old| match old {
+                Some(index) => mode_labels.get(index).cloned().flatten(),
+                None => mode_labels.first().cloned().flatten(),
+            })
+            .collect();
+    }
+    *target_slots = slots;
+    *selection = progress;
+    Ok(())
 }
 
 fn validate_per_player_target_fanout_targets(

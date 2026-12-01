@@ -21,6 +21,127 @@ use crate::types::zones::Zone;
 
 use super::players;
 
+fn open_fanout_seats(state: &GameState, leaving: &HashSet<PlayerId>) -> Option<Vec<PlayerId>> {
+    let (player, ability) = match &state.waiting_for {
+        WaitingFor::TargetSelection {
+            player,
+            pending_cast,
+            ..
+        } => (*player, &*pending_cast.ability),
+        WaitingFor::TriggerTargetSelection { player, .. } => {
+            (*player, &*state.pending_trigger.as_ref()?.ability)
+        }
+        _ => return None,
+    };
+    if leaving.contains(&player) || leaving.contains(&ability.controller) {
+        return None;
+    }
+    super::ability_utils::optional_fanout_announcement_seats(state, ability)
+}
+
+/// CR 800.4a: Reconcile the surviving announcer's prompt after the sweep.
+/// If no choice remains, use the ordinary cast or trigger finisher.
+fn reconcile_fanout_announcement_after_departure(
+    state: &mut GameState,
+    old_seats: &[PlayerId],
+    events: &mut Vec<GameEvent>,
+) -> Result<(), super::engine::EngineError> {
+    use super::ability_utils::rebuild_fanout_announcement;
+
+    let mut waiting = state.waiting_for.clone();
+    match &mut waiting {
+        WaitingFor::TargetSelection {
+            player,
+            pending_cast,
+            target_slots,
+            mode_labels,
+            selection,
+        } => {
+            let rebuilt = rebuild_fanout_announcement(
+                state,
+                &pending_cast.ability,
+                old_seats,
+                target_slots,
+                mode_labels,
+                selection,
+                &pending_cast.target_constraints,
+            );
+            if let Err(super::engine::EngineError::ActionNotAllowed(_)) = rebuilt {
+                // CR 733.1: an announcement with no legal completion is reversed.
+                state.waiting_for = super::engine_casting::cancel_pending_cast(
+                    state,
+                    pending_cast.ability.controller,
+                    pending_cast,
+                    events,
+                )?;
+                return Ok(());
+            }
+            rebuilt?;
+            *player = target_slots
+                .get(selection.current_slot)
+                .and_then(|slot| slot.chooser)
+                .unwrap_or(pending_cast.ability.controller);
+            let completed = selection.current_slot == target_slots.len();
+            let player = *player;
+            state.waiting_for = waiting;
+            if completed {
+                state.waiting_for = super::engine_casting::handle_target_selection_choose_target(
+                    state, player, None, events,
+                )?;
+            }
+        }
+        WaitingFor::TriggerTargetSelection {
+            target_slots,
+            mode_labels,
+            selection,
+            target_constraints,
+            ..
+        } => {
+            let Some(trigger) = state.pending_trigger.as_ref() else {
+                return Ok(());
+            };
+            let controller = trigger.controller;
+            let ability = trigger.ability.clone();
+            let event = trigger.trigger_event.clone();
+            let events_for_trigger = state.pending_trigger_event_batch.clone();
+            let match_count = trigger.subject_match_count;
+            let context = super::triggers::push_trigger_event_context(
+                state,
+                event.as_ref(),
+                &events_for_trigger,
+                match_count,
+            );
+            let rebuilt = rebuild_fanout_announcement(
+                state,
+                &ability,
+                old_seats,
+                target_slots,
+                mode_labels,
+                selection,
+                target_constraints,
+            );
+            super::triggers::restore_trigger_event_context(state, context);
+            if let Err(super::engine::EngineError::ActionNotAllowed(_)) = rebuilt {
+                // CR 603.3d: a trigger with no legal announcement is removed.
+                super::engine::drop_mid_construction_pending_trigger(state);
+                state.waiting_for = WaitingFor::Priority { player: controller };
+                return Ok(());
+            }
+            rebuilt?;
+            if selection.current_slot == target_slots.len() {
+                state.waiting_for =
+                    super::engine_stack::handle_trigger_target_selection_choose_target(
+                        state, waiting, None, events,
+                    )?;
+            } else {
+                state.waiting_for = waiting;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// CR 800.4a: A spell that has been announced but not yet cast can be parked in
 /// several replacement-aware cost continuations. Once its controller leaves,
 /// none may resume into finalization after the announcement stack entry has
@@ -530,6 +651,11 @@ pub(crate) fn eliminate_players(
         }
     }
     let leaving_set: HashSet<PlayerId> = leaving.iter().map(|&(player, _)| player).collect();
+    let open_fanout = if leaving_set.is_empty() {
+        None
+    } else {
+        open_fanout_seats(state, &leaving_set)
+    };
     // CR 104.3: every leaving player loses the game. Emitted inside
     // `events[first_event..]`, which a concession's own trigger collection
     // scans (CR 603.2).
@@ -1187,6 +1313,17 @@ pub(crate) fn eliminate_players(
                 staged_event_start,
                 None,
             );
+        }
+
+        if let Some(seats) = open_fanout {
+            if let Err(error) = reconcile_fanout_announcement_after_departure(state, &seats, events)
+            {
+                tracing::error!(%error, "fanout announcement was not reconciled after departure");
+                debug_assert!(
+                    false,
+                    "fanout announcement elimination resume failed: {error}"
+                );
+            }
         }
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {

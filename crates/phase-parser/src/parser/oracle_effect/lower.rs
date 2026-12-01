@@ -20,7 +20,9 @@ use super::super::oracle_nom::enters_under::{
 use super::super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
-use super::super::oracle_nom::target::parse_declared_target_prefix;
+use super::super::oracle_nom::target::{
+    parse_declared_target_prefix, parse_return_to_hand_destination,
+};
 use super::super::oracle_quantity::{
     parse_cda_quantity, parse_cda_quantity_with_context, parse_event_context_quantity,
     parse_event_context_quantity_with_context, parse_for_each_clause, parse_for_each_clause_expr,
@@ -6622,7 +6624,8 @@ pub(super) fn probe_each_player_target_fanout(
     })?;
     // The verb-level strip also accepts counts on untargeted objects.
     // Require the target article in the original body before peeling it.
-    let optional_target = scan_fanout_target_spec(body, is_optional_single_target)?;
+    let (optional_target, target_phrase) =
+        scan_fanout_target_spec(body, is_optional_single_target)?;
     let (stripped, spec) = strip_any_number_quantifier(body);
     let spec = spec.unwrap_or(optional_target);
     if !is_optional_single_target(&spec) {
@@ -6631,15 +6634,37 @@ pub(super) fn probe_each_player_target_fanout(
     let mut scratch = ctx.clone();
     scratch.relative_player_scope = Some(ControllerRef::TargetPlayer);
     scratch.head_window = HeadWindowProbe::Armed;
+    let (_, target_remainder) =
+        parse_target_with_ctx(target_phrase, &mut scratch.clone_throwaway());
     let clause = parse_effect_clause(&stripped, &mut scratch);
     let population = PlayerFilter::All;
-    is_per_player_target_fanout_clause(&clause, &population).then_some(
-        EachPlayerTargetFanoutAdmission {
-            body_offset: text.len() - body.len(),
-            population,
-            spec,
-        },
-    )
+    (is_per_player_target_fanout_clause(&clause, &population)
+        && fully_parsed_fanout_target(target_remainder, &clause))
+    .then_some(EachPlayerTargetFanoutAdmission {
+        body_offset: text.len() - body.len(),
+        population,
+        spec,
+    })
+}
+
+/// CR 115.1: A stack choice must carry every restriction in its target phrase.
+/// Any remaining text must belong to the effect, such as its destination or duration.
+fn fully_parsed_fanout_target(remainder: &str, clause: &ParsedEffectClause) -> bool {
+    let remainder = remainder.trim_start();
+    if super::imperative::terminal_punctuation_only(remainder) {
+        return true;
+    }
+    let lower = remainder.to_lowercase();
+    if let Ok((rest, duration)) = parse_duration(&lower) {
+        if clause.duration.as_ref() == Some(&duration)
+            && super::imperative::terminal_punctuation_only(rest)
+        {
+            return true;
+        }
+    }
+    matches!(clause.effect, Effect::Bounce { .. })
+        && parse_return_to_hand_destination(&lower)
+            .is_ok_and(|(rest, _)| super::imperative::terminal_punctuation_only(rest))
 }
 
 fn is_optional_single_target(spec: &MultiTargetSpec) -> bool {
@@ -6797,11 +6822,10 @@ fn per_opponent_target_fanout_min(text: &str) -> usize {
 fn scan_fanout_target_spec(
     text: &str,
     accepts: impl Fn(&MultiTargetSpec) -> bool,
-) -> Option<MultiTargetSpec> {
-    let lower = text.to_ascii_lowercase();
-    nom_primitives::scan_at_word_boundaries(lower.as_str(), |input| {
+) -> Option<(MultiTargetSpec, &str)> {
+    nom_primitives::scan_at_word_boundaries(text, |input| {
         match strip_optional_target_prefix(input) {
-            (rest, Some(spec)) if accepts(&spec) => Ok((rest, spec)),
+            (rest, Some(spec)) if accepts(&spec) => Ok((rest, (spec, rest))),
             _ => Err(nom::Err::Error(OracleError::new(
                 input,
                 nom::error::ErrorKind::Fail,
