@@ -332,6 +332,48 @@ it("uses one clock for three loaded treatments including a portal and restarts a
   expect(pending.size).toBe(0);
 });
 
+it("advances one shared clock with only loaded Surge cards", async () => {
+  vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  const pending = new Map<number, FrameRequestCallback>();
+  let handle = 0;
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+    pending.set(++handle, run);
+    return handle;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => pending.delete(id));
+  const frameAt = (time: number) => {
+    expect(pending.size).toBe(1);
+    const [[id, run]] = pending;
+    pending.delete(id);
+    act(() => run(time));
+  };
+  const clockTime = () => document.documentElement.style.getPropertyValue("--card-foil-time");
+  const { unmount } = render(
+    <CardFoilClockProvider>
+      <CardFoilImage src={squall.source.src} ownerFace={squall} foilObjectId={13} alt="Surge card 1" />
+      <CardFoilImage src={squall.source.src} ownerFace={squall} foilObjectId={14} alt="Surge card 2" />
+    </CardFoilClockProvider>,
+  );
+  const images = ["Surge card 1", "Surge card 2"].map((name) =>
+    screen.getByRole<HTMLImageElement>("img", { name }));
+  expect(pending.size).toBe(0);
+  await act(async () => {
+    for (const image of images) {
+      imageState(image, image.src);
+      fireEvent.load(image);
+    }
+  });
+  expect(images.map(finishOf)).toEqual(["surge", "surge"]);
+  frameAt(100);
+  expect(clockTime()).toBe("0");
+  frameAt(116);
+  expect(clockTime()).toBe("16");
+  unmount();
+  expect(pending.size).toBe(0);
+  expect(clockTime()).toBe("");
+});
+
 it("checks the complete selected rung and retires pending decode when it changes", async () => {
   const { src } = witness.source;
   const small = src.replace("/normal/", "/small/");
