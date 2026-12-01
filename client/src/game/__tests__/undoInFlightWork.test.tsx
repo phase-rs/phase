@@ -389,6 +389,38 @@ describe("work in flight when Undo is pressed", () => {
     expect(useGameStore.getState().stateHistory).toEqual([]);
   });
 
+  it("refuses a pass queued before Undo whose turn comes while the undo restores", async () => {
+    const { adapter, applies, aiPlays, restoresSlowly } = await startGame();
+    applies(AFTER_FIRST_PASS, FIRST_PASS);
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
+
+    // The AI's play animates, and the human's pass queues behind it.
+    aiPlays([LIFE_LOSS]);
+    const play = dispatchAiActionProposal(AI_PROPOSAL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isDispatchIdle()).toBe(false);
+    applies(AFTER_SECOND_PASS, SECOND_PASS);
+    const queuedPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+
+    // Undo is pressed, and the play's animation ends while the engine is
+    // still restoring, so the queue drains behind the undo's request.
+    const restore = restoresSlowly();
+    const undoing = undoLastAction();
+    await vi.runAllTimersAsync();
+    await play;
+    restore.finish();
+    await undoing;
+    await queuedPass;
+
+    // Only the first pass ever reached the engine, and the board, the log and
+    // the ring all show the game it restored.
+    expect(adapter.submitAction).toHaveBeenCalledOnce();
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(loggedLines()).toEqual(EARLIER_LINES);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
+  });
+
   it("refuses a pass made while the undo restores, even when the read after the restore fails", async () => {
     const { adapter, applies, restoresSlowly } = await startGame();
     applies(AFTER_FIRST_PASS, FIRST_PASS);

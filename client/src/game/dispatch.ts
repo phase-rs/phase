@@ -719,6 +719,16 @@ async function processQueue(generation: number): Promise<void> {
           next.resolve();
           continue;
         }
+        // An action chosen on the board an undo is taking back, queued before
+        // the press, must not reach the engine either: the undo's request may
+        // already be ahead of it, so it would land on the restored game. This is
+        // the refusal `dispatchAction` makes on entry (see `undoLastAction`),
+        // made again here, since the queue drains while the engine answers.
+        if (useGameStore.getState().pendingUndoId !== null && next.session === null) {
+          debugLog(`queued action refused during an undo: ${next.action.type}`, "info");
+          next.resolve();
+          continue;
+        }
         inFlightLocalAction = {
           action: next.action,
           actor: next.actor,
