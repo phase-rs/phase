@@ -2,10 +2,10 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
-import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
+import { gameStateFactory, stackEntryFactory } from "../src/test/factories/gameStateFactory.ts";
 
 // The saved-preference shapes this spec writes. Importing them from the store
 // would pull the whole app graph into the Node project's type check.
@@ -13,9 +13,9 @@ type CardSizePreference = "small" | "medium" | "large";
 type CappedTrack = { pct: number; pxCap: number };
 type GridBands = { top: CappedTrack; bottom: CappedTrack };
 
-// A layout fixture, not a rules scenario. Restore through the shipped Load Game
-// State UI and real WASM adapter. Keep the native runtime defaults from the
-// repository's serialized contract fixture; do not replace GamePage or GameBoard.
+// Restore layout fixtures and the review's printed-card snapshots through the
+// shipped Load Game State UI and real WASM adapter. Keep the native runtime
+// defaults; do not replace GamePage, GameBoard, or the arrow components.
 const envelope: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 if (!envelope || typeof envelope !== "object" || !("data" in envelope)
   || !envelope.data || typeof envelope.data !== "object" || !("state" in envelope.data)
@@ -36,20 +36,82 @@ const battle = gameObjectFactory.named("Invasion of Kamigawa").onBattlefield().w
 });
 const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, index) =>
   forest.inLibrary().ownedBy(seat).withId(200 + seat * 20 + index).params({ card_id: 1 }).build()));
-function boardState(seats: 2 | 4 = 4, withBattle = false) {
+type ReviewScene = "stack" | "combat" | "access";
+
+// Invasion's printed ETB instruction, with the already-chosen legal target.
+// Native-only ability fields stay here rather than importing the app graph.
+const invasionTrigger = {
+  effect: {
+    type: "SetTapState", state: { type: "Tap" }, scope: { type: "Single" },
+    target: {
+      type: "Or",
+      filters: ["Artifact", "Creature"].map((type) => ({
+        type: "Typed", type_filters: [type], controller: "Opponent", properties: [],
+      })),
+    },
+  },
+  source_id: 140, controller: 0, targets: [{ Object: 121 }],
+  description: "When this Siege enters, tap target artifact or creature an opponent controls and put a stun counter on it.",
+  sub_ability: {
+    effect: { type: "PutCounter", counter_type: "Stun", count: { type: "Fixed", value: 1 }, target: { type: "ParentTarget" } },
+    source_id: 140, controller: 0, targets: [],
+  },
+};
+
+function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene) {
   const opponents = Array.from({ length: seats - 1 }, (_, index) => index + 1);
-  return {
+  const state = {
     ...nativeDefaults,
     ...gameStateFactory.withPlayers(...libraries.slice(0, seats).map((library, id) => ({
       id, library: library.map((object) => object.id), hand: id === 0 ? [1] : [],
     }))).withObjects(
       forest.inHand().ownedBy(0).withId(1).build(),
-      ...Array.from({ length: seats }, (_, seat) => bear.ownedBy(seat).withId(101 + seat).params({ card_id: 2 }).build()),
+      ...Array.from({ length: seats }, (_, seat) => bear.ownedBy(seat).withId(101 + seat).params({
+        card_id: 2,
+        ...(scene ? { entered_battlefield_turn: 0 } : {}),
+        ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
+        ...(scene === "combat" && seat === 1 ? { tapped: true } : {}),
+      }).build()),
       ...opponents.map((seat) => forest.onBattlefield().ownedBy(seat).withId(110 + seat).params({ card_id: 1 }).build()),
-      ...opponents.map((seat) => needle.ownedBy(seat).withId(120 + seat).params({ card_id: 3 }).build()),
-      ...(withBattle ? opponents.map((seat) => battle.ownedBy(seat).withId(130 + seat).params({ card_id: 4 }).build()) : []),
+      ...opponents.map((seat) => needle.ownedBy(seat).withId(120 + seat).params({
+        card_id: 3, ...(scene ? { chosen_attributes: [{ type: "CardName" as const, value: "Forest" }] } : {}),
+      }).build()),
+      ...(withBattle ? opponents.map((seat) => battle.ownedBy(seat).withId(130 + seat).params({
+        card_id: 4, ...(scene ? { chosen_attributes: [{ type: "Player" as const, value: 0 }] } : {}),
+      }).build()) : []),
+      ...(scene === "stack" ? [battle.ownedBy(0).withId(140).params({
+        card_id: 4, chosen_attributes: [{ type: "Player", value: 1 }],
+      }).build()] : []),
       ...libraries.slice(0, seats).flat(),
-    ).priority(0).build(),
+    ).withStack(...(scene === "stack" ? [stackEntryFactory.build({
+      id: 400, source_id: 140, controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: 140, ability: invasionTrigger, source_name: "Invasion of Kamigawa" } },
+    })] : [])).params({
+      // Hold the restored review snapshot even when only PassPriority is legal.
+      ...(scene ? { turn_number: 2, priority_passing_modes: { 0: "FullControl" as const } } : {}),
+      ...(scene === "stack" ? { next_object_id: 401 } : {}),
+      ...(scene === "combat" ? {
+        active_player: 1, phase: "DeclareBlockers" as const,
+        combat: {
+          attackers: [{ object_id: 102, defending_player: 0, attack_target: { type: "Battle" as const, data: 131 } }],
+          blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [0],
+          pending_blocker_declaration_events: [], damage_assignments: {},
+          first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+        },
+      } : {}),
+    }).priority(0).build(),
+  };
+  return {
+    ...state,
+    // These native restore identity fields are not part of the display-facing
+    // CombatState accepted by Fishery. Add them only to the serialized snapshot,
+    // after building the typed state; keep both pins for the real WASM restore.
+    combat: state.combat ? {
+      ...state.combat,
+      // Omitted GameObject.incarnation decodes as zero.
+      attacked_permanents: { 102: { object_id: 131, incarnation: 0 } },
+      attacked_permanent_kinds: { 102: "Battle" },
+    } : null,
   };
 }
 const database = {
@@ -82,15 +144,16 @@ const database = {
 };
 
 async function loadBoard(page: Page, {
-  layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false,
+  layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
+  scene?: ReviewScene;
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -99,13 +162,14 @@ async function loadBoard(page: Page, {
         multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
         battlefieldCardDisplay: "full_card",
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
+        ...(scene ? { priorityPassingMode: "FullControl" } : {}),
         ...(bands ? { flexLayout: { gridBands: bands } } : {}),
       },
     }));
-  }, { layout, cardSize, bands });
+  }, { layout, cardSize, bands, scene });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
 }
@@ -334,6 +398,202 @@ test("2 seats, compact height: focused opponent bounds Battle/support and preser
   await support.scrollIntoViewIfNeeded();
   await expect(support).toBeInViewport();
   await expect.poll(() => rows.evaluate((element) => element.scrollTop)).toBeGreaterThan(battleScrollTop);
+});
+
+// Measure the real clipping ancestor by the pre-existing row structure, not the
+// new data attribute: at the reviewed head the premises must still be reached.
+async function targetGeometry(target: Locator) {
+  return target.evaluate((element) => {
+    const rows = element.closest('[data-testid^="player-area-"]')
+      ?.querySelector('[data-debug-label="Middle Row"]')?.parentElement?.parentElement;
+    if (!rows) throw new Error("No opponent row viewport");
+    const card = element.getBoundingClientRect();
+    const band = rows.getBoundingClientRect();
+    const top = Math.min(Math.max(card.top, band.top), band.bottom);
+    const bottom = Math.max(Math.min(card.bottom, band.bottom), band.top);
+    return {
+      top: card.top, bottom: card.bottom, height: card.height,
+      bandTop: band.top, bandBottom: band.bottom,
+      visibleHeight: bottom - top,
+      rawY: card.top + card.height / 2,
+      x: card.left + card.width / 2, y: (top + bottom) / 2,
+    };
+  });
+}
+
+async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
+  await expect(arrow).toBeVisible();
+  await expect.poll(async () => {
+    const expected = await targetGeometry(target);
+    const endpoint = await arrow.evaluate((element) => {
+      if (!(element instanceof SVGPathElement)) throw new Error("Not an SVG arrow");
+      const point = element.getPointAtLength(element.getTotalLength());
+      return { x: point.x, y: point.y };
+    });
+    return Math.hypot(endpoint.x - expected.x, endpoint.y - expected.y);
+  }).toBeLessThan(0.75);
+}
+
+async function partiallyClipTarget(rows: Locator, targetId: number, edge: "top" | "bottom") {
+  await rows.evaluate((element, { targetId, edge }) => {
+    const target = element.querySelector(`[data-permanent-card="${targetId}"]`);
+    if (!target) throw new Error("No arrow target");
+    const card = target.getBoundingClientRect();
+    const band = element.getBoundingClientRect();
+    const visible = Math.min(card.height, band.height) / 3;
+    element.scrollTop += edge === "bottom"
+      ? card.top - (band.bottom - visible)
+      : card.bottom - (band.top + visible);
+  }, { targetId, edge });
+}
+
+test("compact opponent: Invasion's stack arc tracks the visible Needle or the bottom scroll edge", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await loadBoard(page, {
+    seats: 2, cardSize: "large", withBattle: true, scene: "stack",
+    bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
+  });
+  const area = page.getByTestId("player-area-1");
+  const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
+  const target = area.locator('[data-permanent-card="121"]');
+  const arrow = page.locator('path[marker-end*="stack-arrow-"]');
+  await expect(page.locator('[data-stack-entry="400"]')).toContainText("Invasion of Kamigawa");
+  await expect(arrow).toHaveCount(1); // Real WASM-derived chosen target reached the renderer.
+  await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  await rows.evaluate((element) => { element.scrollTop = 0; });
+  await expect.poll(async () => {
+    const g = await targetGeometry(target);
+    return g.top - g.bandBottom;
+  }).toBeGreaterThan(1); // Needle is wholly clipped below the Battle, not merely offscreen.
+  await expectArrowAtVisibleTarget(arrow, target);
+
+  await partiallyClipTarget(rows, 121, "bottom");
+  const partial = await targetGeometry(target);
+  expect(partial.visibleHeight).toBeGreaterThan(0);
+  expect(partial.visibleHeight).toBeLessThan(partial.height);
+  expect(Math.abs(partial.rawY - partial.y)).toBeGreaterThan(2);
+  await expectArrowAtVisibleTarget(arrow, target);
+  await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expectArrowAtVisibleTarget(arrow, target);
+});
+
+test("compact opponent: Bears attacking their controller's Siege track the visible Battle or the top scroll edge", async ({ page }) => {
+  // At 390px high the Battle stays partly painted even at the end of the scroll
+  // range. This shorter compact screen lets it leave the scroll viewport wholly.
+  await page.setViewportSize({ width: 844, height: 330 });
+  await loadBoard(page, {
+    seats: 2, cardSize: "large", withBattle: true, scene: "combat",
+    bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
+  });
+  const area = page.getByTestId("player-area-1");
+  const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
+  const target = area.locator('[data-permanent-card="131"]');
+  const arrows = page.locator('path[marker-end="url(#attack-arrow-head)"]');
+  await expect(arrows).toHaveCount(2); // Black underlay and red committed-attack path.
+  await expect(area.locator('[data-permanent-card="102"]')).toBeVisible();
+  await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect.poll(async () => {
+    const g = await targetGeometry(target);
+    return g.bandTop - g.bottom;
+  }).toBeGreaterThan(1);
+  await expectArrowAtVisibleTarget(arrows.last(), target);
+
+  await partiallyClipTarget(rows, 131, "top");
+  const partial = await targetGeometry(target);
+  expect(partial.visibleHeight).toBeGreaterThan(0);
+  expect(partial.visibleHeight).toBeLessThan(partial.height);
+  expect(Math.abs(partial.rawY - partial.y)).toBeGreaterThan(2);
+  await expectArrowAtVisibleTarget(arrows.last(), target);
+  await rows.evaluate((element) => { element.scrollTop = 0; });
+  await expectArrowAtVisibleTarget(arrows.last(), target);
+});
+
+async function supportIsPainted(target: Locator) {
+  return target.evaluate((element) => {
+    const rows = element.closest('[data-testid^="player-area-"]')
+      ?.querySelector('[data-debug-label="Middle Row"]')?.parentElement?.parentElement;
+    if (!rows) throw new Error("No opponent row viewport");
+    const card = element.getBoundingClientRect();
+    const band = rows.getBoundingClientRect();
+    const top = Math.max(card.top, band.top);
+    const bottom = Math.min(card.bottom, band.bottom);
+    if (bottom - top < 10) return false;
+    return element.contains(document.elementFromPoint(card.left + card.width / 2, (top + bottom) / 2));
+  });
+}
+
+test.describe("compact opponent scroll-region input", () => {
+  test.use({ hasTouch: true });
+
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await loadBoard(page, {
+      seats: 2, cardSize: "large", withBattle: true, scene: "access",
+      bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
+    });
+    const area = page.getByTestId("player-area-1");
+    const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
+    const support = area.locator('[data-permanent-card="121"]');
+    await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+    await rows.evaluate((element) => { element.scrollTop = 0; });
+    await expect.poll(async () => {
+      const g = await targetGeometry(support);
+      return g.top - g.bandBottom;
+    }).toBeGreaterThan(1);
+    await expect.poll(() => supportIsPainted(support)).toBe(false);
+  });
+
+  test("Tab and keyboard scrolling reveal Pithing Needle", async ({ page }) => {
+    const rows = page.getByTestId("player-area-1")
+      .locator('[data-debug-label="Middle Row"]').locator("../..");
+    const support = rows.locator('[data-permanent-card="121"]');
+    // Explicit focusability is required even where Chromium implicitly tabs to
+    // scroll containers; this assertion discriminates the Safari defect.
+    await expect(rows).toHaveAttribute("tabindex", "0");
+    await expect(rows).toHaveRole("region");
+    await expect(rows).toHaveAccessibleName("Battlefield");
+    for (let tabs = 0; tabs < 80; tabs++) {
+      await page.keyboard.press("Tab");
+      if (await rows.evaluate((element) => element === document.activeElement)) break;
+    }
+    await expect(rows).toBeFocused();
+    expect(await rows.evaluate((element) => {
+      const css = getComputedStyle(element);
+      return element.matches(":focus-visible") && css.outlineStyle !== "none" && parseFloat(css.outlineWidth) >= 2;
+    })).toBe(true);
+    await page.keyboard.press("End");
+    await expect.poll(() => rows.evaluate((element) =>
+      Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
+    )).toBeLessThan(1);
+    await expect.poll(() => supportIsPainted(support)).toBe(true);
+  });
+
+  test("a native touch swipe reveals Pithing Needle from the clipped starting position", async ({ page, context }) => {
+    // A fresh page isolates native touch input from End's animated keyboard
+    // scroll. Do not reset a still-moving scroller between the two inputs.
+    const rows = page.getByTestId("player-area-1")
+      .locator('[data-debug-label="Middle Row"]').locator("../..");
+    const support = rows.locator('[data-permanent-card="121"]');
+    expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
+    expect(await page.evaluate(() => navigator.maxTouchPoints)).toBeGreaterThan(0);
+    const band = (await rows.boundingBox())!;
+    const cdp = await context.newCDPSession(page);
+    try {
+      // Raw touch points, so the browser itself decides to pan the scroller.
+      const x = Math.round(band.x + 6);
+      const start = Math.round(band.y + band.height - 4);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
+      for (let step = 1; step <= 15; step++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: start - step * 5 }] });
+        await page.waitForTimeout(16);
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect.poll(() => rows.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      await expect.poll(() => supportIsPainted(support)).toBe(true);
+    } finally {
+      await cdp.detach();
+    }
+  });
 });
 
 for (const seats of [2, 4] as const) {

@@ -452,7 +452,13 @@ export function PlayerArea({
             {!constrainOpponentRows && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />}
             <div className={`relative ${constrainOpponentRows ? `flex min-h-0 flex-col ${isCompactHeight ? "max-h-[40%]" : "max-h-[50%]"}` : isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {constrainOpponentRows ? (
-                <div className="min-h-0 overflow-y-auto">
+                <div
+                  data-opponent-rows-scroller
+                  role="region"
+                  tabIndex={0}
+                  aria-label={t("cardReport.zone.Battlefield")}
+                  className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
+                >
                   <div className={`flex flex-col ${areaGap}`}>
                     <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
                     {middleRow}
