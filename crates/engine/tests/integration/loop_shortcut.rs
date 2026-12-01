@@ -882,6 +882,119 @@ fn a_restored_predecessor_energy_prompt_publishes_the_payable_maximum() {
     assert!(restored.state().stack.is_empty());
 }
 
+/// CR 107.14: the printed Harnessed Lightning, cast and resolved through its own
+/// "pay any amount of {E}" prompt while the player has an energy reserve above i32::MAX
+/// and the per-turn paid-or-lost tally has room for the full signed limit.
+/// The prompt the spell mints publishes i32::MAX as its maximum — not the reserve —
+/// one past it is refused with the prompt still open, and paying i32::MAX lands the
+/// tally exactly on the signed limit and deals that much damage (#10543).
+#[test]
+fn printed_harnessed_lightning_pays_its_minted_energy_prompt_at_the_signed_limit() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ogre = scenario.add_creature(P1, "Target Ogre", 2, 6).id();
+    let lightning = scenario
+        .add_spell_to_hand_from_oracle(P0, "Harnessed Lightning", true, HARNESSED_LIGHTNING)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    // Reserve above i32::MAX, tally at zero so the signed limit is decisive.
+    runner.state_mut().players[P0.0 as usize].energy = i32::MAX as u32 + 100;
+    runner.state_mut().players[P0.0 as usize].energy_paid_or_lost_this_turn = 0;
+
+    let outcome = runner
+        .cast(lightning)
+        .target_object(ogre)
+        .accept_optional()
+        .resolve();
+    match outcome.final_waiting_for() {
+        WaitingFor::PayAmountChoice {
+            player,
+            resource,
+            max,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(
+                *resource,
+                engine::types::game_state::PayableResource::Energy
+            );
+            assert_eq!(
+                *max,
+                i32::MAX as u32,
+                "the minted prompt offers the signed representable limit, not the reserve"
+            );
+        }
+        other => panic!("expected the printed energy prompt, got {other:?}"),
+    }
+    assert!(
+        runner.state().players[P0.0 as usize].mana_pool.is_empty(),
+        "the spell's {{1}}{{R}} was paid"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].energy,
+        i32::MAX as u32 + 103,
+        "reach guard: the spell's own three energy resolved before the prompt"
+    );
+
+    let over = runner.act(GameAction::SubmitPayAmount {
+        amount: i32::MAX as u32 + 1,
+    });
+    assert!(
+        matches!(over, Err(EngineError::InvalidAction(ref msg)) if msg.contains("outside legal range")),
+        "one past the signed limit is refused by the prompt's range check, got {over:?}"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayAmountChoice { max, .. } if max == i32::MAX as u32
+        ),
+        "the refusal keeps the minted prompt open, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let result = runner
+        .act(GameAction::SubmitPayAmount {
+            amount: i32::MAX as u32,
+        })
+        .expect("the signed limit is payable");
+    let player = &runner.state().players[P0.0 as usize];
+    assert_eq!(player.energy, 103, "i32::MAX energy paid");
+    assert_eq!(
+        player.energy_paid_or_lost_this_turn,
+        i32::MAX as u32,
+        "the payment lands the tally exactly on the signed limit"
+    );
+    // The ogre dies from the damage, so check the DamageDealt event for the amount.
+    let damage_dealt = result.events.iter().find_map(|e| match e {
+        GameEvent::DamageDealt { amount, .. } => Some(*amount),
+        _ => None,
+    });
+    assert_eq!(
+        damage_dealt,
+        Some(i32::MAX as u32),
+        "Harnessed Lightning deals the amount paid"
+    );
+    // The ogre should be in the graveyard (destroyed by lethal damage).
+    assert_eq!(runner.state().objects[&ogre].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&lightning].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
 /// CR 107.14 + CR 601.2f + CR 732.2a/c: three printed Modules refund Assembly Line's
 /// payment, so the recorded offer is unbounded even though Hulk's cost journal keeps moving.
 /// The accepted fixed take must replay those gross payments, not merely mark token growth.
