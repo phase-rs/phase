@@ -116,7 +116,8 @@ use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlay
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
     BestowCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost, EscapeCost,
-    EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionTarget, WardCost,
+    EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionColorSet, ProtectionTarget,
+    WardCost,
 };
 use crate::types::statics::{CastFrequency, StaticMode};
 use crate::types::triggers::AttackTargetFilter;
@@ -2322,7 +2323,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::VentureIntoDungeon => Axes::NONE,
         Effect::VentureInto { dungeon: _ } => Axes::NONE,
         Effect::TakeTheInitiative => Axes::NONE,
-        Effect::ArrangePlanarDeckTop { .. } => Axes::NONE,
+        Effect::ArrangeLibraryTop { count, holder } => {
+            scan_quantity_expr(count, mode).or(scan_target_filter(holder, target_ctx, mode))
+        }
+        Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
+            scan_quantity_expr(count, mode).or(scan_quantity_expr(keep_on_top, mode))
+        }
         Effect::Planeswalk => Axes::NONE,
         Effect::AbandonScheme => Axes::NONE,
         // CR 701.32b: re-firing reads only the event-context scheme referent
@@ -2976,6 +2982,7 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             enters_with_modifications,
             mana_spend_permission: _,
             cast_cost_modifier: _,
+            single_use_group: _,
             alt_ability_cost,
         } => {
             let mut acc = Axes {
@@ -6572,6 +6579,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::AttachedTo { to: AttachmentReferent::DeclaredTarget { .. } }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ColorCount { .. }
@@ -7487,6 +7495,7 @@ pub(crate) fn ability_reads_event_target(ability: &ResolvedAbility) -> bool {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -8336,6 +8345,10 @@ fn scan_protection_target(target: &ProtectionTarget, mode: ScanMode) -> Axes<'_>
             scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
         }
         ProtectionTarget::FromPlayer(player) => scan_controller_ref(player),
+        // CR 608.2h: the referent is read once, when the effect is applied.
+        ProtectionTarget::EachColor(ProtectionColorSet::ColorsOf(referent)) => {
+            scan_target_filter(referent, FilterReadContext::SnapshotOrEvent, mode)
+        }
         ProtectionTarget::Color(_)
         | ProtectionTarget::CardType(_)
         | ProtectionTarget::Quality(_)
@@ -8345,7 +8358,11 @@ fn scan_protection_target(target: &ProtectionTarget, mode: ScanMode) -> Axes<'_>
         | ProtectionTarget::ChosenCardName
         | ProtectionTarget::ChosenPlayer
         | ProtectionTarget::Everything
-        | ProtectionTarget::EachColor(_) => Axes::NONE,
+        | ProtectionTarget::RingBearers
+        | ProtectionTarget::EachColor(
+            ProtectionColorSet::OutsideCommanderColorIdentity
+            | ProtectionColorSet::AmongPermanentsYouControl,
+        ) => Axes::NONE,
     }
 }
 
@@ -9926,6 +9943,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::SetSchemeInMotion { .. }
         // Susan Foreman reorders the PLANAR DECK top (Planechase),
         // not a battlefield population ⇒ not a live-board census (relax).
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::OpenAttractions { .. }
         | Effect::RollToVisitAttractions
@@ -10357,6 +10375,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::SetSchemeInMotion { .. }
         // Susan Foreman reorders the PLANAR DECK top (Planechase),
         // not a battlefield population ⇒ not a live-board census (relax).
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::OpenAttractions { .. }
         | Effect::RollToVisitAttractions
@@ -13718,6 +13737,40 @@ mod tests {
             effect_census_role(&effect),
             CensusRole::Relax(RelaxReason::BoundedOrNoPopulation)
         );
+    }
+
+    #[test]
+    fn arrangement_scan_reads_counts_and_library_holder_independently() {
+        let fixed = QuantityExpr::Fixed { value: 1 };
+        let life = QuantityRef::LifeTotal {
+            player: PlayerScope::Controller,
+        };
+        let dynamic = QuantityExpr::Ref { qty: life.clone() };
+        let matching = TargetFilter::PlayerMatching {
+            player: Box::new(PlayerFilter::PlayerAttribute {
+                relation: crate::types::ability::PlayerRelation::All,
+                attr: Box::new(life),
+                comparator: Comparator::GT,
+                value: Box::new(fixed.clone()),
+            }),
+        };
+        let library = |count, holder| Effect::ArrangeLibraryTop { count, holder };
+        let planar = |count, keep_on_top| Effect::ArrangePlanarDeckTop { count, keep_on_top };
+
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            for effect in [
+                library(dynamic.clone(), TargetFilter::Controller),
+                library(fixed.clone(), matching.clone()),
+                planar(dynamic.clone(), fixed.clone()),
+                planar(fixed.clone(), dynamic.clone()),
+            ] {
+                assert!(scan_effect(&effect, mode).projected, "{effect:?}");
+            }
+            assert!(
+                !scan_effect(&library(fixed.clone(), TargetFilter::Controller), mode).projected
+            );
+            assert!(!scan_effect(&planar(fixed.clone(), fixed.clone()), mode).projected);
+        }
     }
 
     // ---- Axis 3: projected-resource readers (must classify TRUE) ----

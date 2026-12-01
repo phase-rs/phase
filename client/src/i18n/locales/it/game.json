@@ -1478,6 +1478,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Scegli una creatura da copiare",
+      "singlePrompt": "La creatura che scegli viene copiata.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Conferma",
@@ -1975,6 +1977,14 @@
       "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila",
       "moveLeft": "Sposta a sinistra",
       "moveRight": "Sposta a destra"
+    },
+    "libraryArrangement": {
+      "title": "Ordina le carte del grimorio",
+      "subtitle": "Sposta le carte tra le pile e ordina ogni pila dalla prima all'ultima.",
+      "library": "Grimorio di {{player}}",
+      "moveEarlier": "Sposta prima",
+      "moveToTop": "Metti in cima",
+      "moveToBottom": "Metti in fondo"
     },
     "heroEvent": {
       "chromeOverload": {

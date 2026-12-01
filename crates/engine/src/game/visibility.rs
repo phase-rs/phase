@@ -161,6 +161,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::RippleBottomOrder { .. }
         | WaitingFor::RevealUntilBottomOrder { .. }
         | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
         | WaitingFor::ArrangePlanarDeckTopChoice { .. }
         | WaitingFor::RedistributeLifeTotals { .. }
         | WaitingFor::CoinFlipKeepChoice { .. }
@@ -811,17 +812,18 @@ pub(crate) fn identity_projection_for_viewer(
     // CR 701.22a: Scry instructs the player to look at the top N cards of
     // their library before ordering them. Those cards remain in the library,
     // so explicitly preserve their identities for the player making the choice.
-    let scry_visible: HashSet<ObjectId> = if let WaitingFor::ScryChoice {
-        player, ref cards, ..
-    } = state.waiting_for
-    {
-        if can_view_private_for_player(player) {
+    let scry_visible: HashSet<ObjectId> = match &state.waiting_for {
+        WaitingFor::ScryChoice { player, cards } if can_view_private_for_player(*player) => {
             cards.iter().copied().collect()
-        } else {
-            HashSet::new()
         }
-    } else {
-        HashSet::new()
+        WaitingFor::LibraryTopArrangement { chooser, sets }
+            if can_view_private_for_player(*chooser) =>
+        {
+            sets.iter()
+                .flat_map(|set| set.cards.iter().copied())
+                .collect()
+        }
+        _ => HashSet::new(),
     };
 
     // CR 701.25a: "To 'surveil N' means to look at the top N cards of your
@@ -1531,6 +1533,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::UntapLandForMana { .. }
         | GameAction::SpendPoolMana { .. }
         | GameAction::UnspendPoolMana { .. }
+        | GameAction::ArrangeLibraryTop { .. }
         | GameAction::SelectCards { .. }
         | GameAction::ChooseRemoveCounterCostDistribution { .. }
         | GameAction::SelectCoinFlips { .. }
@@ -3050,6 +3053,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 source_id,
                 cards: cards.iter().map(|_| ObjectId(0)).collect(),
             };
+        }
+    }
+
+    // CR 701.20e + CR 723.4: only the chooser's private-view audience sees the cards.
+    if let WaitingFor::LibraryTopArrangement { chooser, sets } = &mut filtered.waiting_for {
+        if !can_view_private_for_player(*chooser) {
+            for set in sets {
+                set.cards.fill(ObjectId(0));
+            }
         }
     }
 
@@ -5811,6 +5823,7 @@ fn redact_linked_exile_snapshot(member: &mut crate::types::game_state::LinkedExi
         owner: _,
         mana_value,
         incarnation: _,
+        supplier: _,
     } = member;
     *mana_value = 0;
 }
@@ -5932,6 +5945,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
         tapped: _,
         is_suspected: _,
         was_prepared: _,
+        ring_bearer_of: _,
         attachments,
         produceable_mana_types,
         intensity,
@@ -6711,12 +6725,14 @@ mod tests {
                         owner,
                         mana_value: 4,
                         incarnation: state.objects[&secret].incarnation,
+                        supplier: None,
                     },
                     LinkedExileSnapshot {
                         exiled_id: public_member,
                         owner,
                         mana_value: 3,
                         incarnation: state.objects[&public_member].incarnation,
+                        supplier: None,
                     },
                 ],
             }],
@@ -8316,6 +8332,7 @@ mod tests {
                 lookers: std::collections::BTreeSet::from([owner]),
                 source_incarnation: 0,
             },
+            supplier: None,
         });
         vec![
             LinkedExileSnapshot {
@@ -8323,12 +8340,14 @@ mod tests {
                 owner,
                 mana_value: 4,
                 incarnation: state.objects[&hidden].incarnation,
+                supplier: None,
             },
             LinkedExileSnapshot {
                 exiled_id: public,
                 owner,
                 mana_value: 3,
                 incarnation: state.objects[&public].incarnation,
+                supplier: None,
             },
         ]
     }
@@ -8357,6 +8376,7 @@ mod tests {
                             owner: raw_member.owner,
                             mana_value: 0,
                             incarnation: raw_member.incarnation,
+                            supplier: None,
                         },
                         "{label} {path}: the hidden member keeps id and owner, loses its mana value"
                     );
@@ -16699,6 +16719,7 @@ mod tests {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
                 alt_ability_cost: None,
             }];
             (state, id)
@@ -17262,6 +17283,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
             alt_ability_cost: None,
         }
     }

@@ -1478,6 +1478,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Wybierz stworzenie do skopiowania",
+      "singlePrompt": "Wybrane stworzenie zostanie skopiowane.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Potwierdź",
@@ -1975,6 +1977,14 @@
       "hint": "Przeciągnij, aby zmienić kolejność · pozycja 1 trafi na wierzch tego stosu",
       "moveLeft": "Przesuń w lewo",
       "moveRight": "Przesuń w prawo"
+    },
+    "libraryArrangement": {
+      "title": "Ułóż karty z biblioteki",
+      "subtitle": "Przenoś karty między stosami i ułóż każdy stos od pierwszej do ostatniej karty.",
+      "library": "Biblioteka gracza {{player}}",
+      "moveEarlier": "Przesuń wcześniej",
+      "moveToTop": "Na wierzch",
+      "moveToBottom": "Na spód"
     },
     "heroEvent": {
       "chromeOverload": {

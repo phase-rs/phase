@@ -1478,6 +1478,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Choisissez une créature à copier",
+      "singlePrompt": "La créature que vous choisissez est copiée.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Confirmer",
@@ -1975,6 +1977,14 @@
       "hint": "Faites glisser pour réorganiser · la position 1 se retrouve au-dessus de ce tas",
       "moveLeft": "Déplacer vers la gauche",
       "moveRight": "Déplacer vers la droite"
+    },
+    "libraryArrangement": {
+      "title": "Ordonner les cartes de la bibliothèque",
+      "subtitle": "Déplacez des cartes entre les piles et ordonnez chaque pile de la première à la dernière.",
+      "library": "Bibliothèque de {{player}}",
+      "moveEarlier": "Avancer",
+      "moveToTop": "Placer au-dessus",
+      "moveToBottom": "Placer au-dessous"
     },
     "heroEvent": {
       "chromeOverload": {

@@ -141,21 +141,21 @@ use crate::types::ability::{
     DelayedTriggerPlayerBinding, DieResultBranch, DigRestOrder, Duration, EachDamageRecipient,
     Effect, EffectOutcomeSignal, EffectScope, ExtraPhaseRecipient, FilterProp, GameRestriction,
     GuardReading, GuessSubject, InstructionJoin, IntensityScope, IterationKindBinding,
-    KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode, ManaProduction,
-    ManaSpendPermission, ManaTargetRole, MultiTargetSpec, NameStickerSet, NumberDistinctness,
-    ObjectProperty, ObjectScope, ObjectSelectionCardinality, OriginConstraint, PerPlayerScope,
-    PerpetualModification, PlayPermissionInvalidation, PlayerChoiceDistinctness, PlayerFilter,
-    PlayerRelation, PlayerScope, PreventionAmount, PreventionScope, ProhibitedActivity,
-    PropertyAggregate, PtValue, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole,
-    RepeatForTiming, ReplacementCondition, ReplacementDefinition, ResolutionCastWindow,
-    RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition, RoundingMode, SharedQuality,
-    SharedQualityRelation, SiblingCondition, SkipScope, SpellStackToGraveyardReplacement,
-    SpellbookSelection, StaticCondition, StaticDefinition, StepSkipTarget, SubAbilityLink,
-    TapStateChange, TargetFilter, TargetReadOrigin, TargetSelectionMode, ThisWayCause,
-    TokenAttackDestination, TrackedAnaphorSource, TriggerCondition, TriggerDefinition, TurnGate,
-    TypeFilter, TypedFilter, UnlessPayModifier, UnloweredGuard, UntilCondition, VoteSubject,
-    WheneverEventExpiry, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole,
-    ZoneOwner,
+    KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode, LingeringCastBudget,
+    ManaProduction, ManaSpendPermission, ManaTargetRole, MultiTargetSpec, NameStickerSet,
+    NumberDistinctness, ObjectProperty, ObjectScope, ObjectSelectionCardinality, OriginConstraint,
+    PerPlayerScope, PerpetualModification, PlayPermissionInvalidation, PlayerChoiceDistinctness,
+    PlayerFilter, PlayerRelation, PlayerScope, PreventionAmount, PreventionScope,
+    ProhibitedActivity, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
+    ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition, ReplacementDefinition,
+    ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition,
+    RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition, SkipScope,
+    SpellStackToGraveyardReplacement, SpellbookSelection, StaticCondition, StaticDefinition,
+    StepSkipTarget, SubAbilityLink, TapStateChange, TargetFilter, TargetReadOrigin,
+    TargetSelectionMode, ThisWayCause, TokenAttackDestination, TrackedAnaphorSource,
+    TriggerCondition, TriggerDefinition, TurnGate, TypeFilter, TypedFilter, UnlessPayModifier,
+    UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
 // Imported on its own line rather than folded into the block above: that block
 // is the busiest merge point in this file, and a one-name addition inside it
@@ -1178,6 +1178,13 @@ fn if_you_do_look_anchor(clauses: &[ClauseIr], condition: &AbilityCondition) -> 
 /// `effect_success_is_zone_ledger_invisible`, is not re-expressed here; it
 /// strict-fails through
 /// `cant_rider_reads_only_zone_ledger_invisible_antecedents` below.
+///
+/// CR 118.12: a linked-exile assimilate whose entry is replaced (Containment
+/// Priest) was still started, so its "if you can't" rider keeps the generic
+/// zone-change guard and the fallback does not run. The rule: "The 'If [a
+/// player] [does, doesn't, or can't]' clause checks whether the player chose to
+/// pay an optional cost or started to pay a mandatory cost, regardless of what
+/// events actually occurred."
 fn rewrite_cant_rider_for_non_zone_change_parent(
     condition: Option<AbilityCondition>,
     clauses: &[ClauseIr],
@@ -6222,11 +6229,11 @@ fn entry_counter_rider_clause(
     // the permission (`lower::fold_cast_rider_into_graveyard_grant`).
     let prior_grants_a_lingering_cast = match prior {
         Some(Effect::CastFromZone {
-            driver: CastFromZoneDriver::LingeringPermission,
+            driver,
             duration: Some(_),
             alt_ability_cost: None,
             ..
-        }) => true,
+        }) if driver.is_lingering() => true,
         Some(effect) => crate::parser::oracle_ir::ast::is_graveyard_permission_grant(effect),
         None => false,
     };
@@ -8880,6 +8887,7 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
                         enters_with_modifications: Default::default(),
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
+                        single_use_group: None,
                         alt_ability_cost: None,
                     },
                     target: TargetFilter::TrackedSet {
@@ -31399,8 +31407,7 @@ fn replace_target_with_parent(effect: &mut Effect) {
             static_abilities,
             ..
         } => {
-            *target = Some(TargetFilter::ParentTarget);
-            for static_def in static_abilities {
+            for static_def in static_abilities.iter_mut() {
                 if let Some(affected) = static_def.affected.as_mut() {
                     if matches!(
                         affected,
@@ -31409,6 +31416,24 @@ fn replace_target_with_parent(effect: &mut Effect) {
                         *affected = TargetFilter::ParentTarget;
                     }
                 }
+            }
+            // CR 608.2c: a clause whose every static names its own population
+            // ("Legendary creatures you control gain protection from each of
+            // that creature's colors" — Éowyn, Fearless Knight; "Creatures you
+            // control with counters on them gain vigilance and trample" —
+            // Synchronized Charge) applies to that population. Its anaphor sits
+            // inside a modification, not in the subject, and an outer
+            // `ParentTarget` would win `generic_effect_application_filter` and
+            // narrow the grant to the parent's object.
+            let names_own_population = !static_abilities.is_empty()
+                && static_abilities.iter().all(|static_def| {
+                    static_def.affected.as_ref().is_some_and(|affected| {
+                        !crate::types::ability::generic_effect_affected_uses_inherited_targets(affected)
+                            && !crate::types::ability::filter_refs_parent_target(affected)
+                    })
+                });
+            if !names_own_population {
+                *target = Some(TargetFilter::ParentTarget);
             }
         }
         Effect::CreateDelayedTrigger { effect, .. } => {
@@ -39499,12 +39524,10 @@ fn batch_cast_target_with_type_gate(rest: &str, cause: ThisWayCause) -> TargetFi
 enum FromAmongBatchLowering {
     /// The mechanism can carry the printed bound. Lower to `Effect::CastFromZone`.
     Driver(CastFromZoneDriver),
-    /// CR 611.2a + CR 601.2a: a PAID batch grant that prints a cap of exactly one
-    /// AND states a durational scope. No `CastFromZoneDriver` represents this —
-    /// `LingeringPermission` records an independent per-object permission with no
-    /// shared budget, so it would grant the whole batch — but
-    /// `CastingPermission::PlayFromExile { single_use: true }` does: it is a
-    /// grant-scoped budget of ONE shared across every object carrying the same
+    /// CR 611.2a + CR 601.2a: a paid, durational batch grant over cards from
+    /// this resolution. The per-object driver cannot enforce an exactly-one
+    /// cap, so this path uses `CastingPermission::PlayFromExile { single_use: true }`.
+    /// The resulting budget allows one cast across all objects carrying the same
     /// `single_use_group`. Chandra, Hope's Beacon +1 already lowers to that shape
     /// through `try_parse_cast_from_tracked_exile_grant`; this is the same shape
     /// reached from the batch-anaphor surfaces (Locke, Treasure Hunter;
@@ -39559,12 +39582,9 @@ impl FromAmongBatchLowering {
 /// ONE place, `CastFromZoneDriver::for_batch_bounds`: either the clause prints a
 /// cast cap this engine cannot express at all (`CastCapReading::Unrepresentable`
 /// — Wand of Wonder's "up to X", a literal outside `u8`), or it prints a bound
-/// that IS expressible but the mechanism this grammar selects has no channel for
-/// it. Only `ResolutionWindow` has count and running-total channels —
-/// `LingeringPermission` records a per-object permission with no shared cast
-/// budget (`game/effects/cast_from_zone.rs`) and `DuringResolution` casts
-/// exactly one card — so *every* other mechanism would silently DROP the printed
-/// bound and grant an uncapped permission where the card prints a hard cap.
+/// that is expressible but the selected mechanism cannot enforce. For this
+/// grammar, `ResolutionWindow` carries the count and running-total channels;
+/// `PerObject` carries neither.
 /// Callers must turn `None` into the honest gap node via
 /// `from_among_batch_cast_effect`, never into a driver.
 fn from_among_batch_cast_driver(
@@ -39578,7 +39598,7 @@ fn from_among_batch_cast_driver(
     // pairing authority. Deciding the mechanism first and reading the bound
     // afterwards was the defect this whole family kept reproducing: "cast up to
     // two sorcery spells from among them" for a PAID or duration-bearing clause
-    // landed on `LingeringPermission`, i.e. an uncapped later-priority
+    // landed on a `PerObject` lingering grant, i.e. an uncapped later-priority
     // permission — strictly more permissive than the printed instruction.
     let Some(bounds) = from_among_batch_bounds(rest) else {
         return FromAmongBatchLowering::Refused;
@@ -39604,7 +39624,9 @@ fn from_among_batch_cast_driver(
     // one decision it is needed for.
     let mechanism =
         if mode != CardPlayMode::Cast || !without_paying || clause_states_a_duration(rest) {
-            CastMechanism::LingeringPermission
+            CastMechanism::LingeringPermission {
+                budget: LingeringCastBudget::PerObject,
+            }
         } else {
             CastMechanism::ResolutionWindow
         };
@@ -39920,14 +39942,10 @@ fn single_use_tracked_set_cast_grant(
 ///
 /// CR 608.2c makes the printed "up to N" part of the instruction the controller
 /// follows, so a lowering that DROPS the bound permits more casts than the card
-/// does. Every shape `try_parse_cast_effect` can build either carries the bound
-/// in `ResolutionCastWindow.max_casts` or carries no count at all:
-/// `CastFromZoneDriver::LingeringPermission` records per-object permissions with
-/// no shared cast budget (`game/effects/cast_from_zone.rs`), `DuringResolution`
-/// casts one card, and the Branch-2 / Branch-3 filter forms have no count
-/// channel either. So once `parse_representable_cast_count` refuses the printed
-/// literal, there is no remaining lowering that keeps the bound and falling
-/// through would grant an UNCAPPED permission where a hard cap is printed.
+/// does. The shared lingering budget enforces only one cast, and only
+/// `ResolutionWindow` carries arbitrary representable counts. Once
+/// `parse_representable_cast_count` refuses the literal, falling through would
+/// grant an uncapped permission where a hard cap is printed.
 ///
 /// Refusing the whole clause is the project's honest-gap signal: the surface
 /// stays red in coverage instead of shipping a silent rules error. This is the
@@ -39953,7 +39971,7 @@ fn refuse_unrepresentable_cast_cap(rest: &str) -> Option<Effect> {
 /// cap that has simply run out of arms with a count channel. Every remaining
 /// arm (the persistent exile-link anaphor, the Triple Triad owned-plus-lesser
 /// grant, the Branch-2 filter form and the Branch-3 bare fallback) builds a
-/// `CastFromZone` whose driver is either a per-object `LingeringPermission` or a
+/// `CastFromZone` whose driver is either a `PerObject` lingering permission or a
 /// single-card `DuringResolution`, so a printed `"up to N"` reaching one of them
 /// is dropped outright. Two real cards still do exactly that, and both landed
 /// on `TargetFilter::Any` — the most permissive grant the engine can express:
@@ -41388,7 +41406,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         } else if resolves_now {
             crate::types::ability::CastFromZoneDriver::DuringResolution
         } else {
-            crate::types::ability::CastFromZoneDriver::LingeringPermission
+            crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING
         };
         // CR 406.6 + CR 607.2a + CR 608.2c: a singular "the exiled card"
         // anaphor binds durably to `ExiledBySource` when no earlier clause in
@@ -41612,7 +41630,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 // private-zone tail in `game/effects/cast_from_zone.rs`
                 // (`EffectZoneChoice { count: 1, up_to: true }`) rather than by
                 // the driver — which is exactly why the mechanism is named
-                // `ResolutionTimePrivateZonePick` and not `LingeringPermission`
+                // `ResolutionTimePrivateZonePick` and not a `PerObject` lingering grant
                 // even though the two share a driver value. Stating it here
                 // makes a future "up to two … from among those cards" hand form
                 // refuse instead of silently reaching a one-card pick.
@@ -41725,30 +41743,28 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // AND it with `ExiledBySource` so the cast is restricted both by card
     // type and by the source-exile-link.
     //
-    // KNOWN RESIDUAL (pre-existing, deliberately NOT closed here). This surface
-    // has never read a printed cast cap at all, so it does not go through
-    // `from_among_batch_bounds` / `CastFromZoneDriver::for_batch_bounds` the way
-    // the four batch arms above now do. Its singular members — Idol of
-    // Endurance, Court of Locthwain, Jeleva, Kaho, Kylox's Voltstrider, Tasha,
-    // Shell of the Last Kappa, Skyway Robber, Scarlet Witch and ~15 more — print
-    // "cast A <filter> spell from among cards exiled with ~" and receive a
-    // per-object permission over the whole accumulated exile link.
+    // CR 608.2c + CR 611.2a: the pool here is a PERSISTENT per-source exile link that
+    // grows across resolutions, and the printed "a spell" bounds each ACTIVATION
+    // rather than the set. A NORMAL-COST grant with a cap of exactly one cast under
+    // a STATED duration (Serpent's Soul-Jar) is read below and lowers to a lingering
+    // permission with `SharedSingleCast`: the per-object permissions that one
+    // resolution writes share one budget (`ExileWithAltCost::single_use_group`).
     //
-    // It is a DIFFERENT question from the one the pairing authority answers, and
-    // that is why it is left open rather than folded in. The batch arms produce
-    // their pool inside the resolving instruction, so "one of them" is a bound on
-    // a set that exists exactly once. Here the pool is a PERSISTENT per-source
-    // exile link that grows across resolutions, and the printed "a spell" bounds
-    // each ACTIVATION rather than the set — a per-grant budget the permission
-    // ledger has no concept of (`CastingPermission::ExileWithAltCost` is written
-    // per object, with no grant identity to hang a budget on). Modelling it means
-    // adding a grant-scoped ledger with its own decrement, expiry and zone-change
-    // invalidation, which is a mechanism, not a bound reader — and refusing all
-    // ~20 cards in the meantime would trade one silent rules error for a large
-    // coverage loss on a class this change never touched.
+    // A FREE grant ("without paying its mana cost" — Idol of Endurance, Court of
+    // Locthwain) deliberately does NOT take that budget: it stays the per-object
+    // permission it was on the base commit, unchanged. The engine offers no player
+    // election between the free grant and a pile card's own cast-from-exile
+    // permission, so charging a shared group would strip the rest of the pile;
+    // the printed cap therefore stays unenforced, a known rules deviation
+    // from CR 608.2c's "a spell" = one cast, exactly as on the base.
     //
-    // Recorded here, in the PR body, and in the review reply so the next reader
-    // finds it documented rather than discovers it.
+    // KNOWN RESIDUAL (pre-existing, deliberately NOT closed here): the singular
+    // members that state NO duration (Jeleva, Kylox's Voltstrider, Kaho, Tasha,
+    // Shell of the Last Kappa, Skyway Robber, Scarlet Witch) and any cap other than
+    // one still receive a per-object permission over the whole accumulated exile
+    // link with no shared budget. Their permission has no lifetime either, which is
+    // a separate defect from the cap; refusing them here would trade one silent rules
+    // error for a large coverage loss on a class this change does not touch.
     if has_from_among_cards_exiled_with_self(rest) {
         // First try the composed type-list form ("an instant or sorcery
         // spell ...") since `parse_type_phrase_folding` doesn't handle connectors
@@ -41776,6 +41792,33 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             }
             _ => TargetFilter::ExiledBySource,
         };
+        // CR 608.2c + CR 611.2a: a NORMAL-COST grant whose printed cap is exactly
+        // one cast ("you may cast A spell from among cards exiled with ~") under a
+        // STATED duration ("until end of turn" — Serpent's Soul-Jar) bounds the
+        // whole grant, so the permissions it writes share one budget
+        // (`SharedSingleCast`, chosen through the pairing authority). A FREE grant
+        // ("without paying its mana cost" — Idol of Endurance, Court of Locthwain)
+        // stays per-object, unchanged from the base: the engine cannot elect
+        // between it and a pile card's own cast-from-exile permission,
+        // and a shared group would strip the rest of the pile. Every other shape
+        // keeps the per-object permission; see the residual above.
+        let driver = if mode == CardPlayMode::Cast
+            && !without_paying
+            && (ctx.stated_clause_duration.is_some() || clause_states_a_duration(rest))
+        {
+            from_among_batch_bounds(rest)
+                .and_then(|bounds| {
+                    CastFromZoneDriver::for_batch_bounds(
+                        CastMechanism::LingeringPermission {
+                            budget: LingeringCastBudget::SharedSingleCast,
+                        },
+                        bounds,
+                    )
+                })
+                .unwrap_or(CastFromZoneDriver::PER_OBJECT_LINGERING)
+        } else {
+            CastFromZoneDriver::PER_OBJECT_LINGERING
+        };
         return Some(Effect::CastFromZone {
             target,
             without_paying_mana_cost: without_paying,
@@ -41784,7 +41827,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             alt_ability_cost: None,
             constraint,
             duration: None,
-            driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+            driver,
             mana_spend_permission: None,
             cast_cost_modifier: None,
             additional_cost: None,
@@ -41887,7 +41930,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             alt_ability_cost: None,
             constraint,
             duration: None,
-            driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+            driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
             mana_spend_permission: None,
             cast_cost_modifier: None,
             additional_cost: None,
@@ -42006,7 +42049,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         alt_ability_cost: None,
         constraint,
         duration: None,
-        driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+        driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
         mana_spend_permission: None,
         additional_cost: None,
         cast_cost_modifier: None,
@@ -42080,7 +42123,7 @@ fn during_resolution_for_filter_cast_clause(
 ) -> crate::types::ability::CastFromZoneDriver {
     use crate::types::ability::CastFromZoneDriver;
     if mode != CardPlayMode::Cast {
-        return CastFromZoneDriver::LingeringPermission;
+        return CastFromZoneDriver::PER_OBJECT_LINGERING;
     }
     if hand_origin && (without_paying || alt_is_some) {
         return CastFromZoneDriver::DuringResolution;
@@ -42088,7 +42131,7 @@ fn during_resolution_for_filter_cast_clause(
     if chosen_graveyard_card && !without_paying && !alt_is_some {
         return CastFromZoneDriver::DuringResolution;
     }
-    CastFromZoneDriver::LingeringPermission
+    CastFromZoneDriver::PER_OBJECT_LINGERING
 }
 
 /// CR 601.2b: The parser gap name for a cast clause whose "in addition to its
@@ -48068,6 +48111,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -52154,6 +52198,9 @@ fn unsupported_search_result_guard(
     ctx: &ParseContext,
 ) -> Option<(String, ParsedEffectClause)> {
     adjacent_search_result_owners(clauses, ctx, None)?;
+    if search_result_reveal_guard(text, clauses, ctx).is_some() {
+        return None;
+    }
     let mut trial = ctx.clone_throwaway();
     let ClauseAst::Conditional {
         guard: ConditionalGuard::Unlowered(GuardReading::State),
@@ -52164,19 +52211,79 @@ fn unsupported_search_result_guard(
         return None;
     };
     let body = lower_clause_ast(*clause, &mut trial, &clause_text);
-    if !matches!(
+    if !is_search_result_delivery(&body) {
+        return None;
+    }
+    Some((clause_text, body))
+}
+
+// CR 608.2c: a guarded body that moves exactly the adjacent search's found
+// card (forwarded as the parent target) and nothing else.
+fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
+    matches!(
         body.effect,
         Effect::ChangeZone {
             target: TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. },
             ..
         }
-    ) || body.multi_target.is_some()
-        || body.sub_ability.is_some()
-        || is_ownership_candidate(GuardReading::State, &body)
-    {
+    ) && body.multi_target.is_none()
+        && body.sub_ability.is_none()
+        && !is_ownership_candidate(GuardReading::State, body)
+}
+
+/// CR 608.2c + CR 701.23a + CR 701.20a: "If you reveal <card description> this way,
+/// <deliver the found card>" directly after a search that reveals the card it finds.
+/// "This way" names that search's reveal, so the revealed card is the found card and
+/// the guard reads the delivery's own found-card target (Nazahn, Revered Bladesmith).
+///
+/// This recognizer declines unrecognized descriptions, non-revealing searches,
+/// multi-owner folds, non-delivery bodies, non-adjacent searches, and searches
+/// with intrinsic delivery. The existing `search_result_condition` refusal
+/// still applies when its own adjacency, guard, and delivery checks pass.
+fn search_result_reveal_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    let owners = adjacent_search_result_owners(clauses, ctx, None)?;
+    let [owner] = owners.as_slice() else {
+        return None;
+    };
+    // CR 608.2c: `has_conditional_search_result_destination` has suppressed the
+    // search's intrinsic delivery, so the guarded put and its Otherwise are the
+    // search's only deliveries. An owner that still carries an intrinsic
+    // `SearchDestination` (the default Hand move, or a move read from a later
+    // sentence) keeps the refusal.
+    let owner_clause = clauses.iter().rev().find(|clause| clause.id == *owner)?;
+    if !matches!(
+        owner_clause.disposition,
+        ClauseDisposition::Emit {
+            intrinsic: None,
+            followup: None
+        }
+    ) {
         return None;
     }
-    Some((clause_text, body))
+    // CR 701.20a: the search itself reveals what it finds, either fused into the
+    // search or as the adjacent reveal continuation `adjacent_search_result_owners`
+    // already proved belongs to `owner`.
+    let reveals = matches!(
+        owner_clause.parsed.effect,
+        Effect::SearchLibrary { reveal: true, .. }
+    ) || matches!(
+        clauses.last().map(|clause| &clause.disposition),
+        Some(ClauseDisposition::Continue {
+            continuation: Some(ContinuationAst::SearchRevealResult)
+        })
+    );
+    if !reveals {
+        return None;
+    }
+    let (guard, body) = conditions::split_leading_conditional(text)?;
+    let condition = conditions::parse_you_reveal_this_way_condition(&guard)?;
+    let mut trial = ctx.clone_throwaway();
+    let delivery = lower_clause_ast(parse_clause_ast(&body, &mut trial), &mut trial, &body);
+    is_search_result_delivery(&delivery).then_some((condition, body))
 }
 
 /// Parse an effect chain into its IR. A thin wrapper around
@@ -52299,6 +52406,51 @@ fn parse_effect_chain_ir_body(
     let resolved_chain_root = std::mem::take(&mut ctx.resolved_chain_root);
     if let Some(ir) = parse_reciprocal_graveyard_choice_ir(text, kind) {
         return ir;
+    }
+    let lower = text.to_ascii_lowercase();
+    if let Some((effect, rest)) = nom_on_lower(text, &lower, |input| {
+        imperative::parse_arrange_library_top(input, ctx)
+    }) {
+        let source = &text[..text.len() - rest.len()];
+        let rest = rest.trim();
+        let mut builder = ClauseIrBuilder::new(text);
+        builder
+            .clause(
+                source,
+                parsed_clause(effect),
+                (!rest.is_empty()).then_some(ClauseBoundary::Sentence),
+                ClauseDisposition::Emit {
+                    followup: None,
+                    intrinsic: None,
+                },
+            )
+            .push();
+        if !rest.is_empty() {
+            let rest = rest.trim_end_matches('.').trim_end();
+            let parsed = parse_effect_clause(rest, ctx);
+            builder
+                .clause(
+                    rest,
+                    parsed,
+                    None,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None,
+                    },
+                )
+                .push();
+        }
+        return EffectChainIr {
+            clauses: builder.finish(),
+            kind,
+            continuation_kind: Some(kind),
+            player_scope_rewrite: PlayerScopeRewrite::Apply,
+            chain_rounding: None,
+            actor: ctx.actor.clone(),
+            in_trigger: ctx.in_trigger,
+            repeat_until: None,
+            injected_color_choice: InjectedColorChoice::Permitted,
+        };
     }
     if let Some(ir) = parse_keeper_dispose_rest_ir(text, kind, ctx) {
         return ir;
@@ -54116,6 +54268,15 @@ fn parse_effect_chain_ir_body(
         // declare the target as slot 0.
         let (condition, text) = if condition.is_none() {
             match conditions::strip_target_declaring_chosen_type_conditional(&text) {
+                Some((cond, body)) => (Some(cond), body),
+                None => (None, text),
+            }
+        } else {
+            (condition, text)
+        };
+        // CR 608.2c + CR 701.23a + CR 701.20a: a revealing search's reveal-outcome guard.
+        let (condition, text) = if condition.is_none() {
+            match search_result_reveal_guard(&text, builder.clauses(), ctx) {
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }

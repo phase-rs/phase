@@ -2925,22 +2925,38 @@ impl std::str::FromStr for CardPlayMode {
     }
 }
 
+/// CR 608.2c + CR 611.2a: How a lingering grant counts casts over its objects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LingeringCastBudget {
+    /// Each object has an independent permission; the grant has no shared cap.
+    #[default]
+    PerObject,
+    /// Casting one card spends the permissions that the same grant wrote. The
+    /// parser stamps this budget only on a NORMAL-COST grant: a grant that casts
+    /// without paying its mana cost keeps `PerObject`, unchanged from the base,
+    /// because the engine offers no player election between the free grant and a
+    /// pile card's own cast-from-exile permission, so its printed cap stays
+    /// unenforced.
+    SharedSingleCast,
+}
+
 /// CR 608.2g vs CR 118.9: Which casting *mechanism* an `Effect::CastFromZone`
 /// drives — i.e. *when* relative to the granting ability's resolution the card
 /// is cast. This is orthogonal to `duration` (CR 611.2a permission-expiry),
 /// `mode` (CR 601.2 cast vs CR 305.1 play), and `alt_ability_cost` (CR 118.9
 /// cost-substitution); none of those describe the casting mechanism, so the
 /// router must read this field rather than inferring the mechanism from them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CastFromZoneDriver {
     /// CR 118.9: Grant a lingering `CastingPermission` on the target card(s)
     /// and return — the controller casts the card later, during the granting
-    /// effect's own (or a future) priority window. The default for every
-    /// permission-granting cast-from-zone effect: Discover/Nashi/Jeleva-style
-    /// "you may cast those exiled cards", whose `duration` then governs how
-    /// long the unused permission survives.
-    #[default]
-    LingeringPermission,
+    /// effect's own (or a future) priority window. The default budget is per
+    /// object, as in Discover/Nashi/Jeleva-style grants. The `duration` governs
+    /// how long each unused permission survives.
+    LingeringPermission {
+        #[serde(default)]
+        budget: LingeringCastBudget,
+    },
     /// CR 608.2g: Cast the card *as the granting ability resolves* — the card
     /// goes onto the stack immediately via `initiate_cast_during_resolution`,
     /// and the CR 608.2g timing bypass (sorcery-speed / empty-stack /
@@ -2978,11 +2994,17 @@ pub enum CastFromZoneDriver {
     /// turn, you may cast spells from among them") is a DIFFERENT class: it
     /// really does grant a permission exercised at a later priority window, so
     /// `with_lingering_duration` degrades this variant back to
-    /// `LingeringPermission` when the parser stamps a duration on the grant —
-    /// but only when `bounds` are unbounded. A window that printed a cast cap or
-    /// a running-total budget has no faithful lingering form, so that degrade
-    /// REFUSES (`None`) and the clause becomes an honest gap instead.
+    /// `PER_OBJECT_LINGERING` when the parser stamps a duration on the grant —
+    /// but only when `bounds` are unbounded. This reconciliation does not
+    /// promote a bounded resolution batch to a shared lingering grant. It
+    /// refuses (`None`) instead, so the clause becomes an honest gap.
     ResolutionWindow { bounds: ResolutionCastWindow },
+}
+
+impl Default for CastFromZoneDriver {
+    fn default() -> Self {
+        Self::PER_OBJECT_LINGERING
+    }
 }
 
 /// CR 608.2c + CR 202.3: The two bounds a resolution-scoped free-cast window
@@ -3037,8 +3059,7 @@ impl ResolutionCastPool {
 impl ResolutionCastWindow {
     /// The batch-wide bounds of a clause that prints NO cast cap and no
     /// running-total budget ("you may cast any number of spells from among
-    /// them"). Every mechanism can represent this faithfully, because there is
-    /// nothing to represent.
+    /// them").
     pub const UNBOUNDED: Self = Self {
         pool: ResolutionCastPool::CurrentResolution,
         max_casts: None,
@@ -3060,8 +3081,8 @@ impl ResolutionCastWindow {
     }
 
     /// CR 608.2c: `true` when the clause printed a cap of exactly one cast and
-    /// no other bound — the ONLY bound a single-card during-resolution
-    /// mechanism can enforce, because that mechanism casts exactly one card.
+    /// no other bound — the only bound a one-card resolution mechanism or a
+    /// shared single-cast lingering grant can enforce.
     pub fn is_exactly_one_cast(&self) -> bool {
         let Self {
             max_casts,
@@ -3097,8 +3118,7 @@ impl ResolutionCastWindow {
 /// construct a `CastFromZoneDriver` for a `from among` batch by any other route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CastMechanism {
-    /// A per-object permission exercised at a LATER priority window. Chosen
-    /// for:
+    /// A permission exercised at a later priority window. Chosen for:
     /// - paid batch casts — CR 118.9: the free-cast window primitive models no
     ///   mana payment, so a cast paying a cost lingers;
     /// - batch land plays — CR 305.1: playing a land is a special action, and
@@ -3108,7 +3128,7 @@ pub enum CastMechanism {
     ///
     /// At runtime a land//land modal DFC bound outside the graveyard also keeps
     /// a lingering grant (CR 712.12 election — follow-up).
-    LingeringPermission,
+    LingeringPermission { budget: LingeringCastBudget },
     /// CR 608.2g: cast exactly ONE card as the granting ability resolves. The
     /// self-library-peek form ("look at the top four cards of your library. You
     /// may cast a spell from among them …"), whose private-library selection
@@ -3121,15 +3141,13 @@ pub enum CastMechanism {
     /// never leave that hand, so there is no exiled batch for a
     /// resolution-scoped window to offer.
     ///
-    /// Its `CastFromZoneDriver` value is the `LingeringPermission` default
-    /// because the router does not dispatch this form on the driver at all: it
-    /// reaches `open_private_zone_cast_selection` through the empty-target
+    /// Its driver value is `PER_OBJECT_LINGERING`: the router ignores the driver
+    /// and reaches `open_private_zone_cast_selection` through the empty-target
     /// private-zone tail in `game/effects/cast_from_zone.rs`, which opens
     /// `WaitingFor::EffectZoneChoice { count: 1, min_count: 0, up_to: true }`.
     /// THAT is what enforces the printed cap of one, which is why this is a
-    /// distinct mechanism from `LingeringPermission` and not an alias for it:
-    /// the two share a driver value but not a counting capability, and this enum
-    /// records the capability.
+    /// distinct mechanism from the per-object lingering grant: the two share
+    /// a driver value but not a counting capability.
     ResolutionTimePrivateZonePick,
     /// CR 608.2g: a resolution-scoped free-cast window over the batch, bounded
     /// by `ResolutionCastWindow`.
@@ -3137,6 +3155,10 @@ pub enum CastMechanism {
 }
 
 impl CastFromZoneDriver {
+    pub const PER_OBJECT_LINGERING: Self = Self::LingeringPermission {
+        budget: LingeringCastBudget::PerObject,
+    };
+
     /// CR 608.2c + CR 202.3 + CR 608.2g: **the single authority pairing a
     /// casting mechanism with the batch-wide bounds it must enforce.** Returns
     /// `None` when no driver of `mechanism` can enforce `bounds` — the caller
@@ -3152,7 +3174,8 @@ impl CastFromZoneDriver {
     ///
     /// | mechanism | bounds it can enforce | why |
     /// |---|---|---|
-    /// | [`CastMechanism::LingeringPermission`] | unbounded only | `record_lingering_permissions` writes an INDEPENDENT `CastingPermission` per object (`game/effects/cast_from_zone.rs`). There is no grant-scoped ledger, so `N` of a batch of `M > N` cannot be enforced — the controller may cast all `M`. |
+    /// | [`CastMechanism::LingeringPermission`] with `PerObject` | unbounded only | `record_lingering_permissions` writes an independent `CastingPermission` per object, with no grant-scoped cap. |
+    /// | [`CastMechanism::LingeringPermission`] with `SharedSingleCast` | exactly one cast, normal-cost grant only | the permissions one resolution writes share a `single_use_group` budget, so one cast under any of them voids the rest. The parser pairs a free cast with `PerObject` instead, unchanged from the base: a free grant is not capped, because the engine offers no election between it and a pile card's own cast-from-exile permission. |
     /// | [`CastMechanism::SingleCardDuringResolution`] | exactly one cast | `initiate_cast_during_resolution` puts exactly one card on the stack. It cannot reach `N > 1`, and it cannot honor an unbounded clause either. |
     /// | [`CastMechanism::ResolutionTimePrivateZonePick`] | exactly one cast | `open_private_zone_cast_selection` opens `EffectZoneChoice { count: 1, up_to: true }`. Same one-card ceiling, enforced by the private-zone tail rather than by the driver. |
     /// | [`CastMechanism::ResolutionWindow`] | any bounds | `Effect::FreeCastFromZones`' stop-early loop reads `ResolutionCastWindow` directly. |
@@ -3167,10 +3190,14 @@ impl CastFromZoneDriver {
         bounds: ResolutionCastWindow,
     ) -> Option<Self> {
         match mechanism {
-            // CR 118.9: per-object permissions with no shared budget. Only a
-            // clause that prints no bound at all is represented faithfully.
-            CastMechanism::LingeringPermission => {
-                bounds.is_unbounded().then_some(Self::LingeringPermission)
+            CastMechanism::LingeringPermission { budget } => {
+                // CR 608.2c + CR 611.2a: the printed bound must fit the
+                // counting capability of the lingering grant.
+                let supported = match budget {
+                    LingeringCastBudget::PerObject => bounds.is_unbounded(),
+                    LingeringCastBudget::SharedSingleCast => bounds.is_exactly_one_cast(),
+                };
+                supported.then_some(Self::LingeringPermission { budget })
             }
             // CR 608.2g: exactly one card reaches the stack, so this mechanism
             // is honest for an exact single-card cap and for nothing else — not
@@ -3179,25 +3206,36 @@ impl CastFromZoneDriver {
                 .is_exactly_one_cast()
                 .then_some(Self::DuringResolution),
             // CR 608.2g: the private-zone pick is likewise a one-card ceiling.
-            // Its DRIVER value is the `LingeringPermission` default (the router
-            // reaches this form through the empty-target private-zone tail, not
-            // through the driver), but its counting CAPABILITY is one — so it is
-            // matched separately here and must not be folded into the
-            // `LingeringPermission` arm above, which accepts only unbounded.
-            CastMechanism::ResolutionTimePrivateZonePick => bounds
-                .is_exactly_one_cast()
-                .then_some(Self::LingeringPermission),
+            // The router reaches this form through the empty-target private-zone
+            // tail, not through the driver. Its per-object driver value does not
+            // describe its counting capability.
+            CastMechanism::ResolutionTimePrivateZonePick => {
+                bounds
+                    .is_exactly_one_cast()
+                    .then_some(Self::LingeringPermission {
+                        budget: LingeringCastBudget::PerObject,
+                    })
+            }
             // CR 608.2c + CR 202.3: the window is the one mechanism with count
             // and running-total channels, so it carries every bound.
             CastMechanism::ResolutionWindow => Some(Self::ResolutionWindow { bounds }),
         }
     }
 
-    /// Serde skip predicate — the `LingeringPermission` default is the common
-    /// Serde skip predicate — the `LingeringPermission` default is the common
-    /// case and is elided from serialized `Effect::CastFromZone` bodies.
+    /// Serde skip predicate — elide only the default per-object budget.
     pub fn is_default(&self) -> bool {
-        matches!(self, CastFromZoneDriver::LingeringPermission)
+        matches!(
+            self,
+            Self::LingeringPermission {
+                budget: LingeringCastBudget::PerObject
+            }
+        )
+    }
+
+    /// True for any grant exercised at a later priority window, regardless
+    /// of how it counts casts. Used by the parser's optional and cost riders.
+    pub fn is_lingering(&self) -> bool {
+        matches!(self, Self::LingeringPermission { .. })
     }
 
     /// CR 608.2g: true iff this effect casts the SINGLE resolved target as the
@@ -3214,10 +3252,11 @@ impl CastFromZoneDriver {
     }
 
     /// CR 608.2g + CR 608.2c + CR 202.3: The bounds of the resolution-scoped
-    /// free-cast window this driver opens, or `None` for the two single-card
-    /// mechanisms. The single authority the `cast_from_zone` router reads to
+    /// free-cast window this driver opens, or `None` for other drivers.
+    /// The single authority the `cast_from_zone` router reads to
     /// decide whether to convert the grant into an `Effect::FreeCastFromZones`
-    /// window over the batch.
+    /// window over the batch. Lingering permissions never open that window,
+    /// even if they carry a shared cast budget.
     pub fn window_bounds(&self) -> Option<ResolutionCastWindow> {
         match self {
             CastFromZoneDriver::ResolutionWindow { bounds } => Some(*bounds),
@@ -3238,19 +3277,21 @@ impl CastFromZoneDriver {
     /// carries a bound; see the next paragraph.
     ///
     /// `None` is a REFUSAL, and the fallible return type is the point: the
-    /// degrade is expressed as `for_batch_bounds(LingeringPermission, …)`, so a
-    /// window that printed a cast cap or a CR 202.3 running-total budget cannot
-    /// be silently downgraded into a per-object permission that has nowhere to
-    /// put it. Callers must turn `None` into an honest gap
+    /// degrade passes `PerObject` to `for_batch_bounds`, so a window that
+    /// printed a cast cap or a running-total budget cannot silently lose it.
+    /// Callers must turn `None` into an honest gap
     /// (`CAST_BOUND_LOST_TO_DURATION_GAP`), never into a driver. This is the
     /// reconciliation half of the same choke point `for_batch_bounds` is the
     /// selection half of; making it `Option` is what forces every present and
     /// future downgrade site to face the question at compile time.
     pub fn with_lingering_duration(self) -> Option<Self> {
         match self {
-            CastFromZoneDriver::ResolutionWindow { bounds } => {
-                Self::for_batch_bounds(CastMechanism::LingeringPermission, bounds)
-            }
+            Self::ResolutionWindow { bounds } => Self::for_batch_bounds(
+                CastMechanism::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                },
+                bounds,
+            ),
             // CR 608.2g + CR 117.1a: a during-resolution cast happens AS the
             // ability resolves, with no priority window in between. A stated
             // lifetime says the opposite, so the two are mutually exclusive and
@@ -3263,12 +3304,9 @@ impl CastFromZoneDriver {
             // permission COSTS, not when it is exercised. The affected cards are
             // measured in the double parse cited by the change that moved this
             // arm, not listed here, where the list would go stale unnoticed.
-            CastFromZoneDriver::DuringResolution => Some(CastFromZoneDriver::LingeringPermission),
-            // Already the lingering mechanism; a stated duration only stamps its
-            // lifetime.
-            CastFromZoneDriver::LingeringPermission => {
-                Some(CastFromZoneDriver::LingeringPermission)
-            }
+            Self::DuringResolution => Some(Self::PER_OBJECT_LINGERING),
+            // Stamping a lifetime leaves an existing lingering budget intact.
+            driver @ Self::LingeringPermission { .. } => Some(driver),
         }
     }
 }
@@ -5499,6 +5537,24 @@ pub enum CastingPermission {
         /// not grow by a whole `AbilityCost`: parser frames hold `Effect`s.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alt_ability_cost: Option<Box<AbilityCost>>,
+        /// CR 608.2c + CR 611.2a: Identity of the one cast budget this grant shares
+        /// with its sibling permissions. `Some` only for a normal-cost grant whose
+        /// printed cap is exactly one cast over a source-linked pile ("until end
+        /// of turn, you may cast a creature spell from among cards exiled with
+        /// this artifact" — Serpent's Soul-Jar): `record_lingering_permissions`
+        /// writes one permission per pile card, and the first cast made under any
+        /// of them spends the group (`casting::consume_single_use_play_from_exile`),
+        /// which strips the rest. The parser stamps this budget only on a
+        /// NORMAL-COST grant; a free grant ("without paying its mana cost")
+        /// keeps `PerObject`, unchanged from the base, so its cap is not
+        /// enforced at runtime: the engine offers no election between the free
+        /// grant and a pile card's own cast-from-exile permission. The id is a
+        /// fresh `TrackedSetId`
+        /// that names no
+        /// published set (a grant identity, not a membership list). `None` for
+        /// every other grant, which keeps its independent per-object permission.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        single_use_group: Option<TrackedSetId>,
     },
     /// CR 400.7i: Play from exile until duration expires (impulse draw).
     /// Building block for "exile top N, choose one, you may play it this turn" patterns.
@@ -6382,6 +6438,41 @@ mod resolution_cast_face_policy_serde_tests {
         assert!(encoded.get("indicated_action").is_some());
         let round_tripped: ResolutionCastCleanup = serde_json::from_value(encoded).unwrap();
         assert_eq!(round_tripped, carried);
+    }
+
+    #[test]
+    fn cast_from_zone_serde_preserves_only_the_nondefault_budget() {
+        let cast_from_zone = |driver| Effect::CastFromZone {
+            target: TargetFilter::ExiledBySource,
+            without_paying_mana_cost: true,
+            mode: CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: Some(Duration::UntilEndOfTurn),
+            driver,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+        };
+
+        let shared = cast_from_zone(CastFromZoneDriver::LingeringPermission {
+            budget: LingeringCastBudget::SharedSingleCast,
+        });
+        let encoded = serde_json::to_value(&shared).unwrap();
+        assert_eq!(
+            encoded["driver"],
+            serde_json::json!({ "LingeringPermission": { "budget": "SharedSingleCast" } })
+        );
+        assert_eq!(serde_json::from_value::<Effect>(encoded).unwrap(), shared);
+
+        let per_object = cast_from_zone(CastFromZoneDriver::PER_OBJECT_LINGERING);
+        let encoded = serde_json::to_value(&per_object).unwrap();
+        assert!(encoded.get("driver").is_none());
+        assert_eq!(
+            serde_json::from_value::<Effect>(encoded).unwrap(),
+            per_object
+        );
     }
 }
 
@@ -7828,6 +7919,13 @@ pub enum FilterProp {
     /// source. Spell-cost matching excludes the spell that is the source; with no
     /// spell bound it fails closed and never matches.
     Another,
+    /// CR 115.3 + CR 115.4: "other targets" written after an earlier target in
+    /// the same ability ("4 damage to any target and 3 damage to each of up to
+    /// two other targets", Drakuseth, Maw of Flames). The target-slot authority
+    /// excludes the targets already chosen for the ability; unlike
+    /// [`FilterProp::Another`] it does not exclude the source, so it matches
+    /// every object and player.
+    OtherThanEarlierTargets,
     /// CR 702.95b: Matches objects that are not paired with another creature.
     Unpaired,
     /// CR 603.4 + CR 109.3: Matches any object that is NOT the object that caused
@@ -8411,6 +8509,7 @@ impl FilterProp {
             | FilterProp::HasAnyAttachmentOf { .. }
             | FilterProp::Another
             | FilterProp::Unpaired
+            | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::HasColor { .. }
             | FilterProp::PowerGTSource
@@ -9676,6 +9775,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -9939,6 +10039,7 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PtComparison { .. }
@@ -10240,6 +10341,7 @@ pub fn filter_prop_grammar_any(
             | FilterProp::HasAnyAttachmentOf { .. }
             | FilterProp::Another
             | FilterProp::Unpaired
+            | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::HasColor { .. }
             | FilterProp::PowerGTSource
@@ -10907,6 +11009,7 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -12168,6 +12271,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::ChaosEnsues
@@ -13441,6 +13545,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::EquippedBy
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -16289,6 +16394,10 @@ pub enum CopyChooseScope {
     /// Each chooser draws from the objects controlled by their seat-neighbor in
     /// `direction` (CR 102.1 + CR 103.1).
     Neighbor { direction: SeatDirection },
+    /// CR 608.2c: `choose_filter` alone names the pool, whoever controls its
+    /// objects — "a copy of one of those creatures" picks from the set an
+    /// earlier instruction chose, across every controller (Benthic Anomaly).
+    Any,
 }
 
 /// CR 102.1 / CR 102.2 / CR 109.5: Relative player set for player filters that
@@ -17210,6 +17319,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -17524,6 +17634,7 @@ pub fn indicated_action_commit(effect: &Effect) -> IndicatedActionCommit {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::ChaosEnsues
@@ -26018,12 +26129,12 @@ pub enum Effect {
         /// (the overwhelming majority of tutors). God-Pharaoh's-Gift-class cards
         /// (Gate to the Afterlife, Dark Supplicant, Say Its Name, Boonweaver
         /// Giant, Mishra) search graveyard + hand + library. The trailing "If you
-        /// search your library this way, shuffle" is the effect's own Shuffle
-        /// sub-ability and is always reached in the multi-zone case because
-        /// Library is in the set. CR 701.23 + CR 609.3: a `CantSearchLibrary`
-        /// muzzle suppresses only the library component — the other zones are
-        /// still searched, and the per-turn "searched a library" tracking fires
-        /// only when Library is actually among the searched zones.
+        /// search your library this way, shuffle" is a `Shuffle` sub-ability gated on
+        /// `ScopedPlayerMatches { PerformedActionThisWay { Controller, SearchedLibrary } }`:
+        /// it runs only when Library was actually searched. CR 701.23 + CR 609.3: a
+        /// `CantSearchLibrary` muzzle suppresses only the library component — the other
+        /// zones are still searched, and the per-turn "searched a library" tracking
+        /// fires only when Library is actually among the searched zones.
         #[serde(
             default = "default_search_zones",
             skip_serializing_if = "is_default_search_zones"
@@ -26714,7 +26825,7 @@ pub enum Effect {
         /// Suspend's last-counter cast per CR 702.62a, Rebound's upkeep
         /// recast per CR 702.88a) versus grant a lingering permission the
         /// controller acts on at a later priority window
-        /// (`LingeringPermission`, the default for Discover/Nashi). The
+        /// (`LingeringPermission`, with a per-object budget by default). The
         /// router in `cast_from_zone::resolve` reads THIS field, not `duration`
         /// (which is CR 611.2a permission-expiry and means nothing about the
         /// casting mechanism). See issue #1520.
@@ -27074,6 +27185,13 @@ pub enum Effect {
     /// CR 726.1 + CR 726.2: Take the initiative. Grants the initiative
     /// designation and triggers venture into Undercity.
     TakeTheInitiative,
+    /// CR 701.20e + CR 401.4 + CR 101.1: The looking player privately sees the top
+    /// cards and chooses both pile orders under the instruction's "in any order"
+    /// wording, which overrides the default owner choice.
+    ArrangeLibraryTop {
+        count: QuantityExpr,
+        holder: TargetFilter,
+    },
     /// CR 901.15 + CR 701.22a analogue: Look at the top N cards of the planar
     /// deck, then put the chosen cards on top in any order with the rest on the
     /// bottom in any order (Susan Foreman: "put one on the bottom … and the
@@ -27408,8 +27526,11 @@ pub enum Effect {
     /// power, `choose_scope: Chooser`) and Caught in a Parallel Universe
     /// (`min:1, max:1`, `[AddKeyword(Menace)]`, `scale: None`,
     /// `choose_scope: Neighbor { Left }` — each player chooses from "the player to
-    /// their left"'s battlefield). The chooser-relative eligibility scope is the
-    /// [`CopyChooseScope`] `choose_scope` field.
+    /// their left"'s battlefield), and Benthic Anomaly (`player_scope:
+    /// Controller`, `choose_filter: TrackedSet(0)`, `choose_scope: Any` — its
+    /// controller copies one of the creatures it chose for each opponent). The
+    /// chooser-relative eligibility scope is the [`CopyChooseScope`]
+    /// `choose_scope` field.
     EachPlayerCopyChosen {
         /// Objects eligible to be chosen, drawn from each chooser's own or their
         /// seat-neighbor's battlefield per `choose_scope`.
@@ -29110,7 +29231,10 @@ pub fn is_any_target_filter(filter: &TargetFilter) -> bool {
             TargetFilter::Typed(tf)
                 if tf.type_filters.is_empty()
                     && tf.controller.is_none()
-                    && tf.properties.as_slice() == [FilterProp::Another]
+                    && matches!(
+                        tf.properties.as_slice(),
+                        [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
+                    )
         )
 }
 
@@ -30651,6 +30775,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
@@ -33214,6 +33339,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -33470,6 +33596,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -33770,6 +33897,9 @@ impl Effect {
             // context ref, so the targeting subject is the declared player.
             Effect::ExileTop { player, actor, .. } if player.is_context_ref() => {
                 Some(actor.declared_target().unwrap_or(player))
+            }
+            Effect::ArrangeLibraryTop { holder, .. } => {
+                (!matches!(holder, TargetFilter::PlayerMatching { .. })).then_some(holder)
             }
             Effect::Dig { player, .. }
             | Effect::ExileTop { player, .. }
@@ -34393,6 +34523,9 @@ impl Effect {
                 if player.is_context_ref() && actor.declared_target().is_some() =>
             {
                 actor.declared_target_mut()
+            }
+            Effect::ArrangeLibraryTop { holder, .. } => {
+                (!matches!(holder, TargetFilter::PlayerMatching { .. })).then_some(holder)
             }
             Effect::Dig { player, .. }
             | Effect::ExileTop { player, .. }
@@ -35038,6 +35171,7 @@ impl Effect {
             // CR 901.15 here: that is the "Single Planar Deck Option", the
             // shared-deck variant, and it states nothing about the deck's zone.)
             Effect::ArrangePlanarDeckTop { .. } => false,
+            Effect::ArrangeLibraryTop { .. } => true,
 
             // CR 701.51b + CR 717.2: the Attraction deck exists in the command
             // zone, not a library.
@@ -35462,6 +35596,7 @@ impl Effect {
             | Effect::ApplyPostReplacementDamage { .. }
             | Effect::ResumeDamageBatch { .. }
             | Effect::ApplySticker { .. }
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::AssembleContraptionOnSprocket { .. }
             | Effect::AssembleContraptions { .. }
@@ -36098,6 +36233,7 @@ macro_rules! define_effect_quantity_walk {
                     visit_library_position(position, f);
                 }
             }
+            Effect::ArrangeLibraryTop { count, .. } => f(count),
             Effect::ArrangePlanarDeckTop {
                 count, keep_on_top, ..
             } => {
@@ -36672,6 +36808,7 @@ macro_rules! define_nested_definition_walk {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37044,6 +37181,7 @@ impl Effect {
             | Effect::SolveCase
             | Effect::Specialize
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37321,6 +37459,7 @@ impl Effect {
             | Effect::SolveCase
             | Effect::Specialize
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37507,6 +37646,7 @@ pub fn effect_variant_name(effect: &Effect) -> &str {
         Effect::VentureIntoDungeon => "VentureIntoDungeon",
         Effect::VentureInto { .. } => "VentureInto",
         Effect::TakeTheInitiative => "TakeTheInitiative",
+        Effect::ArrangeLibraryTop { .. } => "ArrangeLibraryTop",
         Effect::ArrangePlanarDeckTop { .. } => "ArrangePlanarDeckTop",
         Effect::Planeswalk => "Planeswalk",
         Effect::AbandonScheme => "AbandonScheme",
@@ -37771,6 +37911,7 @@ pub enum EffectKind {
     VentureIntoDungeon,
     VentureInto,
     TakeTheInitiative,
+    ArrangeLibraryTop,
     ArrangePlanarDeckTop,
     Planeswalk,
     AbandonScheme,
@@ -38055,6 +38196,7 @@ impl From<&Effect> for EffectKind {
             Effect::VentureIntoDungeon => EffectKind::VentureIntoDungeon,
             Effect::VentureInto { .. } => EffectKind::VentureInto,
             Effect::TakeTheInitiative => EffectKind::TakeTheInitiative,
+            Effect::ArrangeLibraryTop { .. } => EffectKind::ArrangeLibraryTop,
             Effect::ArrangePlanarDeckTop { .. } => EffectKind::ArrangePlanarDeckTop,
             Effect::Planeswalk => EffectKind::Planeswalk,
             Effect::AbandonScheme => EffectKind::AbandonScheme,
@@ -41620,6 +41762,24 @@ impl AbilityCondition {
                 signal: EffectOutcomeSignal::OptionalEffectPerformed
             }
         )
+    }
+
+    /// CR 608.2c: does this condition, or any condition it composes, read the player actions
+    /// an earlier instruction of the same chain performed ("if you search your library this
+    /// way")? One authority: the shared [`Self::any_filter_grammar`] walk, which already recurses
+    /// the `Not` / `ConditionInstead` / `And` / `Or` wrappers and the `AnyOf` / `AllExcept`
+    /// player filters the evaluator recurses through (it may also see one nested in a compared
+    /// quantity, which only stamps more often).
+    pub fn reads_performed_action_this_way(&self) -> bool {
+        self.any_filter_grammar(&|node| {
+            matches!(
+                node,
+                FilterGrammarNode::Player(PlayerFilter::PerformedActionThisWay {
+                    relation: _,
+                    action: _
+                })
+            )
+        })
     }
 
     /// CR 608.2d + CR 101.4: `Not(OptionalEffectPerformed)` — the "if no one
@@ -50284,6 +50444,18 @@ mod tests {
         assert_eq!(serde_json::from_str::<ChoiceType>(&json).unwrap(), distinct);
     }
 
+    #[test]
+    fn damage_target_filter_creature_only_serde_bare_string() {
+        // CreatureOnly is a unit variant serializing as a bare string "CreatureOnly".
+        let filter = DamageTargetFilter::CreatureOnly;
+        let json = serde_json::to_string(&filter).unwrap();
+        assert_eq!(json, r#""CreatureOnly""#);
+        assert_eq!(
+            serde_json::from_str::<DamageTargetFilter>(&json).unwrap(),
+            filter
+        );
+    }
+
     /// CR 106.6: `ManaSpendRestriction::is_coverage_supported` must classify each
     /// leaf by whether its lowered semantics are production-live today, and require
     /// every branch of an `Any` disjunction to be coverage-supported.
@@ -52976,6 +53148,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
             alt_ability_cost: None,
         };
         let json = serde_json::to_string(&with_host).unwrap();
@@ -53278,6 +53451,7 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
             alt_ability_cost: None,
         };
         let mut v: serde_json::Value =
@@ -55948,6 +56122,7 @@ mod cast_cost_modifier_serde_tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: Some(modifier.clone()),
+            single_use_group: None,
             alt_ability_cost: None,
         };
         assert_eq!(alt_cost.cast_cost_modifier(), Some(&modifier));

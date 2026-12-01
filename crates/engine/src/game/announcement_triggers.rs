@@ -190,6 +190,42 @@ fn announcement_owned_from(state: &GameState, start: usize) -> Option<usize> {
     Some(start.max(owned_from))
 }
 
+enum InlineTriggerCustody {
+    Unowned,
+    Announcement(usize),
+    CombatDamage,
+}
+
+impl InlineTriggerCustody {
+    fn read(state: &GameState, start: usize) -> Self {
+        if state.combat_damage_batch_parked() {
+            Self::CombatDamage
+        } else {
+            announcement_owned_from(state, start).map_or(Self::Unowned, Self::Announcement)
+        }
+    }
+
+    fn unowned_end(&self, start: usize, events_len: usize) -> usize {
+        match self {
+            Self::Unowned => events_len,
+            Self::Announcement(from) => (*from).min(events_len),
+            Self::CombatDamage => start,
+        }
+    }
+}
+
+/// Whether the entire instruction span is available to an ordinary collector,
+/// without staging an announcement or running its immediate mana triggers.
+pub(crate) fn ordinary_resolution_owns_inline_trigger_span(
+    state: &GameState,
+    start: usize,
+    events_len: usize,
+) -> bool {
+    !state.payment_transaction_replay
+        && state.payment_transaction.is_none()
+        && InlineTriggerCustody::read(state, start).unowned_end(start, events_len) == events_len
+}
+
 /// CR 601.2h + CR 602.2b + CR 603.3 + CR 605.4a: the entry for a collector
 /// that scans `events[start..]` of the current action buffer inline (a
 /// resolution choice, a mana-colour choice, a change-zone iteration). Under a
@@ -218,15 +254,12 @@ pub(crate) fn take_inline_trigger_span(
     events: &mut Vec<GameEvent>,
     start: usize,
 ) -> std::ops::Range<usize> {
-    if state.combat_damage_batch_parked() {
-        return start..start;
+    let custody = InlineTriggerCustody::read(state, start);
+    if matches!(custody, InlineTriggerCustody::Announcement(_)) {
+        triggers::resolve_tap_mana_triggers_inline(state, events, start);
+        stage_announcement_trigger_events(state, events, start);
     }
-    let Some(owned_from) = announcement_owned_from(state, start) else {
-        return start..events.len();
-    };
-    triggers::resolve_tap_mana_triggers_inline(state, events, start);
-    stage_announcement_trigger_events(state, events, start);
-    start..owned_from.min(events.len())
+    start..custody.unowned_end(start, events.len())
 }
 
 /// CR 601.2c + CR 603.2: stage a spell's announcement triggers while

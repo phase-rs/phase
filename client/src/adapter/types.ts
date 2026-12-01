@@ -3186,6 +3186,7 @@ export type WaitingFor =
   | { type: "CrewVehicle"; data: { player: PlayerId; vehicle_id: ObjectId; crew_power: number; eligible_creatures: ObjectId[]; contributions?: number[] } }
   | { type: "StationTarget"; data: { player: PlayerId; spacecraft_id: ObjectId; eligible_creatures: ObjectId[] } }
   | { type: "SaddleMount"; data: { player: PlayerId; mount_id: ObjectId; saddle_power: number; eligible_creatures: ObjectId[]; contributions?: number[] } }
+  | { type: "LibraryTopArrangement"; data: { chooser: PlayerId; sets: { holder: PlayerId; cards: ObjectId[] }[] } }
   | { type: "ScryChoice"; data: { player: PlayerId; cards: ObjectId[] } }
   | { type: "RippleRevealChoice"; data: { player: PlayerId; source_id: ObjectId; count: number } }
   | { type: "RippleBottomOrder"; data: { player: PlayerId; source_id: ObjectId; cards: ObjectId[]; final_cast?: ObjectId | null } }
@@ -3440,12 +3441,14 @@ export type WaitingFor =
       choose_filter: TargetFilter;
       copy_modifications?: unknown[];
       scale?: unknown;
-      // CR 102.1 + CR 103.1: whose battlefield the chooser's pool was drawn from
-      // (their own or a seat-neighbor's). Resolver-internal; the modal renders the
-      // precomputed public `eligible` list and ignores this.
+      // CR 102.1 + CR 103.1 + CR 608.2c: whose battlefield the chooser's pool
+      // was drawn from (their own or a seat-neighbor's; `Any` has no controller
+      // restriction, so `choose_filter` alone names the pool). Resolver-internal;
+      // the modal renders the precomputed public `eligible` list and ignores this.
       choose_scope?:
         | { type: "Chooser" }
-        | { type: "Neighbor"; direction: { type: "Left" | "Right" } };
+        | { type: "Neighbor"; direction: { type: "Left" | "Right" } }
+        | { type: "Any" };
       source_id: ObjectId;
       source_controller: PlayerId;
       remaining_players: PlayerId[];
@@ -3811,6 +3814,7 @@ export type GameAction =
   | { type: "SpendPoolMana"; data: { pip_id: number } }
   | { type: "UnspendPoolMana"; data: { pip_id: number } }
   | { type: "TapForConvoke"; data: { object_id: ObjectId; mana_type: ManaType } }
+  | { type: "ArrangeLibraryTop"; data: { arrangements: { holder: PlayerId; top: ObjectId[]; bottom: ObjectId[] }[] } }
   | { type: "SelectCards"; data: { cards: ObjectId[] } }
   | { type: "SelectCoinFlips"; data: { keep_indices: number[] } }
   | { type: "SelectDieRolls"; data: { ignore_indices: number[] } }

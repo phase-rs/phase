@@ -374,6 +374,68 @@ pub fn player_is_legal_target(
     player_is_legal_target_with_source_name(state, player, source_id, source_controller, None)
 }
 
+/// CR 113.7a + CR 608.2b + CR 608.2h: the characteristics a targeting source
+/// contributes to protection (CR 702.16b). A trigger reads the exact source
+/// that put it on the stack: live while it is still that object, otherwise its
+/// last known information as it left (a dies trigger's source, which may have
+/// been a Ring-bearer). An activated ability reads the incarnation that
+/// activated it the same way (its announcement epoch, taken before costs), so
+/// a source that left before the resolution recheck answers from its exit
+/// snapshot (Royal Assassin chosen as a Ring-bearer, then killed in response).
+/// Anything else (a spell, or an ability that is source-less at gameplay such
+/// as a one-time boon) and a source that left a zone that records no last
+/// known information are read live. Only the announcement epoch is read:
+/// delayed and boon abilities also carry `source_incarnation`.
+fn source_projection_characteristics<'a>(
+    state: &'a GameState,
+    target_ctx: &'a super::filter::FilterContext,
+    source_id: ObjectId,
+) -> ProtectionSourceRef<'a> {
+    // A trigger's provenance describes its gameplay source only when it names
+    // the same object: a one-time boon keeps its creator's provenance but is
+    // source-less at gameplay (`ObjectId(0)`, `effects::create_boon`).
+    match target_ctx
+        .trigger_source
+        .filter(|source| source.identity.reference.object_id == source_id)
+        .map(|source| source.source_read(state))
+    {
+        Some(crate::types::game_state::TriggerSourceRead::ExactLive(obj)) => {
+            ProtectionSourceRef::Live(obj)
+        }
+        Some(crate::types::game_state::TriggerSourceRead::Latched(latched)) => {
+            ProtectionSourceRef::Lki(
+                crate::game::filter::exit_lki_for_incarnation(
+                    state,
+                    latched.identity.reference.object_id,
+                    latched.identity.reference.incarnation,
+                )
+                .unwrap_or(&latched.lki),
+            )
+        }
+        None => {
+            let activated = target_ctx
+                .ability
+                .and_then(|ability| ability.announced_source_incarnation)
+                .map(|incarnation| {
+                    crate::game::keywords::protection_source(
+                        state,
+                        Some(source_id),
+                        Some(incarnation),
+                    )
+                });
+            match activated {
+                Some(source @ (ProtectionSourceRef::Live(_) | ProtectionSourceRef::Lki(_))) => {
+                    source
+                }
+                Some(ProtectionSourceRef::NameOnly) | None => state
+                    .objects
+                    .get(&source_id)
+                    .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+            }
+        }
+    }
+}
+
 /// CR 608.2h + CR 702.16: The name protection checks compare a target source against.
 /// A captured trigger source contributes its live name only while `ExactLive`;
 /// otherwise its last-known name. Without one, the live source object's name.
@@ -576,7 +638,10 @@ fn find_legal_targets_with_context(
         TargetFilter::Typed(tf)
             if tf.type_filters.is_empty()
                 && tf.controller.is_none()
-                && tf.properties.as_slice() == [FilterProp::Another]
+                && matches!(
+                    tf.properties.as_slice(),
+                    [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
+                )
     );
 
     // Check if filter could match players
@@ -686,12 +751,15 @@ fn find_legal_targets_with_context(
     // Target-invariant player-scoped hexproof bypass (CR 702.11b, Detection Tower):
     // hoisted ONCE per enumeration and threaded into every `can_target` call below, so the
     // O(battlefield) player-scoped scan runs once rather than once per candidate target.
-    let source = BattlefieldTargetingSource::live(
-        state,
-        source_controller,
-        source_id,
-        source_projection_name,
-    );
+    let source = BattlefieldTargetingSource {
+        characteristics: source_projection_characteristics(state, target_ctx, source_id),
+        ..BattlefieldTargetingSource::live(
+            state,
+            source_controller,
+            source_id,
+            source_projection_name,
+        )
+    };
 
     let explicit_zones = extract_explicit_zones(filter);
 
@@ -708,15 +776,22 @@ fn find_legal_targets_with_context(
                 }
                 // CR 108.2 + CR 109.1: an exile-zone target is a card in
                 // exile; the CR 722.3c retained prepare copy is not one.
-                Zone::Exile => add_zone_targets(
-                    state,
-                    Zone::Exile,
-                    zone_card_ids(state, Zone::Exile),
-                    filter,
-                    source_controller,
-                    target_ctx,
-                    &mut targets,
-                ),
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership
+                // reads the link store once for the exile scan, not once per exile
+                // card.
+                Zone::Exile => {
+                    super::filter::with_scan_linked_pile(state, filter, target_ctx, |scan_ctx| {
+                        add_zone_targets(
+                            state,
+                            Zone::Exile,
+                            zone_card_ids(state, Zone::Exile),
+                            filter,
+                            source_controller,
+                            scan_ctx,
+                            &mut targets,
+                        )
+                    })
+                }
                 Zone::Graveyard => {
                     for player in &state.players {
                         add_zone_targets(
@@ -834,12 +909,15 @@ fn has_legal_target_with_context(
     // enumeration and threaded into every `can_target` below (mirrors
     // `find_legal_targets_with_context`).
     let source_projection_name = source_projection_name(state, target_ctx, source_id);
-    let source = BattlefieldTargetingSource::live(
-        state,
-        source_controller,
-        source_id,
-        source_projection_name,
-    );
+    let source = BattlefieldTargetingSource {
+        characteristics: source_projection_characteristics(state, target_ctx, source_id),
+        ..BattlefieldTargetingSource::live(
+            state,
+            source_controller,
+            source_id,
+            source_projection_name,
+        )
+    };
 
     let explicit_zones = extract_explicit_zones(filter);
     if !explicit_zones.is_empty() {
@@ -2991,12 +3069,22 @@ pub(crate) fn resolved_object_ids_for_filter_with_context(
                 }
                 _ => state.battlefield.iter().copied().collect(),
             };
-            target_ids
-                .into_iter()
-                .filter(|id| {
-                    super::filter::matches_target_filter(state, *id, &effective_filter, ctx)
-                })
-                .collect()
+            // CR 607.2a: a tracked set can hold exile cards; a pile filter over it reads
+            // direct `ExiledBySource` membership from the link store once for the scan, not
+            // per candidate.
+            super::filter::with_scan_linked_pile(state, &effective_filter, ctx, |scan_ctx| {
+                target_ids
+                    .into_iter()
+                    .filter(|id| {
+                        super::filter::matches_target_filter(
+                            state,
+                            *id,
+                            &effective_filter,
+                            scan_ctx,
+                        )
+                    })
+                    .collect()
+            })
         }
         TargetFilter::Any | TargetFilter::None | TargetFilter::Player => {
             object_targets(&ability.targets).collect()
@@ -5141,6 +5229,7 @@ fn can_target_from(
     }
     // Per-object (depends on `obj`) — correctly NOT hoisted out of the enumeration loop.
     if crate::game::keywords::protection_prevents_from_source(
+        state,
         obj,
         source.characteristics,
         source.name,

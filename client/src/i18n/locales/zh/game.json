@@ -628,6 +628,8 @@
       "title": "本回合抓的牌"
     },
     "eachPlayerCopyChosen": {
+      "singleTitle": "选择一个要复制的生物",
+      "singlePrompt": "复制你选择的生物。",
       "confirm": "确认",
       "copied": "已复制",
       "prompt": "你最先选择的生物会被复制；若你还选择了第二个，则将等同于其力量的+1/+1指示物放置在复制品上。",
@@ -868,6 +870,14 @@
       "subtitle_one": "将{{count}}张展示的牌置于你的牌库底",
       "subtitle_other": "将{{count}}张展示的牌以任意顺序置于你的牌库底",
       "title": "将其余的按顺序置于牌库底"
+    },
+    "libraryArrangement": {
+      "title": "排列牌库中的牌",
+      "subtitle": "在牌堆之间移动牌，并将每个牌堆从第一张到最后一张排序。",
+      "library": "{{player}}的牌库",
+      "moveEarlier": "上移",
+      "moveToTop": "移到顶部",
+      "moveToBottom": "移到底部"
     },
     "ringBearer": {
       "subtitle": "选择一个由你操控的生物",
