@@ -3657,6 +3657,7 @@ impl ReflexiveGateParent {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -8086,6 +8087,7 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::TrackedSetPossessor { .. } => return None,
     };
     let (remainder, action) =
@@ -9485,7 +9487,8 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// target" is accepted as visible text; no corpus card has one.
 ///
 /// Capacity exclusions: `Counter`, `Attach`, `CopySpell`, `BecomeCopy`,
-/// `MoveCounters` and `Transform` decline. These effects
+/// `MoveCounters` and `Transform` decline. `MoveCounters` gets its recipient
+/// quantifier from the counter AST (bullet below). The other effects
 /// have no safe representation for a declined optional target yet (the resolver
 /// errors, acts on the wrong object, or a later stage drops the spec), so keep
 /// base behavior until the effect grows the capability.
@@ -9501,10 +9504,11 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   of the stack instead (Display of Power).
 /// - `BecomeCopy` errors `MissingParam` on a declined copy source (Fleeting
 ///   Reflection).
-/// - `MoveCounters` reads only `ability.optional_targeting` in its engine arms,
-///   so the stamped spec would be dropped and a declined target still demanded
-///   (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft Surgeon; Host of the
-///   Hereafter and the other stamped carriers).
+/// - `MoveCounters` gets its recipient quantifier from
+///   `counter_recipient_quantifier`, which `try_parse_move_counters` applies and
+///   the counter AST carries onto the clause (Heroic Sacrifice). The engine's
+///   `MoveCounters` target-slot arms read `targeting_is_optional()`. The generic
+///   detector leaves that quantifier to the counter AST.
 /// - `Transform` cannot tell a declined DECLARED target from its printed
 ///   no-target self-transform: `transform_effect::resolve` maps an empty subject
 ///   list to `ability.source_id` (`[] => source_id`), so "Transform up to one
@@ -9514,8 +9518,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   declared optional target instead of falling through to `source_id`, then
 ///   lift the exclusion.
 ///
-/// Follow-ups (the reason each exclusion is temporary): the engine's
-/// `MoveCounters` arms must move to `targeting_is_optional()`; `become_copy.rs`
+/// Follow-ups (the reason each capacity exclusion is temporary): `become_copy.rs`
 /// already honours `multi_target` in its slot path, but its resolver needs an
 /// explicit empty-source no-op instead of `MissingParam` (`become_copy.rs:64-74`);
 /// `copy_spell.rs` needs an explicit zero-target decline; and the

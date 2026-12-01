@@ -190,10 +190,17 @@ fn hands(r: &GameRunner, players: &[PlayerId]) -> Vec<usize> {
     players.iter().map(|&p| hand(r, p)).collect()
 }
 
-// CR 504.1 + CR 805.4b: Enter the draw step, whose turn-based draws happen on entry.
+// CR 504.1 + CR 805.4b + CR 121.2d: Enter the draw step, whose turn-based draws
+// happen on entry (ordering any shared-team draw prompt in default seat order).
 fn enter_draw_step(r: &mut GameRunner, active: PlayerId) {
     at_untap(r, active);
     r.advance_to_phase(Phase::Draw);
+    while let WaitingFor::ChooseDrawStepOrder { candidates, .. } = r.state().waiting_for.clone() {
+        r.act(GameAction::ChooseDrawStepPlayer {
+            player: candidates[0],
+        })
+        .expect("order shared-team draw step");
+    }
     assert_eq!(r.state().phase, Phase::Draw);
     assert_eq!(r.state().active_player, active);
 }

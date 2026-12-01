@@ -226,11 +226,15 @@ fn is_attachment_cascaded_by_phasing(core_types: &[CoreType]) -> bool {
 /// have phasing phase out; simultaneously all phased-out permanents that had
 /// phased out under that player's control phase in.
 ///
+/// CR 805.4: under the shared team turns option the team takes the turn, so
+/// every living member of the active team (`players::turn_players`) is an
+/// active player for this action — the same set the CR 502.3 untap uses.
+///
 /// CR 702.26m: If the untap step itself is skipped, phasing is also skipped.
 /// This TBA must be called only when the untap step is actually happening.
 pub fn execute_untap_step_phasing(state: &mut GameState, events: &mut Vec<GameEvent>) {
     use crate::types::keywords::Keyword;
-    let active = state.active_player;
+    let turn_players = super::players::turn_players(state);
 
     // Collect BEFORE mutating: snapshot all target ids so simultaneous
     // phase-in + phase-out semantics hold (CR 702.26a "simultaneously").
@@ -241,7 +245,7 @@ pub fn execute_untap_step_phasing(state: &mut GameState, events: &mut Vec<GameEv
     //
     // CR 702.26a: "all phased-out permanents that had phased out under that
     // player's control phase in". We identify these by scanning all objects
-    // whose last-known controller is `active` and whose phase_status is
+    // whose last-known controller is a turn player and whose phase_status is
     // `PhasedOut` directly (indirect ones ride along with their host).
     let phase_out_ids: Vec<ObjectId> = state
         .battlefield
@@ -249,7 +253,9 @@ pub fn execute_untap_step_phasing(state: &mut GameState, events: &mut Vec<GameEv
         .copied()
         .filter(|id| {
             state.objects.get(id).is_some_and(|obj| {
-                obj.is_phased_in() && obj.controller == active && obj.has_keyword(&Keyword::Phasing)
+                obj.is_phased_in()
+                    && turn_players.contains(&obj.controller)
+                    && obj.has_keyword(&Keyword::Phasing)
             })
         })
         .collect();
@@ -265,7 +271,7 @@ pub fn execute_untap_step_phasing(state: &mut GameState, events: &mut Vec<GameEv
                     PhaseStatus::PhasedOut {
                         cause: PhaseOutCause::Directly
                     }
-                ) && obj.controller == active
+                ) && turn_players.contains(&obj.controller)
             })
             // CR 702.26a + CR 101.2: a permanent held by an active "can't phase
             // in" restriction (The Pandorica) is excluded from this turn-based

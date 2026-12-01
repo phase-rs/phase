@@ -767,6 +767,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
         | (WaitingFor::MulliganDecision { .. }, GameAction::MulliganDecision { .. })
         | (WaitingFor::BetweenGamesChoosePlayDraw { .. }, GameAction::ChoosePlayDraw { .. })
         | (WaitingFor::ChooseStartingPlayer { .. }, GameAction::ChooseStartingPlayer { .. })
+        | (WaitingFor::ChooseDrawStepOrder { .. }, GameAction::ChooseDrawStepPlayer { .. })
         | (WaitingFor::TopOrBottomChoice { .. }, GameAction::ChooseTopOrBottom { .. })
         | (WaitingFor::ClashChooseOpponent { .. }, GameAction::ChooseClashOpponent { .. })
         | (
@@ -841,6 +842,12 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 )
             })
         }
+        (
+            WaitingFor::LibraryTopArrangement { sets, .. },
+            GameAction::ArrangeLibraryTop { arrangements },
+        ) => crate::game::engine_resolution_choices::validate_library_top_arrangement(
+            state, sets, arrangements,
+        ).is_err(),
         (
             WaitingFor::ScryChoice { player: _, cards },
             GameAction::SelectCards { cards: chosen },
@@ -1547,6 +1554,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
         | GameAction::SubmitSideboard { .. }
         | GameAction::ChoosePlayDraw { .. }
         | GameAction::ChooseStartingPlayer { .. }
+        | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
@@ -1637,6 +1645,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
         | GameAction::PrecastCopyShortcut { .. }
         | GameAction::BeginResolveAll { .. }
         | GameAction::RespondResolveAllConsent { .. }
+        | GameAction::ArrangeLibraryTop { .. }
         | GameAction::RevokeResolveAllConsent { .. } => FlatPriorityActionClass::Other,
     }
 }
@@ -3070,6 +3079,35 @@ fn activatable_object_mana_actions(state: &GameState) -> Vec<GameAction> {
             .collect();
     }
     mana_sources::mana_actions_for_player(state, player, ManaActivationPurpose::Explicit)
+}
+
+/// Construct one bounded choice. For an opposing library, deny its best cards
+/// first and leave the least valuable cards closest to the next draw.
+pub fn library_top_arrangement_action(
+    chooser: crate::types::player::PlayerId,
+    sets: &[crate::types::game_state::LibraryTopSet],
+    value: impl Fn(crate::types::player::PlayerId, crate::types::identifiers::ObjectId) -> f64,
+) -> GameAction {
+    let arrangements = sets
+        .iter()
+        .map(|set| {
+            let mut cards = set.cards.clone();
+            cards.sort_by(|a, b| value(set.holder, *b).total_cmp(&value(set.holder, *a)));
+            let (top, bottom) = if set.holder == chooser {
+                (cards, Vec::new())
+            } else {
+                let mut top = cards.split_off(cards.len().div_ceil(2));
+                top.reverse();
+                (top, cards)
+            };
+            crate::types::actions::LibraryTopArrangement {
+                holder: set.holder,
+                top,
+                bottom,
+            }
+        })
+        .collect();
+    GameAction::ArrangeLibraryTop { arrangements }
 }
 
 #[cfg(test)]

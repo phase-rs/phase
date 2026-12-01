@@ -60,7 +60,7 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     is_oneshot_target_source_prevent_shape, AbilityCondition, AbilityCost, AbilityDefinition,
     AbilityKind, AttachCardinality, AttachSelection, AttachmentReferent, BounceSelection,
-    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipRun,
+    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipResult, CoinFlipRun,
     ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
     CopyRetargetPermission, CountBinding, CountScope, CounterAdjustment, CounterKindChooser,
     CounterKindDomain, DigSource, DoorLockOp, Duration, Effect, EffectScope, ExtraPhaseAnchor,
@@ -274,6 +274,15 @@ fn parse_library_owner_phrase<'a>(
         // CR 401.1: each player's deck becomes their library, so "each player's
         // library" names ONE library per player — the per-player scope sentinel.
         ("each player's library", TargetFilter::ScopedPlayer),
+        (
+            "each other player's library",
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: crate::types::ability::PlayerRelation::All,
+                }),
+            },
+        ),
     ] {
         if let Ok((tail, _)) = tag::<_, _, OracleError<'_>>(pattern).parse(input) {
             return Some((tail, player));
@@ -294,7 +303,11 @@ fn parse_library_owner_or_opponent_scope<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> Option<(&'a str, TargetFilter)> {
-    if let Some(found) = parse_library_owner_phrase(input, ctx) {
+    // These legacy per-player consumers lower their own scope sentinels.
+    // A joint library population belongs to the arrangement composition.
+    if let Some(found) = parse_library_owner_phrase(input, ctx)
+        .filter(|(_, player)| !matches!(player, TargetFilter::PlayerMatching { .. }))
+    {
         return Some(found);
     }
     tag::<_, _, OracleError<'_>>("each opponent's library")
@@ -1323,6 +1336,7 @@ pub(super) fn lower_delayed_player_instruction(
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -13347,6 +13361,47 @@ fn parse_dynamic_exile_from_top<'a>(
     None
 }
 
+/// CR 701.20e + CR 401.4: Claim the look and its two ordered placements together.
+pub(super) fn parse_arrange_library_top<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, Effect> {
+    fn library(input: &str) -> OracleResult<'_, &str> {
+        preceded(alt((tag("that "), tag("the "))), tag("library")).parse(input)
+    }
+    let (input, _) = tag::<_, _, OracleError<'_>>("look at the top ").parse(input)?;
+    let (input, count) = parse_exile_top_count(input)?;
+    let (input, _) = (
+        tag::<_, _, OracleError<'_>>("card"),
+        opt(tag("s")),
+        tag(" of "),
+    )
+        .parse(input)?;
+    let (input, holder) =
+        parse_library_owner_phrase(input, ctx).ok_or_else(|| oracle_err(input))?;
+    // The legacy each-player sentinel requires a per-player lowering owned by
+    // its original callers. This joint look accepts only concrete populations.
+    if holder == TargetFilter::ScopedPlayer {
+        return Err(oracle_err(input));
+    }
+    let (input, _) = (
+        alt((tag(","), tag("."))),
+        space1,
+        opt(tag("then ")),
+        tag("put any number of "),
+        alt((tag("them"), tag("those cards"))),
+        tag(" on the bottom of "),
+        library,
+        opt(tag(" in any order")),
+        tag(" and the rest on top"),
+        opt(preceded(tag(" of "), library)),
+        tag(" in any order"),
+        alt((tag("."), nom::combinator::eof)),
+    )
+        .parse(input)?;
+    Ok((input, Effect::ArrangeLibraryTop { count, holder }))
+}
+
 /// CR 107.3 + CR 701.13a: the count head of "the top N|X card(s) of …" — a
 /// number or an X placeholder, read by the shared
 /// `nom_quantity::parse_quantity_expr_number` (`Fixed` / `Variable("X")`, bound
@@ -18897,7 +18952,10 @@ fn parse_die_result_row<'a>(text: &'a str, separator: &'static str) -> Option<(u
 }
 
 /// CR 705: Try to parse "if you win the flip, [effect]" / "if you lose the flip,
-/// [effect]" from Oracle text. Returns `(is_win, effect_text)`.
+/// [effect]" from Oracle text. Returns the typed outcome (`CoinFlipResult::Won`
+/// or `CoinFlipResult::Lost`) and the effect text in its original case. The head
+/// grammar is `conditions::parse_coin_flip_branch_head`, the single authority
+/// the chain splitter also reads.
 ///
 /// Only the "if you win/lose the flip" wording is matched here. This phrasing is
 /// part of the same one-shot resolution as the flip itself (Krark, the
@@ -18912,20 +18970,9 @@ fn parse_die_result_row<'a>(text: &'a str, separator: &'static str) -> Option<(u
 /// effect resolves — rather than running inline during the flip's resolution.
 /// `try_parse_reflexive_coin_flip_branch` owns that "when" wording and lowers it
 /// to a `CreateDelayedTrigger`; this function is strictly the inline-fold path.
-pub(crate) fn try_parse_coin_flip_branch(text: &str) -> Option<(bool, &str)> {
-    const WIN: &str = "if you win the flip, ";
-    const LOSE: &str = "if you lose the flip, ";
-    if let Some(prefix) = text.get(..WIN.len()) {
-        if prefix.eq_ignore_ascii_case(WIN) {
-            return Some((true, &text[WIN.len()..]));
-        }
-    }
-    if let Some(prefix) = text.get(..LOSE.len()) {
-        if prefix.eq_ignore_ascii_case(LOSE) {
-            return Some((false, &text[LOSE.len()..]));
-        }
-    }
-    None
+pub(crate) fn try_parse_coin_flip_branch(text: &str) -> Option<(CoinFlipResult, &str)> {
+    let lower = text.to_lowercase();
+    nom_on_lower(text, &lower, super::conditions::parse_coin_flip_branch_head)
 }
 
 /// CR 603.12: Parse the reflexive coin-flip-result trigger wording
@@ -19321,6 +19368,26 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     debug_assert_eq!(*scope, EffectScope::Single);
                     multi_target.clone()
                 }
+                _ => None,
+            };
+            let mut clause = parsed_clause(lower_zone_counter_ast(ast));
+            clause.multi_target = multi_target;
+            clause
+        }
+        // CR 115.6 + CR 122.8: "put its counters on up to one target …"
+        // (Heroic Sacrifice, Scolding Administrator) announces a
+        // zero-inclusive recipient slot. Without the stamp the trigger would
+        // demand a recipient and strand a chained conjunct (Heroic's draw).
+        // Mirrors the RemoveCounter arm above: a bare `Effect` cannot express
+        // the slot, only `ParsedEffectClause` can.
+        ImperativeFamilyAst::ZoneCounter(
+            ast @ ZoneCounterImperativeAst::MoveCounters {
+                multi_target: Some(_),
+                ..
+            },
+        ) => {
+            let multi_target = match &ast {
+                ZoneCounterImperativeAst::MoveCounters { multi_target, .. } => multi_target.clone(),
                 _ => None,
             };
             let mut clause = parsed_clause(lower_zone_counter_ast(ast));
@@ -19974,6 +20041,28 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.multi_target = Some(multi_target);
             clause
         }
+        // CR 406.3: the fused subject look-then-exile ("Target opponent looks
+        // at the top card of your library, then exiles it face down", Vulcan
+        // Mind-Meld) keeps the looker's look via a conceal on the
+        // just-published set, mirroring the Dig-rewrite path. The grantee is
+        // the recorded exiler (the named subject here).
+        ImperativeFamilyAst::Structured(ImperativeAst::SearchCreation(
+            ast @ SearchCreationImperativeAst::ExileTopLookedAt {
+                face_down: true, ..
+            },
+        )) => {
+            let mut clause = parsed_clause(lower_search_and_creation_ast(ast));
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::HideawayConceal {
+                    target: TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                    grantee: Some(crate::types::ability::PermissionGrantee::ObjectExiler),
+                },
+            )));
+            clause
+        }
         // All other arms produce a bare Effect with no sub_ability chain.
         other => parsed_clause(lower_imperative_family_effect(other)),
     }
@@ -20591,6 +20680,7 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 target,
             },
             _rem,
+            multi_target,
         )) = super::counter::try_parse_move_counters(lower, text, ctx)
         {
             return Some(Ok(ZoneCounterImperativeAst::MoveCounters {
@@ -20600,6 +20690,7 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 mode,
                 selection,
                 target,
+                multi_target,
             }));
         }
         // CR 122.1: Multi-typed counter list ("put a flying counter, a first
@@ -20754,6 +20845,10 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 mode,
                 selection,
                 target,
+                // The "move … from … onto …" grammar names a required
+                // recipient; only the "put its counters on …" path above
+                // carries a recipient quantifier.
+                multi_target: None,
             }));
         }
     }
@@ -20954,6 +21049,7 @@ pub(super) fn lower_zone_counter_ast(ast: ZoneCounterImperativeAst) -> Effect {
             mode,
             selection,
             target,
+            multi_target: _,
         } => Effect::MoveCounters {
             source,
             counter_type,

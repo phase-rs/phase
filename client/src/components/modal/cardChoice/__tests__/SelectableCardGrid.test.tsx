@@ -164,4 +164,14 @@ describe("SelectableCardGrid shift-anchor reset", () => {
     fireEvent.click(screen.getByRole("button", { name: /Cosmo/i }), { shiftKey: true });
     expect(onChange).toHaveBeenLastCalledWith(new Set([3]));
   });
+
+  it("keeps the shift anchor when only grouping changes", () => {
+    const onChange = setup(new Set(), 3);
+    fireEvent.click(screen.getByRole("button", { name: /Alpha/i }));
+    fireEvent.change(screen.getByRole("combobox", { name: /Group/i }), {
+      target: { value: "type" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Cosmo/i }), { shiftKey: true });
+    expect(onChange).toHaveBeenLastCalledWith(new Set([1, 2, 3]));
+  });
 });

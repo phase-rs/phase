@@ -216,6 +216,7 @@
     "playerTarget": "{{name}}（牌手 —— {{life}}点生命）",
     "playerTargetLethal": "{{name}}（牌手 —— {{life}} → {{projectedLife}} · 致命）",
     "playerTargetProjected": "{{name}}（牌手 —— {{life}} → {{projectedLife}}）",
+    "hordeTarget": "{{name}}（Horde —— {{library}}张牌）",
     "removeOne": "从{{label}}移除一个",
     "resetAssignments": "重置",
     "restoreDialog": "恢复对话框",
@@ -583,8 +584,6 @@
       "destinationTop": "你牌库顶",
       "hintSplit": "拖动以重新排序 · 绿色牌置于牌库顶（最左侧的位于最顶部），灰色牌置于牌库底",
       "hintSplitOrderOnly": "拖动或使用箭头按钮在各牌堆内重新排序 · 另一位牌手已选择哪些牌置于牌库顶",
-      "moveEarlier": "将{{card}}前移",
-      "moveLater": "将{{card}}后移",
       "subtitleExact_one": "选择{{count}}张牌置于{{destination}}",
       "subtitleExact_other": "选择{{count}}张牌置于{{destination}}",
       "subtitleReorder": "按从上到下的顺序选择全部{{count}}张牌",
@@ -848,6 +847,10 @@
       "subtitle_other": "选择{{count}}个要移回其拥有者手上的永久物",
       "title": "移回"
     },
+    "reorder": {
+      "moveEarlier": "将第{{position}}位的{{card}}前移",
+      "moveLater": "将第{{position}}位的{{card}}后移"
+    },
     "reveal": {
       "subtitleChoose": "选择一张牌",
       "subtitleChooseCount": "选择{{count}}张牌",
@@ -865,11 +868,17 @@
     },
     "revealUntilBottom": {
       "hint": "拖动以重新排序 · 第1位将位于此牌堆顶部",
-      "moveLeft": "左移",
-      "moveRight": "右移",
       "subtitle_one": "将{{count}}张展示的牌置于你的牌库底",
       "subtitle_other": "将{{count}}张展示的牌以任意顺序置于你的牌库底",
       "title": "将其余的按顺序置于牌库底"
+    },
+    "libraryArrangement": {
+      "title": "排列牌库中的牌",
+      "subtitle": "在牌堆之间移动牌，并将每个牌堆从第一张到最后一张排序。",
+      "library": "{{player}}的牌库",
+      "moveEarlier": "上移",
+      "moveToTop": "移到顶部",
+      "moveToBottom": "移到底部"
     },
     "ringBearer": {
       "subtitle": "选择一个由你操控的生物",
@@ -1484,6 +1493,10 @@
     "subtitle": "选择该永久物进场时由哪位对手操控。",
     "title": "选择进场时的操控者"
   },
+  "drawStepOrder": {
+    "subtitle": "选择本抓牌步骤中下一位抓牌的队友。",
+    "title": "选择抓牌顺序"
+  },
   "replacementDecisionOrder": {
     "title": "选择先做哪个决定",
     "subtitle": "这些替代选择同时发生。请选择先做哪一个。",
@@ -1886,7 +1899,11 @@
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "libraryLabel": "CARDS",
-    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
+    "libraryTooltip": "Horde没有生命总值——伤害改为磨其牌库。当Horde牌库为空且未操控生物时落败（此套牌：{{library}}张牌，{{creatures}}个生物）。",
+    "creaturesLeft_one": "剩余{{count}}个生物",
+    "creaturesLeft_few": "剩余{{count}}个生物",
+    "creaturesLeft_many": "剩余{{count}}个生物",
+    "creaturesLeft_other": "剩余{{count}}个生物"
   },
   "log": {
     "abilityActivated": "异能已起动（来源 {{sourceId}}）",
@@ -2689,13 +2706,14 @@
     "activated": "起动式",
     "casting": "正在施放…",
     "collapsePanel": "折叠堆叠面板",
-    "controllerInitialOpp": "P{{seat}}",
-    "controllerInitialYou": "你",
-    "controllerOpp": "对手",
-    "controllerYou": "你",
     "dockLeft": "将堆叠停靠在左侧",
     "dockRight": "将堆叠停靠在右侧",
-    "expandPanel": "展开堆叠面板",
+    "expandPanelWithCount": "显示堆叠（{{count}}），下一个：{{next}}",
+    "allTargets": "全部目标",
+    "moreTargets_one": "另有{{count}}个",
+    "moreTargets_other": "另有{{count}}个",
+    "moreTargets_few": "另有{{count}}个",
+    "moreTargets_many": "另有{{count}}个",
     "next": "下一个",
     "paidAdditionalCost": "额外费用",
     "paidColorsSpent": "{{count}}种颜色",

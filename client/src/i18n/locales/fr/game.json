@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Joueur — {{life}} points de vie)",
     "playerTargetProjected": "{{name}} (Joueur — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Joueur — {{life}} → {{projectedLife}} · Létal)",
+    "hordeTarget": "{{name}} (Horde — {{library}} cartes)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Bataille)",
     "you": "Vous",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "libraryLabel": "CARTES",
-    "libraryTooltip": "La Horde n'a pas de total de points de vie. Les blessures et les pertes de points de vie la font meuler à la place — elle est vaincue lorsque sa bibliothèque est épuisée, donc ce nombre est son véritable compte à rebours."
+    "libraryTooltip": "La Horde n'a pas de total de points de vie — les blessures la font meuler sa bibliothèque à la place. La Horde perd lorsque ses bibliothèques sont vides et qu'elle ne contrôle aucune créature (ce deck : {{library}} cartes, {{creatures}} créatures).",
+    "creaturesLeft_one": "{{count}} créature restante",
+    "creaturesLeft_few": "{{count}} créatures restantes",
+    "creaturesLeft_many": "{{count}} créatures restantes",
+    "creaturesLeft_other": "{{count}} créatures restantes"
   },
   "phaseStop": {
     "untapLabel": "Étape de dégagement",
@@ -865,7 +870,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pile",
     "collapsePanel": "Réduire le panneau de la pile",
-    "expandPanel": "Développer le panneau de la pile",
+    "expandPanelWithCount": "Afficher la pile ({{count}}), prochain : {{next}}",
+    "allTargets": "Toutes les cibles",
+    "moreTargets_one": "+{{count}} de plus",
+    "moreTargets_other": "+{{count}} de plus",
+    "moreTargets_few": "+{{count}} de plus",
+    "moreTargets_many": "+{{count}} de plus",
     "dockLeft": "Ancrer la pile à gauche",
     "dockRight": "Ancrer la pile à droite",
     "casting": "Lancement…",
@@ -874,10 +884,6 @@
     "activated": "Activée",
     "triggered": "Déclenchée",
     "triggeredFrom": "Déclenchée — Depuis {{source}}",
-    "controllerYou": "Vous",
-    "controllerOpp": "Adv",
-    "controllerInitialYou": "V",
-    "controllerInitialOpp": "J{{seat}}",
     "targetingLabel": "Cible {{label}}",
     "titleTargets": "Cibles : {{targets}}",
     "titlePaid": "Payé : {{paid}}",
@@ -1560,9 +1566,11 @@
       "badgeTop": "Dessus {{order}}",
       "badgeBottom": "Dessous",
       "hintSplit": "Glissez pour réorganiser · les vertes vont dessus (la première tout en haut), les grises dessous",
-      "moveEarlier": "Déplacer {{card}} vers l’avant",
-      "moveLater": "Déplacer {{card}} vers l’arrière",
       "hintSplitOrderOnly": "Glissez ou utilisez les flèches pour réorganiser dans chaque pile · un autre joueur a choisi les cartes qui vont dessus"
+    },
+    "reorder": {
+      "moveEarlier": "Déplacer {{card}} en position {{position}} vers l’avant",
+      "moveLater": "Déplacer {{card}} en position {{position}} vers l’arrière"
     },
     "surveil": {
       "title": "Surveillance",
@@ -1974,9 +1982,15 @@
       "title": "Mettez le reste en dessous",
       "subtitle_one": "Mettez {{count}} carte révélée au-dessous de votre bibliothèque",
       "subtitle_other": "Mettez {{count}} cartes révélées au-dessous de votre bibliothèque, dans l'ordre de votre choix",
-      "hint": "Faites glisser pour réorganiser · la position 1 se retrouve au-dessus de ce tas",
-      "moveLeft": "Déplacer vers la gauche",
-      "moveRight": "Déplacer vers la droite"
+      "hint": "Faites glisser pour réorganiser · la position 1 se retrouve au-dessus de ce tas"
+    },
+    "libraryArrangement": {
+      "title": "Ordonner les cartes de la bibliothèque",
+      "subtitle": "Déplacez des cartes entre les piles et ordonnez chaque pile de la première à la dernière.",
+      "library": "Bibliothèque de {{player}}",
+      "moveEarlier": "Avancer",
+      "moveToTop": "Placer au-dessus",
+      "moveToBottom": "Placer au-dessous"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2181,6 +2195,10 @@
   "entryController": {
     "title": "Choisir le contrôleur à l'arrivée",
     "subtitle": "Choisissez quel adversaire contrôle ce permanent à son arrivée."
+  },
+  "drawStepOrder": {
+    "title": "Choisir l'ordre de pioche",
+    "subtitle": "Choisissez quel coéquipier pioche ensuite durant cette étape de pioche."
   },
   "replacementDecisionOrder": {
     "title": "Choisissez la première décision",

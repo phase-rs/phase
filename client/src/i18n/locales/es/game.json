@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Jugador — {{life}} vidas)",
     "playerTargetProjected": "{{name}} (Jugador — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Jugador — {{life}} → {{projectedLife}} · Letal)",
+    "hordeTarget": "{{name}} (Horda — {{library}} cartas)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Batalla)",
     "you": "Tú",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "libraryLabel": "CARTAS",
-    "libraryTooltip": "La Horda no tiene total de vidas. El daño y la pérdida de vidas la hacen descartar cartas de su biblioteca en su lugar: es derrotada cuando su biblioteca se agota, así que este número es su verdadero reloj."
+    "libraryTooltip": "La Horda no tiene total de vidas — el daño hace que muela su biblioteca en su lugar. La Horda pierde cuando sus bibliotecas están vacías y no controla criaturas (este mazo: {{library}} cartas, {{creatures}} criaturas).",
+    "creaturesLeft_one": "{{count}} criatura restante",
+    "creaturesLeft_few": "{{count}} criaturas restantes",
+    "creaturesLeft_many": "{{count}} criaturas restantes",
+    "creaturesLeft_other": "{{count}} criaturas restantes"
   },
   "phaseStop": {
     "untapLabel": "Paso de enderezar",
@@ -865,7 +870,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pila",
     "collapsePanel": "Contraer el panel de la pila",
-    "expandPanel": "Expandir el panel de la pila",
+    "expandPanelWithCount": "Mostrar la pila ({{count}}), siguiente: {{next}}",
+    "allTargets": "Todos los objetivos",
+    "moreTargets_one": "+{{count}} más",
+    "moreTargets_other": "+{{count}} más",
+    "moreTargets_few": "+{{count}} más",
+    "moreTargets_many": "+{{count}} más",
     "dockLeft": "Acoplar la pila a la izquierda",
     "dockRight": "Acoplar la pila a la derecha",
     "casting": "Lanzando…",
@@ -874,10 +884,6 @@
     "activated": "Activada",
     "triggered": "Disparada",
     "triggeredFrom": "Disparada — De {{source}}",
-    "controllerYou": "Tú",
-    "controllerOpp": "Op",
-    "controllerInitialYou": "T",
-    "controllerInitialOpp": "J{{seat}}",
     "targetingLabel": "Apuntando a {{label}}",
     "titleTargets": "Objetivos: {{targets}}",
     "titlePaid": "Pagado: {{paid}}",
@@ -1560,9 +1566,11 @@
       "badgeTop": "Arriba {{order}}",
       "badgeBottom": "Fondo",
       "hintSplit": "Arrastra para reordenar · las verdes van arriba (la primera es la superior), las grises al fondo",
-      "moveEarlier": "Mover {{card}} antes",
-      "moveLater": "Mover {{card}} después",
       "hintSplitOrderOnly": "Arrastra o usa las flechas para reordenar dentro de cada montón · otro jugador eligió qué cartas van arriba"
+    },
+    "reorder": {
+      "moveEarlier": "Mover {{card}} en la posición {{position}} hacia delante",
+      "moveLater": "Mover {{card}} en la posición {{position}} hacia atrás"
     },
     "surveil": {
       "title": "Vigilar",
@@ -1974,9 +1982,15 @@
       "title": "Pon el resto en el fondo",
       "subtitle_one": "Pon {{count}} carta mostrada en el fondo de tu biblioteca",
       "subtitle_other": "Pon {{count}} cartas mostradas en el fondo de tu biblioteca en cualquier orden",
-      "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón",
-      "moveLeft": "Mover a la izquierda",
-      "moveRight": "Mover a la derecha"
+      "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón"
+    },
+    "libraryArrangement": {
+      "title": "Ordenar cartas de la biblioteca",
+      "subtitle": "Mueve cartas entre las pilas y ordena cada pila de la primera a la última.",
+      "library": "Biblioteca de {{player}}",
+      "moveEarlier": "Mover antes",
+      "moveToTop": "Mover arriba",
+      "moveToBottom": "Mover abajo"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2181,6 +2195,10 @@
   "entryController": {
     "title": "Elegir controlador al entrar",
     "subtitle": "Elige qué oponente controla este permanente al entrar."
+  },
+  "drawStepOrder": {
+    "title": "Elegir orden de robo",
+    "subtitle": "Elige qué compañero de equipo roba a continuación durante este paso de robar."
   },
   "replacementDecisionOrder": {
     "title": "Elige qué decisión tomar primero",

@@ -121,6 +121,38 @@ export function filterCardsByName(
   );
 }
 
+export interface OrganizeCardsOptions {
+  sort: SortKey;
+  filter: FilterKey;
+  query: string;
+  group: GroupKey;
+  /** Engine-provided legal-action Set; never re-derived here. */
+  playableIds: ReadonlySet<ObjectId>;
+}
+
+export interface OrganizedCards {
+  filtered: ObjectId[];
+  matched: ObjectId[];
+  ordered: ObjectId[];
+  groups: { key: string; ids: ObjectId[] }[];
+}
+
+/**
+ * Shared display-only pipeline: filter → name query → sort → group.
+ * Never changes the input order or the caller-owned selection.
+ */
+export function organizeCards(
+  cards: ObjectId[],
+  objects: ObjLookup,
+  options: OrganizeCardsOptions,
+): OrganizedCards {
+  const filtered = filterCards(cards, objects, options.filter, options.playableIds);
+  const matched = filterCardsByName(filtered, objects, options.query);
+  const ordered = orderCards(matched, objects, options.sort);
+  const groups = groupCards(ordered, objects, options.group);
+  return { filtered, matched, ordered, groups };
+}
+
 export function applyBulk(
   action: "all" | "invert" | "clear",
   ordered: ObjectId[],

@@ -254,6 +254,11 @@ fn drive_to_priority(r: &mut GameRunner, phase: Phase, what: &str) {
             WaitingFor::AbilityModeChoice { ref modal, .. } if modal.min_choices == 0 => {
                 GameAction::SelectModes { indices: vec![] }
             }
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                }
+            }
             WaitingFor::OptionalEffectChoice { .. } => {
                 GameAction::DecideOptionalEffect { accept: false }
             }
@@ -368,6 +373,11 @@ fn drive_to_priority_declining_unless(
             },
             WaitingFor::AbilityModeChoice { ref modal, .. } if modal.min_choices == 0 => {
                 GameAction::SelectModes { indices: vec![] }
+            }
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                }
             }
             WaitingFor::OptionalEffectChoice { .. } => {
                 GameAction::DecideOptionalEffect { accept: false }
