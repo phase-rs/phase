@@ -248,8 +248,9 @@ pub(crate) fn handle_priority_pass_with_limit(
         // priority — any teammate may still act — but the window moves to
         // the member who still owes a decision, not back to the
         // representative. Parking on an already-passed representative
-        // soft-locks every single-seat consumer: human clients key their
-        // prompt and auto-pass beat off `waiting_for.player`, so the passed
+        // soft-locks every single-seat consumer: human clients prompt the
+        // waiting seat (the decision owner) and key their auto-pass beat off
+        // `priority_player` (the authorized submitter), so the passed
         // representative re-passes its recorded pass forever while the
         // teammate who owes a decision is never prompted (the window must
         // name a seat whose pass can still advance the team). Otherwise
@@ -295,7 +296,7 @@ pub(crate) fn handle_priority_pass_with_limit(
 /// from the reducer.
 pub fn pass_priority_legality(state: &GameState, player: PlayerId) -> Result<(), EngineError> {
     // CR 805.5a: any living teammate may pass when the team holds priority —
-    // the window parks on the representative, but the reducer records the
+    // the window opens on the representative, but the reducer records the
     // acting member's pass individually. Without this, the guard rejects
     // exactly the passes the reducer's teammate arm accepts. The holder
     // itself is excluded so the CR 723.5 submitter-sync check below still

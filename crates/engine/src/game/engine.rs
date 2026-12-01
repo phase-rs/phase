@@ -1100,7 +1100,7 @@ pub fn apply_verified_ai_priority_pass(
         ));
     };
     // CR 805.5a: the verified pass belongs to the window's team, which the
-    // representative parks on — a teammate's pass continues the same window,
+    // representative anchors — a teammate's pass continues the same window,
     // so the owner check admits every living team decision owner, not just
     // the holder. CR 805.5b: the authorization is recorded against the
     // semantic owner, never the parked representative — recording the

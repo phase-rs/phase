@@ -2038,7 +2038,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
 
     // Lazy, compute-once locals shared across rungs (§C):
     //  - `cast_probe`: one `PriorityCastProbe` built when the first castability
-    //    rung is reached (rungs 7/8 are mutually exclusive on `active_player`,
+    //    rung is reached (rungs 7/8 are mutually exclusive on `on_own_turn` (CR 805.4),
     //    so it is built at most once), reused so the auto-tap source cache and
     //    layer flush are not rebuilt per candidate spell.
     //  - `object_mana_actions`: one activatable mana-action sweep shared by the
@@ -5460,7 +5460,7 @@ mod tests {
 
         // Own-turn control arm: HOLD via the own-turn castability rung (the
         // rung below the upkeep/draw fast path), proving the two castability
-        // rungs are gated symmetrically on `active_player` (in)equality.
+        // rungs are gated symmetrically on `on_own_turn` (team-turn membership).
         runner.state_mut().active_player = P0;
         assert!(
             !super::auto_pass_recommended(
@@ -6779,7 +6779,7 @@ mod tests {
         );
     }
 
-    /// Opponent's turn: G1 requires `active_player == player`, but the broader
+    /// Opponent's turn: G1 requires `on_own_turn`, but the broader
     /// grouped-mana probe still holds because tapping the source for mana queues
     /// a non-mana tap trigger. Reach-guard: the same board on P0's turn holds.
     #[test]
@@ -8868,10 +8868,10 @@ mod tests {
         );
     }
 
-    /// G2 (active_player gate, REV2): a meaningful non-cast flat action on the
+    /// G2 (`on_own_turn` gate, REV2): a meaningful non-cast flat action on the
     /// OPPONENT's upkeep now HOLDS. The pre-Stage-2 bare fast path fast-passed any
     /// upkeep/draw window regardless of whose turn it was; gating on
-    /// `active_player == player` flips this to `false`. The reach-guard proves the
+    /// `on_own_turn` flips this to `false`. The reach-guard proves the
     /// meaningful action is the discriminator.
     #[test]
     fn auto_pass_false_for_meaningful_action_on_opponents_upkeep() {
@@ -8896,7 +8896,7 @@ mod tests {
         );
         assert!(
             !super::auto_pass_recommended(&state, &actions),
-            "G2 active_player: a meaningful action on the OPPONENT's upkeep now HOLDS"
+            "G2 on_own_turn: a meaningful action on the OPPONENT's upkeep now HOLDS"
         );
     }
 }
