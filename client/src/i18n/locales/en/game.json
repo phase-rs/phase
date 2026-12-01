@@ -2236,6 +2236,10 @@
     "title": "Choose Entry Controller",
     "subtitle": "Choose which opponent controls this permanent as it enters."
   },
+  "drawStepOrder": {
+    "title": "Choose Draw Order",
+    "subtitle": "Choose which teammate draws next during this draw step."
+  },
   "replacementDecisionOrder": {
     "title": "Choose Which Decision First",
     "subtitle": "These replacement choices happen at the same time. Choose which one to make first.",

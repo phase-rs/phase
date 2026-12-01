@@ -2691,15 +2691,29 @@ pub enum StaticMode {
     /// Used for creatures like Ornithopter of Paradise and various Walls that can
     /// attack/block but deal 0 combat damage.
     AssignNoCombatDamage,
-    /// CR 502.3 + CR 113.6: Continuous static that grants a second untap pass
-    /// during each OTHER player's untap step. The source's controller untaps
-    /// the permanents matching `StaticDefinition.affected` — NOT the active
-    /// player's permanents. Canonical card: Seedborn Muse ("Untap all
-    /// permanents you control during each other player's untap step.").
-    /// Runtime: `turns::execute_untap` runs a second pass after the active
-    /// player's normal untap, scanning the battlefield for this variant on
-    /// permanents whose controller != active_player.
+    /// CR 502.3 + CR 113.6: Continuous static that adds the source controller's
+    /// permanents matching `StaticDefinition.affected` to the untap of each
+    /// untap step that is not that controller's own (CR 805.4a: on a shared
+    /// team turn the step belongs to every member of the active team). Canonical
+    /// card: Seedborn Muse ("Untap all permanents you control during each other
+    /// player's untap step.").
+    ///
+    /// CR 102.3: the printed "each opponent's untap step" form (Teferi, Who
+    /// Slows the Sunset's emblem) is this mode gated by
+    /// `StaticCondition::DuringOpponentsTurn`, so a teammate's untap step is
+    /// excluded while "each other player's" keeps it.
+    /// Runtime: `turns::untap_permanents` folds these grants into the single
+    /// CR 502.3 untap together with the active player's own permanents.
     UntapsDuringEachOtherPlayersUntapStep,
+    /// CR 504.1 + CR 113.6: Continuous static that makes its controller draw a
+    /// card during each draw step that is not that controller's own.
+    /// CR 102.3: the printed "each opponent's draw step" form (Teferi, Who
+    /// Slows the Sunset's emblem) is this mode gated by
+    /// `StaticCondition::DuringOpponentsTurn`, the same scope axis as
+    /// `UntapsDuringEachOtherPlayersUntapStep`.
+    /// Runtime: `turns::execute_draw` queues each granted draw after the active
+    /// player's (team's) draws, in turn order (CR 121.2c + CR 805.6a).
+    DrawsDuringEachOtherPlayersDrawStep,
     /// CR 502.3: "Players can't untap more than `max` `filter` during their
     /// untap steps." A continuous restriction on the untap turn-based action:
     /// while any source with this static is on the battlefield, the active
@@ -2902,6 +2916,7 @@ pub enum StaticModeKind {
     CanBlockShadow,
     AssignNoCombatDamage,
     UntapsDuringEachOtherPlayersUntapStep,
+    DrawsDuringEachOtherPlayersDrawStep,
     MaxUntapPerType,
     EntersWithAdditionalCounters,
     CountersCantBeRemoved,
@@ -3084,6 +3099,9 @@ impl StaticMode {
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 StaticModeKind::UntapsDuringEachOtherPlayersUntapStep
             }
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep => {
+                StaticModeKind::DrawsDuringEachOtherPlayersDrawStep
+            }
             StaticMode::MaxUntapPerType { .. } => StaticModeKind::MaxUntapPerType,
             StaticMode::EntersWithAdditionalCounters { .. } => {
                 StaticModeKind::EntersWithAdditionalCounters
@@ -3230,6 +3248,7 @@ impl StaticMode {
             | StaticMode::CanBlockShadow
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            | StaticMode::DrawsDuringEachOtherPlayersDrawStep
             | StaticMode::MaxUntapPerType { .. }
             | StaticMode::EntersWithAdditionalCounters { .. }
             | StaticMode::CountersCantBeRemoved { .. }
@@ -3619,6 +3638,7 @@ impl StaticMode {
             | StaticMode::CanBlockShadow
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            | StaticMode::DrawsDuringEachOtherPlayersDrawStep
             | StaticMode::MaxUntapPerType { .. }
             | StaticMode::EntersWithAdditionalCounters { .. }
             | StaticMode::CountersCantBeRemoved { .. }
@@ -4112,6 +4132,9 @@ impl fmt::Display for StaticMode {
             StaticMode::AssignNoCombatDamage => write!(f, "AssignNoCombatDamage"),
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 write!(f, "UntapsDuringEachOtherPlayersUntapStep")
+            }
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep => {
+                write!(f, "DrawsDuringEachOtherPlayersDrawStep")
             }
             // CR 502.3: Debug format, one-way (mirrors BlockRestriction). The
             // `filter` carries a TargetFilter, so no from_str reconstruction.
@@ -4657,6 +4680,9 @@ impl FromStr for StaticMode {
             "WinFirstCoinFlipSetEachTurn" => StaticMode::WinFirstCoinFlipSetEachTurn,
             "UntapsDuringEachOtherPlayersUntapStep" => {
                 StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            }
+            "DrawsDuringEachOtherPlayersDrawStep" => {
+                StaticMode::DrawsDuringEachOtherPlayersDrawStep
             }
             // CR 701.38d: "While voting, you may vote an additional time."
             "GrantsExtraVote" => StaticMode::GrantsExtraVote,
@@ -5382,6 +5408,14 @@ mod tests {
         assert_eq!(
             StaticMode::GrantsExtraVillainousChoice.to_string(),
             "GrantsExtraVillainousChoice"
+        );
+        assert_eq!(
+            StaticMode::from_str("DrawsDuringEachOtherPlayersDrawStep").unwrap(),
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep
+        );
+        assert_eq!(
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep.to_string(),
+            "DrawsDuringEachOtherPlayersDrawStep"
         );
     }
 

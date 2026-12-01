@@ -2195,6 +2195,10 @@
     "title": "Elegir controlador al entrar",
     "subtitle": "Elige qué oponente controla este permanente al entrar."
   },
+  "drawStepOrder": {
+    "title": "Elegir orden de robo",
+    "subtitle": "Elige qué compañero de equipo roba a continuación durante este paso de robar."
+  },
   "replacementDecisionOrder": {
     "title": "Elige qué decisión tomar primero",
     "subtitle": "Estas elecciones de reemplazo ocurren a la vez. Elige cuál tomar primero.",

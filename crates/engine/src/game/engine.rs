@@ -3386,6 +3386,13 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     // CR 117.2e + CR 121.4: one further exclusion is
     // a parked unless payment of draws: a draw from an empty library loses at the
     // next priority, after the payment's later replacement prompts.
+    // CR 121.4 + CR 614.11 + CR 704.3: a turn-based draw-step draw from an
+    // empty library can still be replaced, and a replaced draw never happens
+    // (CR 614.6). An empty-library loss
+    // is checked only when a player would receive priority, after the draw
+    // step's draws and their replacement choices have settled. This includes
+    // draw-step statics such as Teferi's emblem, whose replacement choices may
+    // still let the drawing player avoid the loss (e.g. Abundance).
     // CR 510.2 + CR 704.3: a parked combat damage batch is not a point where a
     // player would receive priority; its state-based actions are checked once it
     // completes.
@@ -3396,10 +3403,21 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     let choosing_players = (state.resolving_stack_entry.is_some()
         && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
     .then(|| state.waiting_for.acting_players());
+    let draw_step_draw_pending = state.phase == crate::types::phase::Phase::Draw
+        && (state.active_draw_sequence().is_some()
+            || !state.pending_team_draw_step.is_empty()
+            || !state.pending_draw_step_teams.is_empty()
+            || state.pending_replacement.as_ref().is_some_and(|p| {
+                matches!(
+                    p.proposed,
+                    crate::types::proposed_event::ProposedEvent::Draw { .. }
+                )
+            }));
     if sba::has_pending_player_loss_sba(state, choosing_players.as_deref())
         && !state.withholds_priority()
         && !engine_payment_choices::draw_payment_is_parked(state)
         && !state.combat_damage_batch_parked()
+        && !draw_step_draw_pending
     {
         // CR 117.2e: the loss may cancel the current pause of a resolution
         // that is still under way (its chooser left). This net applies the
@@ -16330,12 +16348,26 @@ fn apply_non_priority_pass_action(
                     }
                 }
                 UntapStepProgress::AfterTurnBasedActions => {
-                    // CR 502.3: Declines are recorded; now either surface the
-                    // required bounded `ChooseUntapSubset` prompt (a MaxUntapPerType
-                    // cap is over its limit after declines) or untap + advance.
-                    let skipped: std::collections::HashSet<ObjectId> =
-                        declined.into_iter().collect();
-                    untap_completion_waiting_for(state, &mut events, *progress, skipped)
+                    // CR 502.3 + CR 805.4: on a shared team turn, advance to the
+                    // next living teammate who has optional-decline candidates
+                    // before moving on to MaxUntapPerType subset prompts.
+                    if let Some((next_player, next_candidates)) =
+                        turns::next_untap_choice_after(state, Some(*player))
+                    {
+                        WaitingFor::UntapChoice {
+                            player: next_player,
+                            candidates: next_candidates,
+                            chosen_not_to_untap: declined,
+                            progress: *progress,
+                        }
+                    } else {
+                        // CR 502.3: Declines are recorded; now either surface the
+                        // required bounded `ChooseUntapSubset` prompt (a MaxUntapPerType
+                        // cap is over its limit after declines) or untap + advance.
+                        let skipped: std::collections::HashSet<ObjectId> =
+                            declined.into_iter().collect();
+                        untap_completion_waiting_for(state, &mut events, *progress, skipped)
+                    }
                 }
                 // CR 502.1 + CR 502.3: a prompt raised before phasing restarts the step.
                 UntapStepProgress::BeforeTurnBasedActions => {
@@ -17412,6 +17444,13 @@ fn apply_non_priority_pass_action(
             &mut events,
         )
         .map_err(EngineError::InvalidAction)?,
+        // CR 121.2d + CR 805.6a: under shared team turns, a team with 2+
+        // living players drawing during the draw step chooses the order in
+        // which its players draw.
+        (
+            WaitingFor::ChooseDrawStepOrder { .. },
+            GameAction::ChooseDrawStepPlayer { player: chosen },
+        ) => turns::handle_choose_draw_step_player(state, chosen, &mut events)?,
         (
             waiting_for @ WaitingFor::AbilityModeChoice { .. },
             GameAction::SelectModes { indices },
