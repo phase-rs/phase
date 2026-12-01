@@ -165,6 +165,9 @@ pub(crate) struct AnimationSpec {
     pub(crate) types: Vec<String>,
     pub(crate) supertypes: Vec<crate::types::card_type::Supertype>,
     pub(crate) remove_all_abilities: bool,
+    /// CR 205.3 + CR 613.1d: "with all creature types" — a layer-4 type grant
+    /// (`ContinuousModification::AddAllCreatureTypes`), not a keyword.
+    pub(crate) all_creature_types: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -2012,6 +2012,13 @@ pub(crate) fn push_grant_clause_modifications(
         }
     }
 
+    // CR 205.3 + CR 613.1d: "gain(s) all creature types" is a layer-4 type
+    // change, not a granted Changeling keyword (CR 702.73a is the CDA form).
+    if is_all_creature_types_phrase(part_trimmed) {
+        modifications.push(ContinuousModification::AddAllCreatureTypes);
+        return;
+    }
+
     if let Some(kw) = map_keyword(part_trimmed) {
         modifications.push(ContinuousModification::AddKeyword { keyword: kw });
         return;

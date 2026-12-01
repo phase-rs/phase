@@ -24085,24 +24085,41 @@ fn static_unrelated_text_not_must_attack() {
 }
 
 #[test]
-fn map_keyword_all_creature_types_returns_changeling() {
-    // CR 702.73a: "all creature types" is the Changeling CDA effect.
-    assert_eq!(map_keyword("all creature types"), Some(Keyword::Changeling));
-    assert_eq!(map_keyword("All Creature Types"), Some(Keyword::Changeling));
+fn map_keyword_all_creature_types_is_not_a_keyword() {
+    // CR 205.3 + CR 613.1d: "all creature types" is a layer-4 type grant, not
+    // the Changeling keyword. Explicit "changeling" still maps to the keyword.
+    assert_eq!(map_keyword("all creature types"), None);
+    assert!(is_all_creature_types_phrase("All Creature Types"));
+    assert!(!is_all_creature_types_phrase(
+        "all creature types and flying"
+    ));
+    assert_eq!(map_keyword("changeling"), Some(Keyword::Changeling));
 }
 
 #[test]
-fn gain_all_creature_types_produces_add_keyword_changeling() {
+fn gain_all_creature_types_produces_add_all_creature_types() {
     let mods = parse_continuous_modifications("gain all creature types");
     assert!(
-        mods.iter().any(|m| matches!(
+        mods.contains(&ContinuousModification::AddAllCreatureTypes),
+        "Should produce AddAllCreatureTypes, got: {mods:?}"
+    );
+    assert!(
+        !mods.iter().any(|m| matches!(
             m,
             ContinuousModification::AddKeyword {
                 keyword: Keyword::Changeling
             }
         )),
-        "Should produce AddKeyword(Changeling), got: {mods:?}"
+        "must not grant the Changeling keyword, got: {mods:?}"
     );
+}
+
+#[test]
+fn has_changeling_still_grants_keyword() {
+    let mods = parse_continuous_modifications("has changeling");
+    assert!(mods.contains(&ContinuousModification::AddKeyword {
+        keyword: Keyword::Changeling
+    }));
 }
 
 #[test]

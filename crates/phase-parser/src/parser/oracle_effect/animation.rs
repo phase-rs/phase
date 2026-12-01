@@ -11,6 +11,7 @@ use nom::Parser;
 use super::super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
+use super::super::oracle_static::is_all_creature_types_phrase;
 use super::super::oracle_util::{parse_count_expr_combinator, split_around};
 use super::token::{
     map_token_keyword, push_unique_string, split_token_keyword_list, title_case_word,
@@ -34,7 +35,10 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         return None;
     }
 
-    let mut spec = AnimationSpec::default();
+    let mut spec = AnimationSpec {
+        all_creature_types: animation_grants_all_creature_types(&lower),
+        ..AnimationSpec::default()
+    };
     let mut rest = text.trim().trim_end_matches('.');
 
     // Check for ability-loss suffixes using pre-lowered text
@@ -158,6 +162,7 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         && spec.types.is_empty()
         && spec.supertypes.is_empty()
         && !spec.remove_all_abilities
+        && !spec.all_creature_types
     {
         None
     } else {
@@ -231,6 +236,9 @@ pub(crate) fn animation_modifications(
         modifications.push(ContinuousModification::AddKeyword {
             keyword: keyword.clone(),
         });
+    }
+    if spec.all_creature_types {
+        modifications.push(ContinuousModification::AddAllCreatureTypes);
     }
     for type_name in &spec.types {
         if let Ok(core_type) = CoreType::from_str(type_name) {
@@ -428,7 +436,7 @@ fn parse_base_pt_trailing_keywords(input: &str) -> OracleResult<'_, Vec<Keyword>
     let (rest, raw_clause) = take_till(|c| c == '"' || c == '.').parse(rest)?;
     let keywords = split_token_keyword_list(raw_clause.trim())
         .into_iter()
-        .filter_map(map_token_keyword)
+        .filter_map(map_animation_keyword)
         .collect();
     Ok((rest, keywords))
 }
@@ -913,6 +921,34 @@ fn parse_animation_type_parts(text: &str, infer_creature: bool) -> (Vec<Supertyp
     (supertypes, types)
 }
 
+/// Animation keyword mapper: identical to `map_token_keyword` except that
+/// "all creature types" is not a keyword — it is the layer-4 type grant
+/// recorded on `AnimationSpec::all_creature_types` (CR 205.3 + CR 613.1d).
+fn map_animation_keyword(text: &str) -> Option<Keyword> {
+    if is_all_creature_types_phrase(text) {
+        return None;
+    }
+    map_token_keyword(text)
+}
+
+/// CR 205.3 + CR 613.1d: whether an animation clause grants "all creature
+/// types" ("with all creature types", "has/gains all creature types"). The
+/// leading verb distinguishes it from "loses all creature types".
+fn animation_grants_all_creature_types(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |i| {
+        let (i, _) = alt((
+            tag("with "),
+            tag("has "),
+            tag("have "),
+            tag("gains "),
+            tag("gain "),
+        ))
+        .parse(i)?;
+        tag("all creature types").parse(i)
+    })
+    .is_some()
+}
+
 fn split_animation_keyword_clause(text: &str) -> (&str, Vec<Keyword>) {
     const NEEDLE: &str = " with ";
     let lower = text.to_lowercase();
@@ -944,7 +980,7 @@ fn split_animation_keyword_clause(text: &str) -> (&str, Vec<Keyword>) {
     let keyword_text = strip_still_a_type_rider(keyword_text);
     let keywords = split_token_keyword_list(keyword_text)
         .into_iter()
-        .filter_map(map_token_keyword)
+        .filter_map(map_animation_keyword)
         .collect();
     (prefix, keywords)
 }
@@ -1051,7 +1087,10 @@ pub(crate) fn split_animation_conjunct_clause(text: &str) -> Option<(&str, &str)
 /// Reuses the same `split_token_keyword_list` + `map_token_keyword` pair that
 /// [`split_animation_keyword_clause`] uses for the `" with "` tail — the two
 /// clause shapes are grammatical siblings and must not drift apart.
-pub(crate) fn parse_animation_conjunct_keywords(tail: &str) -> Option<Vec<Keyword>> {
+pub(crate) fn parse_animation_conjunct_keywords(
+    tail: &str,
+) -> Option<Vec<crate::types::ability::ContinuousModification>> {
+    use crate::types::ability::ContinuousModification;
     if peek(tag::<_, _, OracleError<'_>>("\"")).parse(tail).is_ok() {
         return None;
     }
@@ -1064,12 +1103,20 @@ pub(crate) fn parse_animation_conjunct_keywords(tail: &str) -> Option<Vec<Keywor
     if tokens.is_empty() {
         return None;
     }
-    let keywords: Vec<Keyword> = tokens
+    // CR 205.3 + CR 613.1d: "all creature types" is a layer-4 type grant, not a
+    // keyword; every other fragment must map to a keyword.
+    tokens
         .iter()
         .copied()
-        .filter_map(map_token_keyword)
-        .collect();
-    (keywords.len() == tokens.len()).then_some(keywords)
+        .map(|token| {
+            if is_all_creature_types_phrase(token) {
+                Some(ContinuousModification::AddAllCreatureTypes)
+            } else {
+                map_animation_keyword(token)
+                    .map(|keyword| ContinuousModification::AddKeyword { keyword })
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2034,5 +2081,32 @@ mod test_den_bugbear {
             }),
             "must include SetToughnessDynamic(SourcePower)"
         );
+    }
+}
+
+#[cfg(test)]
+mod test_all_creature_types_grant {
+    use super::*;
+    use crate::types::ability::ContinuousModification;
+
+    /// CR 205.3 + CR 613.1d: "with all creature types" (Mutavault) is a layer-4
+    /// type grant on the animation spec, never the Changeling keyword.
+    #[test]
+    fn animation_with_all_creature_types_is_type_grant() {
+        let mut ctx = ParseContext::default();
+        let spec = parse_animation_spec("a 2/2 creature with all creature types", &mut ctx)
+            .expect("animation spec");
+        assert!(spec.all_creature_types);
+        assert!(spec.keywords.is_empty(), "{:?}", spec.keywords);
+        let mods = animation_modifications(&spec);
+        assert!(mods.contains(&ContinuousModification::AddAllCreatureTypes));
+    }
+
+    /// "loses all creature types" is a removal, not a grant.
+    #[test]
+    fn lose_all_creature_types_is_not_a_grant() {
+        assert!(!animation_grants_all_creature_types(
+            "becomes a 3/3 and loses all creature types"
+        ));
     }
 }
