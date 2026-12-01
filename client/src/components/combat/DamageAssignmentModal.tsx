@@ -64,6 +64,7 @@ function damageShortcuts(
 /** The modal's Confirm gate: mirrors the validator's checks, which stay authoritative. */
 function draftIsConfirmable(
   data: AssignCombatDamage["data"],
+  normalTotal: number,
   amounts: readonly number[],
   trampleDamage: number,
   controllerDamage: number,
@@ -81,7 +82,7 @@ function draftIsConfirmable(
   // CR 702.19c: Must assign at least PW loyalty before controller spillover.
   const loyaltyMet = !isOverPw || controllerDamage === 0 ||
     trampleDamage >= (data.pw_loyalty ?? 0);
-  return total === data.total_damage && trampleLethalMet && loyaltyMet;
+  return total === normalTotal && trampleLethalMet && loyaltyMet;
 }
 
 export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data"] }) {
@@ -96,6 +97,22 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
   );
   // The engine supplies the complete one-tap draft for this prompt.
   const suggestion = useGameStore((s) => s.gameState?.derived?.combat_damage_suggestion);
+  const projectedNormalTotal = useGameStore((s) => {
+    for (const { response, surfaces } of s.viewerInteraction?.opportunities ?? []) {
+      if (response.type !== "schema") continue;
+      const { spec, candidates } = response.data;
+      if (spec.type !== "assignDamage" || !surfaces.some((surface) =>
+        surface.type === "object" && surface.data.role === "source" &&
+        surface.data.reference === String(data.attacker_id)
+      )) continue;
+      // Earlier projections could report the attacker's power for an empty form.
+      return candidates.length === 0 ? 0 : spec.data.total;
+    }
+    return undefined;
+  });
+  // Legacy prompts without a matching projection supply the amount and rows directly.
+  const normalTotal = projectedNormalTotal ??
+    (data.blockers.length > 0 || data.trample != null ? data.total_damage : 0);
   const lethalFirstTitle = t("combat.lethalFirstTitle");
 
   const modes = data.assignment_modes ?? normalAssignmentModes;
@@ -113,16 +130,16 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
   const isOverPw = data.trample === "OverPlaneswalkers" && data.pw_controller != null;
   const blockerTotal = amounts.reduce((acc, n) => acc + n, 0);
   const total = blockerTotal + trampleDamage + controllerDamage;
-  const remaining = data.total_damage - total;
-  const showSplit = mode === "Normal" && (data.blockers.length > 0 || data.trample != null);
+  const remaining = normalTotal - total;
+  const showSplit = mode === "Normal" && normalTotal > 0;
   const isValid = mode !== undefined && modes.includes(mode) &&
-    (!showSplit || draftIsConfirmable(data, amounts, trampleDamage, controllerDamage));
+    (!showSplit || draftIsConfirmable(data, normalTotal, amounts, trampleDamage, controllerDamage));
   // The engine's suggestion is available when the normal split form can confirm it.
   const suggestedAmounts = showSplit && suggestion &&
     data.blockers.map(({ blocker_id }) =>
       suggestion.assignments.find(([id]) => id === blocker_id)?.[1] ?? 0);
   const suggestedDraft = suggestion && suggestedAmounts &&
-    draftIsConfirmable(data, suggestedAmounts, suggestion.trample_damage, suggestion.controller_damage)
+    draftIsConfirmable(data, normalTotal, suggestedAmounts, suggestion.trample_damage, suggestion.controller_damage)
     ? { amounts: suggestedAmounts, trample: suggestion.trample_damage, controller: suggestion.controller_damage }
     : undefined;
   // CR 702.19b: ordinary trample's excess goes to whatever the creature is
@@ -164,7 +181,7 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
     <ChoiceOverlay
       title={mode === "Normal" && !showSplit
         ? t("combat.noDamageToAssignTitle")
-        : t("combat.assignDamageTitle", { amount: data.total_damage })}
+        : t("combat.assignDamageTitle", { amount: mode === "Normal" ? normalTotal : data.total_damage })}
       subtitle={showSplit
         ? t("combat.assignDamageSubtitle", { name: getName(data.attacker_id), remaining })
         : getName(data.attacker_id)}

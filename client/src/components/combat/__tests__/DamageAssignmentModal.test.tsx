@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { InteractionDamageAssignmentMode, InteractionSubmission } from "../../../adapter/generated/interaction";
+import type { InteractionChoiceId, InteractionDamageAssignmentMode, InteractionId, InteractionResponseSpec, InteractionSubmission, ViewerInteraction } from "../../../adapter/generated/interaction";
 import type { CombatDamageAssignmentMode, CombatDamageSplit, GameAction, GameObject, WaitingFor } from "../../../adapter/types.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -55,6 +55,7 @@ function setCombatObjects() {
 type DamageWaitingFor = Extract<WaitingFor, { type: "AssignCombatDamage" }>;
 type DamagePrompt = DamageWaitingFor["data"];
 type DamageAction = Extract<GameAction, { type: "AssignCombatDamage" }>;
+type DamageSpec = Extract<InteractionResponseSpec, { type: "assignDamage" }>;
 
 const modeLabels = {
   Normal: "Assign damage normally",
@@ -74,16 +75,54 @@ const expectedModes = {
 } as const satisfies Record<string, readonly CombatDamageAssignmentMode[]>;
 
 type CombatBoard = keyof typeof expectedModes;
-type PromptSubmissions<Board, Prompt, Action> = {
+type PromptSubmissions<Board, Prompt, Action, Spec extends InteractionResponseSpec> = {
   board: Board;
   prompt: Prompt;
+  responseSpec: Spec;
+  candidateIds: InteractionChoiceId[];
   cases: { action: Action; submission: InteractionSubmission }[];
 };
 
 const submissions = JSON.parse(readFileSync(resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../../../fixtures/adapter-contract/combat_damage_submissions.json",
-), "utf8")) as PromptSubmissions<CombatBoard, DamageWaitingFor, DamageAction>[];
+), "utf8")) as PromptSubmissions<CombatBoard, DamageWaitingFor, DamageAction, DamageSpec>[];
+
+function damageInteraction(
+  prompt: DamagePrompt,
+  spec: DamageSpec,
+  candidateIds: InteractionChoiceId[],
+  interactionId: InteractionId,
+): ViewerInteraction {
+  const { total } = spec.data;
+  return {
+    waitingForKind: { code: "assignDamage", simultaneous: null, terminal: false },
+    authorizedSubmitters: [prompt.player],
+    canSubmit: true,
+    autoPassRecommended: false,
+    opportunities: [{
+      interactionId,
+      response: {
+        type: "schema",
+        data: {
+          spec,
+          candidates: candidateIds.map((id) => ({ id, surfaces: [], status: { type: "available" } })),
+        },
+      },
+      surfaces: [{
+        type: "object",
+        data: {
+          role: "source", reference: String(prompt.attacker_id), index: null,
+          name: null, zone: "battlefield", controller: null, power: null, tapped: null,
+        },
+      }],
+      progress: { selected: 0, minimum: total, maximum: total, aggregate: 0, confirmable: total === 0 },
+    }],
+    attachmentFans: {},
+    attachmentViews: {},
+    availability: { type: "inputRequired" },
+  };
+}
 
 const playerTarget = { type: "Player", data: 1 } as const;
 const planeswalkerTarget = { type: "Planeswalker", data: 30 } as const;
@@ -154,22 +193,25 @@ describe("DamageAssignmentModal", () => {
 
   afterEach(() => {
     cleanup();
-    useGameStore.setState({ gameState: null });
+    useGameStore.setState({ gameState: null, viewerInteraction: null });
   });
 
   describe("shared combat damage submissions", () => {
     it("covers each printed board and every mode offered on it exactly once", () => {
       expect(submissions.map(({ board }) => board).sort()).toEqual(Object.keys(expectedModes).sort());
-      for (const { board, prompt, cases } of submissions) {
+      for (const { board, prompt, responseSpec, cases } of submissions) {
         expect(prompt.data.assignment_modes?.slice().sort()).toEqual(expectedModes[board]);
+        expect(responseSpec.data.modes.slice().sort()).toEqual(expectedModes[board].map(
+          (mode) => submissionModes[mode],
+        ).sort());
         expect(cases.map(({ action }) => action.data.mode).sort()).toEqual(expectedModes[board]);
       }
     });
 
-    it.each(submissions.flatMap(({ board, prompt, cases }) => cases.map(({ action, submission }) => ({
-      board, prompt, action, submission, mode: action.data.mode,
+    it.each(submissions.flatMap(({ board, prompt, responseSpec, candidateIds, cases }) => cases.map(({ action, submission }) => ({
+      board, prompt, responseSpec, candidateIds, action, submission, mode: action.data.mode,
       suggestion: cases.find(({ action }) => action.data.mode === "Normal")?.action.data,
-    }))))("dispatches $mode on $board", ({ board, prompt, action, submission, mode, suggestion }) => {
+    }))))("dispatches $mode on $board", ({ board, prompt, responseSpec, candidateIds, action, submission, mode, suggestion }) => {
       const { data } = prompt;
       const attacker = gameObjectFactory.creature(2, 2).onBattlefield().ownedBy(0)
         .named(board === "bearsDoubleBlocked" ? "Grizzly Bears" : "Lone Wolf")
@@ -179,6 +221,7 @@ describe("DamageAssignmentModal", () => {
         .named(board === "bandingBlocker" ? "Benalish Hero" : "Horned Turtle")
         .withId(blocker_id).build());
       useGameStore.setState({
+        viewerInteraction: damageInteraction(data, responseSpec, candidateIds, submission.interactionId),
         gameState: buildGameState({
           objects: buildObjectMap(attacker, ...blockers),
           derived: {
@@ -246,6 +289,52 @@ describe("DamageAssignmentModal", () => {
       fireEvent.click(confirm);
       fireEvent.click(confirm);
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+    });
+
+    it("uses the projected ordinary total for the active attacker", () => {
+      const fixture = submissions.find(({ board }) => board === "bearsDoubleBlocked");
+      if (!fixture) throw new Error("Missing the ordinary damage fixture");
+      const { prompt, responseSpec, candidateIds, cases: [{ action, submission }] } = fixture;
+      const data = { ...prompt.data, total_damage: 3 };
+      const current = damageInteraction(data, responseSpec, candidateIds, submission.interactionId);
+      const stale = damageInteraction(
+        { ...data, attacker_id: 99 },
+        { ...responseSpec, data: { ...responseSpec.data, total: 1 } },
+        candidateIds,
+        "prior.0.1" as InteractionId,
+      );
+      useGameStore.setState({
+        viewerInteraction: { ...current, opportunities: [...stale.opportunities, ...current.opportunities] },
+      });
+      render(<DamageAssignmentModal data={data} />);
+
+      expect(screen.getByRole("heading", { name: "Assign 2 Combat Damage" })).toBeInTheDocument();
+      expect(button("Assign Damage")).toBeDisabled();
+      for (const increment of screen.getAllByRole("button", { name: "+" })) fireEvent.click(increment);
+      expect(button("Assign Damage")).toBeEnabled();
+      fireEvent.click(button("Assign Damage"));
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+    });
+
+    it.each(["older projection", "no projection"])("confirms an empty ordinary split with %s", (projection) => {
+      const fixture = submissions.find(({ board }) => board === "lastBlockerGone");
+      if (!fixture) throw new Error("Missing the empty damage fixture");
+      const { prompt: { data }, responseSpec, candidateIds, cases: [{ submission }] } = fixture;
+      if (projection === "older projection") {
+        useGameStore.setState({
+          viewerInteraction: damageInteraction(
+            data,
+            { ...responseSpec, data: { ...responseSpec.data, total: data.total_damage } },
+            candidateIds,
+            submission.interactionId,
+          ),
+        });
+      }
+      render(<DamageAssignmentModal data={data} />);
+
+      expect(screen.getByRole("radio", { name: modeLabels.Normal })).toBeChecked();
+      expect(screen.getByRole("heading", { name: "No Combat Damage to Assign" })).toBeInTheDocument();
+      confirmDamage([]);
     });
 
     it("treats an older prompt with no mode list as normal-only", () => {

@@ -14,6 +14,11 @@
         "attack_target": { "type": "Player", "data": 1 }
       }
     },
+    "responseSpec": {
+      "type": "assignDamage",
+      "data": { "total": 2, "modes": ["normal", "asThoughUnblocked"], "confirm": "explicit" }
+    },
+    "candidateIds": ["i-combat.0.1.a0"],
     "cases": [
       {
         "action": {
@@ -64,6 +69,11 @@
         "attack_target": { "type": "Player", "data": 1 }
       }
     },
+    "responseSpec": {
+      "type": "assignDamage",
+      "data": { "total": 2, "modes": ["normal"], "confirm": "explicit" }
+    },
+    "candidateIds": ["i-combat.0.1.a0", "i-combat.0.1.a1"],
     "cases": [
       {
         "action": {
@@ -98,6 +108,11 @@
         "attack_target": { "type": "Player", "data": 1 }
       }
     },
+    "responseSpec": {
+      "type": "assignDamage",
+      "data": { "total": 0, "modes": ["normal", "asThoughUnblocked"], "confirm": "explicit" }
+    },
+    "candidateIds": [],
     "cases": [
       {
         "action": {
@@ -148,6 +163,11 @@
         "attack_target": { "type": "Player", "data": 1 }
       }
     },
+    "responseSpec": {
+      "type": "assignDamage",
+      "data": { "total": 2, "modes": ["normal", "asThoughUnblocked"], "confirm": "explicit" }
+    },
+    "candidateIds": ["i-combat.0.1.a0"],
     "cases": [
       {
         "action": {

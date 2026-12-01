@@ -14,8 +14,9 @@ use engine::types::game_state::CombatDamageAssignmentMode::{AsThoughUnblocked, N
 use engine::types::game_state::{CombatDamageAssignmentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
-    InteractionDamageAssignmentMode, InteractionOpportunityResponse, InteractionReasonCode,
-    InteractionResponse, InteractionResponseSpec, InteractionSessionId,
+    InteractionChoiceId, InteractionDamageAssignmentMode, InteractionOpportunityResponse,
+    InteractionPresentationSurface, InteractionReasonCode, InteractionResponse,
+    InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
     InteractionShortcutDecision, InteractionSubmission,
 };
 use engine::types::phase::Phase;
@@ -84,9 +85,12 @@ fn shortcut_allocation_submission_fixture_matches_curated_client_contract() {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PromptSubmissions<Board> {
     board: Board,
     prompt: WaitingFor,
+    response_spec: InteractionResponseSpec,
+    candidate_ids: Vec<InteractionChoiceId>,
     cases: Vec<SubmissionCase>,
 }
 
@@ -149,7 +153,7 @@ fn combat_damage_submissions_cover_all_modes_on_live_offers() {
         );
         let expected_modes: &[_] = match board {
             BearsDoubleBlocked => &[Normal],
-            _ => &[Normal, AsThoughUnblocked],
+            LoneWolfBlocked | LastBlockerGone | BandingBlocker => &[Normal, AsThoughUnblocked],
         };
         assert_modes(assignment_modes.iter().copied(), expected_modes);
         assert_eq!(
@@ -167,12 +171,26 @@ fn combat_damage_submissions_cover_all_modes_on_live_offers() {
             panic!("expected one damage offer for {board:?}");
         };
         let InteractionOpportunityResponse::Schema {
-            spec: InteractionResponseSpec::AssignDamage { total, modes, .. },
-            ..
+            spec: spec @ InteractionResponseSpec::AssignDamage { total, modes, .. },
+            candidates,
         } = &offer.response
         else {
             panic!("expected an assignment schema for {board:?}");
         };
+        let attacker_reference = attacker.0.to_string();
+        assert!(offer.surfaces.iter().any(|surface| matches!(
+            surface,
+            InteractionPresentationSurface::Object { role: InteractionRoleCode::Source, reference, .. }
+                if reference == &attacker_reference
+        )));
+        assert_eq!(*spec, fixture.response_spec, "{board:?}");
+        assert!(
+            candidates
+                .iter()
+                .map(|candidate| &candidate.id)
+                .eq(&fixture.candidate_ids),
+            "{board:?}"
+        );
         assert_modes(modes.iter().copied().map(action_mode), expected_modes);
         let empty_normal = board == LastBlockerGone;
         assert_eq!(*total, if empty_normal { 0 } else { 2 });
