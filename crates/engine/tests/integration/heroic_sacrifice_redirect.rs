@@ -25,7 +25,9 @@ use super::rules::damage_ability;
 use engine::game::effects::deal_damage;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::game_state::WaitingFor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -148,6 +150,11 @@ fn heroic_sacrifice_draws_with_no_recipient_for_the_counters() {
     let mut runner = scenario.build();
 
     runner.cast(spell).target_objects(&[protector]).resolve();
+    assert_eq!(
+        hand_count(&runner, P0),
+        1,
+        "resolving the spell draws nothing (only Murder remains)"
+    );
     runner.cast(murder).target_objects(&[protector]).resolve();
 
     assert_eq!(
@@ -163,6 +170,101 @@ fn heroic_sacrifice_draws_with_no_recipient_for_the_counters() {
     assert!(
         runner.state().stack.is_empty(),
         "nothing stranded on the stack"
+    );
+}
+
+/// CR 115.6 + CR 603.3d: "up to one target" with a legal recipient present
+/// offers an explicit decline. The trigger resolves with zero targets: no
+/// counters move and the chained draw still happens.
+///
+/// Revert guard: without the zero-minimum slot the prompt demands a
+/// recipient (or the trigger never reaches the stack), so the decline path
+/// cannot resolve and the hand count stays 0.
+#[test]
+fn heroic_sacrifice_draws_when_recipient_declined() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Filler A", "Filler B"]);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Heroic Sacrifice", true, HEROIC_SACRIFICE_TEXT)
+        .id();
+    let protector = scenario
+        .add_creature(P0, "Chosen Creature", 2, 2)
+        .with_plus_counters(2)
+        .id();
+    let recipient = scenario.add_creature(P0, "Recipient", 2, 2).id();
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(spell).target_objects(&[protector]).resolve();
+    assert_eq!(
+        hand_count(&runner, P0),
+        1,
+        "resolving the spell draws nothing (only Murder remains)"
+    );
+    runner.cast(murder).target_objects(&[protector]).commit();
+
+    // Hand-drive: the delayed trigger must OFFER the recipient, then accept
+    // an explicit decline.
+    let mut saw_offer = false;
+    for _ in 0..40 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order: Vec<usize> = (0..triggers.len()).collect();
+                let _ = runner.act(GameAction::OrderTriggers { order });
+            }
+            WaitingFor::TriggerTargetSelection {
+                player,
+                target_slots,
+                ..
+            } if player == P0 => {
+                assert!(
+                    target_slots[0]
+                        .legal_targets
+                        .contains(&TargetRef::Object(recipient)),
+                    "the legal recipient must be offered; got {:?}",
+                    target_slots[0].legal_targets
+                );
+                saw_offer = true;
+                runner
+                    .act(GameAction::ChooseTarget { target: None })
+                    .expect("declining the recipient is legal");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while declining: {other:?}"),
+        }
+    }
+
+    assert!(saw_offer, "the trigger must offer its recipient");
+    assert!(
+        runner.state().stack.is_empty(),
+        "nothing stranded on the stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "back to priority after resolution"
+    );
+    assert_eq!(
+        runner.state().objects[&protector].zone,
+        Zone::Graveyard,
+        "the chosen creature died"
+    );
+    assert_eq!(
+        hand_count(&runner, P0),
+        1,
+        "the declined trigger still draws exactly one card"
+    );
+    assert_eq!(
+        counters(&runner, recipient),
+        0,
+        "a declined recipient gains no counters"
     );
 }
 

@@ -246,23 +246,46 @@ fn heroic_sacrifice_draw_nests_inside_the_delayed_payload() {
     // Verbatim Heroic Sacrifice (Scryfall).
     let text = "Choose target creature you control. Until end of turn, all damage that would be dealt to you and creatures you control is dealt to the chosen creature instead (if it's still on the battlefield). When that creature dies this turn, put its counters on up to one target creature you control and draw a card.";
     let parsed = parse(text, "Heroic Sacrifice", &[], &["Instant"], &[]);
-    let mut node = parsed.abilities.first().expect("spell ability");
-    let delayed = loop {
-        match node.effect.as_ref() {
-            Effect::Draw { .. } => {
-                panic!("draw must not resolve with the spell body")
-            }
-            Effect::CreateDelayedTrigger { effect, .. } => break (node, effect),
-            // The known spell-body prefix: targeting declaration + redirection shield.
-            Effect::TargetOnly { .. } | Effect::CreateDamageReplacement { .. } => {}
-            other => panic!("unexpected effect in the spell body: {other:?}"),
-        }
-        node = node
-            .sub_ability
-            .as_deref()
-            .expect("delayed trigger in chain");
+    // Exact spell-body prefix in order: targeting declaration, redirection
+    // shield, then the delayed trigger. A missing, repeated, reordered,
+    // unexpected, or draw node fails here — the draw cannot resolve with the
+    // spell body because the body is exactly these three nodes.
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, no extra root"
+    );
+    let head = parsed.abilities.first().expect("spell ability");
+    assert!(
+        matches!(head.effect.as_ref(), Effect::TargetOnly { .. }),
+        "spell body opens with the targeting declaration, got {:?}",
+        head.effect
+    );
+    let shield = head
+        .sub_ability
+        .as_deref()
+        .expect("redirection shield follows the declaration");
+    assert!(
+        matches!(
+            shield.effect.as_ref(),
+            Effect::CreateDamageReplacement { .. }
+        ),
+        "redirection shield follows the declaration, got {:?}",
+        shield.effect
+    );
+    let delayed_node = shield
+        .sub_ability
+        .as_deref()
+        .expect("delayed trigger follows the shield");
+    let Effect::CreateDelayedTrigger {
+        effect: payload, ..
+    } = delayed_node.effect.as_ref()
+    else {
+        panic!(
+            "delayed trigger follows the shield, got {:?}",
+            delayed_node.effect
+        );
     };
-    let (delayed_node, payload) = delayed;
     assert!(
         matches!(payload.effect.as_ref(), Effect::MoveCounters { .. }),
         "payload head is the counter move, got {:?}",
@@ -285,6 +308,10 @@ fn heroic_sacrifice_draw_nests_inside_the_delayed_payload() {
         matches!(nested.effect.as_ref(), Effect::Draw { .. }),
         "payload tail is the draw, got {:?}",
         nested.effect
+    );
+    assert!(
+        nested.sub_ability.is_none(),
+        "the draw is the final node inside the delayed payload"
     );
     assert!(
         delayed_node.sub_ability.is_none(),
@@ -445,6 +472,74 @@ fn ravens_warning_ii_look_and_draw_stay_in_the_watcher() {
         effect.sub_ability.is_some(),
         "the payload nests instead of splitting, got {:?}",
         effect.effect
+    );
+    assert!(root.sub_ability.is_none(), "no split sibling");
+}
+
+/// CR 603.7b + CR 608.2c: the printed Naked Time chapter II keeps its
+/// bare-and payload whole through production Saga chapter parsing — the
+/// counter and the haste nest inside the watcher instead of splitting, and
+/// the haste lands on the entering creature (the triggering source), not the
+/// Saga itself. Previously the haste split out as a self-affecting sibling.
+#[test]
+fn naked_time_ii_counter_and_haste_stay_in_the_watcher() {
+    use crate::types::ability::Duration;
+    use crate::types::ability::TargetFilter;
+    let parsed = parse(
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Search your library for a basic Mountain card, put it onto the battlefield tapped, then shuffle.\nII — Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.\nIII — Sacrifice a land.",
+        "The Naked Time",
+        &[],
+        &["Enchantment"],
+        &["Saga"],
+    );
+    let chapter = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.counter_filter.as_ref().and_then(|f| f.threshold) == Some(2))
+        .expect("chapter II trigger");
+    let root = chapter.execute.as_deref().expect("chapter effect");
+    let Effect::CreateDelayedTrigger { effect, .. } = root.effect.as_ref() else {
+        panic!("chapter II must be a watcher, got {:?}", root.effect);
+    };
+    assert!(
+        matches!(
+            root.duration,
+            Some(crate::types::ability::Duration::UntilEndOfTurn)
+        ),
+        "the watcher carries until-end-of-turn, got {:?}",
+        root.duration,
+    );
+    let Effect::PutCounter { target, .. } = effect.effect.as_ref() else {
+        panic!("counter heads the payload, got {:?}", effect.effect);
+    };
+    assert!(
+        matches!(target, TargetFilter::TriggeringSource),
+        "the counter lands on the entering creature, got {target:?}",
+    );
+    let haste = effect
+        .sub_ability
+        .as_deref()
+        .expect("haste nested in payload");
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = haste.effect.as_ref()
+    else {
+        panic!("haste tails the payload, got {:?}", haste.effect);
+    };
+    let grant = static_abilities
+        .iter()
+        .find(|definition| {
+            definition
+                .modifications
+                .contains(&ContinuousModification::AddKeyword {
+                    keyword: Keyword::Haste,
+                })
+        })
+        .expect("the tail grants haste");
+    assert!(
+        matches!(grant.affected, Some(TargetFilter::TriggeringSource)),
+        "the haste lands on the entering creature, not the Saga, got {:?}",
+        grant.affected,
     );
     assert!(root.sub_ability.is_none(), "no split sibling");
 }
