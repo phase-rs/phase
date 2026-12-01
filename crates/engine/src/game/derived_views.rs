@@ -21,7 +21,8 @@ use crate::analysis::resource::ResourceAxis;
 use crate::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
-    combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split, ExcessRoute,
+    combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
+    normal_assignment_total, ExcessRoute,
 };
 use crate::game::effects::deal_damage::DamageContext;
 use crate::game::filter::{matches_target_filter, FilterContext};
@@ -1188,6 +1189,11 @@ pub struct DerivedViews {
     /// outside that prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combat_damage_suggestion: Option<CombatDamageSplit>,
+
+    /// CR 510.1c + CR 702.19b: the total for normal assignment on the open
+    /// `WaitingFor::AssignCombatDamage` prompt, including zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat_damage_normal_total: Option<u32>,
 }
 
 /// Serialize-only wrapper. The wire shape is
@@ -1862,6 +1868,15 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
         unblocked_attack_previews: unblocked_attack_previews(state),
         attack_targets: attack_targets(state),
         combat_damage_suggestion: combat_damage_suggestion(state),
+        combat_damage_normal_total: match &state.waiting_for {
+            WaitingFor::AssignCombatDamage {
+                total_damage,
+                blockers,
+                trample,
+                ..
+            } => Some(normal_assignment_total(*total_damage, blockers, *trample)),
+            _ => None,
+        },
         ..DerivedViews::default()
     };
 

@@ -26167,8 +26167,9 @@ pub enum WaitingFor {
         attacker_id: ObjectId,
         total_damage: u32,
         blockers: Vec<DamageSlot>,
-        /// Available combat-damage assignment modes for this attacker.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        /// Available combat-damage assignment modes for this attacker. A missing
+        /// list in an older snapshot restores the historical normal assignment.
+        #[serde(default = "default_combat_damage_assignment_modes")]
         assignment_modes: Vec<CombatDamageAssignmentMode>,
         /// CR 702.19: Which trample variant applies (None = no trample).
         trample: Option<crate::game::combat::TrampleKind>,
@@ -26426,6 +26427,10 @@ pub enum CombatDamageAssignmentMode {
     #[default]
     Normal,
     AsThoughUnblocked,
+}
+
+fn default_combat_damage_assignment_modes() -> Vec<CombatDamageAssignmentMode> {
+    vec![CombatDamageAssignmentMode::Normal]
 }
 
 /// CR 510.4: which of the two combat-damage sub-steps a simultaneous batch
