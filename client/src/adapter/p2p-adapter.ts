@@ -70,7 +70,6 @@ import type {
   SeatKind,
   SeatMutation,
   SeatState,
-  SeatDelta,
   SeatMutationResult,
   SeatView,
 } from "../multiplayer/seatTypes";
@@ -2402,7 +2401,7 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
-  async applySeatMutation(mutation: SeatMutation, onApplied?: (delta: SeatDelta) => void): Promise<void> {
+  async applySeatMutation(mutation: SeatMutation): Promise<void> {
     await this.enqueuePregameOp(async () => {
       this.assertNotDisposed();
       if (!this.ownsAuthority()) return;
@@ -2467,7 +2466,6 @@ export class P2PHostAdapter implements EngineAdapter {
       }
       await this.refreshPregameSeatView();
       this.saveSession();
-      onApplied?.(result.delta);
       for (const session of this.guestSessions.values()) {
         void this.send(session, { type: "seat_mutate", mutation });
       }

@@ -1,4 +1,3 @@
-import type { GameSleeveBindings } from "./gameSleeves";
 import type { FormatConfig, MatchType, PlayerId } from "../adapter/types";
 import { notifyActiveGameChange } from "./activeGameChange";
 import { sameFullSessionKey } from "./fullSessionKey";
@@ -6,8 +5,11 @@ import { sameFullSessionKey } from "./fullSessionKey";
 export const WS_SESSION_STORAGE_KEY = "phase-ws-session";
 export const WS_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 
+/** Seat zero is the host's own binding. AI bindings are keyed by submitted deck and public sleeve. */
+export type HostSleeveBindings = Partial<Record<string, readonly string[]>>;
+
 export interface WsHostSessionData {
-  localSleeves?: GameSleeveBindings;
+  localSleeves?: HostSleeveBindings;
   formatConfig: FormatConfig;
   timerSeconds: number | null;
   matchType: MatchType;

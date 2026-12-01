@@ -502,9 +502,9 @@ export function applyBackup(
   const localProfile = localPreferences && isRecord(localPreferences.state)
     ? readProfileSleeve(localPreferences.state.defaultSleeve) : null;
   const localMetadata = loadDeckMetaMap();
-  const matchingLocalDecks = Object.entries(localMetadata).filter(([name, meta]) =>
+  const matchingLocalDecks = mode === "overwrite" ? Object.entries(localMetadata).filter(([name, meta]) =>
     typeof meta?.sleeve?.choice === "object" && meta.sleeve.choice.custom &&
-    Object.prototype.hasOwnProperty.call(backup.decks, name) && localStorage.getItem(STORAGE_KEY_PREFIX + name) === backup.decks[name]);
+    Object.prototype.hasOwnProperty.call(backup.decks, name) && localStorage.getItem(STORAGE_KEY_PREFIX + name) === backup.decks[name]) : [];
 
   if (mode === "overwrite") {
     const toRemove: string[] = [];
@@ -533,13 +533,9 @@ export function applyBackup(
   let decksImported = 0;
   let decksSkippedMalformed = 0;
   const malformedKeys: string[] = [];
-  const conflictingDeckNames: string[] = [];
   for (const [name, raw] of Object.entries(backup.decks)) {
     const storageKey = STORAGE_KEY_PREFIX + name;
-    if (localDeckNamesBeforeImport.has(name)) {
-      if (localStorage.getItem(storageKey) !== raw) conflictingDeckNames.push(name);
-      continue;
-    }
+    if (localDeckNamesBeforeImport.has(name)) continue;
     if (!isParseableJson(raw)) {
       decksSkippedMalformed += 1;
       malformedKeys.push(storageKey);
@@ -602,11 +598,11 @@ export function applyBackup(
       metadata = JSON.stringify(incoming);
     }
   }
-  if (metadata !== null && conflictingDeckNames.length > 0) {
+  if (metadata !== null && localDeckNamesBeforeImport.size > 0) {
     const incoming = parseRecord<unknown>(metadata);
     if (incoming) {
       const entries = new Map(Object.entries(incoming));
-      for (const name of conflictingDeckNames) {
+      for (const name of localDeckNamesBeforeImport) {
         const local = Object.hasOwn(localMetadata, name) ? localMetadata[name] : undefined;
         const sleeve = readDeckSleeve(local?.sleeve);
         const remote = entries.get(name);
