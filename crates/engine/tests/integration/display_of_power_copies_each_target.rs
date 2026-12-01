@@ -1154,3 +1154,248 @@ fn restore_rejects_impossible_staged_spell_copy_base_count() {
     let runner = GameRunner::from_state(try_restore(saved).expect("restore the original save"));
     finish_display_copy_counts_after_copier_leaves(runner, display, bolt, shock, 1);
 }
+
+#[test]
+fn display_reopens_a_retarget_slot_when_its_chosen_player_concedes() {
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let display = spell(
+        &mut scenario,
+        "Display of Power",
+        true,
+        DISPLAY,
+        1,
+        vec![ManaCostShard::Red; 2],
+    );
+    let electrolyze = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Electrolyze",
+            true,
+            "Electrolyze deals 2 damage divided as you choose among one or two targets.\nDraw a card.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P1, "Shock", true, "Shock deals 2 damage to any target.")
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P1, ManaColor::Red);
+    }
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let mut runner = scenario.build();
+
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    runner
+        .cast(electrolyze)
+        .target_players(&[P0, P1])
+        .distribute_among(&[(TargetRef::Player(P0), 1), (TargetRef::Player(P1), 1)])
+        .commit();
+    runner.cast(shock).target_player(P0).commit();
+    runner.act(GameAction::PassPriority).expect("pass to P2");
+    runner.act(GameAction::PassPriority).expect("pass to P0");
+    cast_display(
+        &mut runner,
+        display,
+        &[electrolyze, shock],
+        &[shock, electrolyze],
+    );
+    runner.resolve_top();
+    choose_copy(&mut runner, &[electrolyze, shock], electrolyze);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget {
+            player: P0,
+            current_slot: 0,
+            ..
+        }
+    ));
+    retarget(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P2)),
+        },
+    );
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        current_slot: 1,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected Electrolyze's second retarget slot");
+    };
+
+    // CR 104.3a + CR 115.7d + CR 115.7e: P2 can concede mid-choice, and
+    // the now-illegal change must be re-asked before checking the final targets.
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget {
+            player: P0, copy_id: reopened, current_slot: 0, can_keep_rest: true, ..
+        } if reopened == copy_id
+    ));
+    assert!(copies(&runner).is_empty());
+    retarget(&mut runner, GameAction::KeepAllCopyTargets);
+    let published = retarget(&mut runner, GameAction::KeepAllCopyTargets);
+    assert_eq!(
+        published
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::SpellCopied {
+                    controller: P0,
+                    original_id,
+                    ..
+                } => Some(*original_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [electrolyze, shock]
+    );
+    assert_eq!(
+        copies(&runner),
+        [
+            (
+                "Electrolyze",
+                vec![TargetRef::Player(P0), TargetRef::Player(P1)]
+            ),
+            ("Shock", vec![TargetRef::Player(P0)]),
+        ]
+    );
+    assert!(runner.state().resolution_stack.is_empty());
+    assert_priority(&runner);
+}
+
+#[test]
+fn display_recounts_copies_when_a_concession_returns_twinning_staff() {
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::End);
+    scenario.add_card_to_library_top(P1, "Island");
+    let staff = scenario
+        .add_artifact_from_oracle(P0, "Twinning Staff", STAFF)
+        .id();
+    let display = spell(
+        &mut scenario,
+        "Display of Power",
+        true,
+        DISPLAY,
+        1,
+        vec![ManaCostShard::Red; 2],
+    );
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P2, "Shock", true, "Shock deals 2 damage to any target.")
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let steal = scenario.add_real_card(P1, "Steal Artifact", Zone::Hand, db);
+    for (player, color, count) in [
+        (P0, ManaColor::Red, 3),
+        (P1, ManaColor::Blue, 4),
+        (P2, ManaColor::Red, 2),
+    ] {
+        for _ in 0..count {
+            scenario.add_basic_land(player, color);
+        }
+    }
+    let mut runner = scenario.build();
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    runner.cast(steal).target_object(staff).resolve();
+    assert_eq!(runner.state().objects[&staff].controller, P1);
+    runner.act(GameAction::PassPriority).expect("pass to P2");
+    runner.cast(bolt).target_player(P0).commit();
+    runner.cast(shock).target_player(P0).commit();
+    runner.act(GameAction::PassPriority).expect("pass to P0");
+    cast_display(&mut runner, display, &[bolt, shock], &[shock, bolt]);
+    runner.resolve_top();
+    let WaitingFor::MemberOrderChoice {
+        player: P0,
+        choices,
+        purpose: MemberOrderPurpose::SpellCopies,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P0's initial copy order prompt");
+    };
+    assert_eq!(choices.len(), 2);
+    assert!(choices.contains(&bolt) && choices.contains(&shock));
+    assert_eq!(
+        runner
+            .state()
+            .active_repeat_for()
+            .and_then(|frame| frame.staged_copies.as_ref())
+            .map(Vec::len),
+        Some(0)
+    );
+
+    // CR 800.4a + CR 614.1 + CR 707.10: the returning Staff affects the
+    // still-unstarted copies.
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes");
+    assert_eq!(runner.state().objects[&staff].controller, P0);
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        events.extend(choose_copy(&mut runner, &[bolt, shock], bolt));
+        events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    }
+    for _ in 0..2 {
+        events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::SpellCopied {
+                    controller: P0,
+                    original_id,
+                    ..
+                } => Some(*original_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [bolt, bolt, shock, shock]
+    );
+    assert_eq!(
+        copies(&runner),
+        [
+            ("Lightning Bolt", vec![TargetRef::Player(P0)]),
+            ("Lightning Bolt", vec![TargetRef::Player(P0)]),
+            ("Shock", vec![TargetRef::Player(P0)]),
+            ("Shock", vec![TargetRef::Player(P0)]),
+        ]
+    );
+    assert!(runner.state().resolution_stack.is_empty());
+    assert_priority(&runner);
+}

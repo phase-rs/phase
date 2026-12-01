@@ -3655,10 +3655,13 @@ fn adjusted_spell_copy_count(
     copy_spell::copy_count_with_replacements(state, &bound, repetitions)
 }
 
-/// CR 614.4 + CR 707.10: a replacement applies to the new copier's unstarted
+/// CR 614.1 + CR 707.10: refresh replacements for the copier's unstarted
 /// copies. Keep the consumed prefix so prepared copies stay accounted for,
 /// including copies the departure cleanup discarded.
-fn refresh_unstarted_spell_copy_counts(state: &mut GameState) {
+fn refresh_unstarted_spell_copy_counts(
+    state: &mut GameState,
+    restored_controller: Option<PlayerId>,
+) {
     let Some(frame) = state.active_repeat_for() else {
         return;
     };
@@ -3674,12 +3677,20 @@ fn refresh_unstarted_spell_copy_counts(state: &mut GameState) {
         .iter()
         .flat_map(|&(spell, base)| {
             let started = started_counts.get(&spell).copied().unwrap_or_default();
-            let copies = adjusted_spell_copy_count(
-                state,
-                &frame.ability,
-                spell,
-                base.saturating_sub(started),
-            );
+            let copies = if restored_controller.is_some() {
+                // The restored controller inherits the remaining base instruction.
+                adjusted_spell_copy_count(
+                    state,
+                    &frame.ability,
+                    spell,
+                    base.saturating_sub(started),
+                )
+            } else {
+                // For the same copier, account for started copies against the
+                // replacement-adjusted total, including any bonus still owed.
+                adjusted_spell_copy_count(state, &frame.ability, spell, base)
+                    .saturating_sub(started)
+            };
             std::iter::repeat_n(spell, copies)
         })
         .collect();
@@ -3688,6 +3699,17 @@ fn refresh_unstarted_spell_copy_counts(state: &mut GameState) {
     frame.tracked_members.extend(remaining);
     frame.total_iterations = frame.tracked_members.len();
     frame.order_fixed = Some(next);
+}
+
+fn reopen_spell_copy_order_choice(state: &mut GameState) -> bool {
+    let Some(frame) = state.active_repeat_for() else {
+        return false;
+    };
+    let ability = frame.ability.clone();
+    let members = frame.tracked_members.clone();
+    let next = frame.next_iteration;
+    let order_fixed = frame.order_fixed;
+    open_member_order_choice(state, &ability, &members, next, order_fixed)
 }
 
 /// CR 608.2f + CR 707.10c: members are chosen and retargeted in stack
