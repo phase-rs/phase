@@ -20349,7 +20349,12 @@ fn graveyard_adventure_phrase_rejects_an_unproven_death_referent_or_duration() {
     use crate::parser::oracle_ir::context::TriggerZoneChangeProvenance;
 
     // SHAPE: both printed death triggers exercise the grant in the engine.
-    // These altered contexts exercise strict failure for their shared clause.
+    // These altered contexts exercise strict failure for their shared clause,
+    // derived from Mosswood Dreadknight ("When this creature dies, you may
+    // cast it from your graveyard as an Adventure until the end of your next
+    // turn.") and Hildibrand Manderville ("When Hildibrand Manderville dies,
+    // you may cast it from your graveyard as an Adventure until the end of your
+    // next turn.").
     let printed =
         "you may cast it from your graveyard as an Adventure until the end of your next turn.";
     let death = ParseContext {
