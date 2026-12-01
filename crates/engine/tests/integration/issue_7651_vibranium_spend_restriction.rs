@@ -417,6 +417,10 @@ fn printed_mech_crewed_attack_creates_restricted_vibranium() {
             creature_ids: vec![bears],
         })
         .expect("pay the crew cost with Grizzly Bears");
+    // CR 702.122a: crew is an activated ability, so the pay step only
+    // announces it — resolve the stack (balthier `crew()` precedent) before
+    // the Mech animates into a creature.
+    runner.advance_until_stack_empty();
     assert!(
         runner.state().objects[&mech]
             .card_types
@@ -429,6 +433,33 @@ fn printed_mech_crewed_attack_creates_restricted_vibranium() {
         .declare_attackers(&[(mech, AttackTarget::Player(P1))])
         .expect("the crewed Mech can attack");
     runner.advance_until_stack_empty();
+
+    // The sorcery-speed probe casts below need a main phase: drive out of
+    // combat with P1 declining to block (approach_my_molten_realm idiom).
+    for _ in 0..64 {
+        runner.advance_to_phase(Phase::PostCombatMain);
+        if runner.state().phase == Phase::PostCombatMain {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("declare no blockers");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            }
+            other => panic!("unexpected prompt driving to PostCombatMain: {other:?}"),
+        }
+    }
+    assert_eq!(
+        runner.state().phase,
+        Phase::PostCombatMain,
+        "the payment probes need a main phase"
+    );
 
     let post = vibranium_tokens(&runner);
     let new: Vec<ObjectId> = post
