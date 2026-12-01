@@ -1116,52 +1116,6 @@ mod tests {
         );
     }
 
-    /// CR 502.1 + CR 702.26a + CR 805.4: on a shared team turn (Two-Headed
-    /// Giant) the untap-step phasing action covers every member of the active
-    /// team, not only the representative seat: the active teammate's phasing
-    /// permanent phases out and their directly phased-out permanent phases in,
-    /// while the nonactive team's permanents are untouched.
-    #[test]
-    fn shared_team_untap_phasing_covers_every_active_teammate() {
-        use crate::types::format::FormatConfig;
-
-        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
-        state.active_player = PlayerId(0);
-        let mut events = Vec::new();
-
-        let p1_phasing = setup_creature(&mut state, "P1 Phasing", PlayerId(1));
-        let p1_away = setup_creature(&mut state, "P1 Away", PlayerId(1));
-        let p2_phasing = setup_creature(&mut state, "P2 Phasing", PlayerId(2));
-        let p2_away = setup_creature(&mut state, "P2 Away", PlayerId(2));
-        for id in [p1_phasing, p2_phasing] {
-            let obj = state.objects.get_mut(&id).unwrap();
-            obj.keywords = vec![Keyword::Phasing];
-            obj.base_keywords = vec![Keyword::Phasing];
-        }
-        phase_out_object(&mut state, p1_away, PhaseOutCause::Directly, &mut events);
-        phase_out_object(&mut state, p2_away, PhaseOutCause::Directly, &mut events);
-
-        events.clear();
-        execute_untap_step_phasing(&mut state, &mut events);
-
-        assert!(
-            state.objects[&p1_phasing].is_phased_out(),
-            "active teammate P1's phasing permanent must phase out on Team 0's untap step"
-        );
-        assert!(
-            state.objects[&p1_away].is_phased_in(),
-            "active teammate P1's phased-out permanent must phase in on Team 0's untap step"
-        );
-        assert!(
-            state.objects[&p2_phasing].is_phased_in(),
-            "nonactive P2's phasing permanent must not phase out on Team 0's untap step"
-        );
-        assert!(
-            state.objects[&p2_away].is_phased_out(),
-            "nonactive P2's phased-out permanent must stay out on Team 0's untap step"
-        );
-    }
-
     /// CR 702.26g: When the active player's untap step arrives, an aura
     /// that phased out indirectly phases back in along with its host, not
     /// on its own. Test both phase-out *and* the host-driven phase-in.

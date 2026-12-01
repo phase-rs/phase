@@ -13228,7 +13228,7 @@ fn replacement_condition_reads_filter_population(
         | ReplacementCondition::FirstTokenCreationEachTurn { .. }
         | ReplacementCondition::ExceptFirstDrawInDrawStep
         | ReplacementCondition::ClassLevelGE { .. }
-        | ReplacementCondition::DuringUntapStep
+        | ReplacementCondition::DuringUntapStep { step_owner: _ }
         | ReplacementCondition::DuringDrawStep { .. }
         | ReplacementCondition::ControllerControlsSource { .. }
         | ReplacementCondition::Unrecognized { .. } => false,

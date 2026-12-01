@@ -7125,7 +7125,9 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             acc
         }
         ReplacementCondition::ClassLevelGE { level: _ } => Axes::NONE,
-        ReplacementCondition::DuringUntapStep => Axes::NONE,
+        ReplacementCondition::DuringUntapStep { step_owner } => {
+            step_owner.as_ref().map_or(Axes::NONE, scan_player_scope)
+        }
         ReplacementCondition::DuringDrawStep { .. } => Axes::NONE,
         ReplacementCondition::ControllerControlsSource {
             source: _,

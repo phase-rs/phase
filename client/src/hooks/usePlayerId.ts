@@ -162,6 +162,14 @@ function canActForWaitingState(
   const semanticPlayer = waitingPlayer(waitingFor);
   if (semanticPlayer == null) return false;
   if (waitingFor?.type === "ResolveAllConsent") return answerIssued;
+  // CR 722.5 + CR 805.8: when the engine projects a unique authorized
+  // submitter (single-actor prompts including UntapChoice, ChooseUntapSubset,
+  // ChooseDrawStepOrder, and controlled shared-team turns), defer to it rather
+  // than comparing against active_player — a controlled teammate's prompt names
+  // the teammate, not the team's active representative.
+  if (gameState.derived?.unique_authorized_submitter != null) {
+    return gameState.derived.unique_authorized_submitter === playerId;
+  }
   if (semanticPlayer === playerId) return true;
   return gameState.turn_decision_controller === playerId && semanticPlayer === gameState.active_player;
 }

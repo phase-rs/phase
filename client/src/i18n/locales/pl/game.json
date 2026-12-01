@@ -2190,6 +2190,10 @@
     "title": "Wybierz kontrolującego przy wejściu",
     "subtitle": "Wybierz przeciwnika, który kontroluje ten permanent, gdy wchodzi na pole bitwy."
   },
+  "drawStepOrder": {
+    "title": "Wybierz kolejność dobierania",
+    "subtitle": "Wybierz członka drużyny, który dobierze kartę jako następny w tym kroku dobierania."
+  },
   "replacementDecisionOrder": {
     "title": "Wybierz, którą decyzję podjąć najpierw",
     "subtitle": "Te wybory zastąpienia zachodzą jednocześnie. Wybierz, którego dokonasz najpierw.",

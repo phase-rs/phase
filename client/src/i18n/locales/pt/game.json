@@ -2190,6 +2190,10 @@
     "title": "Escolher controlador ao entrar",
     "subtitle": "Escolha qual oponente controla esta permanente ao entrar."
   },
+  "drawStepOrder": {
+    "title": "Escolher ordem de compra",
+    "subtitle": "Escolha qual companheiro de equipe compra a próxima carta durante esta etapa de compra."
+  },
   "replacementDecisionOrder": {
     "title": "Escolha qual decisão tomar primeiro",
     "subtitle": "Estas escolhas de substituição acontecem ao mesmo tempo. Escolha qual fazer primeiro.",

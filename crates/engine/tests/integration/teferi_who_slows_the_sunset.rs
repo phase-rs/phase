@@ -1362,3 +1362,1042 @@ fn emblem_draw_waits_for_active_players_resumed_replacement_draws() {
     assert_eq!(hand_count(&runner, P1), 3);
     assert_eq!(hand_count(&runner, P0), 1);
 }
+
+/// CR 502.3 + CR 614.1a: Freyalise's Winds replaces an untap ONLY "during its
+/// controller's untap step." A wind-countered permanent untapping during an
+/// opponent's untap step via Teferi's emblem must untap normally and retain its
+/// wind counter; during its own controller's untap step, Freyalise's Winds
+/// replaces the untap by removing all wind counters and keeping it tapped.
+#[test]
+fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let teferi = scenario.add_real_card(P0, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Freyalise's Winds", Zone::Battlefield, db);
+    let plains = scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Plains", Zone::Library, db);
+        scenario.add_real_card(P1, "Island", Zone::Library, db);
+    }
+
+    let mut runner = scenario.build();
+    set_teferi_loyalty(&mut runner, teferi, 7);
+
+    // P0 resolves Teferi's −7 emblem.
+    let minus_seven = teferi_minus_seven_index(&runner, teferi);
+    runner.activate(teferi, minus_seven).resolve();
+
+    // P0 taps Plains for mana; Freyalise's Winds triggers and puts a wind counter on it.
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ActivateAbility {
+            source_id: plains,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .expect("P0 taps Plains for mana");
+    runner.advance_until_stack_empty();
+
+    let wind = CounterType::Generic("wind".to_string());
+    assert!(
+        runner.state().objects[&plains].tapped,
+        "reach: Plains is tapped before P1's turn"
+    );
+    assert_eq!(
+        runner.state().objects[&plains]
+            .counters
+            .get(&wind)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "reach: Freyalise's Winds put 1 wind counter on Plains"
+    );
+
+    // Advance to P1's upkeep: Teferi's emblem untaps Plains during P1's untap
+    // step, which is NOT Plains's controller's untap step.
+    advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P1);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert!(
+        !runner.state().objects[&plains].tapped,
+        "CR 502.3 + CR 614.1a: Plains must untap during opponent's untap step via Teferi's emblem"
+    );
+    assert_eq!(
+        runner.state().objects[&plains]
+            .counters
+            .get(&wind)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Freyalise's Winds must NOT remove the wind counter during an opponent's untap step"
+    );
+
+    // Pass priority to P0 during P1's upkeep, tap Plains again (Winds adds a
+    // second wind counter), and advance to P0's own upkeep.
+    pass_until_priority_of(&mut runner, P0);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ActivateAbility {
+            source_id: plains,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .expect("P0 taps Plains again during P1's upkeep");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&plains]
+            .counters
+            .get(&wind)
+            .copied()
+            .unwrap_or(0),
+        2,
+        "reach: Plains now carries 2 wind counters"
+    );
+
+    // During P0's own untap step, Freyalise's Winds MUST replace the untap.
+    advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert!(
+        runner.state().objects[&plains].tapped,
+        "CR 614.1a: Freyalise's Winds must replace Plains's untap during P0's own untap step"
+    );
+    assert_eq!(
+        runner.state().objects[&plains]
+            .counters
+            .get(&wind)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "Freyalise's Winds must remove all wind counters when replacing P0's own-step untap"
+    );
+}
+
+/// CR 121.2d + CR 805.6a + CR 500.6: Re-entering the draw-step turn interpreter
+/// while a 3-hero team is mid-way through `ChooseDrawStepOrder` preserves both
+/// the already-recorded first pick (`ordered: [P3]`) and the exact single set
+/// of beginning-of-draw-step triggers from a printed Howling Mine. Removing the
+/// `ChooseDrawStepOrder` re-entry guard wipes `ordered` and duplicates the
+/// Howling Mine trigger(s).
+#[test]
+fn archenemy_draw_order_reentry_preserves_recorded_choice_and_single_howling_mine_trigger() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::archenemy(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    scenario.add_real_card(P0, "Howling Mine", Zone::Battlefield, db);
+    for seat in [P0, P1, P2, P3] {
+        for _ in 0..4 {
+            scenario.add_real_card(seat, "Plains", Zone::Library, db);
+        }
+    }
+
+    let mut runner = scenario.build();
+    // Advance from Archenemy P0's main phase into the Hero team's (P1/P2/P3) draw step.
+    advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P1);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().phase, Phase::Draw);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDrawStepOrder {
+                player,
+                candidates,
+                ordered,
+            } if *player == P1 && candidates == &[P1, P2, P3] && ordered.is_empty()
+        ),
+        "reach: Hero team draw step must open ChooseDrawStepOrder for all 3 heroes; got {:?}",
+        runner.state().waiting_for
+    );
+    let initial_held_triggers = runner.state().deferred_triggers.len();
+    assert!(
+        initial_held_triggers > 0,
+        "reach: Howling Mine must have held its beginning-of-draw-step trigger(s)"
+    );
+
+    // Submit the first hero choice through the public reducer.
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::ChooseDrawStepPlayer { player: P3 },
+    )
+    .expect("P1 selects P3 first");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDrawStepOrder {
+                player,
+                candidates,
+                ordered,
+            } if *player == P1 && candidates == &[P1, P2] && ordered == &[P3]
+        ),
+        "after 1st pick, prompt must retain ordered=[P3] and remaining=[P1, P2]; got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Re-enter the draw-step turn interpreter while mid-choice.
+    let mut reentry_events = Vec::new();
+    let reentered = engine::game::turns::auto_advance(runner.state_mut(), &mut reentry_events);
+    assert!(
+        reentry_events.is_empty(),
+        "re-entry must not emit draw or step events; got {reentry_events:?}"
+    );
+    assert!(
+        matches!(
+            &reentered,
+            WaitingFor::ChooseDrawStepOrder {
+                player,
+                candidates,
+                ordered,
+            } if *player == P1 && candidates == &[P1, P2] && ordered == &[P3]
+        ),
+        "re-entry must keep recorded choice ordered=[P3] intact; got {reentered:?}"
+    );
+    assert_eq!(
+        runner.state().deferred_triggers.len(),
+        initial_held_triggers,
+        "re-entry must not hold Howling Mine's beginning-of-draw-step trigger a second time"
+    );
+
+    // Finish the draw-order choice through the public reducer.
+    let finish = apply(
+        runner.state_mut(),
+        P1,
+        GameAction::ChooseDrawStepPlayer { player: P1 },
+    )
+    .expect("P1 selects P1 second");
+    assert_eq!(
+        draw_event_players(&finish.events),
+        vec![P3, P1, P2],
+        "CR 121.2d: heroes must draw in the recorded order [P3, P1, P2]"
+    );
+    assert!(runner.state().pending_team_draw_step.is_empty());
+    assert!(runner.state().pending_draw_step_teams.is_empty());
+
+    // Resolve any trigger-ordering prompt if multiple Howling Mine triggers exist
+    // and verify the stack carries the exact initial trigger count (not doubled).
+    let mut howling_mine_triggers_on_stack = runner.state().stack.len();
+    if let WaitingFor::OrderTriggers {
+        player, triggers, ..
+    } = runner.state().waiting_for.clone()
+    {
+        howling_mine_triggers_on_stack = triggers.len();
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+        )
+        .expect("order Howling Mine triggers");
+    }
+    assert_eq!(
+        howling_mine_triggers_on_stack, initial_held_triggers,
+        "CR 500.6: exactly the original Howling Mine trigger count must reach the stack"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        initial_held_triggers,
+        "stack must contain the exact initial Howling Mine trigger count"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "draw step must settle at priority with Howling Mine trigger(s) on stack; got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 502.1 + CR 502.3 + CR 805.4: Printed cards in 4-player Two-Headed Giant
+/// exercise active teammate P1's phasing (`Teferi's Imp`), optional decline
+/// (`Vedalken Shackles`), one-step freeze expiry (`Tamiyo, the Moon Sage`), and
+/// capped untap selection (`Winter Orb`) through public actions.
+#[test]
+fn shared_team_untap_printed_cards_cover_active_teammate_phasing_optional_freeze_and_cap() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+
+    // Part A: Phasing (`Teferi's Imp`) + Optional decline (`Vedalken Shackles`)
+    // + One-step freeze expiry (`Tamiyo, the Moon Sage`).
+    {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let p1_imp = scenario.add_real_card(P1, "Teferi's Imp", Zone::Battlefield, db);
+        let p2_imp = scenario.add_real_card(P2, "Teferi's Imp", Zone::Battlefield, db);
+        let p1_shackles = scenario.add_real_card(P1, "Vedalken Shackles", Zone::Battlefield, db);
+        let p1_bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let p1_plains = scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+        let p2_tamiyo = scenario.add_real_card(P2, "Tamiyo, the Moon Sage", Zone::Battlefield, db);
+
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..8 {
+                scenario.add_real_card(seat, "Plains", Zone::Library, db);
+            }
+        }
+
+        let mut runner = scenario.build();
+        // Tap P1's Plains and Vedalken Shackles (Shackles is tapped; P1 will decline untap).
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&p1_plains)
+            .unwrap()
+            .tapped = true;
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&p1_shackles)
+            .unwrap()
+            .tapped = true;
+
+        // Advance through Team 1's draw step (answering Team 1's draw-order
+        // prompt) into Team 1's main phase so P2 can activate Tamiyo's +1 on
+        // P1's Grizzly Bears. During Team 1's untap step, P2's Teferi's Imp
+        // phases out while P1's stays phased in.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P2);
+        if let WaitingFor::ChooseDrawStepOrder {
+            player, candidates, ..
+        } = runner.state().waiting_for.clone()
+        {
+            apply(
+                runner.state_mut(),
+                player,
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                },
+            )
+            .expect("Team 1 chooses draw order");
+        }
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::PreCombatMain, P2);
+        assert_eq!(runner.state().phase, Phase::PreCombatMain);
+        assert_eq!(runner.state().active_player, P2);
+        assert!(
+            runner.state().objects[&p2_imp].is_phased_out(),
+            "CR 502.1: P2's Teferi's Imp phases out during Team 1's untap step"
+        );
+        assert!(
+            runner.state().objects[&p1_imp].is_phased_in(),
+            "P1's Teferi's Imp stays phased in during Team 1's untap step"
+        );
+
+        // P2 activates Tamiyo's +1 ("Tap target permanent. It doesn't untap
+        // during its controller's next untap step.") targeting P1's Grizzly Bears.
+        let tamiyo_plus_one = runner.state().objects[&p2_tamiyo]
+            .abilities
+            .iter()
+            .position(|a| matches!(a.cost, Some(AbilityCost::Loyalty { amount: 1 })))
+            .expect("Tamiyo's +1 ability must be present");
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::ActivateAbility {
+                source_id: p2_tamiyo,
+                ability_index: tamiyo_plus_one,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P2 activates Tamiyo +1");
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(p1_bears)],
+            },
+        )
+        .expect("P2 targets P1's Grizzly Bears");
+        runner.advance_until_stack_empty();
+        assert!(
+            runner.state().objects[&p1_bears].tapped,
+            "reach: Tamiyo's +1 tapped P1's Grizzly Bears"
+        );
+
+        // Advance into Team 0's untap step: P1's Teferi's Imp phases out AND
+        // P1 is prompted for Vedalken Shackles's optional untap choice.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
+        assert_eq!(runner.state().active_player, P0);
+        assert_eq!(runner.state().phase, Phase::Untap);
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::UntapChoice { player, candidates, .. }
+                    if *player == P1 && candidates == &[p1_shackles]
+            ),
+            "CR 502.3 + CR 805.4: Team 0's untap must prompt P1 for Vedalken Shackles; got {:?}",
+            runner.state().waiting_for
+        );
+
+        // Answer Vedalken Shackles decline through the public reducer.
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ChooseUntap {
+                object_id: p1_shackles,
+                untap: false,
+            },
+        )
+        .expect("P1 declines untapping Vedalken Shackles");
+
+        assert_eq!(
+            runner.state().phase,
+            Phase::Upkeep,
+            "answering P1's UntapChoice must complete untap and advance to Upkeep"
+        );
+        assert!(
+            runner.state().objects[&p1_imp].is_phased_out(),
+            "CR 502.1 + CR 805.4: active teammate P1's Teferi's Imp must phase out on Team 0's untap"
+        );
+        assert!(
+            runner.state().objects[&p2_imp].is_phased_out(),
+            "nonactive P2's Teferi's Imp remains phased out during Team 0's untap"
+        );
+        assert!(
+            !runner.state().objects[&p1_plains].tapped,
+            "active teammate P1's Plains must untap during Team 0's untap"
+        );
+        assert!(
+            runner.state().objects[&p1_shackles].tapped,
+            "P1's declined Vedalken Shackles must stay tapped"
+        );
+        assert!(
+            runner.state().objects[&p1_bears].tapped,
+            "Tamiyo-frozen Grizzly Bears must stay tapped on Team 0's first untap"
+        );
+        assert!(
+            runner.state().transient_continuous_effects.is_empty(),
+            "CR 502.3 + CR 805.4: Tamiyo's one-step freeze on P1's Bears must expire after Team 0's untap"
+        );
+
+        // Advance one full round back to Team 0's next untap:
+        // - P1's Teferi's Imp phases back in (triggering "Whenever this creature phases in, draw a card")
+        // - P1's Grizzly Bears untaps now that Tamiyo's freeze expired
+        // - Answer Shackles prompt with untap=true.
+        // First settle Team 0's draw step and Team 1's turn (P2's Imp phases in and triggers draw).
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P0);
+        if let WaitingFor::ChooseDrawStepOrder {
+            player, candidates, ..
+        } = runner.state().waiting_for.clone()
+        {
+            apply(
+                runner.state_mut(),
+                player,
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                },
+            )
+            .expect("Team 0 chooses draw order");
+        }
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P2);
+        runner.advance_until_stack_empty();
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P2);
+        if let WaitingFor::ChooseDrawStepOrder {
+            player, candidates, ..
+        } = runner.state().waiting_for.clone()
+        {
+            apply(
+                runner.state_mut(),
+                player,
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                },
+            )
+            .expect("Team 1 chooses draw order");
+        }
+        let p1_hand_before_phase_in = hand_count(&runner, P1);
+
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
+        assert_eq!(runner.state().phase, Phase::Untap);
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::UntapChoice { player, candidates, .. }
+                    if *player == P1 && candidates == &[p1_shackles]
+            ),
+            "reach: Shackles prompts again on Team 0's next untap; got {:?}",
+            runner.state().waiting_for
+        );
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ChooseUntap {
+                object_id: p1_shackles,
+                untap: true,
+            },
+        )
+        .expect("P1 chooses to untap Vedalken Shackles");
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        assert!(
+            runner.state().objects[&p1_imp].is_phased_in(),
+            "CR 502.1 + CR 805.4: active teammate P1's Teferi's Imp phases back in on Team 0's next untap"
+        );
+        assert!(
+            !runner.state().objects[&p1_bears].tapped,
+            "P1's Grizzly Bears untaps on Team 0's next untap once Tamiyo's freeze has expired"
+        );
+        assert!(
+            !runner.state().objects[&p1_shackles].tapped,
+            "P1's Vedalken Shackles untaps when accepted"
+        );
+        // Resolve Teferi's Imp phase-in trigger on the stack.
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            hand_count(&runner, P1),
+            p1_hand_before_phase_in + 1,
+            "Teferi's Imp printed phase-in trigger must draw 1 card for P1"
+        );
+    }
+
+    // Part B: Capped selection (`Winter Orb`) through public actions in 2HG.
+    {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        scenario.add_real_card(P2, "Winter Orb", Zone::Battlefield, db);
+        let p0_plains = scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        let p1_plains_a = scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+        let p1_plains_b = scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..6 {
+                scenario.add_real_card(seat, "Plains", Zone::Library, db);
+            }
+        }
+
+        let mut runner = scenario.build();
+        // Advance through Team 1's draw step to Team 1's main phase, tap Team 0's lands, then advance to Team 0's untap.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P2);
+        if let WaitingFor::ChooseDrawStepOrder {
+            player, candidates, ..
+        } = runner.state().waiting_for.clone()
+        {
+            apply(
+                runner.state_mut(),
+                player,
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                },
+            )
+            .expect("Team 1 chooses draw order");
+        }
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::PreCombatMain, P2);
+        assert_eq!(runner.state().phase, Phase::PreCombatMain);
+        assert_eq!(runner.state().active_player, P2);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&p0_plains)
+            .unwrap()
+            .tapped = true;
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&p1_plains_a)
+            .unwrap()
+            .tapped = true;
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&p1_plains_b)
+            .unwrap()
+            .tapped = true;
+
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
+        assert_eq!(runner.state().active_player, P0);
+        assert_eq!(runner.state().phase, Phase::Untap);
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::ChooseUntapSubset { player, group, max, .. }
+                    if *player == P1
+                        && *max == 1
+                        && group.len() == 2
+                        && group.contains(&p1_plains_a)
+                        && group.contains(&p1_plains_b)
+            ),
+            "CR 502.3 + CR 805.4: Winter Orb must prompt active teammate P1 to choose 1 of 2 lands; got {:?}",
+            runner.state().waiting_for
+        );
+
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::SelectCards {
+                cards: vec![p1_plains_a],
+            },
+        )
+        .expect("P1 selects p1_plains_a to untap under Winter Orb");
+
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        assert!(
+            !runner.state().objects[&p0_plains].tapped,
+            "P0's single Plains untaps"
+        );
+        assert!(
+            !runner.state().objects[&p1_plains_a].tapped,
+            "P1's chosen Plains untaps under Winter Orb"
+        );
+        assert!(
+            runner.state().objects[&p1_plains_b].tapped,
+            "P1's unchosen Plains stays tapped under Winter Orb"
+        );
+    }
+}
+
+/// CR 722.5 + CR 805.8: In 4-player Two-Headed Giant, when P2 resolves
+/// Mindslaver targeting P1 on Team 0 (P0/P1), P1's Vedalken Shackles
+/// `UntapChoice` on Team 0's turn projects P2 as `unique_authorized_submitter`,
+/// rejects P1's answer, and accepts P2's answer through to Upkeep.
+#[test]
+fn mindslaver_on_2hg_teammate_authorizes_controller_for_untap_choice() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let shackles = scenario.add_real_card(P1, "Vedalken Shackles", Zone::Battlefield, db);
+    let mindslaver = scenario.add_real_card(P2, "Mindslaver", Zone::Battlefield, db);
+    let p2_lands: Vec<ObjectId> = (0..4)
+        .map(|_| scenario.add_real_card(P2, "Plains", Zone::Battlefield, db))
+        .collect();
+    for seat in [P0, P1, P2, P3] {
+        for _ in 0..6 {
+            scenario.add_real_card(seat, "Plains", Zone::Library, db);
+        }
+    }
+
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&shackles)
+        .unwrap()
+        .tapped = true;
+
+    // Advance through Team 1's draw step to Team 1's main phase so P2 taps 4 lands and activates Mindslaver targeting P1.
+    advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P2);
+    if let WaitingFor::ChooseDrawStepOrder {
+        player, candidates, ..
+    } = runner.state().waiting_for.clone()
+    {
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::ChooseDrawStepPlayer {
+                player: candidates[0],
+            },
+        )
+        .expect("Team 1 chooses draw order");
+    }
+    advance_to_phase_and_turn_collecting_events(&mut runner, Phase::PreCombatMain, P2);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P2);
+    for land in p2_lands {
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::ActivateAbility {
+                source_id: land,
+                ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P2 taps Plains for Mindslaver");
+    }
+    apply(
+        runner.state_mut(),
+        P2,
+        GameAction::ActivateAbility {
+            source_id: mindslaver,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .expect("P2 activates Mindslaver");
+    apply(
+        runner.state_mut(),
+        P2,
+        GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        },
+    )
+    .expect("P2 targets teammate P1 with Mindslaver");
+    runner.advance_until_stack_empty();
+
+    // Advance into Team 0's untap step: Shackles prompts with semantic player P1.
+    advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::Untap);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::UntapChoice { player, candidates, .. }
+                if *player == P1 && candidates == &[shackles]
+        ),
+        "reach: Shackles must prompt UntapChoice naming P1; got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        engine::game::derived_views::derive_views(runner.state(), None).unique_authorized_submitter,
+        Some(P2),
+        "CR 722.5 + CR 805.8: engine must project Mindslaver controller P2 as unique_authorized_submitter"
+    );
+
+    // P1 is NOT authorized to submit the answer.
+    let p1_attempt = apply(
+        runner.state_mut(),
+        P1,
+        GameAction::ChooseUntap {
+            object_id: shackles,
+            untap: false,
+        },
+    );
+    assert!(
+        p1_attempt.is_err(),
+        "CR 722.5: controlled teammate P1 must not be allowed to answer UntapChoice"
+    );
+
+    // P2 IS authorized and advances the untap step to Upkeep.
+    apply(
+        runner.state_mut(),
+        P2,
+        GameAction::ChooseUntap {
+            object_id: shackles,
+            untap: false,
+        },
+    )
+    .expect("CR 722.5 + CR 805.8: Mindslaver controller P2 must answer P1's UntapChoice");
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert!(
+        runner.state().objects[&shackles].tapped,
+        "Shackles must remain tapped after P2 declines to untap it"
+    );
+}
+
+/// CR 104.3a + CR 121.2c + CR 504.2: In a 3-player free-for-all where P1 and
+/// P2 both hold Teferi's emblem and P1 controls Abundance, if P1 accepts
+/// Abundance on P0's draw step and concedes at Abundance's land/nonland prompt
+/// (or at its revealed-misses bottom-order prompt), P2 still receives exactly
+/// one emblem draw, both draw-step queues drain, and P0 receives draw-step
+/// priority.
+#[test]
+fn conceding_during_abundance_delivers_remaining_emblem_draw() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+
+    for concede_at_bottom_order in [false, true] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let p1_teferi =
+            scenario.add_real_card(P1, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+        let p2_teferi =
+            scenario.add_real_card(P2, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
+
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Plains", Zone::Library, db);
+            scenario.add_real_card(P2, "Forest", Zone::Library, db);
+        }
+        // Build P1's library in exact top-down order (index 0 = top of library):
+        // - Island 1: drawn during P1's own turn draw step (Abundance declined)
+        // - Island 2: drawn during P2's draw step via P1's emblem (Abundance declined)
+        // - Bear 1, Bear 2, Plains: top 3 cards when P0's draw step opens Abundance,
+        //   so choosing "Land" reveals 2 nonland misses and opens RevealUntilBottomOrder.
+        let p1_island_1 = scenario.add_real_card(P1, "Island", Zone::Library, db);
+        let p1_island_2 = scenario.add_real_card(P1, "Island", Zone::Library, db);
+        let p1_bear_1 = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+        let p1_bear_2 = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+        let p1_plains = scenario.add_real_card(P1, "Plains", Zone::Library, db);
+
+        let mut runner = scenario.build();
+        runner.state_mut().players[P1.0 as usize].library =
+            vec![p1_island_1, p1_island_2, p1_bear_1, p1_bear_2, p1_plains].into();
+        set_teferi_loyalty(&mut runner, p1_teferi, 7);
+        set_teferi_loyalty(&mut runner, p2_teferi, 7);
+
+        // Advance to P1's main phase (declining Abundance on P1's own draw step)
+        // and resolve P1's Teferi −7.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P1);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::ChooseReplacement { index: 1 },
+            )
+            .expect("P1 declines Abundance on P1's draw step");
+        }
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::PreCombatMain, P1);
+        let p1_minus_seven = teferi_minus_seven_index(&runner, p1_teferi);
+        runner.activate(p1_teferi, p1_minus_seven).resolve();
+
+        // Advance to P2's main phase (declining P1's Abundance on P1's emblem draw
+        // during P2's draw step) and resolve P2's Teferi −7.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P2);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::ChooseReplacement { index: 1 },
+            )
+            .expect("P1 declines Abundance during P2's draw step");
+        }
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::PreCombatMain, P2);
+        let p2_minus_seven = teferi_minus_seven_index(&runner, p2_teferi);
+        runner.activate(p2_teferi, p2_minus_seven).resolve();
+
+        // Advance to P0's upkeep, then step into P0's draw step.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
+        assert_eq!(
+            runner.state().players[P1.0 as usize]
+                .library
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![p1_bear_1, p1_bear_2, p1_plains],
+            "reach: P1's library top is [Bear, Bear, Plains] entering P0's draw step"
+        );
+
+        let p2_hand_before = hand_count(&runner, P2);
+        let draw_events = advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P0);
+        assert_eq!(runner.state().active_player, P0);
+        assert_eq!(runner.state().phase, Phase::Draw);
+        assert_eq!(
+            draw_event_players(&draw_events),
+            vec![P0],
+            "reach: P0 drew first before P1's Abundance prompt"
+        );
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player, .. } if player == P1
+            ),
+            "reach: P1's emblem draw must offer Abundance; got {:?}",
+            runner.state().waiting_for
+        );
+
+        // P1 accepts Abundance (consumes pending_replacement and opens NamedChoice).
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ChooseReplacement { index: 0 },
+        )
+        .expect("P1 accepts Abundance");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::NamedChoice { player, .. } if player == P1
+            ),
+            "reach: Abundance must open land/nonland NamedChoice for P1; got {:?}",
+            runner.state().waiting_for
+        );
+
+        if concede_at_bottom_order {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::ChooseOption {
+                    choice: "Land".to_string(),
+                },
+            )
+            .expect("P1 chooses Land for Abundance");
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::RevealUntilBottomOrder { player, .. } if player == P1
+                ),
+                "reach: Abundance must open RevealUntilBottomOrder for P1's two Bear misses; got {:?}",
+                runner.state().waiting_for
+            );
+        }
+
+        // P1 concedes at Abundance's interactive prompt.
+        let concede_res = apply(
+            runner.state_mut(),
+            P1,
+            GameAction::Concede { player_id: P1 },
+        )
+        .expect("CR 104.3a: P1 may concede at any time");
+        assert_eq!(
+            draw_event_players(&concede_res.events),
+            vec![P2],
+            "CR 121.2c: conceding during Abundance (bottom_order={concede_at_bottom_order}) must deliver P2's emblem draw"
+        );
+        assert_eq!(
+            hand_count(&runner, P2),
+            p2_hand_before + 1,
+            "P2 must have drawn exactly one card"
+        );
+        assert!(
+            runner.state().pending_team_draw_step.is_empty()
+                && runner.state().pending_draw_step_teams.is_empty(),
+            "both draw-step queues must be drained after concession"
+        );
+        assert!(
+            runner.state().resolution_stack.is_empty(),
+            "abandoned Abundance draw frame must not remain on the resolution stack"
+        );
+        assert_eq!(runner.state().phase, Phase::Draw);
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+            "CR 504.2: P0 must receive draw-step priority after P2's emblem draw; got {:?}",
+            runner.state().waiting_for
+        );
+    }
+}
+
+/// CR 805.2 + CR 121.2d + CR 805.6a: In 4-player Archenemy (P0 Archenemy,
+/// [P1, P2, P3] Heroes with P1 primary), when only P2 and P3 control Teferi's
+/// emblem, P0's draw step prompts the heroes' primary player P1 with candidates
+/// `[P2, P3]`. P2 cannot submit the order; P1 submits P3 first and the draws
+/// follow `[P0, P3, P2]`. If P1 departs while the prompt is open, authority
+/// transfers to the team's new primary representative (`P2`).
+#[test]
+fn archenemy_primary_hero_decides_draw_order_for_teammate_emblems() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+
+    for p1_concedes in [false, true] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::archenemy(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let p2_teferi =
+            scenario.add_real_card(P2, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+        let p3_teferi =
+            scenario.add_real_card(P3, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..6 {
+                scenario.add_real_card(seat, "Plains", Zone::Library, db);
+            }
+        }
+
+        let mut runner = scenario.build();
+        set_teferi_loyalty(&mut runner, p2_teferi, 7);
+        set_teferi_loyalty(&mut runner, p3_teferi, 7);
+
+        // Advance to Hero team's draw step and answer their own draw order, then
+        // resolve P2's and P3's Teferi −7 in Hero team's main phase.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P1);
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ChooseDrawStepPlayer { player: P1 },
+        )
+        .expect("heroes pick P1 first on their own draw step");
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ChooseDrawStepPlayer { player: P2 },
+        )
+        .expect("heroes pick P2 second on their own draw step");
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::PreCombatMain, P1);
+
+        let p2_minus_seven = teferi_minus_seven_index(&runner, p2_teferi);
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::ActivateAbility {
+                source_id: p2_teferi,
+                ability_index: p2_minus_seven,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P2 activates Teferi −7 during Hero team's shared main phase");
+        runner.advance_until_stack_empty();
+
+        let p3_minus_seven = teferi_minus_seven_index(&runner, p3_teferi);
+        apply(
+            runner.state_mut(),
+            P3,
+            GameAction::ActivateAbility {
+                source_id: p3_teferi,
+                ability_index: p3_minus_seven,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P3 activates Teferi −7 during Hero team's shared main phase");
+        runner.advance_until_stack_empty();
+
+        // Advance to Archenemy P0's upkeep, then step into P0's draw step.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P0);
+        let mut draw_events =
+            advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P0);
+        assert_eq!(runner.state().active_player, P0);
+        assert_eq!(runner.state().phase, Phase::Draw);
+        assert_eq!(draw_event_players(&draw_events), vec![P0]);
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::ChooseDrawStepOrder {
+                    player,
+                    candidates,
+                    ordered,
+                } if *player == P1 && candidates == &[P2, P3] && ordered.is_empty()
+            ),
+            "CR 805.2: primary hero P1 must decide draw order for [P2, P3]; got {:?}",
+            runner.state().waiting_for
+        );
+
+        // Non-primary drawer P2 cannot answer while primary hero P1 is alive.
+        assert!(
+            apply(
+                runner.state_mut(),
+                P2,
+                GameAction::ChooseDrawStepPlayer { player: P3 },
+            )
+            .is_err(),
+            "CR 805.2: P2 must not override primary hero P1's draw-order authority"
+        );
+
+        let decider = if p1_concedes {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::Concede { player_id: P1 },
+            )
+            .expect("P1 concedes");
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::ChooseDrawStepOrder {
+                        player,
+                        candidates,
+                        ordered,
+                    } if *player == P2 && candidates == &[P2, P3] && ordered.is_empty()
+                ),
+                "after primary P1 departs, team's new primary representative P2 must decide; got {:?}",
+                runner.state().waiting_for
+            );
+            P2
+        } else {
+            P1
+        };
+
+        let answer = apply(
+            runner.state_mut(),
+            decider,
+            GameAction::ChooseDrawStepPlayer { player: P3 },
+        )
+        .expect("team representative submits P3 first");
+        draw_events.extend(answer.events);
+
+        assert_eq!(
+            draw_event_players(&draw_events),
+            vec![P0, P3, P2],
+            "CR 121.2c + CR 805.2: draws must follow P0 then representative's chosen order [P3, P2]"
+        );
+        assert!(
+            runner.state().pending_team_draw_step.is_empty()
+                && runner.state().pending_draw_step_teams.is_empty()
+        );
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ));
+    }
+}

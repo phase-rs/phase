@@ -2190,6 +2190,10 @@
     "title": "Choisir le contrôleur à l'arrivée",
     "subtitle": "Choisissez quel adversaire contrôle ce permanent à son arrivée."
   },
+  "drawStepOrder": {
+    "title": "Choisir l'ordre de pioche",
+    "subtitle": "Choisissez quel coéquipier pioche ensuite durant cette étape de pioche."
+  },
   "replacementDecisionOrder": {
     "title": "Choisissez la première décision",
     "subtitle": "Ces choix de remplacement ont lieu en même temps. Choisissez celui à faire en premier.",
