@@ -5132,9 +5132,9 @@ fn entry_announces(
 /// PROMPT-independence: it deliberately does **not** read `state.waiting_for`. The legal set is
 /// the one `ability_utils::build_target_slots` built for the accepted announcement slot, carried through verbatim — so the SAME authority answers
 /// how many choices exist and which targets each admits. That builder routes this filter
-/// shape to the native authority [`crate::game::targeting::find_legal_targets`] (via
-/// `ability_utils::legal_targets_for_ability_filter_uncapped`'s `relative_kind.is_none()`
-/// / `!needs_ability_context` arm), whose empty-`Typed` players branch already excludes
+/// shape to the native authority [`crate::game::targeting::find_legal_targets_for_ability`] (through
+/// `ability_utils::legal_targets_for_ability_filter_uncapped` into the `relative_kind.is_none()`
+/// arm of `legal_targets_for_relative_filter`), whose empty-`Typed` players branch already excludes
 /// departed seats — CR 800.4 (multiplayer games continue after players leave) + CR 102.1
 /// (a player is one of the people in the game): a seat that has left the game is no longer
 /// one of them, so it is not choosable by anything; player phasing per the CR 702.26b

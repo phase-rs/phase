@@ -5192,7 +5192,12 @@ fn companion_target_player_legal_targets(
             } else {
                 TargetFilter::Player
             };
-            targeting::find_legal_targets(state, &slot_filter, controller, ability.source_id)
+            targeting::find_legal_targets_for_ability_with_controller(
+                state,
+                &slot_filter,
+                ability,
+                controller,
+            )
         })
 }
 
@@ -6540,17 +6545,6 @@ fn union_over_declared_slot_candidates(
         }
     }
     legal_targets
-}
-
-/// CR 201.5a + CR 601.2c: a slot is enumerated with its ability in scope when the
-/// filter needs it or the ability carries granter, trigger, or announcement provenance.
-/// CR 602.2a + CR 702.16k: even a context-free filter needs the announced
-/// activator, not the permanent's controller, for controller-sensitive protection.
-fn slot_needs_ability_context(filter: &TargetFilter, ability: &ResolvedAbility) -> bool {
-    target_filter_needs_ability_context(filter)
-        || ability.context.granting_object.is_some()
-        || ability.trigger_source.is_some()
-        || ability.announced_source_incarnation.is_some()
 }
 
 fn target_filter_needs_ability_context(filter: &TargetFilter) -> bool {
@@ -8161,7 +8155,6 @@ fn legal_targets_for_ability_filter_uncapped(
         return targets;
     }
     let filter = slot.filter();
-    let needs_ability_context = slot_needs_ability_context(filter, ability);
     // CR 109.5 + CR 108.3: original "your" ownership keeps the declaring
     // ability's authority even when a companion player narrows control.
     let mut bound_filter = filter.clone();
@@ -8194,13 +8187,7 @@ fn legal_targets_for_ability_filter_uncapped(
     // combination. Selection narrows it to the announced players.
     let groups = super::filter::declared_groups(&bound_filter);
     if groups.is_empty() {
-        return legal_targets_for_relative_filter(
-            state,
-            ability,
-            &bound_filter,
-            needs_ability_context,
-            existing_slots,
-        );
+        return legal_targets_for_relative_filter(state, ability, &bound_filter, existing_slots);
     }
     let mut assignments: Vec<Vec<(crate::types::ability::ChosenGroupId, PlayerId)>> =
         vec![Vec::new()];
@@ -8223,14 +8210,9 @@ fn legal_targets_for_ability_filter_uncapped(
         if !super::filter::bind_declared_groups(&mut group_bound, &assignment) {
             return Vec::new();
         }
-        let needs_context = slot_needs_ability_context(&group_bound, ability);
-        for target in legal_targets_for_relative_filter(
-            state,
-            ability,
-            &group_bound,
-            needs_context,
-            existing_slots,
-        ) {
+        for target in
+            legal_targets_for_relative_filter(state, ability, &group_bound, existing_slots)
+        {
             if !legal_targets.contains(&target) {
                 legal_targets.push(target);
             }
@@ -8279,7 +8261,6 @@ fn legal_targets_for_relative_filter(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
-    needs_ability_context: bool,
     existing_slots: BuiltSlots<'_>,
 ) -> Vec<TargetRef> {
     let relative_kind = relative_controller_kind(filter);
@@ -8307,10 +8288,7 @@ fn legal_targets_for_relative_filter(
                 return union_over_prior_object_candidates(state, ability, filter, prior);
             }
         }
-        if needs_ability_context {
-            return targeting::find_legal_targets_for_ability(state, filter, ability);
-        }
-        return targeting::find_legal_targets(state, filter, ability.controller, ability.source_id);
+        return targeting::find_legal_targets_for_ability(state, filter, ability);
     }
 
     let player_slot = existing_slots.slots.iter().rev().find(|slot| {
@@ -8329,17 +8307,7 @@ fn legal_targets_for_relative_filter(
                 TargetRef::Object(_) => None,
             })
             .collect(),
-        None => {
-            if needs_ability_context {
-                return targeting::find_legal_targets_for_ability(state, filter, ability);
-            }
-            return targeting::find_legal_targets(
-                state,
-                filter,
-                ability.controller,
-                ability.source_id,
-            );
-        }
+        None => return targeting::find_legal_targets_for_ability(state, filter, ability),
     };
 
     // CR 601.2c: enumerate a declared target-player dependency against every
@@ -8355,16 +8323,12 @@ fn legal_targets_for_relative_filter(
 
     let mut legal_targets = Vec::new();
     for player_id in candidates {
-        let targets = if needs_ability_context {
-            targeting::find_legal_targets_for_ability_with_controller(
-                state,
-                &enumeration_filter,
-                ability,
-                player_id,
-            )
-        } else {
-            targeting::find_legal_targets(state, &enumeration_filter, player_id, ability.source_id)
-        };
+        let targets = targeting::find_legal_targets_for_ability_with_controller(
+            state,
+            &enumeration_filter,
+            ability,
+            player_id,
+        );
         for target in targets {
             if !legal_targets.contains(&target) {
                 legal_targets.push(target);
@@ -9119,9 +9083,9 @@ fn legal_targets_for_selected_slot(
         // in an EARLIER slot is re-enumerated against that exact object. The
         // object-valued mirror of the `relative_filter_controller` player
         // rebind directly above — same seam, same reason (`ability.targets` is
-        // still empty mid-walk), different axis. The door widens ONLY when a
-        // prior object selection existed and was bound, so
-        // `target_filter_needs_ability_context` stays untouched.
+        // still empty mid-walk), different axis. Bind the elected object without
+        // changing the carried ability's controller or the separate homogeneous-cache
+        // predicate `target_filter_needs_ability_context`.
         //
         // CR 601.2c + CR 701.3a: a declared-slot attachment referent ("Equipment
         // attached to that creature") names its antecedent by declared slot, so
@@ -9179,27 +9143,18 @@ fn legal_targets_for_selected_slot(
                 crate::game::perf_counters::record_prior_target_binding_selection();
             }
             let enumeration_ability = bound.as_ref().unwrap_or(declaring_node);
-            if bound.is_some() || slot_needs_ability_context(&enumeration_filter, declaring_node) {
-                if controller == ability.controller {
-                    targeting::find_legal_targets_for_ability(
-                        state,
-                        &enumeration_filter,
-                        enumeration_ability,
-                    )
-                } else {
-                    targeting::find_legal_targets_for_ability_with_controller(
-                        state,
-                        &enumeration_filter,
-                        enumeration_ability,
-                        controller,
-                    )
-                }
-            } else {
-                targeting::find_legal_targets(
+            if controller == ability.controller {
+                targeting::find_legal_targets_for_ability(
                     state,
                     &enumeration_filter,
+                    enumeration_ability,
+                )
+            } else {
+                targeting::find_legal_targets_for_ability_with_controller(
+                    state,
+                    &enumeration_filter,
+                    enumeration_ability,
                     controller,
-                    ability.source_id,
                 )
             }
         }
@@ -14225,7 +14180,7 @@ mod tests {
         };
         assert_eq!(slots.len(), 2, "companion player and mixed primary slot");
         assert!(!slots[1].optional);
-        assert!(slots[0].legal_targets.contains(&TargetRef::Player(P1)));
+        assert_players(&slots[0].legal_targets);
         let progress = build_target_selection_progress_for_ability(
             runner.state(),
             &relative,

@@ -22994,7 +22994,8 @@ pub(crate) fn defending_player_reads_attack_authority(
 ///
 /// CR 608.2b: `None` for an unavailable parent announcement, a
 /// [`TargetFilter::DeclaredPlayer`] whose target was illegal (or never
-/// announced), a source owner whose identity is unavailable, or a filter
+/// announced), a [`TargetFilter::ParentTargetSlot`] whose slot is absent,
+/// illegal or holds an object, a source owner whose identity is unavailable, or a filter
 /// declaring its own slot when no player was announced into it. The effect
 /// then affects no one; other filters retain their fallback.
 pub(crate) fn resolve_player_for_context_ref(
@@ -23014,6 +23015,15 @@ pub(crate) fn resolve_player_for_context_ref(
         }
         TargetFilter::DeclaredPlayer { group } => {
             crate::game::targeting::resolve_live_declared_player(state, ability, *group)
+        }
+        // CR 608.2b + CR 608.2c: a numbered player reference reads its own
+        // declared slot, never an inherited companion or the controller fallback.
+        TargetFilter::ParentTargetSlot { index } => {
+            crate::game::targeting::resolve_live_parent_slot_from_root(state, ability, *index)
+                .and_then(|target| match target {
+                    TargetRef::Player(player) => Some(player),
+                    TargetRef::Object(_) => None,
+                })
         }
         TargetFilter::Owner | TargetFilter::SpecificPlayer { .. } => {
             crate::game::targeting::resolve_effect_player_ref(state, ability, target_filter)
@@ -23045,27 +23055,6 @@ fn resolve_context_player(
 ) -> PlayerId {
     if matches!(target_filter, TargetFilter::ScopedPlayer) {
         return ability.scoped_player.unwrap_or(ability.controller);
-    }
-
-    // CR 608.2c: a `ParentTargetSlot` anaphor names a specific DECLARED slot of
-    // the resolving chain. A player-valued slot must resolve from the chain root
-    // (not the node's locally-propagated targets), mirroring
-    // `collect_player_targets`' top-level slot arm; an object-valued slot yields
-    // nothing here and is handled by the caller's object path. CR 608.2b: a
-    // player slot that was an illegal target at resolution names no player
-    // either, and falls through to the fallbacks below because this resolver
-    // must return some player; a caller that must affect no one for an illegal
-    // slot resolves the slot itself (`force_attack::defender_referent`).
-    if let TargetFilter::ParentTargetSlot { index } = target_filter {
-        if let Some(player) =
-            crate::game::targeting::resolve_live_parent_slot_from_root(state, ability, *index)
-                .and_then(|target| match target {
-                    TargetRef::Player(player) => Some(player),
-                    TargetRef::Object(_) => None,
-                })
-        {
-            return player;
-        }
     }
 
     // CR 608.2c + CR 109.4: A player-only reference to the Nth chosen player
@@ -33564,6 +33553,14 @@ fn resolve_chain_body(
             && ability.targets.is_empty()
             && effect_refs_parent_target(&sub.effect)
             && optional_head_declined_all_object_targets(ability)
+            // CR 608.2b + CR 608.2c: an empty optional node does not erase
+            // a legal numbered referent declared elsewhere in the chain.
+            && !matches!(
+                sub.effect.target_filter(),
+                Some(TargetFilter::ParentTargetSlot { index })
+                    if crate::game::targeting::resolve_live_parent_slot_from_root(state, sub, *index)
+                        .is_some()
+            )
             // CR 608.2c: publish the selected operation's empty owner set before
             // its terminal shuffle can read a previous instruction's owners.
             && !is_selected_owner_library_shuffle_operation(sub)
@@ -50202,6 +50199,94 @@ mod tests {
             }
             other => panic!("Expected ChooseFromZoneChoice, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parent_target_slot_player_reference_fails_closed() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            P0,
+            "Slot reference source".to_string(),
+            Zone::Battlefield,
+        );
+        let mut object_slot = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Any,
+            },
+            vec![TargetRef::Object(source)],
+            source,
+            P0,
+        );
+        object_slot.chosen_target_slots = ChosenTargetSlots::Recorded(vec![0]);
+        let mut root = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Player,
+            },
+            vec![TargetRef::Player(P1)],
+            source,
+            P0,
+        );
+        root.chosen_target_slots = ChosenTargetSlots::Recorded(vec![0]);
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(500),
+            source_id: source,
+            controller: P0,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: source,
+                ability: Box::new(root.sub_ability(object_slot.clone())),
+            },
+        });
+
+        // CR 608.2c: the root's declared player, not the local object or controller.
+        assert_eq!(
+            resolve_player_for_context_ref(
+                &state,
+                &object_slot,
+                &TargetFilter::ParentTargetSlot { index: 0 },
+            ),
+            Some(P1),
+        );
+        assert_eq!(
+            resolve_player_for_context_ref(
+                &state,
+                &object_slot,
+                &TargetFilter::ParentTargetSlot { index: 2 },
+            ),
+            None,
+        );
+
+        state
+            .resolving_stack_entry
+            .as_mut()
+            .unwrap()
+            .ability_mut()
+            .unwrap()
+            .illegal_target_slots = vec![0];
+        // CR 608.2b: an illegal player slot must not fall back to the controller.
+        assert_eq!(
+            resolve_player_for_context_ref(
+                &state,
+                &object_slot,
+                &TargetFilter::ParentTargetSlot { index: 0 },
+            ),
+            None,
+        );
+
+        // Reach guard: slot one still names a live object, not a missing referent.
+        assert_eq!(
+            crate::game::targeting::resolve_live_parent_slot_from_root(&state, &object_slot, 1),
+            Some(TargetRef::Object(source)),
+        );
+        assert_eq!(
+            resolve_player_for_context_ref(
+                &state,
+                &object_slot,
+                &TargetFilter::ParentTargetSlot { index: 1 },
+            ),
+            None,
+        );
     }
 
     /// CR 115.1d: With inherited object targets, `ParentTargetController` must

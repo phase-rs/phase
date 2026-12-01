@@ -4883,7 +4883,7 @@ fn add_players(
 
 #[derive(Clone, Copy)]
 struct TargetingProtectionSource<'a> {
-    // CR 113.8: available when rechecking a specific ability on the stack.
+    // CR 113.8: carried ability controller for announcement and stack-ability rechecks.
     stack_ability_controller: Option<PlayerId>,
     characteristics: ProtectionSourceRef<'a>,
     name: Option<&'a str>,
@@ -4948,7 +4948,17 @@ impl<'a> TargetingProtectionSource<'a> {
                     )
                 }
             };
-            (characteristics, None, Some(controller))
+            // CR 603.3a + CR 702.16k: ordinary trigger control is fixed at triggering;
+            // protection reads the carried ability controller, not relative filter scope.
+            (
+                characteristics,
+                None,
+                Some(
+                    context
+                        .ability
+                        .map_or(controller, |ability| ability.controller),
+                ),
+            )
         } else if let Some((ability, incarnation)) = context.ability.and_then(|ability| {
             ability
                 .announced_source_incarnation
