@@ -26475,6 +26475,21 @@ fn unstickerify_does_not_make_its_conditional_combat_clause_unconditional() {
         &[],
     );
     assert!(
+        parsed.abilities.iter().any(|ability| {
+            matches!(
+                ability.effect.as_ref(),
+                Effect::Unimplemented {
+                    description: Some(description),
+                    ..
+                } if description.contains(
+                    "If enchanted permanent isn't a stickered playtest card, it can't attack or block"
+                )
+            )
+        }),
+        "Unstickerify's conditional clause must reach the explicit gap marker: {:?}",
+        parsed.abilities
+    );
+    assert!(
         !parsed.abilities.iter().any(|ability| {
             matches!(
                 ability.effect.as_ref(),
