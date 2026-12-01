@@ -1525,7 +1525,7 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
-    resolve_with_arrivals(state, ability, events, &mut None)
+    resolve_with_arrivals(state, ability, events, &mut None, &mut None)
 }
 
 pub(super) fn resolve_with_arrivals(
@@ -1533,6 +1533,7 @@ pub(super) fn resolve_with_arrivals(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
     arrivals: &mut Option<Vec<crate::types::ability::BattlefieldArrival>>,
+    parked_group: &mut Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
     let events_before = events.len();
     let (
@@ -2441,6 +2442,7 @@ pub(super) fn resolve_with_arrivals(
             // with the entry takes the population's entry occurrences to the post-action collector.
             entry_collector: crate::game::effects::entry_occurrence_collector(state, Some(ability)),
         };
+        let group_id = tail.group_id;
         match crate::game::zone_pipeline::deliver_staged_change_zone_batch(
             state,
             requests,
@@ -2449,7 +2451,10 @@ pub(super) fn resolve_with_arrivals(
             ctx.origin,
             events,
         ) {
-            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => return Ok(None),
+            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => {
+                *parked_group = Some(group_id);
+                return Ok(None);
+            }
             crate::game::zone_pipeline::StagedChangeZoneOutcome::Settled { group, members } => {
                 let settled = crate::types::game_state::change_zone_settled_facts(
                     &group,
@@ -2603,12 +2608,6 @@ pub(super) fn resolve_with_arrivals(
                 // the player resolves this replacement. Without the stash, every
                 // target after the first NeedsChoice would be silently dropped
                 // (issue #535).
-                crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
-                    state,
-                    &mut logical_zone_change_group,
-                    &events[logical_group_event_start..],
-                )
-                .expect("paused ChangeZone retains its explicit delivery prefix");
                 let paused_current = crate::game::zone_pipeline::parked_member_boundary(
                     state,
                     logical_zone_change_group.logical_group_id,
@@ -2616,6 +2615,24 @@ pub(super) fn resolve_with_arrivals(
                     &events[delivery_start..],
                 )
                 .expect("zone-change pause must retain its exact boundary");
+                // CR 603.2c + CR 608.2c: when entry has already emitted its
+                // move before a child choice, the paused member retains that
+                // slice for the drain to collect. Retain only the earlier
+                // events here so that entry contributes exactly one occurrence.
+                let prefix_end = if paused_current.delivery_events.is_empty() {
+                    events.len()
+                } else {
+                    delivery_start
+                };
+                crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
+                    state,
+                    &mut logical_zone_change_group,
+                    &events[logical_group_event_start..prefix_end],
+                )
+                .expect("paused ChangeZone retains its explicit delivery prefix");
+                // CR 400.7j: the rider binds to this move's group even when a
+                // child replacement frame is above the parked ChangeZone owner.
+                *parked_group = Some(logical_zone_change_group.logical_group_id);
                 state.push_change_zone_iteration_after_child(
                     crate::types::game_state::PendingChangeZoneIteration {
                         library_reorder: None,

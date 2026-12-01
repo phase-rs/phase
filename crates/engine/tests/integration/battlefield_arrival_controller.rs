@@ -1,23 +1,22 @@
 use engine::game::combat::AttackTarget;
-use engine::game::merge::{merge_object_onto, MergeSide};
-use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
+use engine::game::merge::MergeSide;
+use engine::game::scenario::{CastCommit, CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::zones::move_to_zone;
 use engine::types::ability::{
     AbilityCondition, ControllerRef, DelayedTriggerCondition, Effect, TargetFilter, TargetRef,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{CastingVariant, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use engine::types::GameEvent;
 
 const PHELIA: &str = "Flash\nWhenever Phelia attacks, exile up to one other target nonland permanent. At the beginning of the next end step, return that card to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on Phelia.";
-const RESPITE: &str = "Exile target nonlegendary creature, then return it to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on it. Otherwise, tap it.\nFlashback {1}{W}{U}";
-const XANTCHA: &str = "Xantcha enters under the control of an opponent of your choice.\nXantcha attacks each combat if able and can't attack its owner or planeswalkers its owner controls.\n{3}: Xantcha's controller loses 2 life and you draw a card. Any player may activate this ability.";
-const VOICE_OF_ALL_ENTRY: &str = "As this creature enters, choose a color.";
+const RESPITE: &str = "Exile target nonlegendary creature, then return it to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on it. Otherwise, tap it.\nFlashback {1}{W}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 
 fn counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
@@ -28,21 +27,36 @@ fn counters(state: &GameState, id: ObjectId) -> u32 {
 }
 
 fn phelia_attack(owner: PlayerId, token: bool) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = main_phase_scenario();
+    let subject = scenario.add_creature(owner, "Subject", 2, 2).id();
+    phelia_attack_with(scenario, subject, token)
+}
+
+fn main_phase_scenario() -> GameScenario {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn phelia_attack_with(
+    mut scenario: GameScenario,
+    subject: ObjectId,
+    token: bool,
+) -> (GameRunner, ObjectId, ObjectId) {
     let phelia = scenario
         .add_creature(P0, "Phelia, Exuberant Shepherd", 2, 2)
         .as_legendary()
         .from_oracle_text(PHELIA)
         .id();
-    let subject = scenario.add_creature(owner, "Subject", 2, 2).id();
     let mut runner = scenario.build();
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&subject)
-        .unwrap()
-        .is_token = token;
+    if token {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&subject)
+            .unwrap()
+            .is_token = true;
+    }
     runner.advance_to_combat();
     runner
         .declare_attackers(&[(phelia, AttackTarget::Player(P1))])
@@ -135,6 +149,25 @@ fn phelia_does_not_count_an_opponents_arrival() {
 }
 
 #[test]
+fn phelia_counts_xantchas_arrival_controller_instead_of_its_owner() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    // CR 110.2: Xantcha's entry replacement gives it to the owner's sole
+    // opponent in each row, so ownership predicts the opposite outcome.
+    for (owner, arrival_controller, expected_counters) in [(P0, P1, 0), (P1, P0, 1)] {
+        let mut scenario = main_phase_scenario();
+        let xantcha =
+            scenario.add_real_card(owner, "Xantcha, Sleeper Agent", Zone::Battlefield, db);
+        let (mut runner, phelia, _) = phelia_attack_with(scenario, xantcha, false);
+        resolve_end_step(&mut runner);
+        let arrived = &runner.state().objects[&xantcha];
+        assert_eq!(arrived.zone, Zone::Battlefield);
+        assert_eq!(arrived.owner, owner);
+        assert_eq!(arrived.controller, arrival_controller);
+        assert_eq!(counters(runner.state(), phelia), expected_counters);
+    }
+}
+
+#[test]
 fn phelia_exiled_token_cannot_return_or_supply_a_counter() {
     let (mut runner, phelia, subject) = phelia_attack(P0, true);
     resolve_end_step(&mut runner);
@@ -148,12 +181,19 @@ fn phelia_exiled_token_cannot_return_or_supply_a_counter() {
 
 #[test]
 fn phelia_return_survives_source_blink_without_countering_the_new_source() {
-    let (mut runner, phelia, subject) = phelia_attack(P0, false);
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = main_phase_scenario();
+    let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let subject = scenario.add_creature(P0, "Subject", 2, 2).id();
+    let (mut runner, phelia, _) = phelia_attack_with(scenario, subject, false);
     let before = runner.state().objects[&phelia].incarnation;
-    let mut events = Vec::new();
-    move_to_zone(runner.state_mut(), phelia, Zone::Exile, &mut events);
-    move_to_zone(runner.state_mut(), phelia, Zone::Battlefield, &mut events);
-    assert_ne!(runner.state().objects[&phelia].incarnation, before);
+    let result = runner.cast(cloudshift).target_object(phelia).resolve();
+    assert_cast_settled(&result);
+    result.assert_zone(&[cloudshift], Zone::Graveyard);
+    result.assert_zone(&[phelia], Zone::Battlefield);
+    // CR 400.7: Cloudshift returns Phelia as a new object.
+    assert_ne!(result.state().objects[&phelia].incarnation, before);
     resolve_end_step(&mut runner);
     assert_eq!(runner.state().objects[&subject].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&subject].controller, P0);
@@ -162,29 +202,34 @@ fn phelia_return_survives_source_blink_without_countering_the_new_source() {
 
 fn assert_cast_settled(result: &CastOutcome) {
     assert_eq!(result.stack_size(), 0);
+    assert!(result.state().resolution_stack.is_empty());
     assert!(matches!(
         result.final_waiting_for(),
         WaitingFor::Priority { .. }
     ));
 }
 
-fn respite_setup(owner: PlayerId, entry: &str) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let subject = scenario
-        .add_creature_from_oracle(owner, "Recipient", 2, 2, entry)
-        .id();
-    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
-    let respite = scenario
+fn add_respite(scenario: &mut GameScenario) -> ObjectId {
+    scenario
         .add_spell_to_hand_from_oracle(P0, "Hallowed Respite", false, RESPITE)
-        .id();
+        .id()
+}
+
+fn respite_setup(
+    setup_subject: impl FnOnce(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = main_phase_scenario();
+    let subject = setup_subject(&mut scenario);
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    let respite = add_respite(&mut scenario);
     (scenario.build(), respite, subject, decoy)
 }
 
 #[test]
 fn respite_branches_on_the_arrival_controller() {
     for owner in [P0, P1] {
-        let (mut runner, respite, subject, decoy) = respite_setup(owner, "");
+        let (mut runner, respite, subject, decoy) =
+            respite_setup(|scenario| scenario.add_creature(owner, "Recipient", 2, 2).id());
         let before = runner.state().objects[&subject].incarnation;
         let result = runner.cast(respite).target_object(subject).resolve();
         assert_cast_settled(&result);
@@ -200,60 +245,189 @@ fn respite_branches_on_the_arrival_controller() {
     }
 }
 
+fn wait_for_counter_replacements(
+    cast: &mut CastCommit<'_>,
+    scales: ObjectId,
+    evolution: ObjectId,
+) -> usize {
+    for _ in 0..10 {
+        match &cast.state().waiting_for {
+            WaitingFor::ReplacementChoice {
+                player, candidates, ..
+            } => {
+                // CR 616.1: P0 orders the competing replacements for its creature.
+                assert_eq!(*player, P0);
+                assert_eq!(candidates.len(), 2);
+                assert!(candidates
+                    .iter()
+                    .any(|candidate| candidate.source_id == evolution));
+                return candidates
+                    .iter()
+                    .position(|candidate| candidate.source_id == scales)
+                    .expect("Hardened Scales must be offered");
+            }
+            WaitingFor::Priority { .. } if !cast.state().stack.is_empty() => {
+                cast.act(GameAction::PassPriority).expect("priority passes");
+            }
+            other => panic!("expected a counter replacement choice, got {other:?}"),
+        }
+    }
+    panic!("did not reach the counter replacement choice");
+}
+
 #[test]
-fn respite_partitions_merged_returns_by_arrival_controller() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
+fn respite_resumes_its_rider_after_triskelions_entry_counter_choice() {
     let db = crate::support::shared_card_db().expect("integration card fixture must load");
-    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Battlefield, db);
-    let xantcha = scenario
-        .add_creature(P0, "Xantcha, Sleeper Agent", 5, 5)
-        .as_legendary()
-        .from_oracle_text(XANTCHA)
-        .id();
-    let respite = scenario
-        .add_spell_to_hand_from_oracle(P0, "Hallowed Respite", false, RESPITE)
-        .id();
+    let mut scenario = main_phase_scenario();
+    let triskelion = scenario.add_real_card(P0, "Triskelion", Zone::Battlefield, db);
+    let scales = scenario.add_real_card(P0, "Hardened Scales", Zone::Battlefield, db);
+    let evolution = scenario.add_real_card(P0, "Branching Evolution", Zone::Battlefield, db);
+    let respite = add_respite(&mut scenario);
     let mut runner = scenario.build();
-    // CR 702.140a: the mutate components share an owner. Xantcha's own
-    // replacement supplies the different controller when it returns.
-    merge_object_onto(
-        runner.state_mut(),
-        gemrazer,
-        xantcha,
-        MergeSide::Top,
-        &mut Vec::new(),
+    let before = runner.state().objects[&triskelion].incarnation;
+    let mut cast = runner.cast(respite).target_object(triskelion).commit();
+    let index = wait_for_counter_replacements(&mut cast, scales, evolution);
+    let entry_answer = cast.act(GameAction::ChooseReplacement { index }).unwrap();
+    assert!(
+        matches!(
+            entry_answer.waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ),
+        "the entry answer must surface the rider's replacement choice"
     );
-    let state = runner.state_mut();
-    state.battlefield.retain(|&id| id != gemrazer);
-    engine::game::layers::evaluate_layers(state);
+
+    let index = wait_for_counter_replacements(&mut cast, scales, evolution);
+    assert_ne!(cast.state().objects[&triskelion].incarnation, before);
+    assert_eq!(counters(cast.state(), triskelion), 8);
+    let rider_answer = cast.act(GameAction::ChooseReplacement { index }).unwrap();
+    assert!(
+        matches!(
+            rider_answer.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "after the rider answer: {:?}, frames: {:?}, counters: {}",
+        rider_answer.waiting_for,
+        cast.state()
+            .resolution_stack
+            .iter()
+            .map(|frame| frame.kind())
+            .collect::<Vec<_>>(),
+        counters(cast.state(), triskelion)
+    );
+    assert_eq!(counters(cast.state(), triskelion), 12);
+    assert!(cast.state().stack.is_empty());
+    assert!(
+        cast.state().resolution_stack.is_empty(),
+        "the rider answer must retire the resolution frames: {:?}",
+        cast.state()
+            .resolution_stack
+            .iter()
+            .map(|frame| frame.kind())
+            .collect::<Vec<_>>()
+    );
+    assert!(cast.state().resolving_stack_entry.is_none());
+
+    let result = cast.resolve();
+    assert_cast_settled(&result);
+    result.assert_zone(&[respite], Zone::Graveyard);
+    result.assert_zone(&[triskelion], Zone::Battlefield);
+    result.assert_controls(P0, triskelion);
+    // CR 616.1 + CR 608.2c: Scales first on each placement gives (3+1)*2 + (1+1)*2.
+    result.assert_counters(triskelion, CounterType::Plus1Plus1, 12);
+}
+
+fn count_taps<'a>(events: impl Iterator<Item = &'a GameEvent>, subject: ObjectId) -> usize {
+    events
+        .filter(|event| matches!(event, GameEvent::PermanentTapped { object_id, .. } if *object_id == subject))
+        .count()
+}
+
+#[test]
+fn respite_defers_the_merged_returns_tap_until_after_the_counter_choice() {
+    let mut scenario = main_phase_scenario();
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+    let xantcha = scenario.add_real_card(P0, "Xantcha, Sleeper Agent", Zone::Hand, db);
+    let scales = scenario.add_real_card(P0, "Hardened Scales", Zone::Hand, db);
+    let evolution = scenario.add_real_card(P0, "Branching Evolution", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Green; 8]
+            .into_iter()
+            .chain([ManaType::Black, ManaType::Red])
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let respite = add_respite(&mut scenario);
+    let mut runner = scenario.build();
+    let result = runner.cast(xantcha).resolve();
+    assert_cast_settled(&result);
+    result.assert_zone(&[xantcha], Zone::Battlefield);
+    result.assert_controls(P1, xantcha);
+
+    // CR 702.140a: P0 can mutate onto the P1-controlled Xantcha because both cards have the same owner.
+    runner
+        .cast(gemrazer)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(xantcha)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MutateMergeChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
     assert_eq!(
         runner.state().objects[&xantcha].merged_components,
         [gemrazer, xantcha]
     );
-    let before = [gemrazer, xantcha].map(|id| runner.state().objects[&id].incarnation);
+    assert_eq!(runner.state().objects[&xantcha].controller, P1);
 
-    let result = runner.cast(respite).target_object(xantcha).resolve();
+    // Cast these after the merge so the mutate trigger has no legal target.
+    for enchantment in [scales, evolution] {
+        let result = runner.cast(enchantment).resolve();
+        assert_cast_settled(&result);
+        result.assert_zone(&[enchantment], Zone::Battlefield);
+        result.assert_controls(P0, enchantment);
+    }
+
+    let before = [gemrazer, xantcha].map(|id| runner.state().objects[&id].incarnation);
+    let mut cast = runner.cast(respite).target_object(xantcha).commit();
+    let index = wait_for_counter_replacements(&mut cast, scales, evolution);
+    assert_eq!(cast.state().objects[&xantcha].zone, Zone::Battlefield);
+    assert_eq!(cast.state().objects[&xantcha].controller, P1);
+    assert!(!cast.state().objects[&xantcha].tapped);
+    let answer = cast.act(GameAction::ChooseReplacement { index }).unwrap();
+
+    let result = cast.resolve();
     assert_cast_settled(&result);
     result.assert_zone(&[respite], Zone::Graveyard);
-    // CR 730.3c: both components return as new objects and receive their own
-    // outcome of the arrival-controller instruction.
+    // CR 730.3c: both components return as new objects.
     result.assert_zone(&[gemrazer, xantcha], Zone::Battlefield);
     for (id, incarnation) in [gemrazer, xantcha].into_iter().zip(before) {
         assert_ne!(result.state().objects[&id].incarnation, incarnation);
     }
     result.assert_controls(P0, gemrazer);
-    result.assert_counters(gemrazer, CounterType::Plus1Plus1, 1);
+    result.assert_counters(gemrazer, CounterType::Plus1Plus1, 4);
     result.assert_tapped(gemrazer, false);
     result.assert_controls(P1, xantcha);
     result.assert_counters(xantcha, CounterType::Plus1Plus1, 0);
     result.assert_tapped(xantcha, true);
+    assert_eq!(
+        count_taps(answer.events.iter().chain(result.events()), xantcha),
+        1
+    );
 }
 
 #[test]
 fn respite_replaced_return_leaves_the_recipient_and_decoy_untouched() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
+    let mut scenario = main_phase_scenario();
     let priest = scenario
         .add_creature_from_oracle(
             P1,
@@ -265,9 +439,7 @@ fn respite_replaced_return_leaves_the_recipient_and_decoy_untouched() {
         .id();
     let subject = scenario.add_creature(P0, "Recipient", 2, 2).id();
     let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
-    let respite = scenario
-        .add_spell_to_hand_from_oracle(P0, "Hallowed Respite", false, RESPITE)
-        .id();
+    let respite = add_respite(&mut scenario);
     let mut runner = scenario.build();
     let result = runner.cast(respite).target_object(subject).resolve();
     assert_cast_settled(&result);
@@ -281,9 +453,20 @@ fn respite_replaced_return_leaves_the_recipient_and_decoy_untouched() {
 }
 
 #[test]
-fn respite_chooses_its_branch_once_after_the_as_enters_answer() {
+fn respite_chooses_its_branch_once_after_voice_of_alls_color_choice() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
     for owner in [P0, P1] {
-        let (mut runner, respite, subject, decoy) = respite_setup(owner, VOICE_OF_ALL_ENTRY);
+        let (mut runner, respite, subject, decoy) = respite_setup(|scenario| {
+            let subject = scenario.add_real_card(owner, "Voice of All", Zone::Battlefield, db);
+            // Scenario placement bypasses the initial color choice and restores
+            // priority to the owner of the placed permanent.
+            scenario.at_phase(Phase::PreCombatMain);
+            subject
+        });
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
         let mut cast = runner.cast(respite).target_object(subject).commit();
         let options = (0..10)
             .find_map(|_| match &cast.state().waiting_for {
@@ -300,6 +483,7 @@ fn respite_chooses_its_branch_once_after_the_as_enters_answer() {
                 other => panic!("unexpected prompt {other:?}"),
             })
             .expect("the return pauses on the entry choice");
+        // CR 614.12a: the color choice happens before Voice of All enters.
         assert_eq!(cast.state().objects[&subject].zone, Zone::Exile);
         assert_eq!(counters(cast.state(), subject), 0);
         assert!(!cast.state().objects[&subject].tapped);
@@ -309,14 +493,23 @@ fn respite_chooses_its_branch_once_after_the_as_enters_answer() {
             .into_iter()
             .find(|option| option.eq_ignore_ascii_case("black"))
             .unwrap();
-        cast.act(GameAction::ChooseOption { choice })
+        let answer = cast
+            .act(GameAction::ChooseOption { choice })
             .expect("color answer resumes the return");
         let result = cast.resolve();
         assert_cast_settled(&result);
         result.assert_zone(&[subject], Zone::Battlefield);
+        assert_eq!(
+            result.state().objects[&subject].chosen_color(),
+            Some(ManaColor::Black)
+        );
         result.assert_zone(&[respite], Zone::Graveyard);
         result.assert_counters(subject, CounterType::Plus1Plus1, u32::from(owner == P0));
         result.assert_tapped(subject, owner == P1);
+        assert_eq!(
+            count_taps(answer.events.iter().chain(result.events()), subject),
+            usize::from(owner == P1)
+        );
         result.assert_counters(decoy, CounterType::Plus1Plus1, 0);
         result.assert_tapped(decoy, false);
     }

@@ -1091,57 +1091,6 @@ fn forwarded_battlefield_arrivals(
     }
 }
 
-#[cfg(test)]
-#[test]
-fn arrival_guard_reads_only_selected_recorded_entry_controllers() {
-    use crate::game::scenario::{GameScenario, P0, P1};
-    use crate::types::game_state::{selected_battlefield_arrivals, ZoneChangeAnnouncement};
-
-    let mut scenario = GameScenario::new();
-    let selected = scenario.add_creature_to_exile(P1, "Selected", 2, 2).id();
-    let unrelated = scenario.add_creature_to_exile(P0, "Unrelated", 2, 2).id();
-    let mut runner = scenario.build();
-    let state = runner.state_mut();
-    let mut group = state.allocate_logical_zone_change_group(&ZoneChangeAnnouncement::all(
-        &[selected],
-        Zone::Battlefield,
-    ));
-    let mut events = Vec::new();
-    crate::game::zones::move_to_zone(state, unrelated, Zone::Battlefield, &mut events);
-    crate::game::zones::move_to_zone(state, selected, Zone::Battlefield, &mut events);
-    let record = events
-        .iter_mut()
-        .find_map(|event| match event {
-            GameEvent::ZoneChanged {
-                object_id, record, ..
-            } if *object_id == selected => Some(record),
-            _ => None,
-        })
-        .expect("selected move must record a zone change");
-    assert_eq!(record.controller, P1);
-    record.arrival.controller = P0;
-    assert_eq!(state.objects[&selected].controller, P1);
-    group.append_delivery_events(&events).unwrap();
-    let arrivals = selected_battlefield_arrivals(&group);
-    assert_eq!(arrivals.len(), 1);
-    assert_eq!(arrivals[0].object.object_id, selected);
-    let condition = AbilityCondition::ZoneChangedThisWay {
-        filter: TargetFilter::Any,
-        destination: Some(Zone::Battlefield),
-        arrival_controller: Some(ControllerRef::You),
-    };
-    let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], selected, P0);
-    assert!(!evaluate_condition(&condition, state, &rider));
-    bind_forwarded_zone_result(
-        &mut rider,
-        forwarded_battlefield_arrivals(arrivals),
-        Vec::new(),
-    );
-    assert!(evaluate_condition(&condition, state, &rider));
-    rider.controller = P1;
-    assert!(!evaluate_condition(&condition, state, &rider));
-}
-
 fn forwards_battlefield_move(ability: &ResolvedAbility) -> bool {
     ability.forward_result
         && matches!(
@@ -1158,19 +1107,22 @@ fn forwards_battlefield_move(ability: &ResolvedAbility) -> bool {
 fn pending_forwarded_zone_result(
     state: &GameState,
     producer: ObjectId,
+    parked_group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
 ) -> crate::types::ability::PendingForwardedZoneResult {
-    let group = state
-        .active_change_zone_frame()
-        .and_then(|frame| frame.pending.as_ref())
-        .map(|pending| pending.logical_zone_change_group.logical_group_id)
-        // CR 400.7j: the staged ChangeZone family owns the group on its batch
-        // child instead of a legacy iteration frame.
-        .or_else(|| {
-            state
-                .active_batch_delivery()
-                .filter(|batch| batch.staged.is_some())
-                .map(|batch| batch.logical_zone_change_group.logical_group_id)
-        });
+    let group = parked_group.or_else(|| {
+        state
+            .active_change_zone_frame()
+            .and_then(|frame| frame.pending.as_ref())
+            .map(|pending| pending.logical_zone_change_group.logical_group_id)
+            // CR 400.7j: the staged ChangeZone family owns the group on its batch
+            // child instead of a legacy iteration frame.
+            .or_else(|| {
+                state
+                    .active_batch_delivery()
+                    .filter(|batch| batch.staged.is_some())
+                    .map(|batch| batch.logical_zone_change_group.logical_group_id)
+            })
+    });
     let selected = group
         .is_none()
         .then(|| state.pending_zone_change_delivery_from_replacement())
@@ -1779,7 +1731,7 @@ fn park_forwarded_zone_result_on_active_continuation(
     if let Some(frame) = state.ability_continuation_at_top_or_parent_mut() {
         bind_forwarded_generic_self_ref(&mut frame.pending.chain);
     }
-    let marker = pending_forwarded_zone_result(state, ability.source_id);
+    let marker = pending_forwarded_zone_result(state, ability.source_id, None);
     let result = forwarded_zone_result_from_events(state, None, producer_events.iter());
     if marker.group.is_some()
         || (result.object_incarnations.is_empty()
@@ -16497,6 +16449,7 @@ pub(crate) struct EffectStep {
     pub progress: ResolutionProgress,
     result: Option<EffectResolutionResult>,
     battlefield_arrivals: Option<Vec<crate::types::ability::BattlefieldArrival>>,
+    parked_zone_group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
     tail: TailOwnership,
 }
 
@@ -16612,6 +16565,7 @@ pub(crate) fn finish_clash_resolution(
             progress: clash.progress,
             result: None,
             battlefield_arrivals: None,
+            parked_zone_group: None,
             tail: TailOwnership::Transferred,
         };
     }
@@ -16647,6 +16601,7 @@ pub(crate) fn finish_clash_resolution(
         progress,
         result: None,
         battlefield_arrivals: None,
+        parked_zone_group: None,
         tail: TailOwnership::Transferred,
     }
 }
@@ -16687,6 +16642,7 @@ fn resolve_effect_node(
             progress: roll_die::resolve_step(state, ability, events)?,
             result: None,
             battlefield_arrivals: None,
+            parked_zone_group: None,
             tail: TailOwnership::Caller,
         }),
         Effect::Clash => {
@@ -16709,6 +16665,7 @@ fn resolve_effect_node(
                 progress,
                 result: None,
                 battlefield_arrivals: None,
+                parked_zone_group: None,
                 tail: match tail {
                     deal_damage::DamageTail::Caller => TailOwnership::Caller,
                     deal_damage::DamageTail::Stashed => TailOwnership::Transferred,
@@ -16717,6 +16674,7 @@ fn resolve_effect_node(
         }
         Effect::ChangeZone { .. } => {
             let mut battlefield_arrivals = forwards_arrival_controller(ability).then(Vec::new);
+            let mut parked_zone_group = None;
             let (result, progress) =
                 LegacyEffectBoundary::run(state, ability, |state, boundary| {
                     let result = change_zone::resolve_with_arrivals(
@@ -16724,6 +16682,7 @@ fn resolve_effect_node(
                         ability,
                         events,
                         &mut battlefield_arrivals,
+                        &mut parked_zone_group,
                     )?;
                     retire_empty_replacement_frames(state, boundary);
                     Ok(result)
@@ -16743,6 +16702,7 @@ fn resolve_effect_node(
                 progress,
                 result,
                 battlefield_arrivals,
+                parked_zone_group,
                 tail,
             })
         }
@@ -16757,6 +16717,7 @@ fn resolve_effect_node(
                 progress,
                 result,
                 battlefield_arrivals: None,
+                parked_zone_group: None,
                 tail: TailOwnership::Caller,
             })
         }
@@ -30909,6 +30870,7 @@ fn resolve_chain_body(
     }
     let mut immediate_effect_result = None;
     let mut battlefield_arrivals = None;
+    let mut parked_zone_group = None;
     let mut synchronous_searcher = None;
     let mut damage_delivery_owner = None;
     let mut damage_records = None;
@@ -31431,6 +31393,7 @@ fn resolve_chain_body(
                             if iterations == 1 {
                                 immediate_effect_result = step.result;
                                 battlefield_arrivals = step.battlefield_arrivals;
+                                parked_zone_group = step.parked_zone_group;
                             }
                             if !progress.is_pending()
                                 && matches!(tail_ownership, TailOwnership::Caller)
@@ -33096,7 +33059,8 @@ fn resolve_chain_body(
                 sub_clone.set_direct_damage_result(Some(awaiting), damage_delivery_owner);
             }
             if forwards_arrival_controller(ability) {
-                let marker = pending_forwarded_zone_result(state, ability.source_id);
+                let marker =
+                    pending_forwarded_zone_result(state, ability.source_id, parked_zone_group);
                 match battlefield_arrivals.take() {
                     Some(arrivals) if marker.group.is_none() && marker.selected.is_none() => {
                         bind_moved_objects_to_child(
@@ -33111,7 +33075,8 @@ fn resolve_chain_body(
                 }
             } else if forwards_battlefield_move(ability) {
                 bind_forwarded_generic_self_ref(&mut sub_clone);
-                let marker = pending_forwarded_zone_result(state, ability.source_id);
+                let marker =
+                    pending_forwarded_zone_result(state, ability.source_id, parked_zone_group);
                 let result =
                     forwarded_zone_result_from_events(state, None, events[events_before..].iter());
                 if marker.group.is_some() || result.object_incarnations.is_empty() {
