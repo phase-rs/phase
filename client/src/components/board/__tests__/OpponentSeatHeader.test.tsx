@@ -332,5 +332,51 @@ describe("OpponentSeatHeader", () => {
       render(<OpponentSeatHeader playerId={1} />);
       expect(screen.getByText("Ally")).toBeInTheDocument();
     });
+
+    // Structural proof: jsdom cannot cascade Tailwind, so chrome exclusivity
+    // is asserted on the root element's own class list. The Ally pill and
+    // the online dot carry emerald by design and must not leak into the
+    // verdict, hence the root scoping on every assertion below.
+    it("renders a neutral teammate with emerald chrome and no competing base pair", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      const root = screen.getByTestId("opponent-seat-header-1").className;
+      expect(root).toContain("border-emerald-400/40");
+      expect(root).toContain("bg-emerald-950/25");
+      expect(root).not.toContain("border-white/8");
+      expect(root).not.toContain("bg-slate-950/64");
+    });
+
+    it("prefers the turn accent over teammate chrome on the teammate's turn", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({
+        gameState: { ...teamGameState(waitingFor), active_player: 1 },
+        waitingFor,
+      });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      const root = screen.getByTestId("opponent-seat-header-1").className;
+      expect(root).toContain("border-rose-300/70");
+      expect(root).toContain("bg-rose-950/58");
+      expect(root).not.toContain("border-emerald-400/40");
+      expect(root).not.toContain("bg-emerald-950/25");
+    });
+
+    it("marks a targeted teammate with the ring and no teammate fill", () => {
+      const waitingFor = targetSelectionWaitingFor([1]);
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      const root = screen.getByTestId("opponent-seat-header-1").className;
+      expect(root).toContain("ring-1");
+      expect(root).toContain("ring-cyan-300/55");
+      expect(root).not.toContain("border-emerald-400/40");
+      expect(root).not.toContain("bg-emerald-950/25");
+    });
   });
 });

@@ -2826,10 +2826,10 @@ fn representative_pass_moves_window_to_unpassed_teammate() {
     );
 }
 
-/// The reported stuck save heals on the next pass: `Priority { P0 }` with
-/// `{P0, P2, P3}` recorded and P1 owing must hand the window to P1 — the
-/// seat whose pass can still advance the team — instead of re-parking on
-/// the already-passed P0.
+/// The reported stuck in-memory window heals on the next pass: `Priority { P0 }`
+/// with `{P0, P2, P3}` recorded and P1 owing must hand the window to P1 —
+/// the seat whose pass can still advance the team — instead of re-parking
+/// on the already-passed P0.
 #[test]
 fn stuck_parked_window_advances_to_teammate_who_owes() {
     let sc = team_turn_board();

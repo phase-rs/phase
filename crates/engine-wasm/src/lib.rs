@@ -7594,6 +7594,235 @@ mod production_restore_owner_regression_tests {
         clear_game_state();
         set_multiplayer_mode(false);
     }
+
+    /// CR 805.5b + CR 810.4: an old-writer stuck-team snapshot — `Priority { P0 }`
+    /// with `{P0, P2, P3}` recorded and P1 owing — restores through the
+    /// production loader, and P1's pass completes the round so the pending
+    /// printed Bolt resolves for 3 (CR 120.3a: damage ⇒ life loss, shared
+    /// per CR 810.4).
+    #[test]
+    fn old_writer_stuck_window_restores_and_teammate_pass_resolves_bolt() {
+        use engine::game::players::team_life_total;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::ability::TargetRef;
+        use engine::types::game_state::StackEntryKind;
+        use engine::types::mana::{ManaCostShard, ManaType, ManaUnit};
+        use serde_json::json;
+
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let saved_card_db = CARD_DB.with(|cell| cell.borrow().clone());
+        load_minimal_test_card_database();
+
+        // 2HG on P0's team turn: P2 holds a printed Bolt (verbatim Oracle,
+        // printed {R} cost) plus exactly the red to cast it.
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario
+            .add_spell_to_hand_from_oracle(P2, "Lightning Bolt", true, LIGHTNING_BOLT)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .id();
+        scenario.with_mana_pool(
+            P2,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().active_player = P0;
+        runner.state_mut().priority_player = P0;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+
+        // Reach the cast window through production passes: the active team
+        // passes across the table to the opposing representative.
+        apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+        apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player } if player == P2
+            ),
+            "P2 must hold priority to cast, got {:?}",
+            runner.state().waiting_for
+        );
+
+        // P2 casts at P0 through the cast pipeline. The commit leaves the
+        // spell pending on the stack — `.resolve()` would drive every pass
+        // and resolve it, and the pending window below is the point.
+        let _committed = runner.cast(bolt).target_player(P0).commit();
+        assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+        // A cast clears recorded passes, so the pre-cast P0/P1 passes are
+        // gone and the round below starts clean.
+        assert!(
+            runner.state().priority_passes.is_empty(),
+            "a cast must clear recorded passes"
+        );
+        assert!(
+            runner.state().players[2].mana_pool.is_empty(),
+            "the printed {{R}} cost must spend P2's pool exactly"
+        );
+        // Liveness: the pending entry is P2's Bolt spell aimed at P0.
+        let pending = runner.state().stack.back().expect("the Bolt is pending");
+        assert_eq!(pending.controller, P2);
+        assert_eq!(runner.state().objects[&pending.id].name, "Lightning Bolt");
+        let StackEntryKind::Spell {
+            ability: Some(ability),
+            ..
+        } = &pending.kind
+        else {
+            panic!("the pending Bolt must carry its resolving ability");
+        };
+        assert_eq!(ability.targets, vec![TargetRef::Player(P0)]);
+
+        // CR 805.5b: the caster's team passes back across the table. The
+        // window rotates P2 → P3 → P0 → P1 instead of parking on a passed
+        // representative.
+        apply(runner.state_mut(), P2, GameAction::PassPriority).expect("P2 passes");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player } if player == P3
+            ),
+            "rotation must hand the window to P3, got {:?}",
+            runner.state().waiting_for
+        );
+        apply(runner.state_mut(), P3, GameAction::PassPriority).expect("P3 passes");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player } if player == P0
+            ),
+            "the opposing team complete, priority must return to P0, got {:?}",
+            runner.state().waiting_for
+        );
+        apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+
+        // Rotation proof: post-rotation the live window names P1 — the
+        // teammate who still owes — with P2/P3/P0 recorded. The P0-parked
+        // shape spliced below is unproducible by this code.
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player } if player == P1
+            ),
+            "rotation must hand the live window to P1, got {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(
+            runner
+                .state()
+                .priority_passes
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([P0, P2, P3]),
+            "P2/P3/P0 recorded, P1 owing"
+        );
+        let life_before = team_life_total(runner.state(), P0);
+
+        install_game_state(Some(runner.state().clone()));
+        let json = export_game_state_json().expect("production export serializes");
+
+        // The old-writer artifact, spliced AT THE SERIALIZED BOUNDARY: the
+        // pre-rotation writer parked the window — both the prompt and the
+        // cursor — on the already-passed P0 while P1 still owed.
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("parse the envelope");
+        let saved = value
+            .get_mut("state")
+            .expect("the envelope carries the state");
+        assert_eq!(
+            saved["waiting_for"]["data"]["player"],
+            json!(1),
+            "precondition: the live export names P1"
+        );
+        assert_eq!(
+            saved["priority_player"],
+            json!(1),
+            "precondition: the live cursor is P1"
+        );
+        saved["waiting_for"]["data"]["player"] = json!(0);
+        saved["priority_player"] = json!(0);
+        assert_eq!(
+            saved["priority_passes"],
+            json!([0, 2, 3]),
+            "precondition: the splice keeps the old writer's stuck pass records"
+        );
+        let stuck = serde_json::to_string(&value).expect("re-serialize the old save");
+
+        // Through THE ACTUAL OWNER: the solo restore caller with its own
+        // rehydrate wiring, not a test-supplied closure.
+        assert!(!is_multiplayer_mode(), "restore runs as the solo owner");
+        restore_game_state_inner(&stuck).expect("the production owner restores the old save");
+
+        // The stuck shape survives the restore: parked P0 window, stuck
+        // records, pending Bolt.
+        with_installed_state(|state| {
+            assert!(
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::Priority { player } if player == P0
+                ),
+                "the stuck window must survive the restore, got {:?}",
+                state.waiting_for
+            );
+            assert_eq!(state.priority_player, P0, "the stuck cursor must survive");
+            for seat in [P0, P2, P3] {
+                assert!(
+                    state.priority_passes.contains(&seat),
+                    "the stuck pass record for {seat:?} must survive"
+                );
+            }
+            assert!(
+                !state.priority_passes.contains(&P1),
+                "P1 must still owe after the restore"
+            );
+            let entry = state.stack.back().expect("the Bolt must still be pending");
+            assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
+            assert_eq!(state.objects[&entry.id].name, "Lightning Bolt");
+        })
+        .expect("a game is installed");
+
+        // CR 805.5a: the teammate may pass on the team's stuck window; CR
+        // 805.5b: every living member has now passed in succession, so the
+        // pass resolves the top of the stack (CR 117.4).
+        let _completion = with_installed_state_mut(|state| {
+            apply(state, P1, GameAction::PassPriority)
+                .expect("the teammate's pass is accepted on the stuck window")
+        })
+        .expect("a game is installed");
+
+        with_installed_state(|state| {
+            assert!(state.stack.is_empty(), "P1's pass must resolve the Bolt");
+            assert_eq!(
+                team_life_total(state, P0),
+                life_before - 3,
+                "Bolt deals 3 to P0's team (CR 120.3a + CR 810.4)"
+            );
+            assert!(
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::Priority { player } if player == P0
+                ),
+                "priority must return to the active player, got {:?}",
+                state.waiting_for
+            );
+            assert_eq!(state.phase, Phase::PreCombatMain);
+            assert!(
+                state.priority_passes.is_empty(),
+                "passes reset after the round resolves"
+            );
+        })
+        .expect("a game is installed");
+
+        CARD_DB.with(|cell| *cell.borrow_mut() = saved_card_db);
+        clear_game_state();
+        set_multiplayer_mode(false);
+    }
 }
 
 #[cfg(test)]

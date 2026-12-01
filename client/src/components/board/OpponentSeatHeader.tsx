@@ -92,19 +92,23 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   const rootTargetChrome = isValidPlayerTarget
     ? "cursor-pointer hover:border-cyan-300/70 hover:bg-cyan-950/45 hover:shadow-[0_0_24px_rgba(34,211,238,0.22)]"
     : "";
-  const activeTurnChrome = isTheirTurn
-    ? "border-rose-300/70 bg-rose-950/58 shadow-[0_10px_26px_rgba(244,63,94,0.28)] after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-rose-300 after:shadow-[0_0_10px_rgba(251,113,133,0.95)]"
-    : "";
-  // Teammate chrome stays subordinate to the turn and targeting accents,
-  // mirroring legacy OpponentTab's precedence (turn/target beat ally).
-  const allyChrome =
-    isTeammate && !isTheirTurn && !isValidPlayerTarget
-      ? "border-emerald-400/40 bg-emerald-950/25"
-      : "";
+  // The root color treatment is one mutually exclusive selection, mirroring
+  // OpponentHud's borderClass: target > turn > teammate > default. The
+  // valid-target ring and hover/cursor affordances stay orthogonal (appended
+  // below), so the target arm keeps the default base — the ring, not a fill,
+  // marks a legal target. Exactly one arm applies, so competing border/bg
+  // pairs can never cascade against each other again.
+  const rootStateChrome = isValidPlayerTarget
+    ? "border-white/8 bg-slate-950/64"
+    : isTheirTurn
+      ? "border-rose-300/70 bg-rose-950/58 shadow-[0_10px_26px_rgba(244,63,94,0.28)] after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-rose-300 after:shadow-[0_0_10px_rgba(251,113,133,0.95)]"
+      : isTeammate
+        ? "border-emerald-400/40 bg-emerald-950/25"
+        : "border-white/8 bg-slate-950/64";
 
   return (
     <div
-      className={`relative z-10 flex min-w-0 items-center justify-end rounded-sm border border-white/8 bg-slate-950/64 shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${activeTurnChrome} ${allyChrome} ${rootTargetChrome} ${
+      className={`relative z-10 flex min-w-0 items-center justify-end rounded-sm border shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${rootStateChrome} ${rootTargetChrome} ${
         isValidPlayerTarget ? "ring-1 ring-cyan-300/55" : ""
       }`}
       data-testid={`opponent-seat-header-${playerId}`}
