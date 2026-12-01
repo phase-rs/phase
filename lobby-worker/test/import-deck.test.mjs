@@ -416,3 +416,24 @@ test("Archidekt retains its captured Foil modifier in main and sideboard", async
     "[Sideboard]", "1 A Realm Reborn (FIN) 196 *F*", "",
   ].join("\n"));
 });
+
+test("Archidekt marks its Etched modifier as etched and its Foil modifier as foil", async () => {
+  // Entries captured from a public Archidekt deck (15766659).
+  const entry = (name, modifier, category, set, collectorNumber) => ({
+    quantity: 1, modifier, categories: [category],
+    card: { oracleCard: { name }, edition: { editioncode: set }, collectorNumber },
+  });
+  mockUpstream({
+    cards: [
+      entry("Brainstorm", "Etched", "Draw", "sta", "76"),
+      entry("Big Score", "Foil", "Draw", "soa", "168"),
+      entry("Arcane Signet", "Normal", "Ramp", "ltc", "273"),
+    ],
+    categories: [{ name: "Draw", includedInDeck: true }, { name: "Ramp", includedInDeck: true }],
+  });
+  const response = await call("https://archidekt.com/decks/15766659/gandalf_the_spellslinger");
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), [
+    "[Main]", "1 Brainstorm (STA) 76 *E*", "1 Big Score (SOA) 168 *F*", "1 Arcane Signet (LTC) 273", "",
+  ].join("\n"));
+});
