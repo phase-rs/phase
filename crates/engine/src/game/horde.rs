@@ -53,7 +53,7 @@ use crate::types::proposed_event::{
     TokenSpec,
 };
 use crate::types::zones::Zone;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// The PRIMARY Horde seat, if this is a Horde game. Live read via the topology
 /// accessor (single authority, CR 904.2a-style), never a latched copy. For a
@@ -402,6 +402,37 @@ pub(crate) fn player_skips_opening_hand(state: &GameState, id: PlayerId) -> bool
     is_horde_seat(state, id)
 }
 
+/// Per-seat census of phased-in creatures controlled by Horde seats: one
+/// sparse entry per Horde-seat controller with at least one such creature.
+/// This is the published form of the creature clause of
+/// [`horde_is_defeated`] — the defeat-clock renders only from
+/// `HordeView::creature_counts`, which this populates — and the defeat check
+/// itself reads it through emptiness, so the two can never disagree.
+pub(crate) fn horde_creature_counts(state: &GameState) -> BTreeMap<PlayerId, u32> {
+    // CR 702.26b: phased-out permanents are treated as though they don't
+    // exist, so only PHASED-IN creatures keep the Horde alive. Without this a
+    // single phased-out boss (the advanced rule phases every deployed boss out)
+    // would hold the creature clause open forever and the Horde could never be
+    // defeated by decking.
+    state
+        .battlefield
+        .iter()
+        .fold(BTreeMap::new(), |mut counts, id| {
+            if let Some(obj) = state.objects.get(id) {
+                if horde_seats(state).contains(&obj.controller)
+                    && !obj.is_phased_out()
+                    && obj
+                        .card_types
+                        .core_types
+                        .contains(&crate::types::card_type::CoreType::Creature)
+                {
+                    *counts.entry(obj.controller).or_insert(0) += 1;
+                }
+            }
+            counts
+        })
+}
+
 /// The Horde SIDE is defeated (and the survivors win) when EVERY Horde seat's
 /// library is empty AND no Horde seat controls a creature on the battlefield.
 /// This is the Horde-variant loss condition consumed by
@@ -441,21 +472,7 @@ pub(crate) fn horde_is_defeated(state: &GameState) -> bool {
             .find(|p| p.id == *seat)
             .is_none_or(|p| p.library.is_empty())
     });
-    // CR 702.26b: phased-out permanents are treated as though they don't
-    // exist, so only PHASED-IN creatures keep the Horde alive. Without this a
-    // single phased-out boss (the advanced rule phases every deployed boss out)
-    // would hold the creature clause open forever and the Horde could never be
-    // defeated by decking.
-    let a_horde_controls_a_creature = state.battlefield.iter().any(|id| {
-        state.objects.get(id).is_some_and(|obj| {
-            seats.contains(&obj.controller)
-                && !obj.is_phased_out()
-                && obj
-                    .card_types
-                    .core_types
-                    .contains(&crate::types::card_type::CoreType::Creature)
-        })
-    });
+    let a_horde_controls_a_creature = !horde_creature_counts(state).is_empty();
     all_libraries_empty && !a_horde_controls_a_creature
 }
 

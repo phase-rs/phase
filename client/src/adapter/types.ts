@@ -4298,6 +4298,14 @@ export interface HordeView {
   horde_seat_ids?: PlayerId[];
   hero_player_ids?: PlayerId[];
   deployed_boss_ids?: ObjectId[];
+  /**
+   * Per-Horde-seat phased-in creature census, keyed by player id; sparse — a
+   * Horde seat with no phased-in creatures has no entry, and the key is
+   * omitted when no Horde seat controls one. Read it through
+   * `hordeCreatureCount`. Mirrors
+   * `engine::game::derived_views::HordeView::creature_counts`.
+   */
+  creature_counts?: Record<string, number>;
 }
 
 /** Mirrors `engine::analysis::resource::ObjectClass` (unit variants → strings). */

@@ -9,10 +9,6 @@ import {
 import { type QueuedStep, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import {
-  buildObjectMap,
-  gameObjectFactory,
-} from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { LifeTotal } from "../LifeTotal.tsx";
 
@@ -256,24 +252,17 @@ describe("LifeTotal", () => {
 
     it("shows remaining creatures when the library is empty", () => {
       // The reported confusion: library at zero while the Horde keeps playing.
-      // The readout must answer WHY — creatures still on the board.
+      // The readout must answer WHY — the engine's creature census.
       setHordeSeat(0, 0);
-      const ooze = gameObjectFactory.creature().onBattlefield().controlledBy(0).withId(101).build();
-      const beast = gameObjectFactory.creature().onBattlefield().controlledBy(0).withId(102).build();
-      const phasedOut = gameObjectFactory
-        .creature()
-        .onBattlefield()
-        .controlledBy(0)
-        .withId(103)
-        .build({ phase_status: { status: "PhasedOut", cause: "Directly" } });
-      const mine = gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(104).build();
       useGameStore.setState((s) => {
         const prev = s.gameState ?? buildGameState();
         return {
           gameState: {
             ...prev,
-            objects: buildObjectMap(ooze, beast, phasedOut, mine),
-            battlefield: [101, 102, 103, 104],
+            derived: {
+              ...prev.derived,
+              horde: { creature_counts: { 0: 2 } },
+            },
           },
         };
       });

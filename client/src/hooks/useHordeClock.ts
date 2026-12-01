@@ -28,28 +28,19 @@ export function hordeLibraryCount(
 }
 
 /**
- * Phased-in creatures on the battlefield controlled by `playerId`.
- *
- * Display-side mirror of the creature clause of the engine's
- * `horde_is_defeated` (empty library AND no creatures): the readout shows this
+ * Phased-in creatures controlled by `playerId`, read from the engine's
+ * `HordeView.creature_counts` census — the creature clause of the engine's
+ * `horde_is_defeated` (empty library AND no creatures). The readout shows this
  * alongside an empty library so the player can see WHY the Horde is still
- * alive at zero cards. Like the engine, phased-out permanents don't count
- * (CR 702.26b — treated as though they don't exist).
+ * alive at zero cards. Phased-out permanents don't count (CR 702.26b —
+ * treated as though they don't exist); an older server/peer that omits the
+ * census reads as 0.
  */
 export function hordeCreatureCount(
   gameState: GameState | null | undefined,
   playerId: PlayerId,
 ): number {
-  if (!gameState) return 0;
-  let count = 0;
-  for (const id of gameState.battlefield) {
-    const obj = gameState.objects[id];
-    if (!obj || obj.controller !== playerId) continue;
-    if (obj.phase_status?.status === "PhasedOut") continue;
-    if (!obj.card_types.core_types.includes("Creature")) continue;
-    count++;
-  }
-  return count;
+  return gameState?.derived?.horde?.creature_counts?.[String(playerId)] ?? 0;
 }
 
 export interface HordeClock {

@@ -40,7 +40,28 @@ describe("useHordeClock helpers", () => {
     expect(hordeLibraryCount(null, 1)).toBe(0);
   });
 
-  it("counts phased-in creatures controlled by the seat", () => {
+  it("reads the engine's per-seat creature census", () => {
+    const state = buildGameState({
+      ...hordeState(),
+      derived: { horde: { creature_counts: { 1: 2 } } },
+    });
+    expect(hordeCreatureCount(state, 1)).toBe(2);
+  });
+
+  it("reads a missing census key as zero", () => {
+    const state = buildGameState({
+      ...hordeState(),
+      derived: { horde: { creature_counts: { 1: 2 } } },
+    });
+    expect(hordeCreatureCount(state, 0)).toBe(0);
+    expect(hordeCreatureCount(hordeState(), 1)).toBe(0);
+    expect(hordeCreatureCount(null, 1)).toBe(0);
+  });
+
+  it("prefers the derived census over battlefield contents", () => {
+    // Conflict direction: real creatures on the battlefield but no derived
+    // census (an older server/peer) read as 0 — the engine's answer is the
+    // only authority, never a client-side recount.
     const ooze = gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(101).build();
     const elf = gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(102).build();
     const state = buildGameState({
@@ -48,32 +69,7 @@ describe("useHordeClock helpers", () => {
       objects: buildObjectMap(ooze, elf),
       battlefield: [101, 102],
     });
-    expect(hordeCreatureCount(state, 1)).toBe(2);
-    expect(hordeCreatureCount(state, 0)).toBe(0);
-  });
-
-  it("excludes phased-out creatures, other controllers, and non-creatures", () => {
-    const alive = gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(101).build();
-    const phasedOut = gameObjectFactory
-      .creature()
-      .onBattlefield()
-      .controlledBy(1)
-      .withId(102)
-      .build({ phase_status: { status: "PhasedOut", cause: "Directly" } });
-    const mine = gameObjectFactory.creature().onBattlefield().controlledBy(0).withId(103).build();
-    const enchantment = gameObjectFactory
-      .enchantment()
-      .onBattlefield()
-      .controlledBy(1)
-      .withId(104)
-      .build();
-    const state = buildGameState({
-      ...hordeState(),
-      objects: buildObjectMap(alive, phasedOut, mine, enchantment),
-      battlefield: [101, 102, 103, 104],
-    });
-    // Only the phased-in Horde creature keeps the Horde alive (CR 702.26b).
-    expect(hordeCreatureCount(state, 1)).toBe(1);
+    expect(hordeCreatureCount(state, 1)).toBe(0);
   });
 
   it("renders the game-over summary from the library for Horde seats, life otherwise", () => {
