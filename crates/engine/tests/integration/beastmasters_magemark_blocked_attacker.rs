@@ -34,7 +34,7 @@ const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
 
 const MAGEMARK_ORACLE: &str = "Enchant creature\nCreatures you control that are enchanted get +1/+1.\nWhenever a creature you control that's enchanted becomes blocked, it gets +1/+1 until end of turn for each creature blocking it.";
-const RANCOR_ORACLE: &str = "Enchant creature\nEnchanted creature gets +2/+0 and has trample.";
+const RANCOR_ORACLE: &str = "Enchant creature\nEnchanted creature gets +2/+0 and has trample.\nWhen this Aura is put into a graveyard from the battlefield, return it to its owner's hand.";
 
 fn sync_layers(runner: &mut GameRunner) {
     let state = runner.state_mut();
