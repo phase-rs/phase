@@ -2797,7 +2797,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 // Apply the Continue clause's continuation to the defs built so far
                 // (formerly the absorbed `followup_continuation` path).
                 if let Some(continuation) = clause_ir.disposition.followup() {
-                    apply_clause_continuation(&mut defs, continuation.clone(), kind, &env);
+                    // CR 608.2c: thread the clause's own condition as the
+                    // continuation gate (the conditional-second-keep fence).
+                    apply_clause_continuation(
+                        &mut defs,
+                        continuation.clone(),
+                        clause_ir.condition.as_ref(),
+                        kind,
+                        &env,
+                    );
                     env.observe(&defs, None, NodeRole::ContinuationProduct);
                     apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
                 }
@@ -3388,7 +3396,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 }
                 // Apply intrinsic continuation for THIS SearchLibrary (e.g., reveal flag, ChangeZone).
                 if let Some(continuation) = intrinsic {
-                    apply_clause_continuation(&mut defs, continuation.clone(), kind, &env);
+                    // Uniform gate thread; inert — intrinsic continuations are
+                    // never DigFromAmong.
+                    apply_clause_continuation(
+                        &mut defs,
+                        continuation.clone(),
+                        clause_ir.condition.as_ref(),
+                        kind,
+                        &env,
+                    );
                     env.observe(&defs, None, NodeRole::ContinuationProduct);
                 }
                 true
@@ -3537,7 +3553,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // Non-absorbed, non-special followup continuation — apply it to the
         // previous defs before building this clause's def (`Emit.followup`).
         if let Some(continuation) = clause_ir.disposition.followup() {
-            apply_clause_continuation(&mut defs, continuation.clone(), kind, &env);
+            // Uniform gate thread; inert — DigFromAmong always absorbs, so
+            // `Emit.followup` never carries it.
+            apply_clause_continuation(
+                &mut defs,
+                continuation.clone(),
+                clause_ir.condition.as_ref(),
+                kind,
+                &env,
+            );
             env.observe(&defs, None, NodeRole::ContinuationProduct);
             apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
         }
@@ -4826,7 +4850,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // Apply intrinsic continuation after extending defs with current clause's
         // defs (`Emit.intrinsic`).
         if let Some(continuation) = clause_ir.disposition.intrinsic() {
-            apply_clause_continuation(&mut defs, continuation.clone(), kind, &env);
+            // Uniform gate thread; inert — intrinsic continuations are
+            // never DigFromAmong.
+            apply_clause_continuation(
+                &mut defs,
+                continuation.clone(),
+                clause_ir.condition.as_ref(),
+                kind,
+                &env,
+            );
             env.observe(&defs, None, NodeRole::ContinuationProduct);
             apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
         }

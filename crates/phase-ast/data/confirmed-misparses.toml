@@ -1669,7 +1669,7 @@ face = [
   { key = "pizza face, gastromancer", class = "wrong_object", clauses = ["If it isn't a creature, it becomes a 0/0 Mutant creature in addition to its other types."] },
   { key = "plague nurse", class = "dropped_qualifier", clauses = ["{2}{G}: Each other creature you control with toxic gains toxic 1 until end of turn."] },
   { key = "planar chaos", class = "condition_wrong", clauses = ["If they lose the flip, counter that spell."] },
-  { key = "planar genesis", class = "missing_effect", clauses = ["You may put a land card from among them onto the battlefield tapped.", "If you don't, put a card from among them into your hand.", "Put the rest on the bottom of your library in a random order."] },
+  { key = "planar genesis", class = "missing_effect", clauses = ["If you don't, put a card from among them into your hand."] },
   { key = "planar overlay", class = "dropped_qualifier", clauses = ["Each player chooses a land they control of each basic land type."] },
   { key = "plane-merge elf", class = "wrong_object", clauses = ["Whenever a creature enters the battlefield under your control, if it shares a creature type with Plane-Merge Elf, creatures you control get +1/+1 until end of turn."] },
   { key = "planeswalker's favor", class = "wrong_object", clauses = ["Target creature gets +X/+X until end of turn, where X is the revealed card's mana value."] },

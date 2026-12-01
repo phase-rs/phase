@@ -5881,9 +5881,13 @@ pub(super) fn dig_patch_represents_from_among(
     enters_under.is_none() && face_down_profile.is_none()
 }
 
+/// Apply a clause's continuation to the defs built so far. `gated_by` is the
+/// condition of the clause that owns the continuation text — the
+/// conditional-second-keep fence reads only its presence.
 pub(super) fn apply_clause_continuation(
     defs: &mut Vec<AbilityDefinition>,
     continuation: ContinuationAst,
+    gated_by: Option<&AbilityCondition>,
     kind: AbilityKind,
     env: &super::assembly::AssemblyEnv,
 ) {
@@ -6652,6 +6656,33 @@ pub(super) fn apply_clause_continuation(
                 None,
                 super::assembly::OnMiss::Ignore,
             );
+            // CR 608.2c + CR 701.20e: a CONDITIONAL second keep ("If you don't,
+            // put a card from among them into your hand" — Planar Genesis)
+            // must not enter the unconditional second-keep path — the resolver
+            // would offer the keep unconditionally. Fence it to an explicit
+            // sibling receipt and return, skipping keep store, rest patch,
+            // remainder, and validation entirely. Only `.is_some()` is read —
+            // the gate VALUE is ignored by documented decision (the sibling
+            // receipt is unconditional like the existing receipt family).
+            // Gated FIRST keeps (`keep_count: None`) fall through to existing
+            // handling below.
+            if gated_by.is_some()
+                && dig_pos.is_some_and(|pos| {
+                    matches!(
+                        &*defs[pos].effect,
+                        Effect::Dig {
+                            keep_count: Some(_),
+                            ..
+                        }
+                    )
+                })
+            {
+                defs.push(AbilityDefinition::new(
+                    kind,
+                    conditional_second_keep_effect(),
+                ));
+                return;
+            }
             if let Some(dig_pos) = dig_pos {
                 if matches!(&*defs[dig_pos].effect, Effect::Dig { .. }) {
                     // U6-C3 `Between { anchor }` — a LOOKBACK-TRANSPARENT INTERVENING
@@ -8146,6 +8177,24 @@ pub(super) fn unsupported_double_keep_effect() -> Effect {
     Effect::unimplemented(
         DOUBLE_KEEP_UNSUPPORTED_SHAPE,
         "a further from-among keep this dig cannot sequence",
+    )
+}
+
+// Single source of truth for the receipt name; tests compare against the const (Gate A family E).
+pub(super) const CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE: &str =
+    "dig_conditional_second_keep_unsupported_shape";
+
+/// CR 608.2c: the strict unsupported receipt for a CONDITIONAL second keep
+/// ("If you don't, put a card from among them into your hand" — Planar
+/// Genesis): a sibling effect pushed beside the Dig — never stored on its
+/// unconditional `second_keep` carrier — so the card stays honestly red
+/// instead of silently offering the keep unconditionally. A sibling of
+/// [`DOUBLE_KEEP_UNSUPPORTED_SHAPE`], not a reuse — the conditional gap needs
+/// distinct coverage attribution.
+pub(super) fn conditional_second_keep_effect() -> Effect {
+    Effect::unimplemented(
+        CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+        "a conditional from-among second keep this dig cannot gate",
     )
 }
 
@@ -15410,6 +15459,7 @@ mod tests {
                 caused_by: None,
                 enter_with_counters: vec![],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15518,6 +15568,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             dig_from_among_patch(Some(Zone::Battlefield), PutCount::up(1)),
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15525,6 +15576,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             dig_from_among_patch(Some(Zone::Hand), PutCount::up(1)),
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15560,6 +15612,7 @@ mod tests {
             apply_clause_continuation(
                 &mut defs,
                 dig_from_among_patch(destination, PutCount::up(1)),
+                None,
                 AbilityKind::Spell,
                 &env,
             );
@@ -15591,6 +15644,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             dig_from_among_patch(Some(Zone::Library), PutCount::up(1)),
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15598,6 +15652,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             dig_from_among_patch(Some(Zone::Hand), PutCount::up(1)),
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15607,6 +15662,130 @@ mod tests {
             "library-first second keep must fail closed, got {:?}",
             defs[0].effect
         );
+    }
+
+    /// CR 608.2c + CR 701.20e: a CONDITIONAL second keep fences to an explicit
+    /// sibling receipt — the unconditional `second_keep` carrier stays `None`
+    /// and the first keep is untouched. Both measured gate values (Planar's
+    /// `Not{EffectOutcome}` and See the Truth's cast-origin And-wrap) fence
+    /// identically: the fence reads only the gate's presence.
+    #[test]
+    fn dig_gated_second_keep_fences_to_sibling_receipt() {
+        use crate::types::ability::EffectOutcomeSignal;
+        let gates = [
+            AbilityCondition::Not {
+                condition: Box::new(AbilityCondition::EffectOutcome {
+                    signal: EffectOutcomeSignal::OptionalEffectPerformed,
+                }),
+            },
+            AbilityCondition::And {
+                conditions: vec![
+                    AbilityCondition::WasCast { zone: None },
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::WasCast {
+                            zone: Some(Zone::Hand),
+                        }),
+                    },
+                ],
+            },
+        ];
+        for gate in &gates {
+            let mut defs = vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                make_dig_effect(),
+            )];
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                dig_from_among_patch(Some(Zone::Battlefield), PutCount::up(1)),
+                None,
+                AbilityKind::Spell,
+                &env,
+            );
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                dig_from_among_patch(Some(Zone::Hand), PutCount::up(1)),
+                Some(gate),
+                AbilityKind::Spell,
+                &env,
+            );
+
+            assert_eq!(defs.len(), 2, "fence pushes a sibling, got {defs:?}");
+            let Effect::Dig {
+                destination,
+                keep_count,
+                second_keep,
+                ..
+            } = &*defs[0].effect
+            else {
+                panic!(
+                    "expected the first-keep Dig to survive, got {:?}",
+                    defs[0].effect
+                );
+            };
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(
+                second_keep.is_none(),
+                "the conditional keep must not enter the unconditional carrier, got {second_keep:?}"
+            );
+            let Effect::Unimplemented { name, .. } = &*defs[1].effect else {
+                panic!(
+                    "sibling must be the fence receipt, got {:?}",
+                    defs[1].effect
+                );
+            };
+            assert_eq!(
+                name, CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+                "sibling must mint the conditional-second-keep receipt"
+            );
+        }
+    }
+
+    /// CR 608.2c: a gated FIRST keep still stores through existing handling —
+    /// the fence only guards the second-keep carrier. (Birthing Ritual pin:
+    /// its conditional "If you do, you may put ... from among those cards"
+    /// first keep routes here; the known first-keep silent drop stays a filed
+    /// follow-up.)
+    #[test]
+    fn dig_gated_first_keep_stores_unchanged() {
+        use crate::types::ability::EffectOutcomeSignal;
+        let gate = AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            }),
+        };
+        let mut defs = vec![AbilityDefinition::new(
+            AbilityKind::Spell,
+            make_dig_effect(),
+        )];
+        let env = env_for(&defs);
+        apply_clause_continuation(
+            &mut defs,
+            dig_from_among_patch(Some(Zone::Battlefield), PutCount::up(1)),
+            Some(&gate),
+            AbilityKind::Spell,
+            &env,
+        );
+
+        assert_eq!(
+            defs.len(),
+            1,
+            "no sibling on the first-keep path, got {defs:?}"
+        );
+        let Effect::Dig {
+            destination,
+            keep_count,
+            second_keep,
+            ..
+        } = &*defs[0].effect
+        else {
+            panic!("expected patched Dig, got {:?}", defs[0].effect);
+        };
+        assert_eq!(*destination, Some(Zone::Battlefield));
+        assert_eq!(*keep_count, Some(1));
+        assert!(second_keep.is_none());
     }
 
     /// Parse one bare keep fragment through `parse_dig_from_among` and return
@@ -15728,6 +15907,7 @@ mod tests {
             ContinuationAst::ExcessDamageToController {
                 source_keyword_condition: None,
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15765,6 +15945,7 @@ mod tests {
                 count: 1,
                 enter_with_counters: Vec::new(),
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15815,6 +15996,7 @@ mod tests {
                 count: 1,
                 enter_with_counters: vec![(hatching.clone(), QuantityExpr::Fixed { value: 1 })],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15888,6 +16070,7 @@ mod tests {
                 count: QuantityExpr::Fixed { value: 1 },
                 face_down: true,
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15935,6 +16118,7 @@ mod tests {
                 caused_by: None,
                 enter_with_counters: vec![],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15990,6 +16174,7 @@ mod tests {
                 caused_by: None,
                 enter_with_counters: vec![],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -16063,6 +16248,7 @@ mod tests {
                 caused_by: None,
                 enter_with_counters: vec![],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -17817,6 +18003,7 @@ mod tests {
                 counter_type: CounterType::Plus1Plus1,
                 count: QuantityExpr::Fixed { value: 3 },
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -19224,6 +19411,7 @@ mod tests {
                 count: 2,
                 enter_with_counters: Vec::new(),
             },
+            None,
             AbilityKind::Spell,
             &env,
         );

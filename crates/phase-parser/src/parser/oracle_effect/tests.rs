@@ -45269,6 +45269,268 @@ fn choco_seeker_of_paradise_full_card_optional_hand_keep() {
     }
 }
 
+/// CR 701.20e + CR 614.1a + CR 608.2c + CR 601.2a + CR 707.10: the WHOLE See
+/// the Truth card (verbatim Oracle text) parses to a DigAlt root — a keep-all
+/// Dig to hand with `rest None`, gated on the copy-correct
+/// `And[WasCast{None}, Not(WasCast{Hand})]`, with the keep-1 base as
+/// `else_ability`. No `Effect::Unimplemented` anywhere and no parse warnings.
+/// (Previously the cast-origin condition was seen, then dropped into an
+/// unconditional keep-all second keep.)
+#[test]
+fn see_the_truth_full_card_cast_origin_dig_alternative() {
+    let parsed = parse_oracle_text(
+        "Look at the top three cards of your library. Put one of those cards into your hand and the rest on the bottom of your library in any order. If this spell was cast from anywhere other than your hand, put each of those cards into your hand instead.",
+        "See the Truth",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    // Reach-guard: zero `Unimplemented` on both branches first, proving the
+    // clause is honestly supported (the helper walks the sub chain only, so
+    // the else base is checked explicitly below).
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 3 }),
+                "alt branch looks at three, got {count:?}"
+            );
+            assert_eq!(*keep_count, Some(u32::MAX), "alt branch keeps all");
+            assert!(!*up_to, "alt branch is exact (not up-to)");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "alt branch is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(
+                *rest_destination, None,
+                "alt inherits the look-only head's rest (no trailing PutRest), got {rest_destination:?}"
+            );
+            assert!(
+                second_keep.is_none(),
+                "no unconditional second keep, got {second_keep:?}"
+            );
+        }
+        other => panic!("alt branch must parse to a Dig, got {other:?}"),
+    }
+    assert_eq!(
+        root.condition,
+        Some(AbilityCondition::And {
+            conditions: vec![
+                AbilityCondition::WasCast { zone: None },
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                },
+            ],
+        }),
+        "cast-origin gate must be the copy-correct And-wrap, got {:?}",
+        root.condition
+    );
+    let base = root
+        .else_ability
+        .as_deref()
+        .expect("base See the Truth Dig must be stored as else_ability");
+    crate::parser::test_support::assert_no_unimplemented(base);
+    match &*base.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            rest_order,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 3 }),
+                "base branch looks at three, got {count:?}"
+            );
+            assert_eq!(*keep_count, Some(1));
+            assert!(!*up_to, "base branch is exact-1 (not up-to)");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "base branch is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(*rest_order, DigRestOrder::PlayerChoice);
+            assert!(
+                second_keep.is_none(),
+                "no unconditional second keep, got {second_keep:?}"
+            );
+        }
+        other => panic!("base branch must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// CR 601.2a + CR 614.1a: same-value REG pin — Delayed Blast Fireball's bare
+/// "was cast from exile" instead-condition keeps lowering through
+/// `parse_condition_text` to `ConditionInstead{WasCast{Some(Exile)}}` on the
+/// 5-damage sub-ability. The negated-only fragment must not steal it with a
+/// different value. Green at base and after.
+#[test]
+fn delayed_blast_fireball_bare_exile_instead_unchanged() {
+    let parsed = parse_oracle_text(
+        "Delayed Blast Fireball deals 2 damage to each opponent and each creature they control. If this spell was cast from exile, it deals 5 damage to each opponent and each creature they control instead.\nForetell {4}{R}{R} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)",
+        "Delayed Blast Fireball",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::DamageAll { amount, .. } => {
+            assert_eq!(
+                *amount,
+                QuantityExpr::Fixed { value: 2 },
+                "base deals 2, got {amount:?}"
+            );
+        }
+        other => panic!("base must parse to DamageAll, got {other:?}"),
+    }
+    let sub = root
+        .sub_ability
+        .as_deref()
+        .expect("the instead branch must lower to a sub-ability");
+    match &*sub.effect {
+        Effect::DamageAll { amount, .. } => {
+            assert_eq!(
+                *amount,
+                QuantityExpr::Fixed { value: 5 },
+                "instead branch deals 5, got {amount:?}"
+            );
+        }
+        other => panic!("instead branch must parse to DamageAll, got {other:?}"),
+    }
+    assert_eq!(
+        sub.condition,
+        Some(AbilityCondition::ConditionInstead {
+            inner: Box::new(AbilityCondition::WasCast {
+                zone: Some(Zone::Exile)
+            }),
+        }),
+        "Fireball's bare exile gate must keep its value, got {:?}",
+        sub.condition
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 701.20e + CR 608.2d + CR 608.2c: the WHOLE Planar Genesis card (verbatim
+/// Oracle text) parses to a Dig with the first keep intact (optional land to
+/// the battlefield tapped, rest to library bottom random) and NO unconditional
+/// second keep — the conditional hand keep fences to an explicit sibling
+/// receipt. No parse warnings: the fenced unit owns its receipt so its own
+/// detectors stay silent. (Previously the conditional keep entered the
+/// unconditional second-keep path with zero warnings — the silent lie.)
+#[test]
+fn planar_genesis_full_card_conditional_second_keep_fenced() {
+    let parsed = parse_oracle_text(
+        "Look at the top four cards of your library. You may put a land card from among them onto the battlefield tapped. If you don't, put a card from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Planar Genesis",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            rest_order,
+            enter_tapped,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 4 }),
+                "look at four, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the land keep is optional");
+            assert!(
+                matches!(filter, TargetFilter::Typed(f) if f.type_filters == vec![TypeFilter::Land]),
+                "the land keep filters lands, got {filter:?}"
+            );
+            assert!(*enter_tapped, "the land keep enters tapped");
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(*rest_order, DigRestOrder::Random);
+            assert!(
+                second_keep.is_none(),
+                "the conditional hand keep must not enter the unconditional carrier, got {second_keep:?}"
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    let sibling = root
+        .sub_ability
+        .as_deref()
+        .expect("the fenced keep must lower to a sibling receipt");
+    let Effect::Unimplemented { name, .. } = &*sibling.effect else {
+        panic!(
+            "sibling must be the fence receipt, got {:?}",
+            sibling.effect
+        );
+    };
+    assert_eq!(
+        name,
+        super::sequence::CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+        "sibling must mint the conditional-second-keep receipt"
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+}
+
 /// P1.6 guard-arm pin: Mitotic Manipulation keeps routing the dedicated
 /// same-name arm (`Up(1)` + `NameMatchesAnyPermanent` to the battlefield),
 /// untouched by the bare-arm fix.
@@ -50769,6 +51031,7 @@ fn reveal_until_unsafe_intervening_span_fails_closed() {
             destination: Zone::Library,
             rest_order: DigRestOrder::Random,
         },
+        None,
         AbilityKind::Spell,
         &env,
     );
@@ -50823,6 +51086,7 @@ fn reveal_until_all_to_zone_splits_even_when_reveal_has_prelinked_child() {
             destination: Zone::Library,
             rest_order: DigRestOrder::Random,
         },
+        None,
         AbilityKind::Spell,
         &env,
     );

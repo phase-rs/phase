@@ -1552,6 +1552,25 @@ fn parse_negated_spell_cast_origin_condition(input: &str) -> OracleResult<'_, Ab
     ))
 }
 
+/// CR 601.2a + CR 707.10 (resolved in BB-FU4): "was cast from anywhere other
+/// than X" is a positive-cast presupposition — it asserts (∃cast ∧ origin≠X),
+/// NOT merely origin≠X. The single shared constructor for that And-wrap
+/// encoding, called by both producers (`strip_cast_from_zone_conditional`'s
+/// passive arm and `parse_cast_origin_instead_condition_fragment`) so the two
+/// cannot drift apart. A spell COPY (`cast_from_zone == None` — a copy isn't
+/// cast) short-circuits the `WasCast{None}` conjunct to false instead of
+/// over-firing via `Not(false)=true`.
+pub(super) fn and_wrapped_cast_origin(zone: Zone) -> AbilityCondition {
+    AbilityCondition::And {
+        conditions: vec![
+            AbilityCondition::WasCast { zone: None },
+            AbilityCondition::Not {
+                condition: Box::new(AbilityCondition::WasCast { zone: Some(zone) }),
+            },
+        ],
+    }
+}
+
 pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCondition>, String) {
     let lower = text.to_lowercase();
     if let Some((condition, rest)) = nom_on_lower(text, &lower, |input| {
@@ -1649,16 +1668,10 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
             // The `∃cast` conjunct is applied ONLY to this "anywhere other than"
             // producer; the "you didn't cast it from X" arm (:1049) is the opposite
             // presupposition and deliberately stays a bare `Not` (see its comment).
-            map(preceded(tag("anywhere other than "), zone()), |z| {
-                AbilityCondition::And {
-                    conditions: vec![
-                        AbilityCondition::WasCast { zone: None },
-                        AbilityCondition::Not {
-                            condition: Box::new(AbilityCondition::WasCast { zone: Some(z) }),
-                        },
-                    ],
-                }
-            }),
+            map(
+                preceded(tag("anywhere other than "), zone()),
+                and_wrapped_cast_origin,
+            ),
             map(zone(), |z| AbilityCondition::WasCast { zone: Some(z) }),
         ))
         .parse(input)
@@ -7156,7 +7169,11 @@ pub(crate) fn lower_instead_condition(
     cond_text: &str,
     ctx: &mut ParseContext,
 ) -> Option<AbilityCondition> {
-    parse_target_color_condition_text(cond_text)
+    // CR 608.2c + CR 614.1a: the negated cast-origin fragment rides pole
+    // position — its anywhere-phrase vocabulary is disjoint from every other
+    // rung, so first is behaviorally equivalent to any position.
+    parse_cast_origin_instead_condition_fragment(cond_text)
+        .or_else(|| parse_target_color_condition_text(cond_text))
         .or_else(|| try_nom_condition_as_ability_condition(cond_text, ctx))
         .or_else(|| parse_condition_text_in(cond_text, ctx))
         .or_else(|| parse_control_count_as_ability_condition(cond_text))
@@ -7389,7 +7406,11 @@ pub(crate) fn try_parse_dig_instead_alternative(
     // selection runs from else_ability when Teamwork wasn't paid. Appended
     // last — the teamwork phrase is disjoint from all four arms above, so the
     // ordering is purely defensive.
-    let condition = parse_additional_cost_instead_condition_fragment(&cond_text)
+    // CR 608.2c + CR 614.1a: the negated cast-origin fragment rides pole
+    // position, mirroring the additional-cost fragment below — its
+    // anywhere-phrase vocabulary is disjoint from every other rung.
+    let condition = parse_cast_origin_instead_condition_fragment(&cond_text)
+        .or_else(|| parse_additional_cost_instead_condition_fragment(&cond_text))
         .or_else(|| try_nom_condition_as_ability_condition(&cond_text, ctx))
         .or_else(|| parse_condition_text_in(&cond_text, ctx))
         .or_else(|| parse_control_count_as_ability_condition(&cond_text))
@@ -7511,6 +7532,44 @@ pub(crate) fn try_parse_dig_instead_alternative(
         root_transforms: vec![AbilityRootTransform::AppendCondition(condition)],
         modal: None,
     })
+}
+
+/// CR 601.2a + CR 707.10 + CR 400.7: negated-only cast-origin fragment for the
+/// instead-condition ladders — "this spell was cast from anywhere other than
+/// {your hand|your graveyard|exile}", mapping through the shared
+/// [`and_wrapped_cast_origin`] encoding. Negated-only by construction: bare
+/// cond_texts ("this spell was cast from exile" — Delayed Blast Fireball)
+/// return `None` here and fall through to `parse_condition_text`'s bare arm,
+/// the single bare-form authority. All-consuming; partial matches cannot leak.
+pub(super) fn parse_cast_origin_instead_condition_fragment(text: &str) -> Option<AbilityCondition> {
+    let lower = text.trim().to_lowercase();
+    nom_parse_lower(&lower, |input| {
+        all_consuming(map(
+            preceded(
+                (
+                    tag("this spell was cast from "),
+                    tag("anywhere other than "),
+                ),
+                cast_origin_zone,
+            ),
+            and_wrapped_cast_origin,
+        ))
+        .parse(input)
+    })
+}
+
+/// The instead-fragment's zone alternation, mirroring the stripper's local
+/// `zone()`: `parse_zone_word`'s word set lacks `your hand`/`your graveyard`
+/// and `parse_enters_origin_zone`'s bundled `from `-prefix does not fit the
+/// `was cast from anywhere other than <zone>` lead-in, so this bespoke
+/// alternation stands per that docstring's rule.
+fn cast_origin_zone(input: &str) -> OracleResult<'_, Zone> {
+    alt((
+        value(Zone::Hand, tag("your hand")),
+        value(Zone::Graveyard, tag("your graveyard")),
+        value(Zone::Exile, tag("exile")),
+    ))
+    .parse(input)
 }
 
 pub(crate) fn parse_additional_cost_instead_condition_fragment(
@@ -18432,6 +18491,77 @@ mod tests {
                 }),
             }),
             "the 'didn't cast it from X' arm must stay a bare Not (no ∃cast conjunct)"
+        );
+    }
+
+    /// CR 601.2a + CR 707.10 + CR 400.7: the negated-only cast-origin
+    /// instead-condition fragment — 3 positive vectors (each asserting the
+    /// literal And-wrap, so a constructor regression flips them red) + 6
+    /// negative vectors (each naming its owner).
+    #[test]
+    fn cast_origin_instead_fragment_vectors() {
+        for (text, zone) in [
+            (
+                "this spell was cast from anywhere other than your hand",
+                Zone::Hand,
+            ),
+            (
+                "this spell was cast from anywhere other than your graveyard",
+                Zone::Graveyard,
+            ),
+            (
+                "this spell was cast from anywhere other than exile",
+                Zone::Exile,
+            ),
+        ] {
+            assert_eq!(
+                parse_cast_origin_instead_condition_fragment(text),
+                Some(AbilityCondition::And {
+                    conditions: vec![
+                        AbilityCondition::WasCast { zone: None },
+                        AbilityCondition::Not {
+                            condition: Box::new(AbilityCondition::WasCast { zone: Some(zone) }),
+                        },
+                    ],
+                }),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment("this spell was cast from your hand"),
+            None,
+            "bare hand: owned by parse_condition_text's bare arm"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment("this spell was cast from exile"),
+            None,
+            "bare exile (Fireball's cond): owned by parse_condition_text's bare arm"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment("you gained life"),
+            None,
+            "disjoint: no cast-origin phrase at all"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment(
+                "this spell was cast from anywhere other than your hand, draw a card"
+            ),
+            None,
+            "partial-trailing: all_consuming refuses the tail"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment(
+                "this spell was cast from anywhere other than a graveyard"
+            ),
+            None,
+            "article mismatch: only your hand / your graveyard / exile"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment(
+                "it was cast from anywhere other than your hand"
+            ),
+            None,
+            "subject mismatch: only this spell"
         );
     }
 
