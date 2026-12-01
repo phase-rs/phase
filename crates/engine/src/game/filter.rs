@@ -11130,6 +11130,42 @@ fn announced_target_incarnation(
 /// anaphor (the narrowed blocked attacker), pinned to its live battlefield
 /// incarnation — a departed subject yields nothing (its sibling effect target
 /// is gone with it, so the count is moot).
+/// CR 608.2c + CR 400.7: the seeded blocked-attacker binding for an
+/// `EventParentTarget` count, when the resolving ability carries one: the
+/// first object target plus its firing pin, validated against the live
+/// object. `Some` (possibly empty on a pin mismatch) means seeded — the
+/// caller must use it and never fall back to the live event read, so the
+/// count and its sibling effect target cannot diverge. `None` means unseeded
+/// (no ability in scope, a non-pump effect, declared stack targets, or no
+/// bound object) and the caller keeps the legacy event read.
+fn seeded_event_parent_target_ref(
+    state: &GameState,
+    source: &SourceContext<'_>,
+) -> Option<Option<ObjectIncarnationRef>> {
+    let ability = source.ability?;
+    if !crate::game::triggers::pump_uses_parent_target(&ability.effect)
+        || crate::game::ability_utils::node_has_stack_target_declaration(ability)
+    {
+        return None;
+    }
+    let bound = ability.targets.iter().find_map(|target| match target {
+        TargetRef::Object(id) => Some(*id),
+        TargetRef::Player(_) => None,
+    })?;
+    let pinned = ability
+        .target_incarnations
+        .iter()
+        .find(|pin| pin.object_id == bound)
+        .map(|pin| pin.incarnation);
+    Some(live_incarnation(state, bound).filter(|live| {
+        pinned.is_none_or(|pin| live.incarnation == pin)
+            && state
+                .objects
+                .get(&bound)
+                .is_some_and(|object| object.zone == Zone::Battlefield)
+    }))
+}
+
 fn combat_relation_subject_refs(
     state: &GameState,
     subject: CombatRelationSubject,
@@ -11177,20 +11213,36 @@ fn combat_relation_subject_refs(
         // uses, so a count and its sibling target can never diverge
         // (She-Hulk, Wallbreaker). Yields nothing outside a trigger
         // resolution or for a non-block event.
-        CombatRelationSubject::EventParentTarget => state
-            .current_trigger_event
-            .as_ref()
-            .and_then(|event| crate::game::targeting::blocked_attacker_from_event(event, source.id))
-            .and_then(|id| {
-                live_incarnation(state, id).filter(|_| {
-                    state
-                        .objects
-                        .get(&id)
-                        .is_some_and(|object| object.zone == Zone::Battlefield)
+        CombatRelationSubject::EventParentTarget => {
+            // CR 608.2c + CR 400.7 (Magemark, General, She-Hulk): when the
+            // resolving ability seeded its parent binding (no declared stack
+            // targets), consume THAT binding — id plus firing pin — exactly
+            // like the sibling effect target, so a returned attacker (same
+            // id, new incarnation) counts nothing for the stale trigger
+            // instead of its new blockers. A pin mismatch yields nothing
+            // (never the live read); an unseeded ability falls through to
+            // the legacy event read below (non-ParentTarget effects, blocked
+            // seeding, coverage and preview contexts without an ability).
+            if let Some(bound) = seeded_event_parent_target_ref(state, source) {
+                return bound.into_iter().collect();
+            }
+            state
+                .current_trigger_event
+                .as_ref()
+                .and_then(|event| {
+                    crate::game::targeting::blocked_attacker_from_event(event, source.id)
                 })
-            })
-            .into_iter()
-            .collect(),
+                .and_then(|id| {
+                    live_incarnation(state, id).filter(|_| {
+                        state
+                            .objects
+                            .get(&id)
+                            .is_some_and(|object| object.zone == Zone::Battlefield)
+                    })
+                })
+                .into_iter()
+                .collect()
+        }
     }
 }
 
