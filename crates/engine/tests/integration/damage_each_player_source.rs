@@ -2333,7 +2333,7 @@ fn pain_for_all_attributes_outgoing_damage_to_damaged_enchanted_creature() {
 // B-F6 — The Creation of Avacyn Ch II exile reveal vs Pyrotechnic Performer
 // ============================================================================
 
-/// CR 109.2 + CR 708.2: Turning an exiled card face up via **The Creation of
+/// CR 109.2: Turning an exiled card face up via **The Creation of
 /// Avacyn** Chapter II emits `GameEvent::TurnedFaceUp { zone: Some(Zone::Exile), .. }`
 /// and must NOT trigger **Pyrotechnic Performer** ("Whenever this creature or
 /// another creature you control is turned face up"), while turning a face-down
@@ -2462,7 +2462,7 @@ fn pyrotechnic_performer_ignores_creation_of_avacyn_exile_reveal_but_fires_on_ba
     assert_eq!(
         runner.life(P1),
         20,
-        "CR 109.2 + CR 708.2: turning an exiled card face up must NOT trigger Pyrotechnic Performer"
+        "CR 109.2: turning an exiled card face up must NOT trigger Pyrotechnic Performer"
     );
     assert!(
         damage_events_to_players(&ch2_events).is_empty(),

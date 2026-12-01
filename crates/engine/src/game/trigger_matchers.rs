@@ -5101,7 +5101,7 @@ pub(super) fn match_turn_face_up(
     else {
         return false;
     };
-    // CR 109.2 + CR 708.2: only face-down permanents on the battlefield can
+    // CR 109.2: only face-down permanents on the battlefield can
     // match "whenever a creature/permanent is turned face up". Cards revealed
     // face up in exile (Clone Shell, The Creation of Avacyn) or in the command
     // zone (Conspiracy hidden agenda) keep emitting `TurnedFaceUp` for their
@@ -19565,7 +19565,7 @@ mod tests {
         ));
     }
 
-    /// CR 109.2 + CR 708.2: Turning a face-down card face up in exile (Clone
+    /// CR 109.2: Turning a face-down card face up in exile (Clone
     /// Shell / The Creation of Avacyn) must NOT match a battlefield
     /// "whenever a creature/permanent is turned face up" trigger (e.g.,
     /// Pyrotechnic Performer), whether `zone` is explicitly `Some(Zone::Exile)`
@@ -19607,7 +19607,7 @@ mod tests {
         };
         assert!(
             !match_turn_face_up(&exiled_stamped, &trigger, &ctx, &state),
-            "CR 109.2 + CR 708.2: TurnedFaceUp in Exile must not fire battlefield TurnFaceUp trigger"
+            "CR 109.2: TurnedFaceUp in Exile must not fire battlefield TurnFaceUp trigger"
         );
 
         let exiled_legacy = GameEvent::TurnedFaceUp {
@@ -19617,7 +19617,7 @@ mod tests {
         };
         assert!(
             !match_turn_face_up(&exiled_legacy, &trigger, &ctx, &state),
-            "CR 109.2 + CR 708.2: legacy TurnedFaceUp without zone must check live object's zone"
+            "CR 109.2: legacy TurnedFaceUp without zone must check live object's zone"
         );
     }
 

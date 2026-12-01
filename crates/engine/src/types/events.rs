@@ -1910,7 +1910,7 @@ pub enum GameEvent {
         /// turned-up incarnation rather than a later object sharing `object_id`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         incarnation: Option<u64>,
-        /// CR 109.2 + CR 708.2: the zone the object occupied when turned face up
+        /// CR 109.2: the zone the object occupied when turned face up
         /// (`Zone::Battlefield` for permanents, `Zone::Exile` for Clone Shell /
         /// The Creation of Avacyn, `Zone::Command` for hidden-agenda conspiracies).
         /// Only `Zone::Battlefield` occurrences satisfy "whenever a permanent /
