@@ -1,8 +1,9 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { StackEntry } from "./StackEntry.tsx";
+import { stackFanStepPx } from "./stackLayout.ts";
 import { pressureMultiplier } from "../../utils/stackPressure.ts";
 import { effectiveStackPressure } from "../../utils/stackThroughput.ts";
 import { StackTargetArcs } from "./StackTargetArcs.tsx";
@@ -51,12 +52,12 @@ function shouldSplitStackGroup(
   });
 }
 
-const STAGGER_Y = 24;
 const STAGGER_X = 10;
 const PANEL_PADDING_X = 16;
 const PANEL_PADDING_Y = 14;
 const PANEL_HEADER_HEIGHT = 36;
-const COLLAPSED_PEEK_PX = 28;
+// The entire collapsed tab remains on screen at either dock edge.
+const COLLAPSED_PEEK_PX = 44;
 const STACK_RIGHT_OFFSET_PX = 112;
 // Minimum gap kept between the panel and the top/bottom viewport edges so the
 // header controls never clip off-screen on short windows or deep stacks.
@@ -214,6 +215,7 @@ export function StackDisplay({
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
 }) {
   const { t } = useTranslation("game");
+  const shouldReduceMotion = useReducedMotion() === true;
   const gameState = useGameStore((s) => s.gameState);
   const stack = gameState?.stack ?? EMPTY_STACK;
   // Engine-authored stack grouping rides on the same state snapshot that
@@ -229,9 +231,13 @@ export function StackDisplay({
     (s) => s.gameState?.derived?.stack_entry_details ?? EMPTY_DETAILS,
   );
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const hasStack = stack.length > 0;
+  // Keep AnimatePresence alive for the render that removes its last child.
+  const [panelExited, setPanelExited] = useState(!hasStack);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [viewport, setViewport] = useState(getViewportSize);
   const [hoveredStackEntryId, setHoveredStackEntryId] = useState<ObjectId | null>(null);
+  const [pinnedStackEntryId, setPinnedStackEntryId] = useState<ObjectId | null>(null);
   // User-chosen dock edge. Lives in preferences (not local state) because this
   // component unmounts whenever the stack empties — local state would reset the
   // choice on every resolution.
@@ -265,10 +271,23 @@ export function StackDisplay({
   }, []);
 
   const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean) => {
-    setHoveredStackEntryId(hovered ? entryId : null);
+    setHoveredStackEntryId((current) => hovered ? entryId : current === entryId ? null : current);
   }, []);
 
-  if (stack.length === 0) return null;
+  useEffect(() => {
+    if (hasStack) setPanelExited(false);
+  }, [hasStack]);
+
+  useEffect(() => {
+    if (pinnedStackEntryId === null) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-stack-entry]")) return;
+      setPinnedStackEntryId(null);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [pinnedStackEntryId]);
 
   // Engine groups remain authoritative. One display-only split decision governs
   // both the drawn entries and the DOM representatives used by target arcs.
@@ -308,12 +327,17 @@ export function StackDisplay({
     }
   }
   const displayStack = groupedStack.map((g) => g.entry);
+  const pinnedEntry = displayStack.find((entry) => entry.id === pinnedStackEntryId);
+  useEffect(() => {
+    if (pinnedStackEntryId !== null && !pinnedEntry) setPinnedStackEntryId(null);
+  }, [pinnedStackEntryId, pinnedEntry]);
   // Target arcs key on the drawn (representative) entry id, so the active id is
   // resolved through the same map: the raw stack's last entry belongs to the
   // top display group, whose representative is what is drawn there. Comparing
   // the raw id against representative-keyed arcs leaves every arc inactive
   // whenever the group that resolves next is coalesced.
-  const activeEntry = hoveredStackEntryId ?? stack[stack.length - 1]?.id;
+  const hoveredEntry = displayStack.find((entry) => entry.id === hoveredStackEntryId);
+  const activeEntry = hoveredEntry?.id ?? pinnedEntry?.id ?? stack[stack.length - 1]?.id;
   const activeStackEntryId = activeEntry === undefined
     ? null
     : stackEntryRepresentatives.get(activeEntry) ?? activeEntry;
@@ -329,7 +353,7 @@ export function StackDisplay({
     height: Math.max(156, Math.round(rawCardSize.height * responsiveScale)),
   };
   const staggerX = viewport.width < 768 ? 5 : STAGGER_X;
-  const staggerY = viewport.width < 768 ? 20 : viewport.width < 1024 ? 24 : STAGGER_Y;
+  const staggerY = stackFanStepPx(cardSize.height);
   const panelPaddingX = viewport.width < 768 ? 12 : PANEL_PADDING_X;
   const panelPaddingY = viewport.width < 768 ? 10 : PANEL_PADDING_Y;
   const rightOffsetPx =
@@ -346,17 +370,23 @@ export function StackDisplay({
     ? viewport.width < 640 ? 0.52 : viewport.width < 1024 ? 0.58 : 0.66
     : viewport.width < 640 ? 0.38 :
       viewport.width < 1024 ? 0.43 : 0.5;
-  const collapsedPeekPx = viewport.width < 768 ? 24 : COLLAPSED_PEEK_PX;
 
   const pileWidth = cardSize.width + staggerX * (displayStack.length - 1);
   const pileHeight = cardSize.height + staggerY * (displayStack.length - 1);
   const panelWidth = pileWidth + panelPaddingX * 2;
   // The height that shows the whole pile.
   const fullPanelHeight = pileHeight + panelPaddingY * 2 + PANEL_HEADER_HEIGHT;
-  const collapsedOffset = Math.max(0, panelWidth - collapsedPeekPx);
+  const collapsedOffset = Math.max(0, panelWidth - COLLAPSED_PEEK_PX);
   // Collapse slides the panel out toward its docked edge: right dock → positive
   // x (off the right), left dock → negative x (off the left).
   const collapsedX = dockedLeft ? -collapsedOffset : collapsedOffset;
+  const nextDrawnEntry = displayStack[displayStack.length - 1];
+  const nextDrawnDetails = nextDrawnEntry ? stackEntryDetails[String(nextDrawnEntry.id)] : undefined;
+  const nextDrawnName =
+    nextDrawnDetails?.source_name ||
+    (nextDrawnEntry?.kind.type === "TriggeredAbility" ? nextDrawnEntry.kind.data.source_name : undefined) ||
+    (nextDrawnEntry ? gameState?.objects[nextDrawnEntry.source_id]?.name : undefined) ||
+    "";
   // Resolve the fractional anchor to an explicit pixel top above a bottom
   // limit. The panel centres on `topFraction`, held up so its bottom keeps to
   // the limit. The top inset is a floor that wins over both: when the pile is
@@ -420,11 +450,19 @@ export function StackDisplay({
   // Anchor to the docked edge. Only the right side reserves room for the right
   // action rail (`--game-right-rail-offset`); the left edge has no such rail.
   const panelAnchorStyle: CSSProperties = dockedLeft
-    ? { top: panelTopPx, left: `calc(env(safe-area-inset-left) + ${rightOffsetPx}px)` }
+    ? { top: panelTopPx, left: `calc(env(safe-area-inset-left) + ${isCollapsed ? 0 : rightOffsetPx}px)` }
     : {
         top: panelTopPx,
-        right: `calc(env(safe-area-inset-right) + ${rightOffsetPx}px + var(--game-right-rail-offset, 0px))`,
+        right: isCollapsed ? "env(safe-area-inset-right)"
+          : `calc(env(safe-area-inset-right) + ${rightOffsetPx}px + var(--game-right-rail-offset, 0px))`,
       };
+  // Freeze the dock anchor while AnimatePresence retains the departing panel.
+  const lastPanelAnchorStyle = useRef<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    if (hasStack) lastPanelAnchorStyle.current = panelAnchorStyle;
+  });
+  const panelPositionStyle = hasStack ? panelAnchorStyle : lastPanelAnchorStyle.current ?? panelAnchorStyle;
+  if (!hasStack && panelExited) return null;
 
   const entryStyles = displayStack.map((entry, index) => ({
     position: "absolute" as const,
@@ -446,21 +484,37 @@ export function StackDisplay({
     // in with `pointer-events-auto`. Vertical position comes entirely from the
     // clamped pixel `top` in `panelAnchorStyle` — no `top-1/2`/`-translate-y-1/2`
     // centering, which would let a tall panel's header slide above the viewport.
+    // This live boundary must sit outside AnimatePresence: departing children
+    // retain their last props. Inert also removes their controls from tab order.
+    <div
+      inert={!hasStack}
+      onClickCapture={(event) => {
+        // Portaled menus are outside the inert DOM, even though React captures
+        // their clicks here. Keep their pointer and keyboard activation live.
+        if (!hasStack && event.target instanceof Node && event.currentTarget.contains(event.target)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    >
     <DraggableWidget
       target={{ kind: "widget", key: "stackPanel" }}
       flexZone={STACK_PANEL_ZONE}
       className="pointer-events-none fixed z-[35]"
-      style={panelAnchorStyle}
+      style={panelPositionStyle}
       scaleKey="stack"
       resizeCorner={dockedLeft ? "br" : "bl"}
     >
-      <AnimatePresence>
+      <AnimatePresence onExitComplete={() => setPanelExited(!useGameStore.getState().gameState?.stack.length)}>
+        {hasStack && (
         <motion.div
           key="stack-container"
           ref={attachPanel}
           initial={{ opacity: 0, x: dockedLeft ? -60 : 60 }}
           animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: dockedLeft ? -60 : 60 }}
+          exit={shouldReduceMotion
+            ? { opacity: 0, transition: { duration: 0 } }
+            : { opacity: 0, x: dockedLeft ? -60 : 60 }}
           transition={{ type: "spring", stiffness: 300, damping: 30 }}
           className="pointer-events-none"
         >
@@ -468,16 +522,27 @@ export function StackDisplay({
           animate={{ x: isCollapsed ? collapsedX : 0 }}
           transition={{ type: "spring", stiffness: 340, damping: 34 }}
           data-testid="stack-panel"
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+              event.stopPropagation();
+            }
+          }}
           className="relative"
           style={{ width: panelWidth, height: panelHeight }}
         >
-          {isCollapsed && (
+          {isCollapsed ? (
             <button
               type="button"
+              data-testid="stack-collapsed-tab"
+              data-collapsed-peek={COLLAPSED_PEEK_PX}
               onClick={() => setIsCollapsed(false)}
-              className={`pointer-events-auto absolute top-1/2 z-20 flex h-16 w-7 -translate-y-1/2 items-center justify-center rounded-[6px] border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 translate-x-1/2" : "left-0 -translate-x-1/2"}`}
-              aria-label={t("stack.expandPanel")}
+              className={`pointer-events-auto absolute top-1/2 z-20 flex h-16 w-11 -translate-y-1/2 flex-col items-center justify-center gap-1 border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 rounded-r-[8px]" : "left-0 rounded-l-[8px]"}`}
+              aria-label={t("stack.expandPanelWithCount", { count: stack.length, next: nextDrawnName })}
+              title={t("stack.expandPanelWithCount", { count: stack.length, next: nextDrawnName })}
             >
+              <span aria-hidden="true" className="rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-cyan-200">
+                {stack.length}
+              </span>
               {/* Chevron points back toward the board (the direction the panel
                   expands): ◀ for a right dock, ▶ (rotated) for a left dock. */}
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className={`h-5 w-5 ${dockedLeft ? "rotate-180" : ""}`}>
@@ -488,11 +553,11 @@ export function StackDisplay({
                 />
               </svg>
             </button>
-          )}
+          ) : (
 
           <div className="pointer-events-auto relative flex h-full flex-col overflow-hidden rounded-[10px] border border-white/10 bg-gray-950/40 shadow-[0_16px_36px_rgba(0,0,0,0.25)] backdrop-blur-sm">
             <div
-              className="flex shrink-0 items-center justify-between border-b border-white/10 px-3"
+              className="relative z-20 flex shrink-0 items-center justify-between border-b border-white/10 px-3"
               style={{ height: PANEL_HEADER_HEIGHT }}
             >
               <div className="flex items-center gap-2">
@@ -503,11 +568,11 @@ export function StackDisplay({
                   {stack.length}
                 </span>
               </div>
-              <div className="flex items-center gap-0.5">
+              <div className="flex items-center">
                 <button
                   type="button"
                   onClick={() => setStackDockSide(dockedLeft ? "right" : "left")}
-                  className="rounded-md p-1 text-gray-400 transition-colors hover:bg-white/8 hover:text-white"
+                  className="relative flex h-9 w-[34px] items-center justify-center rounded-md text-gray-400 transition-colors before:absolute before:inset-x-0 before:top-0 before:h-11 before:content-[''] hover:bg-white/8 hover:text-white"
                   aria-label={t(dockedLeft ? "stack.dockRight" : "stack.dockLeft")}
                   title={t(dockedLeft ? "stack.dockRight" : "stack.dockLeft")}
                 >
@@ -518,7 +583,7 @@ export function StackDisplay({
                 <button
                   type="button"
                   onClick={() => setIsCollapsed(true)}
-                  className="rounded-md p-1 text-gray-400 transition-colors hover:bg-white/8 hover:text-white"
+                  className="relative flex h-9 w-[34px] items-center justify-center rounded-md text-gray-400 transition-colors before:absolute before:inset-x-0 before:top-0 before:h-11 before:content-[''] hover:bg-white/8 hover:text-white"
                   aria-label={t("stack.collapsePanel")}
                 >
                   {/* Points toward the docked edge — the direction it collapses. */}
@@ -574,6 +639,7 @@ export function StackDisplay({
                         isPending={stackEntryDetails[String(entry.id)]?.is_pending}
                         cardSize={cardSize}
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered)}
+                        onTap={() => setPinnedStackEntryId(entry.id)}
                         style={entryStyles[index]}
                         pacingMultiplier={pacing}
                         groupCount={groupCount}
@@ -585,6 +651,7 @@ export function StackDisplay({
               </div>
             </StackPileScroller>
           </div>
+          )}
         </motion.div>
         <StackTargetArcs
           stack={displayStack}
@@ -594,7 +661,9 @@ export function StackDisplay({
           stackEntryRepresentatives={stackEntryRepresentatives}
         />
       </motion.div>
+        )}
     </AnimatePresence>
     </DraggableWidget>
+    </div>
   );
 }
