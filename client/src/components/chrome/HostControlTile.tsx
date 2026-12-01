@@ -34,7 +34,7 @@ const RANDOM_DECK: DeckChoice = { type: "Random" };
 type DeckOption = { id: string; label: string; choice: DeckChoice; source?: AiDeckCandidate };
 /** `expectedKind` is the seat kind the server must still find when the assignment lands (upstream #10448):
  *  set for the host's Add AI and Fill With AI so a human who joined while the deck was prepared is kept. */
-type AiAssignment = { slot: PlayerSlot; option: DeckOption; difficulty: string; expectedKind?: SeatKind };
+type AiAssignment = { slot: PlayerSlot; option: DeckOption; difficulty: string; expectedKind?: SeatKind; requestedDeckId?: string };
 
 /** Artwork is not selection identity; retain every other wire field and its order. */
 export function deckChoiceKey(choice: DeckChoice): string {
@@ -188,7 +188,7 @@ function SeatRow({
                   const option = deckChoices.find(({ id }) => id === e.target.value);
                   if (!option || busy) return;
                   setSelectedId(option.id);
-                  assign([{ slot, option, difficulty: aiSeat?.data.difficulty ?? "Medium" }]);
+                  assign([{ slot, option, difficulty: aiSeat?.data.difficulty ?? "Medium", requestedDeckId: option.id }]);
                 }}
                 className="rounded border border-white/10 bg-slate-950 px-1 py-0.5 text-xs text-slate-200"
               >
@@ -404,7 +404,8 @@ export function HostControlTile() {
     void (async () => {
       try {
         const snapshot = captureSubmissionArtPreferences();
-        const prepared = await Promise.all(assignments.map(async ({ slot, option, difficulty, expectedKind }) => ({
+        const localSleeves = new Map<number, string[]>();
+        const prepared = await Promise.all(assignments.map(async ({ slot, option, difficulty, expectedKind, requestedDeckId }) => ({
           type: "SetKind" as const,
           data: {
             seatIndex: slot.playerId,
@@ -414,7 +415,9 @@ export function HostControlTile() {
               data: {
                 difficulty,
                 deck: option.source
-                  ? { type: "DeckList" as const, data: await submitCandidateSeatDeck(option.source, snapshot) }
+                  ? { type: "DeckList" as const, data: await submitCandidateSeatDeck(option.source, snapshot, requestedDeckId, (hashes) => {
+                    localSleeves.set(slot.playerId, hashes);
+                  }) }
                   : option.choice,
               },
             },
@@ -429,7 +432,9 @@ export function HostControlTile() {
             const target = live.playerSlots.find((candidate) => candidate.playerId === expected.playerId);
             return !target || JSON.stringify(target.kind) !== expected.kind || target.name !== expected.name;
           })) return;
-        for (const mutation of prepared) await seatMutateAsync(mutation);
+        for (const mutation of prepared) {
+          await seatMutateAsync(mutation, localSleeves.get(mutation.data.seatIndex) ?? []);
+        }
         if (start) await seatMutateAsync({ type: "Start" });
       } catch (err) {
         onRejected?.();

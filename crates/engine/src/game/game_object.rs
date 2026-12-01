@@ -3298,6 +3298,7 @@ impl GameObject {
             mana_value: self.effective_mana_value(),
             controller: self.controller,
             owner: self.owner,
+            library_pile_seat: Default::default(),
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: self.owner,
                 controller: self.controller,

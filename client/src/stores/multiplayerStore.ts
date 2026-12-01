@@ -2,6 +2,9 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import i18n from "i18next";
 
+import { deckListIdentityKey } from "../multiplayer/deckListData";
+import { activateGameSleeve, type GameSleeveBindings } from "../services/gameSleeves";
+
 import type { PlayerAvatarIdentity } from "../services/playerAvatars.ts";
 
 import type {
@@ -126,6 +129,7 @@ import type {
   DeckChoice,
   DeckListData,
   PlayerSlot,
+  SeatDelta,
   SeatMutation,
 } from "../multiplayer/seatTypes";
 export type { DeckChoice, PlayerSlot, SeatKind, SeatMutation } from "../multiplayer/seatTypes";
@@ -182,6 +186,7 @@ function asDeckPayload(deck: HostingDeck): DeckListData {
     ...(deck.bracket_tier ? { bracket_tier: deck.bracket_tier } : {}),
     ...(deck.combo_declaration ? { combo_declaration: deck.combo_declaration } : {}),
     ...(deck.printings !== undefined ? { printings: deck.printings } : {}),
+    ...(deck.sleeve ? { sleeve: deck.sleeve } : {}),
   };
 }
 
@@ -1524,6 +1529,7 @@ export interface HostingSettings {
   /** CR 732.2a: combo (infinite-loop) detector opt-in, chosen at match creation. */
   loopDetection: LoopDetectionMode;
   aiSeats: AiSeatConfig[];
+  localSleeves?: GameSleeveBindings;
   startWhenFull: boolean;
   /** Optional per-match label shown in the lobby, distinct from `displayName`
    * (the player's global identity). `null` means "use the player's name". */
@@ -1537,9 +1543,9 @@ export interface HostingSettings {
   pile?: PileSource;
 }
 
-/** Snapshot of the host's session config, captured at startHosting time.
- *  Immutable after creation — format lock prevents mid-wait changes. */
+/** The host room's locked format and device-local sleeve selections. */
 export interface HostSession {
+  localSleeves?: GameSleeveBindings;
   formatConfig: FormatConfig;
   timerSeconds: number | null;
   matchType: MatchType;
@@ -1755,7 +1761,7 @@ interface MultiplayerActions {
   takeActiveP2PHost: (gameId: string) => P2PHostAdapter | null;
   seatMutate: (mutation: SeatMutation) => void;
   /** Like `seatMutate` but awaits P2P work; server sends are still fire-and-forget. */
-  seatMutateAsync: (mutation: SeatMutation) => Promise<void>;
+  seatMutateAsync: (mutation: SeatMutation, localSleeve?: readonly string[]) => Promise<void>;
   /** Remove open seats, then start — mutations run in order (fixes Start-now races). */
   startLobbyWithCurrentPlayers: () => Promise<void>;
   /**
@@ -1944,9 +1950,97 @@ function activeServerHostingSocket(get: () => MultiplayerState): PhaseSocketTran
   return null;
 }
 
+function captureHostSession(settings: HostingSettings, aiSeats: AiSeatConfig[]): HostSession {
+  const bindings: GameSleeveBindings = {};
+  for (const seat of [0, ...aiSeats.map(({ seatIndex }) => seatIndex)]) {
+    const hashes = settings.localSleeves?.[seat];
+    if (hashes?.length) bindings[seat] = hashes;
+  }
+  return {
+    formatConfig: settings.formatConfig,
+    timerSeconds: settings.timerSeconds,
+    matchType: settings.matchType,
+    ...(Object.keys(bindings).length > 0 && { localSleeves: bindings }),
+  };
+}
+
+type PendingHostSleeveEdit = {
+  mutation: Exclude<SeatMutation, { type: "Start" }>;
+  localSleeve?: readonly string[];
+};
+
+// The dedicated server acknowledges seat edits with its published layout.
+const pendingHostSleeveEdits = new WeakMap<HostSession, PendingHostSleeveEdit[]>();
+
+function applyPublishedHostSleeveEdit(room: HostSession, prior: PlayerSlot[], slots: PlayerSlot[]): boolean {
+  const edits = pendingHostSleeveEdits.get(room);
+  const edit = edits?.[0];
+  if (!edit) return false;
+  const { mutation, localSleeve } = edit;
+  const seat = mutation.data.seatIndex;
+  const previous = prior.find((slot) => slot.playerId === seat);
+  const published = slots.find((slot) => slot.playerId === seat)?.kind;
+  if (mutation.type === "Remove") {
+    if (slots.length !== prior.length - 1) return false;
+  } else {
+    const { kind, expectedKind } = mutation.data;
+    if (expectedKind && previous?.kind.type !== expectedKind.type) {
+      edits?.shift();
+      return false;
+    }
+    if (published?.type !== kind.type) return false;
+    if (published.type === "Ai" && kind.type === "Ai" && kind.data.deck.type === "DeckList") {
+      const submitted = kind.data.deck.data;
+      const accepted = published.data.deck;
+      if (accepted.type !== "DeckList" || deckListIdentityKey(accepted.data) !== deckListIdentityKey(submitted)
+        || accepted.data.sleeve?.pattern !== submitted.sleeve?.pattern
+        || accepted.data.sleeve?.color !== submitted.sleeve?.color) return false;
+    }
+  }
+  edits?.shift();
+  const bindings = updateHostedGameSleeves(room.localSleeves, mutation, localSleeve);
+  if (!bindings) return false;
+  room.localSleeves = bindings;
+  return true;
+}
+
+function bindHostedGameSleeves(gameId: string, room: HostSession | null, slots: PlayerSlot[]): void {
+  if (!room?.localSleeves) return;
+  const bindings = { ...room.localSleeves };
+  if (slots.length) {
+    const aiSeats = new Set(slots.filter((slot) => slot.kind.type === "Ai").map((slot) => slot.playerId));
+    for (const seat of Object.keys(bindings).map(Number)) {
+      if (seat !== 0 && !aiSeats.has(seat)) delete bindings[seat];
+    }
+  }
+  activateGameSleeve(gameId, bindings);
+}
+
+function updateHostedGameSleeves(
+  bindings: GameSleeveBindings | undefined,
+  mutation: SeatMutation,
+  localSleeve: readonly string[] | undefined,
+): GameSleeveBindings | undefined {
+  if (mutation.type === "Start") return;
+  const { seatIndex } = mutation.data;
+  if (mutation.type === "Remove") {
+    return Object.fromEntries(Object.entries(bindings ?? {}).flatMap(([key, hashes]) => {
+      const seat = Number(key);
+      return seat === seatIndex ? [] : [[seat > seatIndex ? seat - 1 : seat, hashes]];
+    }));
+  }
+  const { kind } = mutation.data;
+  if (kind.type === "Ai" && localSleeve === undefined) return; // Difficulty-only edit.
+  const next = { ...bindings };
+  if (kind.type === "Ai" && localSleeve?.length) next[seatIndex] = localSleeve;
+  else delete next[seatIndex];
+  return next;
+}
+
 async function runP2PSeatMutation(
   mutation: SeatMutation,
   set: (partial: Partial<MultiplayerState>) => void,
+  onApplied?: (delta: SeatDelta) => void,
 ): Promise<void> {
   const adapter = activeP2PHostAdapter;
   if (!adapter) {
@@ -1956,7 +2050,8 @@ async function runP2PSeatMutation(
     adapter.startNow();
     await startActiveP2PHostGame(set);
   } else {
-    await adapter.applySeatMutation(mutation);
+    if (onApplied) await adapter.applySeatMutation(mutation, onApplied);
+    else await adapter.applySeatMutation(mutation);
     set({ playerSlots: adapter.getPlayerSlots() });
   }
 }
@@ -1969,6 +2064,7 @@ async function startActiveP2PHostGame(
 
   await adapter.startPregameGame();
   const gameId = activeP2PHostGameId ?? crypto.randomUUID();
+  bindHostedGameSleeves(gameId, useMultiplayerStore.getState().hostSession, adapter.getPlayerSlots());
   saveActiveGame({ id: gameId, mode: "p2p-host", difficulty: "" });
   useGameStore.setState({ gameId });
   setState({
@@ -2705,6 +2801,7 @@ function handleServerHostMessage(
       hostPingStop = null;
     }
     const gameId = crypto.randomUUID();
+    bindHostedGameSleeves(gameId, get().hostSession, get().playerSlots);
     saveActiveGame({ id: gameId, mode: "online", difficulty: "" });
     useGameStore.setState({ gameId });
     const names = new Map<number, string>();
@@ -2727,12 +2824,21 @@ function handleServerHostMessage(
       const before = prior.find((p) => p.playerId === slot.playerId);
       return !before || before.kind.type !== "JoinedHuman";
     });
+    const room = get().hostSession;
+    if (room && applyPublishedHostSleeveEdit(room, prior, data.slots)) {
+      const stored = loadWsSession();
+      if (stored?.hostSession && held.session && stored.gameCode === held.session.gameCode) {
+        saveWsSession({ ...stored, hostSession: room }, held.session);
+      }
+    }
     set({ playerSlots: data.slots });
     for (const joiner of newJoiners) {
       get().showToast(`${joiner.name} joined the game.`);
     }
   } else if (msg.type === "Error") {
     const data = msg.data as { message: string; code?: string };
+    const room = get().hostSession;
+    if (room) pendingHostSleeveEdits.get(room)?.shift();
     console.error("Host error:", data.message);
     get().showToast(
       data.code === "code_in_use"
@@ -3133,6 +3239,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
 
       startHosting: (settings, deck, serverUrl) => {
         const aiSeats = effectiveAiSeats(settings);
+        const hostSession = captureHostSession(settings, aiSeats);
         // Clean up any existing hosting session (server or P2P).
         closeHostWebSocket();
         disposeActiveP2PHost();
@@ -3152,11 +3259,8 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           hostIsPublic: settings.public,
           hostingStatus: "connecting",
           hostGameCode: null,
-          hostSession: {
-            formatConfig: settings.formatConfig,
-            timerSeconds: settings.timerSeconds,
-            matchType: settings.matchType,
-          },
+          hostSession,
+          playerSlots: [],
           pendingGameRoute: null,
         });
 
@@ -3325,6 +3429,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         const attempt = ++p2pHostingAttempt;
         const isCurrentAttempt = () => p2pHostingAttempt === attempt;
         const aiSeats = effectiveAiSeats(settings);
+        const hostSession = captureHostSession(settings, aiSeats);
         closeHostWebSocket();
         clearWsSession();
         gameStartedFired = false;
@@ -3345,11 +3450,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           hostIsPublic: opts.brokerUrl !== null && settings.public,
           hostingStatus: "connecting",
           hostGameCode: null,
-          hostSession: {
-            formatConfig: settings.formatConfig,
-            timerSeconds: settings.timerSeconds,
-            matchType: settings.matchType,
-          },
+          hostSession,
           pendingGameRoute: null,
         });
 
@@ -3523,11 +3624,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
             hostIsPublic: opts.brokerUrl !== null && settings.public,
             hostingStatus: "waiting",
             hostGameCode: host.roomCode,
-            hostSession: {
-              formatConfig: settings.formatConfig,
-              timerSeconds: settings.timerSeconds,
-              matchType: settings.matchType,
-            },
+            hostSession,
             playerSlots: p2pAdapter.getPlayerSlots(),
             // P2P/broker hosting has no advertised game-server URL. Clear any
             // serverInfo left by a prior online-host session so the P2P share
@@ -3589,16 +3686,30 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         return adapter;
       },
 
-      seatMutateAsync: async (mutation) => {
+      seatMutateAsync: async (mutation, localSleeve) => {
+        const room = get().hostSession;
         const serverSocket = activeServerHostingSocket(get);
         if (serverSocket) {
           serverSocket.send(JSON.stringify({
             type: "SeatMutate",
             data: { mutation },
           }));
+          if (room && mutation.type !== "Start") {
+            const edits = pendingHostSleeveEdits.get(room) ?? [];
+            edits.push({ mutation, localSleeve });
+            pendingHostSleeveEdits.set(room, edits);
+          }
           return;
         }
-        await runP2PSeatMutation(mutation, set);
+        // Publish the binding with the accepted P2P seat change, before roomFull can start the game.
+        const onApplied = room && (room.localSleeves || localSleeve?.length) ? (delta: SeatDelta) => {
+          const explicitSelection = mutation.type === "SetKind"
+            && mutation.data.expectedKind === undefined && localSleeve !== undefined;
+          if (!delta.newAi.length && !delta.removedAi.length && !delta.renumbering && !explicitSelection) return;
+          const next = updateHostedGameSleeves(room.localSleeves, mutation, localSleeve);
+          if (next) room.localSleeves = next;
+        } : undefined;
+        await runP2PSeatMutation(mutation, set, onApplied);
       },
 
       seatMutate: (mutation) => {

@@ -910,6 +910,7 @@ export function GamePage() {
       draftId={draftIdParam}
       serverUrl={serverParam}
       pile={pileParam}
+      launchDeck={location.state?.launchDeck}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
       onReady={

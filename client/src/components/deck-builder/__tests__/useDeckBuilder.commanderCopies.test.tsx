@@ -11,7 +11,7 @@ import {
   evaluateDeckCompatibility,
   type DeckCompatibilityResult,
 } from "../../../services/deckCompatibility";
-import { STORAGE_KEY_PREFIX, loadSavedDeck, loadSavedDeckFormat } from "../../../constants/storage";
+import { getDeckMeta, STORAGE_KEY_PREFIX, loadSavedDeck, loadSavedDeckFormat } from "../../../constants/storage";
 
 import {
   installFifoWebLocks,
@@ -781,5 +781,60 @@ describe("useDeckBuilder — counted Commander inference", () => {
     await act(async () => expect(await result.current.handleSave()).toBe("saved"));
     expect(inference).not.toHaveBeenCalled();
     expect(loadSavedDeck(name)).toMatchObject({ main: rows, commander: pair });
+  });
+});
+
+describe("useDeckBuilder sleeves", () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await resetSavedDeckLibraryForTests();
+    installFifoWebLocks();
+  });
+
+  afterEach(async () => {
+    cleanup();
+    await resetSavedDeckLibraryForTests();
+    uninstallWebLocks();
+  });
+
+  it("persists saved-deck sleeve picks and resets without saving pending deck edits", async () => {
+    const name = "Immediate sleeve";
+    const raw = JSON.stringify({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+    localStorage.setItem(STORAGE_KEY_PREFIX + name, raw);
+    const { result } = renderHook(() => useDeckBuilder({
+      format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    await act(async () => expect(await result.current.handleLoad(name)).toBe(true));
+    expect(result.current.dirty).toBe(false);
+    await act(async () => result.current.handleSleeveChange({ pattern: "Panel", color: "#213626" }));
+    const picked = getDeckMeta(name)?.sleeve;
+    expect(picked).toEqual({ choice: { pattern: "Panel", color: "#213626" }, updatedAt: expect.any(Number) });
+    expect(result.current.dirty).toBe(false);
+
+    act(() => {
+      result.current.handleImport({ main: [{ name: "Mountain", count: 8 }], sideboard: [] });
+      result.current.handleDeckNameChange("Unsaved rename");
+    });
+    await act(async () => result.current.handleSleeveChange(null));
+    const reset = getDeckMeta(name)?.sleeve;
+    expect(reset).toEqual({ choice: "profileDefault", updatedAt: expect.any(Number) });
+    expect(reset!.updatedAt).toBeGreaterThan(picked!.updatedAt);
+    expect(result.current.dirty).toBe(true);
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + name)).toBe(raw);
+    expect(getDeckMeta("Unsaved rename")).toBeNull();
+  });
+
+  it("stages the sleeve of a new deck until the first save", async () => {
+    const { result } = renderHook(() => useDeckBuilder({
+      format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    act(() => {
+      result.current.handleDeckNameChange("First sleeve");
+      result.current.handleImport({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+    });
+    await act(async () => result.current.handleSleeveChange({ pattern: "Orbit", color: "#1b183e" }));
+    expect(getDeckMeta("First sleeve")).toBeNull();
+    await act(async () => expect(await result.current.handleSave()).toBe("saved"));
+    expect(getDeckMeta("First sleeve")?.sleeve?.choice).toEqual({ pattern: "Orbit", color: "#1b183e" });
   });
 });

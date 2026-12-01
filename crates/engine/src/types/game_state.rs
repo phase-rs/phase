@@ -2359,6 +2359,12 @@ pub struct ZoneChangeRecord {
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
+    /// Display key for the library endpoint of this move. Shared piles have no seat key.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub library_pile_seat: crate::types::display_only::DisplayOnly<Option<PlayerId>>,
     /// Owner and controller the destination object holds; equals the departure pair unless an entry rebind or a CR 110.2a override installed another.
     pub arrival: ArrivalIdentity,
     /// CR 603.6a + CR 111.1: `None` when the object was created directly in the
@@ -2570,6 +2576,8 @@ struct ZoneChangeRecordWire {
     owner: PlayerId,
     #[serde(default)]
     arrival: Option<ArrivalIdentity>,
+    #[serde(default)]
+    library_pile_seat: crate::types::display_only::DisplayOnly<Option<PlayerId>>,
     from_zone: Option<Zone>,
     #[serde(default)]
     cast_from_zone: Option<Zone>,
@@ -2627,6 +2635,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             controller,
             owner,
             arrival,
+            library_pile_seat,
             from_zone,
             cast_from_zone,
             played_from_zone,
@@ -2665,6 +2674,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             controller,
             owner,
             arrival: arrival.unwrap_or(ArrivalIdentity { owner, controller }),
+            library_pile_seat,
             from_zone,
             cast_from_zone,
             played_from_zone,
@@ -3218,6 +3228,7 @@ impl ZoneChangeRecord {
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
+            library_pile_seat: Default::default(),
             arrival: ArrivalIdentity {
                 owner: PlayerId(0),
                 controller: PlayerId(0),
@@ -30387,6 +30398,9 @@ declare_game_state! {
     pub active_player: PlayerId,
     pub phase: Phase,
     pub players: Vec<Player>,
+    /// Viewer-projected references to the seat providing each decorated object back.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none", skip_deserializing)]
+    pub card_back_seats: DisplayOnly<Option<std::collections::BTreeMap<ObjectId, PlayerId>>>,
     pub priority_player: PlayerId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_decision_controller: Option<PlayerId>,
@@ -42577,6 +42591,7 @@ impl GameState {
             active_player: starting_player,
             phase: Phase::Untap,
             players,
+            card_back_seats: DisplayOnly::default(),
             priority_player: starting_player,
             turn_decision_controller: None,
             turn_decision_control_timestamp: None,
@@ -45314,6 +45329,7 @@ impl GameState {
                 is_suspected: _,
                 was_prepared: _,
                 departure: _,
+                library_pile_seat: _,
             } = record;
             let minted_by = *object_id;
             attachment_incarnations(attachments, incarnations);
@@ -46770,6 +46786,7 @@ impl GameState {
             active_player: _,
             phase: _,
             players: _,
+            card_back_seats: _,
             priority_player: _,
             turn_decision_controller: _,
             turn_decision_control_timestamp: _,
@@ -48375,6 +48392,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_player: _,
         phase: _,
         players: _,
+        card_back_seats: _,
         priority_player: _,
         turn_decision_controller: _,
         turn_decision_control_timestamp: _,

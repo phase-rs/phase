@@ -727,6 +727,9 @@ pub struct UnblockedAttackPreview {
 /// otherwise have to compute game logic (a CLAUDE.md violation).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DerivedViews {
+    /// Library pile keys for spells whose announcement starts before the card moves.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stack_library_pile_seats: BTreeMap<ObjectId, PlayerId>,
     /// Chooser-private ranking for an unrestricted creature-type prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_choice_suggestions: Vec<String>,
@@ -2530,6 +2533,41 @@ pub fn derive_filtered_views(
     views.scry_prompt_id = viewer.and_then(|viewer| {
         crate::game::interaction::scry_prompt_id_for_viewer(authoritative_state, viewer)
     });
+    if filtered_state
+        .players
+        .iter()
+        .any(|seat| seat.sleeve.get().is_some())
+        && filtered_state.shared_zone_holder(Zone::Library).is_none()
+    {
+        views.stack_library_pile_seats = filtered_state
+            .stack
+            .iter()
+            .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))
+            .filter_map(|entry| {
+                let object = filtered_state.objects.get(&entry.id)?;
+                let seat = if object.zone == Zone::Library && object.display_visible_to_viewer {
+                    filtered_state.zone_storage_seat(Zone::Library, object.owner)
+                } else if object.zone == Zone::Stack && object.cast_from_zone == Some(Zone::Library)
+                {
+                    // A cast can rebind ownership on arrival. Read the
+                    // actual departure pile from the move's provenance.
+                    let record = authoritative_state
+                        .zone_changes_this_turn
+                        .iter()
+                        .rev()
+                        .find(|record| {
+                            record.object_id == entry.id && record.to_zone == Zone::Stack
+                        })?;
+                    authoritative_state
+                        .library_knowledge_stamp_for_zone_change(record, true)?
+                        .library_owner
+                } else {
+                    return None;
+                };
+                Some((entry.id, seat))
+            })
+            .collect();
+    }
     views.waiting_for_identity = delivered_prompt_identity(filtered_state).ok();
     views.state_revision = Some(authoritative_state.state_revision);
     views.debug_library_cards = debug_library_cards(authoritative_state, viewer);
@@ -7277,6 +7315,7 @@ mod tests {
                 mana_value: 0,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
+                library_pile_seat: Default::default(),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(1),
                     controller: PlayerId(1),
@@ -11043,6 +11082,155 @@ mod tests {
             "the declared set holds a Land and would classify Permanent; the narrowed offer the \
              client actually renders holds only the creature"
         );
+    }
+
+    #[test]
+    fn sleeves_change_recipient_payload_without_changing_rules_identity() {
+        use crate::types::display_only::rules_projection;
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        let state = GameState::new_two_player(42);
+        let mut dressed = state.clone();
+        dressed.players[0].set_setup_sleeve(Some(SleeveRef::Pattern {
+            pattern: SleevePattern::Panel,
+            color: SleeveColor::from_rgb(0x171e2a),
+        }));
+
+        assert_eq!(
+            rules_projection(&state).unwrap(),
+            rules_projection(&dressed).unwrap()
+        );
+        for viewer in [Some(P0), Some(P1), None] {
+            let wire =
+                |state| serde_json::to_value(ClientGameStateRef::wrap(state, viewer)).unwrap();
+            let plain = wire(&state);
+            let dressed = wire(&dressed);
+            assert_ne!(plain, dressed);
+            assert_eq!(dressed["state"]["players"][0]["sleeve"]["pattern"], "Panel");
+            assert_eq!(
+                plain["derived"]["waiting_for_identity"],
+                dressed["derived"]["waiting_for_identity"]
+            );
+        }
+    }
+
+    #[test]
+    fn sleeves_follow_owner_and_library_storage() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.state.players[0].set_setup_sleeve(Some(SleeveRef::Pattern {
+            pattern: SleevePattern::Panel,
+            color: SleeveColor::from_rgb(0x171e2a),
+        }));
+        scenario.state.players[1].set_setup_sleeve(Some(SleeveRef::Pattern {
+            pattern: SleevePattern::Slash,
+            color: SleeveColor::from_rgb(0x763137),
+        }));
+        let creature = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        scenario
+            .state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .controller = P1;
+        let copy = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let token = scenario.state.objects.get_mut(&copy).unwrap();
+        token.is_token = true;
+        token.controller = P1;
+        token.face_down = true;
+        let library_card = scenario.add_real_card(P0, "Walking Corpse", Zone::Library, db);
+
+        let wire =
+            serde_json::to_value(ClientGameStateRef::wrap(&scenario.state, Some(P1))).unwrap();
+        assert_eq!(wire["state"]["card_back_seats"][creature.0.to_string()], 0);
+        assert_eq!(wire["state"]["card_back_seats"][copy.0.to_string()], 0);
+        let opponent_wire =
+            serde_json::to_value(ClientGameStateRef::wrap(&scenario.state, Some(P0))).unwrap();
+        assert_eq!(
+            opponent_wire["state"]["card_back_seats"][copy.0.to_string()],
+            0
+        );
+        assert!(wire["state"]["card_back_seats"][library_card.0.to_string()].is_null());
+        assert_eq!(wire["state"]["players"][0]["sleeve"]["pattern"], "Panel");
+
+        let mut shared = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+        shared.state.players[0].sleeve = scenario.state.players[0].sleeve;
+        let card = shared.add_real_card(P0, "Dandân", Zone::Library, db);
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(&shared.state, Some(P1))).unwrap();
+        assert_eq!(wire["derived"]["shared_piles"]["library"], 0);
+        assert!(wire["state"]["card_back_seats"][card.0.to_string()].is_null());
+    }
+
+    #[test]
+    fn library_move_events_expose_the_endpoint_pile_only_for_individual_libraries() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        for (mut scenario, expected_key) in [
+            (GameScenario::new(), Some(1)),
+            (
+                GameScenario::new_with_format(FormatConfig::dandan(), 2, 42),
+                None,
+            ),
+        ] {
+            let card = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+            for destination in [Zone::Graveyard, Zone::Library] {
+                let mut events = Vec::new();
+                crate::game::zones::move_to_zone(
+                    &mut scenario.state,
+                    card,
+                    destination,
+                    &mut events,
+                );
+                let event = events
+                    .iter()
+                    .find(|event| {
+                        matches!(event,
+                            GameEvent::ZoneChanged { object_id, .. } if *object_id == card
+                        )
+                    })
+                    .expect("move emits a zone-change event");
+                let wire = serde_json::to_value(event).unwrap();
+                assert_eq!(
+                    wire["data"]["record"]["library_pile_seat"].as_u64(),
+                    expected_key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn face_down_back_depends_on_public_owner_for_tokens_and_cards() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let token = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        for id in [card, token] {
+            let object = scenario.state.objects.get_mut(&id).unwrap();
+            object.face_down = true;
+            object.controller = P1;
+            object.is_token = id == token;
+        }
+        let sleeve = SleeveRef::Pattern {
+            pattern: SleevePattern::Panel,
+            color: SleeveColor::from_rgb(0x171e2a),
+        };
+        for dressed in [P0, P1] {
+            scenario.state.players[0].set_setup_sleeve((dressed == P0).then_some(sleeve));
+            scenario.state.players[1].set_setup_sleeve((dressed == P1).then_some(sleeve));
+            let wire =
+                serde_json::to_value(ClientGameStateRef::wrap(&scenario.state, Some(P0))).unwrap();
+            let backs = &wire["state"]["card_back_seats"];
+            let card_back = &backs[card.0.to_string()];
+            assert_eq!(card_back, &backs[token.0.to_string()]);
+            assert_eq!(card_back.as_u64(), (dressed == P0).then_some(0));
+        }
     }
 
     fn shared_piles_wire(state: &GameState, viewer: Option<PlayerId>) -> serde_json::Value {

@@ -455,5 +455,66 @@
   },
   "savedDeckChanged": {
     "description": "Ce deck a changé avant l'exécution de votre action, donc rien n'a été modifié. Vérifiez le deck et réessayez."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "Renommer {{name}}",
+    "custom": "Image personnalisée {{number}}",
+    "library": "Pochettes personnalisées",
+    "uploadImages": "Importer des images personnalisées dans Paramètres → Données",
+    "manageImages": "Gérer les images personnalisées dans Paramètres → Données",
+    "delete": "Supprimer",
+    "deleteNamed": "Supprimer {{name}}",
+    "deleteTitle": "Supprimer la pochette personnalisée ?",
+    "deleteMessage": "Supprimer cette image de cet appareil ?",
+    "deleteUsed": "Cette image est utilisée par {{uses}}. Les sélections concernées utiliseront un autre dos de carte.",
+    "upload": "Importer une image pour la pochette",
+    "saving": "Enregistrement de la pochette…",
+    "errors": {
+      "secureContext": "Les pochettes personnalisées nécessitent une connexion sécurisée (HTTPS ou localhost).",
+      "limit": "Vous pouvez conserver jusqu’à 3 images personnalisées. Supprimez-en une avant d’en ajouter une autre.",
+      "type": "Choisissez une image PNG, JPEG ou WebP.",
+      "size": "Choisissez une image de 5 Mo maximum.",
+      "dimensions": "Choisissez une image de 4096 pixels maximum par côté.",
+      "decode": "Impossible de lire cette image ou de la convertir en WebP.",
+      "storage": "Impossible d’enregistrer la pochette sur cet appareil."
+    },
+    "title": "Protège-cartes",
+    "deck": "Protège-cartes du deck",
+    "profile": "Protège-cartes du profil",
+    "inherit": "Utiliser le choix du profil",
+    "default": "Dos de carte par défaut",
+    "showOpponents": "Afficher les protège-cartes adverses",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Ardoise",
+      "coral": "Corail",
+      "lagoon": "Lagon",
+      "moss": "Mousse",
+      "dune": "Dune",
+      "frost": "Givre",
+      "orbit": "Orbite",
+      "lattice": "Treillis"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

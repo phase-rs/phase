@@ -7406,6 +7406,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         mana_value: lki.mana_value,
         controller: lki.controller,
         owner: lki.owner,
+        library_pile_seat: Default::default(),
         arrival: crate::types::game_state::ArrivalIdentity {
             owner: lki.owner,
             controller: lki.controller,
@@ -28451,6 +28452,7 @@ mod tests {
             mana_value: 5,
             controller: PlayerId(0),
             owner: PlayerId(0),
+            library_pile_seat: Default::default(),
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: PlayerId(0),
                 controller: PlayerId(0),

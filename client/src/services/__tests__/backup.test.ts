@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { testSavedDeckTxn } from "../../test/helpers/webLocks";
+import { installFifoWebLocks, testSavedDeckTxn, uninstallWebLocks } from "../../test/helpers/webLocks";
 
 import {
   applyBackup,
@@ -18,11 +18,33 @@ import {
   FEED_DECK_ORIGINS_KEY,
   FEED_SUBSCRIPTIONS_KEY,
   getDeckMeta,
+  PREFERENCES_KEY,
+  saveBuilderDeck,
   STORAGE_KEY_PREFIX,
 } from "../../constants/storage";
 
 beforeEach(() => {
   localStorage.clear();
+});
+
+it("round-trips a deck sleeve through save, rename, and backup", async () => {
+  const sleeve = { choice: { pattern: "Panel", color: "#213626" }, updatedAt: 12 } as const;
+  const editor = { current: null as Awaited<ReturnType<typeof saveBuilderDeck>> | null };
+  const cards = JSON.stringify({ main: [{ name: "Grizzly Bears", count: 4 }], sideboard: [] });
+  installFifoWebLocks();
+  try {
+    await saveBuilderDeck(null, editor, () => true, "Before", cards, sleeve);
+    await saveBuilderDeck(editor.current, editor, () => true, "After", cards);
+    expect(getDeckMeta("Before")).toBeNull();
+    expect(getDeckMeta("After")?.sleeve).toEqual(sleeve);
+
+    const backup = buildBackup();
+    localStorage.clear();
+    applyBackup(testSavedDeckTxn, backup, "overwrite");
+    expect(getDeckMeta("After")?.sleeve).toEqual(sleeve);
+  } finally {
+    uninstallWebLocks();
+  }
 });
 
 describe("backup — cloud projection", () => {
@@ -251,6 +273,31 @@ describe("mergeDeckCollections", () => {
     expect(merged.decks).toEqual({ Shared: "same" });
   });
 
+  it("merges only the latest sleeve record for identical decks, keeping local ties", () => {
+    const local = backup({ X: "same" });
+    const cloud = backup({ X: "same" });
+    const gallery = { choice: { pattern: "Panel", color: "#171e2a" }, updatedAt: 5 };
+    const reset = { choice: "profileDefault", updatedAt: 6 };
+    const localFields = { addedAt: 1, starred: true, folderId: "mine", autosaveSlot: "Sealed" };
+    const cloudFields = { addedAt: 2, starred: false, folderId: "theirs" };
+    const merge = (mine: unknown, theirs: unknown) => {
+      local.deckMetadata = mine === null ? null : JSON.stringify({ X: mine });
+      cloud.deckMetadata = theirs === null ? null : JSON.stringify({ X: theirs });
+      return JSON.parse(mergeDeckCollections(local, cloud).deckMetadata ?? "{}").X;
+    };
+
+    expect(merge({ ...localFields, sleeve: gallery }, { ...cloudFields, sleeve: reset }))
+      .toEqual({ ...localFields, sleeve: reset });
+    expect(merge({ ...localFields, sleeve: reset }, { ...cloudFields, sleeve: gallery }))
+      .toEqual({ ...localFields, sleeve: reset });
+    expect(merge({ ...localFields, sleeve: gallery }, { ...cloudFields, sleeve: { ...reset, updatedAt: 5 } }))
+      .toEqual({ ...localFields, sleeve: gallery });
+    expect(merge(null, { ...cloudFields, sleeve: gallery })).toEqual({ addedAt: 2, sleeve: gallery });
+    expect(merge({ ...localFields, sleeve: gallery }, null)).toEqual({ ...localFields, sleeve: gallery });
+    expect(merge(localFields, { ...cloudFields, sleeve: { choice: { gallery: "future" }, updatedAt: 100 } }))
+      .toEqual(localFields);
+  });
+
   it("keeps metadata, origins, and folders for renamed cloud decks", () => {
     const local = backup({ Shared: "local" });
     local.deckMetadata = JSON.stringify({ Shared: { addedAt: 1, folderId: "local-folder" } });
@@ -420,4 +467,54 @@ describe("applyBackup — draft autosave ownership (merge mode)", () => {
 
     expect(getDeckMeta("Y")?.autosaveSlot).toBe("Quick");
   });
+});
+
+it.each(["cloud", "file"] as const)("restores public sleeve choices and retains matching local overlays on %s import", (origin) => {
+  const custom = "a".repeat(64);
+  const deck = JSON.stringify({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+  const profile = { pattern: "Panel", color: "#171e2a" };
+  const publicDeck = { pattern: "Lattice", color: "#abcdef" };
+  localStorage.setItem(STORAGE_KEY_PREFIX + "Personal", deck);
+  localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ state: { defaultSleeve: { custom } }, version: 41 }));
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Personal: { addedAt: 1, sleeve: { choice: { ...publicDeck, custom }, updatedAt: 10 } },
+  }));
+  const backup = origin === "cloud" ? buildCloudBackup() : buildBackup();
+  expect(JSON.stringify(backup)).not.toContain(custom);
+  expect(JSON.parse(backup.preferences!)).toMatchObject({ state: { defaultSleeve: profile } });
+  expect(JSON.parse(backup.deckMetadata!)).toMatchObject({
+    Personal: { sleeve: { choice: publicDeck, updatedAt: 10 } },
+  });
+
+  applyBackup(testSavedDeckTxn, backup, "overwrite", origin);
+  expect(getDeckMeta("Personal")?.sleeve).toEqual({ choice: { ...publicDeck, custom }, updatedAt: 10 });
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.defaultSleeve).toEqual({ ...profile, custom });
+
+  const differentColor = structuredClone(backup);
+  const preferences = JSON.parse(differentColor.preferences!);
+  preferences.state.defaultSleeve.color = "#654321";
+  differentColor.preferences = JSON.stringify(preferences);
+  const metadata = JSON.parse(differentColor.deckMetadata!);
+  metadata.Personal.sleeve.choice.color = "#123456";
+  differentColor.deckMetadata = JSON.stringify(metadata);
+  applyBackup(testSavedDeckTxn, differentColor, "overwrite", origin);
+  expect(getDeckMeta("Personal")?.sleeve?.choice).toEqual({ ...publicDeck, color: "#123456" });
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.defaultSleeve).toEqual({ ...profile, color: "#654321" });
+
+  localStorage.clear();
+  applyBackup(testSavedDeckTxn, backup, "overwrite", origin);
+  expect(getDeckMeta("Personal")?.sleeve).toEqual({ choice: publicDeck, updatedAt: 10 });
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.defaultSleeve).toEqual(profile);
+});
+
+it("imports legacy profile and deck gallery choices", () => {
+  const backup = buildBackup();
+  backup.decks.Legacy = JSON.stringify({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+  backup.preferences = JSON.stringify({ state: { defaultSleeve: "moss" }, version: 41 });
+  backup.deckMetadata = JSON.stringify({
+    Legacy: { addedAt: 1, sleeve: { choice: { gallery: "slate" }, updatedAt: 10 } },
+  });
+  applyBackup(testSavedDeckTxn, backup, "overwrite");
+  expect(getDeckMeta("Legacy")?.sleeve).toEqual({ choice: { pattern: "Panel", color: "#171e2a" }, updatedAt: 10 });
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.defaultSleeve).toEqual({ pattern: "Panel", color: "#213626" });
 });

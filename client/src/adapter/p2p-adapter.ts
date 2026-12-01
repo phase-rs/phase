@@ -70,6 +70,7 @@ import type {
   SeatKind,
   SeatMutation,
   SeatState,
+  SeatDelta,
   SeatMutationResult,
   SeatView,
 } from "../multiplayer/seatTypes";
@@ -2401,7 +2402,7 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
-  async applySeatMutation(mutation: SeatMutation): Promise<void> {
+  async applySeatMutation(mutation: SeatMutation, onApplied?: (delta: SeatDelta) => void): Promise<void> {
     await this.enqueuePregameOp(async () => {
       this.assertNotDisposed();
       if (!this.ownsAuthority()) return;
@@ -2466,6 +2467,7 @@ export class P2PHostAdapter implements EngineAdapter {
       }
       await this.refreshPregameSeatView();
       this.saveSession();
+      onApplied?.(result.delta);
       for (const session of this.guestSessions.values()) {
         void this.send(session, { type: "seat_mutate", mutation });
       }
@@ -2938,19 +2940,23 @@ export class P2PHostAdapter implements EngineAdapter {
         deckData !== null && typeof deckData === "object" && "player" in deckData
           ? (deckData as { player: unknown }).player
           : undefined;
-      const guestDeck: DeckListPayload["player"] = isDeckListPlayerShape(
+      let guestDeck: DeckListPayload["player"] = isDeckListPlayerShape(
         guestDeckRaw,
       )
         ? guestDeckRaw
         : { main_deck: [], sideboard: [], commander: [], planar_deck: [], scheme_deck: [] };
 
-      // Resource bounds on the guest's printings sidecar, decided by the engine (one
-      // authority with every server ingress). Fail-closed: a refusal or a failed check
-      // kicks before the deck is stored, persisted, forwarded to the native bridge or
-      // started, so a native-side refusal can never fall back to an unchecked admission.
+      // The engine shares the printing bounds and sleeve decoder with server ingress.
+      // A refusal kicks before the deck is stored, persisted, or forwarded to native
+      // authority, so native attachment cannot fall back to an unchecked admission.
       let refusal: string | null = null;
       try {
         await this.wasm.checkDeckPrintingsBounds(guestDeck.printings);
+        if (guestDeck.sleeve !== undefined) {
+          const { sleeve, ...deck } = guestDeck;
+          const admitted = await this.wasm.decodeDeckSleeve(sleeve);
+          guestDeck = admitted ? { ...deck, sleeve: admitted } : deck;
+        }
       } catch (err) {
         refusal = err instanceof Error ? err.message : String(err);
       }
@@ -3168,7 +3174,7 @@ export class P2PHostAdapter implements EngineAdapter {
             // cleared — at game load). It needs no user-provided deck, so use the
             // host deck as a well-formed placeholder that the engine discards.
             if (this.formatConfig?.format === "Horde") {
-              deck = hostDeck.player;
+              deck = { ...hostDeck.player, sleeve: undefined };
             } else {
               throw new AdapterError("P2P_ERROR", `AI seat ${seat} is missing a resolved deck`, false);
             }

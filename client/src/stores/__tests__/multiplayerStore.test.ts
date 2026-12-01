@@ -25,7 +25,7 @@ const localStorageItems = vi.hoisted(() => {
   return items;
 });
 
-import type { PlayerSlot } from "../../multiplayer/seatTypes";
+import type { PlayerSlot, SeatDelta, SeatMutation } from "../../multiplayer/seatTypes";
 import { P2PHostAdapter } from "../../adapter/p2p-adapter";
 import { DECK_LIST_FIELDS, type DeckListField } from "../../multiplayer/deckListData";
 import { expandParsedDeck } from "../../services/deckParser";
@@ -95,10 +95,10 @@ import multiplayerEn from "../../i18n/locales/en/multiplayer.json";
 const p2pMocks = vi.hoisted(() => ({
   hostDestroy: vi.fn(),
   initialize: vi.fn(async () => undefined),
-  applySeatMutation: vi.fn(async () => undefined),
+  applySeatMutation: vi.fn(async (_mutation: SeatMutation, _onApplied?: (delta: SeatDelta) => void) => undefined),
   startNow: vi.fn(),
   startPregameGame: vi.fn(async () => undefined),
-  getPlayerSlots: vi.fn(() => []),
+  getPlayerSlots: vi.fn((): PlayerSlot[] => []),
   dispose: vi.fn(),
 }));
 
@@ -1609,6 +1609,122 @@ describe("multiplayerStore", () => {
 
     expect(useMultiplayerStore.getState().resumeServerHosting()).toBe(false);
     expect(socketMocks.send).not.toHaveBeenCalled();
+  });
+
+  it.each(["server", "p2p"] as const)("stores the AI seat binding at the %s host handoff", async (transport) => {
+    const custom = "a".repeat(64);
+    const deck = { main_deck: ["Forest"], sideboard: [], commander: [] };
+    const aiDeck = { type: "DeckList" as const, data: {
+      ...deck, sleeve: { type: "Pattern" as const, pattern: "Panel" as const, color: "#171e2a" },
+    } };
+    const settings = hostingSettings({
+      aiSeats: [{ seatIndex: 2, difficulty: "Hard", deckName: null, deck: aiDeck }],
+      localSleeves: { 2: [custom] },
+    });
+    if (transport === "server") {
+      useMultiplayerStore.getState().startHosting(settings, deck, HOST_URL);
+      await waitFor(() => expect(socketMocks.send).toHaveBeenCalled());
+      const frame = socketMocks.send.mock.calls[0][0] as string;
+      expect(JSON.parse(frame).data.ai_seats[0].deck).toEqual(aiDeck);
+      expect(frame).not.toContain(custom);
+      emitServerMessage("GameCreated", {
+        game_code: "ABCDE",
+        player_token: "host-token",
+        full_key: { game_code: "ABCDE", generation: 1 },
+      });
+      emitServerMessage("GameStarted", {});
+    } else {
+      expect(await useMultiplayerStore.getState().startP2PHostingSession(settings, deck, { brokerUrl: null })).toBe(true);
+      expect(p2pMocks.applySeatMutation.mock.calls[0]?.[0]).toMatchObject({
+        data: { seatIndex: 2, kind: { data: { deck: aiDeck } } },
+      });
+      expect(JSON.stringify(p2pMocks.applySeatMutation.mock.calls[0])).not.toContain(custom);
+      await useMultiplayerStore.getState().startLobbyWithCurrentPlayers();
+    }
+    const route = useMultiplayerStore.getState().pendingGameRoute;
+    const gameId = route?.match(/^\/game\/([^?]+)/)?.[1];
+    expect(gameId).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem("phase-local-game-sleeves")!)).toContainEqual([gameId, { 2: [custom] }]);
+  });
+
+  it("binds a live host edit after its seat is published and follows a confirmed seat removal", async () => {
+    const custom = "b".repeat(64);
+    const deck = { main_deck: ["Forest"], sideboard: [], commander: [] };
+    useMultiplayerStore.getState().startHosting(hostingSettings(), deck, HOST_URL);
+    await waitFor(() => expect(socketMocks.send).toHaveBeenCalled());
+    emitServerMessage("GameCreated", {
+      game_code: "ABCDE",
+      player_token: "host-token",
+      full_key: { game_code: "ABCDE", generation: 1 },
+    });
+    const slots: PlayerSlot[] = [
+      { playerId: 0, name: "Host", kind: { type: "HostHuman" } },
+      { playerId: 1, name: "", kind: { type: "WaitingHuman" } },
+      { playerId: 2, name: "", kind: { type: "WaitingHuman" } },
+    ];
+    emitServerMessage("PlayerSlotsUpdate", { slots });
+    const kind = {
+      type: "Ai" as const,
+      data: { difficulty: "Hard", deck: { type: "DeckList" as const, data: {
+        ...deck, sleeve: { type: "Pattern" as const, pattern: "Panel" as const, color: "#171e2a" },
+      } } },
+    };
+    await useMultiplayerStore.getState().seatMutateAsync({ type: "SetKind", data: { seatIndex: 2, kind } }, [custom]);
+    expect(socketMocks.send.mock.lastCall?.[0]).not.toContain(custom);
+    expect(loadWsSession()?.hostSession?.localSleeves).toBeUndefined();
+    const ai = { playerId: 2, name: "AI", kind };
+    const oldColor = structuredClone(ai);
+    oldColor.kind.data.deck.data.sleeve.color = "#abcdef";
+    emitServerMessage("PlayerSlotsUpdate", { slots: [...slots.slice(0, 2), oldColor] });
+    expect(loadWsSession()?.hostSession?.localSleeves).toBeUndefined();
+    emitServerMessage("PlayerSlotsUpdate", { slots: [...slots.slice(0, 2), ai] });
+    expect(loadWsSession()?.hostSession?.localSleeves).toEqual({ 2: [custom] });
+
+    await useMultiplayerStore.getState().seatMutateAsync({ type: "Remove", data: { seatIndex: 1 } });
+    emitServerMessage("PlayerSlotsUpdate", { slots: [slots[0], { ...ai, playerId: 1 }] });
+    emitServerMessage("GameStarted", {});
+    const gameId = useMultiplayerStore.getState().pendingGameRoute?.match(/^\/game\/([^?]+)/)?.[1];
+    expect(JSON.parse(localStorage.getItem("phase-local-game-sleeves")!)).toContainEqual([gameId, { 1: [custom] }]);
+  });
+
+  it("carries the accepted P2P lobby edit into the game and ignores a stale conditional assignment", async () => {
+    const attached = "a".repeat(64);
+    const rejected = "b".repeat(64);
+    const deck = { main_deck: ["Forest"], sideboard: [], commander: [] };
+    expect(await useMultiplayerStore.getState().startP2PHostingSession(hostingSettings(), deck, { brokerUrl: null })).toBe(true);
+    const kind = {
+      type: "Ai" as const,
+      data: { difficulty: "Hard", deck: { type: "DeckList" as const, data: {
+        ...deck, sleeve: { type: "Pattern" as const, pattern: "Panel" as const, color: "#171e2a" },
+      } } },
+    };
+    const slots: PlayerSlot[] = [
+      { playerId: 0, name: "Host", kind: { type: "HostHuman" } },
+      { playerId: 1, name: "Guest", kind: { type: "JoinedHuman" } },
+      { playerId: 2, name: "AI", kind },
+    ];
+    const baseDelta: SeatDelta = {
+      mutatedSeats: [], removedAi: [], invalidatedTokens: [],
+      newAi: [], renumbering: null, nowStarted: false,
+    };
+    p2pMocks.getPlayerSlots.mockReturnValue(slots);
+    try {
+      p2pMocks.applySeatMutation.mockImplementationOnce(async (_mutation, onApplied) => {
+        onApplied?.({ ...baseDelta, mutatedSeats: [2], newAi: [[2, "Hard", kind.data.deck.data]] });
+      });
+      await useMultiplayerStore.getState().seatMutateAsync({ type: "SetKind", data: { seatIndex: 2, kind } }, [attached]);
+      p2pMocks.applySeatMutation.mockImplementationOnce(async (_mutation, onApplied) => {
+        onApplied?.(baseDelta);
+      });
+      await useMultiplayerStore.getState().seatMutateAsync({
+        type: "SetKind", data: { seatIndex: 2, expectedKind: { type: "WaitingHuman" }, kind },
+      }, [rejected]);
+      await useMultiplayerStore.getState().seatMutateAsync({ type: "Start" });
+      const gameId = useMultiplayerStore.getState().pendingGameRoute?.match(/^\/game\/([^?]+)/)?.[1];
+      expect(JSON.parse(localStorage.getItem("phase-local-game-sleeves")!)).toContainEqual([gameId, { 2: [attached] }]);
+    } finally {
+      p2pMocks.getPlayerSlots.mockReturnValue([]);
+    }
   });
 
   it("removes pregame host metadata once the server starts the game", async () => {

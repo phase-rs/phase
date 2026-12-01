@@ -2,6 +2,7 @@ import { PLAYER_ID } from "../constants/game";
 import { boundedDiagnosticProbe, recordDiagnostic, registerEngineDiagnostics } from "../services/troubleshooting";
 import type { EngineDiagnosticSnapshot } from "../services/troubleshooting";
 import { trackEvent } from "../services/telemetry";
+import type { SleeveRef } from "../services/sleeves";
 import { draftSessionAuthorityOf } from "../services/draftFormatConfig";
 import type {
   AiActionProposal,
@@ -1378,6 +1379,12 @@ export class WasmAdapter
     return this.fallback!.checkDeckPrintingsBounds(printings);
   }
 
+  async decodeDeckSleeve(sleeve: unknown): Promise<SleeveRef | undefined> {
+    await this.initialize();
+    const decoded = await (this.engine ?? this.fallback!).decodeDeckSleeve(sleeve);
+    return (decoded ?? undefined) as SleeveRef | undefined;
+  }
+
   /**
    * Axis A: ask the ENGINE to capture a lobby `FormatConfig` as a saved
    * custom-format definition. Rejects (with the engine's own message) for a
@@ -1821,6 +1828,7 @@ interface MainThreadFallback {
   evaluateDeckCompatibility(request: unknown): Promise<unknown>;
   evaluateDeckFormatGate(request: unknown): Promise<unknown>;
   checkDeckPrintingsBounds(printings: unknown): Promise<void>;
+  decodeDeckSleeve(sleeve: unknown): Promise<unknown>;
   customFormatFromLobbyConfig(name: string, formatConfig: unknown): Promise<unknown>;
   formatConfigForCustomRules(customRules: unknown): Promise<unknown>;
   getCardFaceData(cardName: string): Promise<unknown>;
@@ -2208,6 +2216,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     checkDeckPrintingsBounds: (printings: unknown) =>
       enqueue(() => wasm.checkDeckPrintingsBounds(printings)),
+    decodeDeckSleeve: (sleeve: unknown) => enqueue(() => wasm.decodeDeckSleeve(sleeve)),
 
     customFormatFromLobbyConfig: (name: string, formatConfig: unknown) =>
       enqueue(() => wasm.customFormatFromLobbyConfig(name, formatConfig)),
