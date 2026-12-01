@@ -1208,12 +1208,15 @@ export async function restoreGameState(
   if (!adapter) return "No adapter available";
 
   abandonPendingDispatches();
-  useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
   try {
     await adapter.restoreState(state);
   } catch (err) {
     return err instanceof Error ? err.message : "Failed to restore state";
   }
+  // Once the engine holds the restored game: the gameplay preferences sync
+  // sends its standing preferences again on a rewind, and they must land on
+  // the restored game, not on the one it replaces.
+  useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
 
   // Post-restore fetch — newest-by-construction, so it always passes the gate.
   const snapshot = await adapter.getSnapshot();
@@ -1323,9 +1326,13 @@ export async function undoLastAction(): Promise<void> {
     } catch (err) {
       // The engine presumably holds what it held. The board is read from it
       // again below, so the work in flight is abandoned rather than left to
-      // commit over that read.
-      abandonPendingDispatches();
-      useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+      // commit over that read. The dispatch queue and the rewind count are
+      // global: an undo whose game was torn down or replaced meanwhile leaves
+      // them to the game that holds them now.
+      if (isBoundGameSessionCurrent(session)) {
+        abandonPendingDispatches();
+        useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+      }
       await recoverFromFailedUndo(err, session, (snapshot) => {
         useGameStore.getState().commitEngineSnapshot(snapshot);
       });
@@ -1334,6 +1341,9 @@ export async function undoLastAction(): Promise<void> {
     // The game has ended, and the engine kept it: leave the work in flight to
     // commit it.
     if (outcome.status === "gameEnded") return;
+    // As above: a restore answered after its game was torn down or replaced
+    // must not cancel the work of the game that replaced it.
+    if (!isBoundGameSessionCurrent(session)) return;
     abandonPendingDispatches();
     useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
     // Commit the snapshot's OWN state, not `previous`: post-restore the engine
