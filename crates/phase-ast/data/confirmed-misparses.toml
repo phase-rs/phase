@@ -337,7 +337,6 @@ face = [
   { key = "cheap ass", class = "cost_wrong", clauses = ["Spells you cast cost {½} less to cast."] },
   { key = "cherished hatchling", class = "missing_effect", clauses = ["When this creature dies, you may cast Dinosaur spells this turn as though they had flash", "and whenever you cast a Dinosaur spell this turn, it gains \"When this creature enters, you may have it fight another target creature.\""] },
   { key = "chicken egg", class = "condition_wrong", clauses = ["If you roll a 6, sacrifice this creature and create a 4/4 red Giant Bird creature token."] },
-  { key = "choco, seeker of paradise", class = "missing_effect", clauses = ["You may put one of them into your hand."] },
   { key = "choose your demise", class = "missing_effect", clauses = ["and separate them into a face-down pile and a face-up pile.", "An opponent chooses one of those piles.", "Put the cards in that pile into your hand", "and the rest on the bottom of your library in any order."] },
   { key = "chorale of the void", class = "dropped_qualifier", clauses = ["Whenever enchanted creature attacks, put target creature card from defending player's graveyard onto the battlefield under your control tapped and attacking."] },
   { key = "choreographed sparks", class = "extra_effect", clauses = ["The copy gains haste and \"At the beginning of the end step, sacrifice this token.\""] },

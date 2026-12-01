@@ -8134,6 +8134,9 @@ pub(super) fn unsupported_rest_split_effect() -> Effect {
     )
 }
 
+// Single source of truth for the receipt name; tests compare against the const (Gate A family E).
+pub(super) const DOUBLE_KEEP_UNSUPPORTED_SHAPE: &str = "dig_second_keep_unsupported_shape";
+
 /// The strict unsupported receipt for a further from-among keep clause the
 /// Dig cannot sequence: a second keep after a first keep that is not a real
 /// routed keep (a demoted look-only root, a reveal-only form), or a third
@@ -8141,7 +8144,7 @@ pub(super) fn unsupported_rest_split_effect() -> Effect {
 /// red instead of silently dropping the later selection.
 pub(super) fn unsupported_double_keep_effect() -> Effect {
     Effect::unimplemented(
-        "dig_second_keep_unsupported_shape",
+        DOUBLE_KEEP_UNSUPPORTED_SHAPE,
         "a further from-among keep this dig cannot sequence",
     )
 }
@@ -8808,13 +8811,13 @@ pub(super) fn parse_dig_from_among(
     .parse(lower)
     {
         let before_of = before_of.trim();
-        if let Ok((after_put, _)) = alt((
-            tag::<_, _, OracleError<'_>>("you may put "),
-            tag("put "),
-            tag("you may reveal "),
-            tag("reveal "),
-            tag("you may return "),
-            tag("return "),
+        if let Ok((after_put, prefix_optional)) = alt((
+            value(true, tag::<_, _, OracleError<'_>>("you may put ")),
+            value(false, tag("put ")),
+            value(true, tag("you may reveal ")),
+            value(false, tag("reveal ")),
+            value(true, tag("you may return ")),
+            value(false, tag("return ")),
         ))
         .parse(before_of)
         {
@@ -8836,7 +8839,12 @@ pub(super) fn parse_dig_from_among(
                     .map_or(PutCount::up(1), |(_, n)| PutCount::up(n))
             } else if let Some((expr, _)) = parse_count_expr(after_put) {
                 // CR 701.20e: literal → `Fixed`; "X" → `Variable` (dynamic keep).
-                PutCount::Exactly(expr)
+                // CR 608.2d: a "you may" verb prefix makes the keep optional.
+                if prefix_optional {
+                    PutCount::Up(expr)
+                } else {
+                    PutCount::Exactly(expr)
+                }
             } else {
                 PutCount::up(1)
             };
@@ -15558,12 +15566,16 @@ mod tests {
         }
 
         assert!(
-            matches!(
-                &*defs[0].effect,
-                Effect::Unimplemented { name, .. } if name == "dig_second_keep_unsupported_shape"
-            ),
+            matches!(&*defs[0].effect, Effect::Unimplemented { .. }),
             "third keep must fail closed, got {:?}",
             defs[0].effect
+        );
+        let Effect::Unimplemented { name, .. } = &*defs[0].effect else {
+            panic!("third keep must fail closed, got {:?}", defs[0].effect);
+        };
+        assert_eq!(
+            name, DOUBLE_KEEP_UNSUPPORTED_SHAPE,
+            "third keep must mint the double-keep receipt"
         );
     }
 
@@ -15595,6 +15607,66 @@ mod tests {
             "library-first second keep must fail closed, got {:?}",
             defs[0].effect
         );
+    }
+
+    /// Parse one bare keep fragment through `parse_dig_from_among` and return
+    /// its lowered quantity plus kept destination.
+    fn bare_keep_quantity(fragment: &str) -> (PutCount, Option<Zone>) {
+        let mut ctx = ParseContext::default();
+        match parse_dig_from_among(fragment, fragment, &mut ctx) {
+            Some(ContinuationAst::DigFromAmong {
+                quantity,
+                destination,
+                ..
+            }) => (quantity, destination),
+            other => panic!("{fragment:?} must route to the bare arm, got {other:?}"),
+        }
+    }
+
+    /// CR 608.2d + CR 701.20e: Choco's clause shape — the optional bare keep
+    /// lowers to `Up(1)`.
+    #[test]
+    fn bare_dig_keep_you_may_put_maps_to_up() {
+        let (quantity, destination) = bare_keep_quantity("you may put one of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::up(1));
+    }
+
+    /// The mandatory sibling stays `Exactly(1)` (anti-overcorrection; nearest
+    /// printed: See the Truth clause 1).
+    #[test]
+    fn bare_dig_keep_bare_put_maps_to_exactly() {
+        let (quantity, destination) = bare_keep_quantity("put one of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::exactly(1));
+    }
+
+    /// The up-to arm stays prefix-insensitive (synthetic; nearest printed:
+    /// Shadow Prophecy's mandatory "up to two").
+    #[test]
+    fn bare_dig_keep_you_may_up_to_maps_to_up() {
+        let (quantity, destination) =
+            bare_keep_quantity("you may put up to two of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::up(2));
+    }
+
+    /// The any-number arm is untouched (Blex clause shape).
+    #[test]
+    fn bare_dig_keep_any_number_maps_to_any_number() {
+        let (quantity, destination) =
+            bare_keep_quantity("you may put any number of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::AnyNumber);
+    }
+
+    /// The all/each arm is untouched (synthetic; nearest printed: Search for
+    /// Blex, the any-number sibling mass arm).
+    #[test]
+    fn bare_dig_keep_all_maps_to_all() {
+        let (quantity, destination) = bare_keep_quantity("you may put all of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::All);
     }
 
     // ---- U20: the walk-back's ONLY witnesses -------------------------------
