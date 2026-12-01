@@ -89,14 +89,24 @@ it("places the whole sweep beyond the card at both wrap endpoints for each treat
   }
 });
 
-it("uses soft ramps across the surge stripe edges", () => {
-  const mask = stylesheet.match(/mask-image: repeating-linear-gradient\(122deg,([^;]+)\);/)?.[1];
+it("uses only the shared sheen for the surge base", () => {
+  const surge = stylesheet.match(/\.card-foil-overlay\[data-card-foil="surge"\]\s*\{([^{}]*)\}/)?.[1];
+  const backgrounds = surge?.match(/background(?:-image)?:[^;]+;/g);
+  expect(backgrounds).toEqual(["background-image: var(--foil-sheen);"]);
+});
+
+it("uses broad surge stripes with soft ramps", () => {
+  const mask = stylesheet.match(
+    /\.card-foil-overlay\[data-card-foil="surge"\]::before\s*\{[^{}]*mask-image:\s*repeating-linear-gradient\(122deg,([^;]+)\);/,
+  )?.[1];
   expect(mask).toBeDefined();
-  const [start, peak, peakEnd, fade, fadeEnd, end] =
-    [...mask!.matchAll(/(\d+)px/g)].map(([, pixels]) => Number(pixels));
+  const stops = [...mask!.matchAll(/(\d+)px/g)].map(([, pixels]) => Number(pixels));
+  expect(stops).toHaveLength(7);
+  const [start, peak, peakEnd, fade, fadeEnd, end, period] = stops;
+  expect(period).toBeGreaterThanOrEqual(60);
   for (const ramp of [peak - start, fade - peakEnd, end - fadeEnd]) {
-    expect(ramp).toBeGreaterThanOrEqual(3);
-    expect(ramp).toBeLessThanOrEqual(6);
+    expect(ramp / period).toBeGreaterThanOrEqual(0.125);
+    expect(ramp / period).toBeLessThanOrEqual(0.25);
   }
 });
 
