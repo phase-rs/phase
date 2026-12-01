@@ -43,30 +43,56 @@ env:
   DATA_POLL_SECONDS: 30
 
 jobs:
-  # A cache hit completes successfully for consumers without competing for the
-  # manifest lock, whose single pending slot may hold a new publication.
+  # An early cache hit can rotate out while staging publishes its data.
   already-published:
     if: inputs.already_published
     runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.publication-gate.outputs.already_published }}
     steps:
-      - name: Verify the fingerprint is still published
+      - &read_manifest
+        name: Read manifest from R2
+        id: publication-gate
         env:
           FINGERPRINT: ${{ inputs.fingerprint }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          # Manual publication can rotate the fingerprint out while staging uploads R2 data.
-          curl -fsS --retry 3 --connect-timeout 5 --max-time 30 -H 'Cache-Control: no-cache' \
-            https://data.phase-rs.dev/desktop/preview-server.json |
-            jq -e --arg fingerprint "$FINGERPRINT" '.fingerprints | objects | has($fingerprint)'
+          manifest="$RUNNER_TEMP/preview-server-previous.json"
+          status=$(curl -sS -o "$manifest" -w '%{http_code}' --retry 3 \
+            --connect-timeout 5 --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/phase-rs-data/objects/desktop/preview-server.json")
+          case "$status" in
+            200) jq -e '.fingerprints | type == "object"' "$manifest" >/dev/null ;;
+            404) echo '{"fingerprints":{}}' > "$manifest" ;;
+            *) echo "::error::R2 manifest read failed (HTTP $status)."; exit 1 ;;
+          esac
+          present=$(jq -r --arg fingerprint "$FINGERPRINT" '.fingerprints | has($fingerprint)' "$manifest")
+          echo "already_published=$present" >> "$GITHUB_OUTPUT"
+
+  rebuild:
+    needs: already-published
+    if: needs.already-published.outputs.present == 'false'
+    uses: ./.github/workflows/preview-server-build.yml
+    with:
+      force_build: true
+      fingerprint: ${{ inputs.fingerprint }}
+      commit: ${{ inputs.commit }}
+      card_data_sha256: ${{ inputs.card_data_sha256 }}
+      card_data_hash16: ${{ inputs.card_data_hash16 }}
+      draft_pools_sha256: ${{ inputs.draft_pools_sha256 }}
+      draft_pools_hash16: ${{ inputs.draft_pools_hash16 }}
 
   publish:
-    if: ${{ !inputs.already_published }}
+    needs: rebuild
+    if: ${{ !cancelled() && (!inputs.already_published || needs.rebuild.result == 'success') }}
     name: Sign, publish, and retain preview servers
     runs-on: ubuntu-latest
     timeout-minutes: 46
     concurrency:
       group: preview-server-manifest
-      cancel-in-progress: false
+      queue: max
     env:
       FINGERPRINT: ${{ inputs.fingerprint }}
       COMMIT: ${{ inputs.commit }}
@@ -78,34 +104,8 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       SERVER_ARTIFACT_MINISIGN_PRIVATE_KEY: ${{ secrets.SERVER_ARTIFACT_MINISIGN_PRIVATE_KEY }}
     steps:
-      - name: Re-check manifest membership under publication lock
-        id: publication-gate
-        run: |
-          set -euo pipefail
-
-          manifest=$(mktemp)
-          trap 'rm -f "$manifest"' EXIT
-          status=$(curl -sS -o "$manifest" -w '%{http_code}' \
-            --connect-timeout 5 --max-time 30 \
-            https://data.phase-rs.dev/desktop/preview-server.json || true)
-          case "$status" in
-            200)
-              jq -e 'type == "object" and (.fingerprints | type == "object")' "$manifest" >/dev/null
-              if jq -e --arg fingerprint "$FINGERPRINT" '.fingerprints | has($fingerprint)' "$manifest" >/dev/null; then
-                echo "already_published=true" >> "$GITHUB_OUTPUT"
-                echo "Preview fingerprint $FINGERPRINT was published while this job waited for the publication lock."
-              else
-                echo "already_published=false" >> "$GITHUB_OUTPUT"
-              fi
-              ;;
-            404)
-              echo "already_published=false" >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "::error::Could not fetch preview manifest after acquiring publication lock (HTTP ${status:-curl failure})."
-              exit 1
-              ;;
-          esac
+      # Re-read under the manifest lock. Rotation below uses this same snapshot.
+      - *read_manifest
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.publication-gate.outputs.already_published != 'true'
@@ -218,28 +218,11 @@ jobs:
             sha256_of["$(platform_of "$binary")"]=$(sha256sum "$binary" | cut -d' ' -f1)
           done
 
-          existing_manifest=$(mktemp)
-          status=$(curl -sS -o "$existing_manifest" -w '%{http_code}' \
-            --connect-timeout 5 --max-time 30 \
-            https://data.phase-rs.dev/desktop/preview-server.json || true)
-          case "$status" in
-            200)
-              jq -e 'type == "object" and (.fingerprints | type == "object")' "$existing_manifest" >/dev/null
-              ;;
-            404)
-              printf '{}\n' > "$existing_manifest"
-              ;;
-            *)
-              echo "::error::Could not fetch preview manifest for update (HTTP ${status:-curl failure})."
-              exit 1
-              ;;
-          esac
-
           manifest=preview-server.json
           generated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           # data[].sha256 is over UNCOMPRESSED bytes: R2 serves those JSON files with Content-Encoding: br unconditionally, so consumers MUST brotli-decode before hashing. binaries[].sha256 is over the bytes as served — binaries are uploaded with no content encoding.
           jq -n \
-            --slurpfile existing "$existing_manifest" \
+            --slurpfile existing "$RUNNER_TEMP/preview-server-previous.json" \
             --arg fingerprint "$FINGERPRINT" \
             --arg commit "$COMMIT" \
             --arg generated_at "$generated_at" \

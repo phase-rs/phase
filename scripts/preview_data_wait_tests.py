@@ -357,9 +357,9 @@ class PublishWiringTests(unittest.TestCase):
                 (artifact / binary).write_text(entry["triple"], encoding="utf-8")
             env = {name: name.lower() for name in self.publication["jobs"]["publish"]["env"]}
             result = subprocess.run(
-                ["bash", "-c", runs[0]],
+                ["bash", "-c", self.publication["jobs"]["publish"]["steps"][0]["run"] + "\n" + runs[0]],
                 cwd=work,
-                env={**env, "PATH": f"{stubs}:{os.environ['PATH']}", "TMPDIR": tmp,
+                env={**env, "PATH": f"{stubs}:{os.environ['PATH']}", "TMPDIR": tmp, "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": str(work / "outputs"),
                      "BUCKET": str(Path(tmp, "bucket")), "UPLOAD_LOG": str(log)},
                 capture_output=True,
                 text=True,
@@ -451,22 +451,41 @@ class PublishWiringTests(unittest.TestCase):
         self.assertEqual(hit["if"], "inputs.already_published")
         self.assertNotIn("concurrency", hit)
         self.assertNotIn("concurrency", self.publication)
-        self.assertEqual(sign["if"], "${{ !inputs.already_published }}")
+        rebuild = self.publication["jobs"]["rebuild"]
+        self.assertEqual(rebuild["needs"], "already-published")
+        self.assertEqual(rebuild["if"], "needs.already-published.outputs.present == 'false'")
+        self.assertEqual(rebuild["uses"], f"./.github/workflows/{BUILD_WORKFLOW.name}")
+        self.assertIs(rebuild["with"]["force_build"], True)
+        self.assertEqual(sign["needs"], "rebuild")
+        self.assertEqual(sign["if"], "${{ !cancelled() && (!inputs.already_published || needs.rebuild.result == 'success') }}")
+        self.assertEqual(sign["concurrency"]["queue"], "max")
         self.assertEqual(sign["concurrency"]["group"], "preview-server-manifest")
 
     def test_cache_hit_requires_the_fingerprint_after_data_publication(self) -> None:
         step, = self.publication["jobs"]["already-published"]["steps"]
         self.assertEqual(step["env"]["FINGERPRINT"], "${{ inputs.fingerprint }}")
-        script = 'curl() { echo "$MANIFEST"; }\n' + step["run"]
-        for fingerprint, success in (("retained", True), ("evicted", False)):
-            with self.subTest(fingerprint=fingerprint):
+        self.assertEqual(step, self.publication["jobs"]["publish"]["steps"][0])
+        self.assertIn("api.cloudflare.com", step["run"])
+        script = 'curl() { echo "$MANIFEST" > "$RUNNER_TEMP/preview-server-previous.json"; echo "$HTTP"; }\n' + step["run"]
+        for fingerprint, http, expected in (
+            ("retained", "200", "true"), ("evicted", "200", "false"),
+            ("retained", "404", "false"), ("retained", "503", None),
+        ):
+            with self.subTest(fingerprint=fingerprint, http=http), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "outputs")
                 result = subprocess.run(
                     ["bash", "-c", script],
-                    env={**os.environ, "FINGERPRINT": fingerprint, "MANIFEST": '{"fingerprints":{"retained":{}}}'},
-                    capture_output=True,
-                    text=True,
+                    env={**os.environ, "FINGERPRINT": fingerprint, "MANIFEST": '{"fingerprints":{"retained":{}}}',
+                         "HTTP": http, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": tmp,
+                         "CLOUDFLARE_API_TOKEN": "test", "CLOUDFLARE_ACCOUNT_ID": "test"},
+                    capture_output=True, text=True,
                 )
-                self.assertEqual(result.returncode == 0, success, result.stderr)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f"already_published={expected}")
 
 
 if __name__ == "__main__":

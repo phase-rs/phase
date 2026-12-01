@@ -7,6 +7,10 @@ on:
         description: The manifest already contains this fingerprint
         value: ${{ jobs.gate.outputs.already_published }}
     inputs:
+      force_build:
+        description: Rebuild a fingerprint the publication job found missing at R2
+        type: boolean
+        default: false
       fingerprint:
         required: true
         type: string
@@ -40,6 +44,7 @@ jobs:
       - name: Check manifest membership
         id: gate
         env:
+          FORCE_BUILD: ${{ inputs.force_build }}
           FINGERPRINT: ${{ inputs.fingerprint }}
           COMMIT: ${{ inputs.commit }}
           CARD_DATA_SHA256: ${{ inputs.card_data_sha256 }}
@@ -68,6 +73,11 @@ jobs:
           if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Expected a 40-character lowercase commit SHA, got: $COMMIT"
             exit 1
+          fi
+
+          if [[ "$FORCE_BUILD" == true ]]; then
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           manifest=$(mktemp)
