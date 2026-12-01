@@ -1,0 +1,206 @@
+[
+  {
+    "board": "loneWolfBlocked",
+    "prompt": {
+      "type": "AssignCombatDamage",
+      "data": {
+        "player": 0,
+        "attacker_id": 1,
+        "total_damage": 2,
+        "blockers": [{ "blocker_id": 2, "lethal_minimum": 4 }],
+        "assignment_modes": ["Normal", "AsThoughUnblocked"],
+        "trample": null,
+        "defending_player": 1,
+        "attack_target": { "type": "Player", "data": 1 }
+      }
+    },
+    "responseSpec": {
+      "type": "assignDamage",
+      "data": { "total": 2, "modes": ["normal", "asThoughUnblocked"], "confirm": "explicit" }
+    },
+    "candidateIds": ["i-combat.0.1.a0"],
+    "cases": [
+      {
+        "action": {
+          "type": "AssignCombatDamage",
+          "data": { "mode": "Normal", "assignments": [[2, 2]], "trample_damage": 0, "controller_damage": 0 }
+        },
+        "submission": {
+          "interactionId": "i-combat.0.1",
+          "response": {
+            "type": "assignDamage",
+            "data": {
+              "mode": "normal",
+              "assignments": [{ "choiceId": "i-combat.0.1.a0", "amount": 2 }]
+            }
+          }
+        }
+      },
+      {
+        "action": {
+          "type": "AssignCombatDamage",
+          "data": { "mode": "AsThoughUnblocked", "assignments": [], "trample_damage": 0, "controller_damage": 0 }
+        },
+        "submission": {
+          "interactionId": "i-combat.0.1",
+          "response": {
+            "type": "assignDamage",
+            "data": {
+              "mode": "asThoughUnblocked",
+              "assignments": []
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "board": "bearsDoubleBlocked",
+    "prompt": {
+      "type": "AssignCombatDamage",
+      "data": {
+        "player": 0,
+        "attacker_id": 1,
+        "total_damage": 2,
+        "blockers": [{ "blocker_id": 2, "lethal_minimum": 4 }, { "blocker_id": 3, "lethal_minimum": 4 }],
+        "assignment_modes": ["Normal"],
+        "trample": null,
+        "defending_player": 1,
+        "attack_target": { "type": "Player", "data": 1 }
+      }
+    },
+    "responseSpec": {
+      "type": "assignDamage",
+      "data": { "total": 2, "modes": ["normal"], "confirm": "explicit" }
+    },
+    "candidateIds": ["i-combat.0.1.a0", "i-combat.0.1.a1"],
+    "cases": [
+      {
+        "action": {
+          "type": "AssignCombatDamage",
+          "data": { "mode": "Normal", "assignments": [[2, 1], [3, 1]], "trample_damage": 0, "controller_damage": 0 }
+        },
+        "submission": {
+          "interactionId": "i-combat.0.1",
+          "response": {
+            "type": "assignDamage",
+            "data": {
+              "mode": "normal",
+              "assignments": [{ "choiceId": "i-combat.0.1.a0", "amount": 1 }, { "choiceId": "i-combat.0.1.a1", "amount": 1 }]
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "board": "lastBlockerGone",
+    "prompt": {
+      "type": "AssignCombatDamage",
+      "data": {
+        "player": 0,
+        "attacker_id": 1,
+        "total_damage": 2,
+        "blockers": [],
+        "assignment_modes": ["Normal", "AsThoughUnblocked"],
+        "trample": null,
+        "defending_player": 1,
+        "attack_target": { "type": "Player", "data": 1 }
+      }
+    },
+    "responseSpec": {
+      "type": "assignDamage",
+      "data": { "total": 0, "modes": ["normal", "asThoughUnblocked"], "confirm": "explicit" }
+    },
+    "candidateIds": [],
+    "cases": [
+      {
+        "action": {
+          "type": "AssignCombatDamage",
+          "data": { "mode": "Normal", "assignments": [], "trample_damage": 0, "controller_damage": 0 }
+        },
+        "submission": {
+          "interactionId": "i-combat.0.1",
+          "response": {
+            "type": "assignDamage",
+            "data": {
+              "mode": "normal",
+              "assignments": []
+            }
+          }
+        }
+      },
+      {
+        "action": {
+          "type": "AssignCombatDamage",
+          "data": { "mode": "AsThoughUnblocked", "assignments": [], "trample_damage": 0, "controller_damage": 0 }
+        },
+        "submission": {
+          "interactionId": "i-combat.0.1",
+          "response": {
+            "type": "assignDamage",
+            "data": {
+              "mode": "asThoughUnblocked",
+              "assignments": []
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "board": "bandingBlocker",
+    "prompt": {
+      "type": "AssignCombatDamage",
+      "data": {
+        "player": 1,
+        "attacker_id": 1,
+        "total_damage": 2,
+        "blockers": [{ "blocker_id": 2, "lethal_minimum": 1 }],
+        "assignment_modes": ["Normal", "AsThoughUnblocked"],
+        "trample": null,
+        "defending_player": 1,
+        "attack_target": { "type": "Player", "data": 1 }
+      }
+    },
+    "responseSpec": {
+      "type": "assignDamage",
+      "data": { "total": 2, "modes": ["normal", "asThoughUnblocked"], "confirm": "explicit" }
+    },
+    "candidateIds": ["i-combat.0.1.a0"],
+    "cases": [
+      {
+        "action": {
+          "type": "AssignCombatDamage",
+          "data": { "mode": "Normal", "assignments": [[2, 2]], "trample_damage": 0, "controller_damage": 0 }
+        },
+        "submission": {
+          "interactionId": "i-combat.0.1",
+          "response": {
+            "type": "assignDamage",
+            "data": {
+              "mode": "normal",
+              "assignments": [{ "choiceId": "i-combat.0.1.a0", "amount": 2 }]
+            }
+          }
+        }
+      },
+      {
+        "action": {
+          "type": "AssignCombatDamage",
+          "data": { "mode": "AsThoughUnblocked", "assignments": [], "trample_damage": 0, "controller_damage": 0 }
+        },
+        "submission": {
+          "interactionId": "i-combat.0.1",
+          "response": {
+            "type": "assignDamage",
+            "data": {
+              "mode": "asThoughUnblocked",
+              "assignments": []
+            }
+          }
+        }
+      }
+    ]
+  }
+]
