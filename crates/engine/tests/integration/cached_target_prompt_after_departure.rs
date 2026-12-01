@@ -10,9 +10,11 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::ability::{EffectKind, TargetRef};
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{AlternativeCastKeyword, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -22,17 +24,320 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 fn cast(runner: &mut GameRunner, spell: ObjectId) {
     let card_id = runner.state().objects[&spell].card_id;
-    runner
+    let result = runner
         .act(GameAction::CastSpell {
             object_id: spell,
             card_id,
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("cast the spell");
+        .expect("announce the spell");
+    assert_spell_not_declared(spell, &result.events);
+}
+
+fn assert_spell_not_declared(spell: ObjectId, events: &[GameEvent]) {
+    assert!(
+        !events.iter().any(|event| match event {
+            GameEvent::SpellCast { object_id, .. } => *object_id == spell,
+            GameEvent::BecomesTarget { source_id, .. } => *source_id == spell,
+            _ => false,
+        }),
+        "spell {spell:?} announced a target or finished casting: {events:?}"
+    );
+}
+
+fn precombat_main(seats: u8) -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(seats, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in (0..seats).map(PlayerId) {
+        for index in 0..2 {
+            scenario.add_spell_to_library_top(player, &format!("Filler {player:?} {index}"), false);
+        }
+    }
+    scenario
+}
+
+fn pacifism_board(
+    seats: u8,
+    grizzly_owner: PlayerId,
+    runeclaw_owner: PlayerId,
+) -> (GameRunner, ObjectId, [ObjectId; 2], [ObjectId; 2]) {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut scenario = precombat_main(seats);
+    let plains = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::White));
+    let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Hand, db);
+    let grizzly = scenario.add_real_card(grizzly_owner, "Grizzly Bears", Zone::Battlefield, db);
+    let runeclaw = scenario.add_real_card(runeclaw_owner, "Runeclaw Bear", Zone::Battlefield, db);
+    (scenario.build(), pacifism, plains, [grizzly, runeclaw])
+}
+
+fn assert_keyword_target_prompt(
+    runner: &GameRunner,
+    spell: ObjectId,
+    effect_kind: EffectKind,
+    hosts: &[ObjectId],
+) {
+    let WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a live target prompt for {spell:?}, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(pending_cast.ability.controller, P0);
+    assert_eq!(pending_cast.object_id, spell);
+    let [slot] = target_slots.as_slice() else {
+        panic!("expected one keyword target slot, got {target_slots:?}");
+    };
+    assert!(!slot.optional);
+    assert_eq!(slot.effect_kind, effect_kind);
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    for legal in [&slot.legal_targets, &selection.current_legal_targets] {
+        assert_eq!(legal.len(), hosts.len(), "legal targets: {legal:?}");
+        for host in hosts {
+            assert!(
+                legal.contains(&TargetRef::Object(*host)),
+                "legal targets: {legal:?}"
+            );
+        }
+    }
+}
+
+fn concede_during_announcement(runner: &mut GameRunner, player: PlayerId) -> Vec<GameEvent> {
+    let result = runner
+        .act(GameAction::Concede { player_id: player })
+        .expect("the opponent concedes while P0 is announcing a target");
+    let players = &runner.state().players;
+    assert!(players[player.0 as usize].is_eliminated);
+    assert!(!players[P0.0 as usize].is_eliminated);
+    assert!(!players[P2.0 as usize].is_eliminated);
+    result.events
+}
+
+fn choose_only_target(runner: &mut GameRunner, spell: ObjectId, host: ObjectId) {
+    let result = runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(host)),
+        })
+        .expect("declare the chosen host");
+    let declarations: Vec<_> = result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::BecomesTarget {
+                source_id, target, ..
+            } if *source_id == spell => Some(target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(declarations, [&TargetRef::Object(host)]);
+}
+
+fn pass_surviving_priority(runner: &mut GameRunner) {
+    for seat in [P0, P2] {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == seat)
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority to resolve the spell");
+    }
+}
+
+fn assert_cast_cancelled(runner: &GameRunner, spell: ObjectId, lands: [ObjectId; 2]) {
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(state.objects[&spell].zone, Zone::Hand);
+    assert!(state.players[P0.0 as usize].hand.contains(&spell));
+    assert!(state.stack.is_empty(), "no announcement shell remains");
+    assert!(state.pending_cast.is_none());
+    assert!(state.objects[&spell].spell_announcement.is_none());
+    assert!(lands.iter().all(|land| !state.objects[land].tapped));
+}
+
+/// CR 601.2c + CR 303.4a + CR 800.4a: a live Aura's declaration remains
+/// required after the departure, with exactly the surviving legal hosts.
+fn pacifism_attaches_after_departure(grizzly_owner: PlayerId) {
+    let (mut runner, spell, _, hosts @ [grizzly, runeclaw]) = pacifism_board(3, grizzly_owner, P2);
+    cast(&mut runner, spell);
+    assert_keyword_target_prompt(&runner, spell, EffectKind::Attach, &hosts);
+
+    let events = concede_during_announcement(&mut runner, P1);
+    let live_hosts = if grizzly_owner == P1 {
+        assert_ne!(runner.state().objects[&grizzly].zone, Zone::Battlefield);
+        &hosts[1..]
+    } else {
+        &hosts[..]
+    };
+    assert_keyword_target_prompt(&runner, spell, EffectKind::Attach, live_hosts);
+    assert_spell_not_declared(spell, &events);
+    choose_only_target(&mut runner, spell, runeclaw);
+    pass_surviving_priority(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&spell].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&spell].attached_to, Some(runeclaw.into()));
+    assert!(!state.objects[&grizzly].attachments.contains(&spell));
+    assert!(state.stack.is_empty());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+#[test]
+fn pacifism_keeps_two_legal_hosts_after_departure() {
+    pacifism_attaches_after_departure(P0);
+}
+
+#[test]
+fn pacifism_still_asks_when_only_one_host_survives() {
+    pacifism_attaches_after_departure(P1);
+}
+
+/// CR 601.2c + CR 733.1: the required target cannot be declared after both
+/// hosts leave together, so the announcement is reversed without casting.
+#[test]
+fn pacifism_cancels_when_both_hosts_leave() {
+    let (mut runner, spell, plains, hosts) = pacifism_board(3, P1, P1);
+    cast(&mut runner, spell);
+    assert_keyword_target_prompt(&runner, spell, EffectKind::Attach, &hosts);
+
+    let events = concede_during_announcement(&mut runner, P1);
+    for host in hosts {
+        assert_ne!(runner.state().objects[&host].zone, Zone::Battlefield);
+    }
+    assert_cast_cancelled(&runner, spell, plains);
+    assert_spell_not_declared(spell, &events);
+}
+
+#[test]
+fn pacifism_cancels_when_its_last_host_leaves() {
+    let (mut runner, spell, plains, hosts @ [grizzly, runeclaw]) = pacifism_board(4, P3, P1);
+    cast(&mut runner, spell);
+    assert_keyword_target_prompt(&runner, spell, EffectKind::Attach, &hosts);
+
+    let events = concede_during_announcement(&mut runner, P3);
+    assert_ne!(runner.state().objects[&grizzly].zone, Zone::Battlefield);
+    assert!(!runner.state().players[P1.0 as usize].is_eliminated);
+    assert_keyword_target_prompt(&runner, spell, EffectKind::Attach, &[runeclaw]);
+    assert_spell_not_declared(spell, &events);
+
+    let events = concede_during_announcement(&mut runner, P1);
+    assert_ne!(runner.state().objects[&runeclaw].zone, Zone::Battlefield);
+    assert_cast_cancelled(&runner, spell, plains);
+    assert_spell_not_declared(spell, &events);
+}
+
+/// CR 702.140a + CR 702.140c + CR 800.4a: the selected Mutate form keeps its
+/// target declaration after an opponent concedes and merges with the chosen host.
+#[test]
+fn gemrazer_keeps_its_mutate_target_prompt_after_departure() {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut scenario = precombat_main(3);
+    // Three Forests fund only the Mutate cost.
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    let spell = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+    let grizzly = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let runeclaw = scenario.add_real_card(P0, "Runeclaw Bear", Zone::Battlefield, db);
+    let foreign = scenario.add_real_card(P2, "Runeclaw Bear", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    cast(&mut runner, spell);
+    assert!(runner.state().objects[&spell].mutate_form.is_some());
+    assert_keyword_target_prompt(&runner, spell, EffectKind::NoOp, &[grizzly, runeclaw]);
+
+    let events = concede_during_announcement(&mut runner, P1);
+    assert_eq!(runner.state().objects[&foreign].zone, Zone::Battlefield);
+    assert_keyword_target_prompt(&runner, spell, EffectKind::NoOp, &[grizzly, runeclaw]);
+    assert_spell_not_declared(spell, &events);
+    choose_only_target(&mut runner, spell, runeclaw);
+    pass_surviving_priority(&mut runner);
+
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MutateMergeChoice { player: P0, merging_id, target_id }
+            if merging_id == spell && target_id == runeclaw
+    ));
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: engine::game::merge::MergeSide::Top,
+        })
+        .expect("put Gemrazer on top of Runeclaw Bear");
+    let objects = &runner.state().objects;
+    assert_eq!(objects[&runeclaw].name, "Gemrazer");
+    assert_eq!(objects[&runeclaw].merged_components.len(), 2);
+    assert!(objects[&grizzly].merged_components.is_empty());
+    assert!(objects[&foreign].merged_components.is_empty());
+}
+
+/// CR 702.103b + CR 733.1: losing all hosts during announcement reverses the
+/// Bestow choice. The resolution-time creature fallback doesn't apply yet.
+#[test]
+fn nyxborn_rollicker_losing_its_bestow_targets_restores_its_creature_form() {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut scenario = precombat_main(3);
+    let mountains = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Red));
+    let spell = scenario.add_real_card(P0, "Nyxborn Rollicker", Zone::Hand, db);
+    let grizzly = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let runeclaw = scenario.add_real_card(P1, "Runeclaw Bear", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    cast(&mut runner, spell);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::AlternativeCastChoice {
+            player: P0,
+            object_id,
+            keyword: AlternativeCastKeyword::Bestow,
+            ..
+        }
+            if object_id == spell
+    ));
+    let result = runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("elect the Bestow cost");
+    assert_spell_not_declared(spell, &result.events);
+    let aura = &runner.state().objects[&spell];
+    assert!(aura.bestow_form.is_some());
+    assert!(aura
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype == "Aura"));
+    assert!(!aura.card_types.core_types.contains(&CoreType::Creature));
+    assert_keyword_target_prompt(&runner, spell, EffectKind::Attach, &[grizzly, runeclaw]);
+
+    let events = concede_during_announcement(&mut runner, P1);
+    assert_cast_cancelled(&runner, spell, mountains);
+    assert_spell_not_declared(spell, &events);
+    let creature = &runner.state().objects[&spell];
+    assert!(creature.bestow_form.is_none());
+    assert!(creature.card_types.core_types.contains(&CoreType::Creature));
+    assert!(!creature
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype == "Aura"));
 }
 
 #[test]

@@ -65,6 +65,7 @@ use super::ability_utils::{
     unresolved_x_target_construction_error, TargetSlotBuildOutcome,
 };
 use super::casting_costs::{self, check_additional_cost_or_pay};
+use super::effects::change_targets::aura_enchant_filter;
 use super::engine::{apply_for_seat_with_mode, PublicFinalizeMode};
 use super::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
 use super::filter::object_has_no_abilities;
@@ -22132,6 +22133,39 @@ fn pending_cast_from_prepared(
     pending
 }
 
+/// CR 115.1b + CR 115.1e + CR 601.2c: the selected spell form can require a target
+/// independently of its effect chain. `None` means no keyword declaration;
+/// an empty pool in `Some` means that its required target cannot be chosen.
+pub(super) fn keyword_spell_target_slot(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+) -> Option<TargetSelectionSlot> {
+    let (filter, effect_kind) = if let Some(filter) = aura_enchant_filter(state, object_id) {
+        // CR 303.4a + CR 702.5a + CR 702.103b: the selected Aura form
+        // (including Bestow) targets what its enchant ability can attach to.
+        (filter, EffectKind::Attach)
+    } else if state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.mutate_form.is_some())
+    {
+        // CR 702.140a + CR 702.140c: Mutate targets a non-Human creature
+        // with the same owner as the spell. It merges during resolution, not
+        // via an effect, so its slot displays the neutral Choose intent.
+        (mutate_target_filter(), EffectKind::NoOp)
+    } else {
+        return None;
+    };
+    Some(TargetSelectionSlot {
+        legal_targets: targeting::find_legal_targets(state, &filter, controller, object_id),
+        optional: false,
+        chooser: None,
+        effect_kind,
+        effect_detail: TargetEffectDetail::None,
+    })
+}
+
 /// Continue the casting pipeline from a PreparedSpellCast.
 /// Handles modal selection, targeting, aura targeting, and mana payment.
 /// Shared by handle_cast_spell and handle_warp_cost_choice.
@@ -22306,35 +22340,19 @@ fn continue_with_prepared(
     // 5. Handle targeting -- ensure layers evaluated before target legality
     super::layers::flush_layers(state);
 
-    // Check if this is an Aura spell -- Auras target via Enchant keyword, not via effect targets
-    // Re-read obj after evaluate_layers (which needs &mut state)
-    let obj = state.objects.get(&prepared.object_id).unwrap();
-    let is_aura = obj.card_types.subtypes.iter().any(|s| s == "Aura");
-    if is_aura {
-        let enchant_filter = obj.keywords.iter().find_map(|k| {
-            if let crate::types::keywords::Keyword::Enchant(filter) = k {
-                Some(filter.clone())
-            } else {
-                None
-            }
-        });
-        if let Some(filter) = enchant_filter {
-            let legal = targeting::find_legal_targets(state, &filter, player, prepared.object_id);
-            if legal.is_empty() {
+    match keyword_spell_target_slot(state, prepared.object_id, player) {
+        Some(
+            slot @ TargetSelectionSlot {
+                effect_kind: EffectKind::Attach,
+                ..
+            },
+        ) => {
+            if slot.legal_targets.is_empty() {
                 return Err(EngineError::ActionNotAllowed(
                     "No legal targets for Aura".to_string(),
                 ));
             }
-            // CR 303.4a + CR 702.5a: the enchant-defined target is the
-            // permanent this Aura will attach to on resolution, so `Attach` is
-            // the effect the chosen target will be subject to.
-            let target_slots = vec![crate::types::game_state::TargetSelectionSlot {
-                legal_targets: legal,
-                optional: false,
-                chooser: None,
-                effect_kind: EffectKind::Attach,
-                effect_detail: TargetEffectDetail::None,
-            }];
+            let target_slots = vec![slot];
             if let Some(targets) = auto_select_targets(&target_slots, &[])? {
                 let mut resolved = resolved;
                 assign_targets_in_chain(state, &mut resolved, &targets)?;
@@ -22385,89 +22403,65 @@ fn continue_with_prepared(
                 });
             }
         }
-    }
-
-    // CR 702.140a: Mutate — a mutating creature spell targets a non-Human creature
-    // the caster owns (B1). The spell is NOT an Aura, so it doesn't go through the
-    // Enchant branch above; instead it carries a single object target which the
-    // resolution divert in `stack::resolve_top` reads. Mirrors the Aura
-    // target-slot path: build the legal-target slot, auto-select or pause for
-    // selection, and thread the target through `assign_targets_in_chain` (which,
-    // for a vanilla creature with no target sink, simply stores it in
-    // `ability.targets`).
-    let obj = state.objects.get(&prepared.object_id).unwrap();
-    if obj.mutate_form.is_some() {
-        let filter = mutate_target_filter();
-        let legal = targeting::find_legal_targets(state, &filter, player, prepared.object_id);
-        if legal.is_empty() {
-            // CR 702.140a: a mutating creature spell requires a legal target; if
-            // none exists the mutate cost can't be paid. (The cast-offer gate
-            // already screens this, so reaching here means the board changed.)
-            return Err(EngineError::ActionNotAllowed(
-                "No legal target for mutate".to_string(),
-            ));
+        Some(slot) => {
+            if slot.legal_targets.is_empty() {
+                // CR 702.140a: a mutating creature spell requires a legal target.
+                return Err(EngineError::ActionNotAllowed(
+                    "No legal target for mutate".to_string(),
+                ));
+            }
+            let target_slots = vec![slot];
+            if let Some(targets) = auto_select_targets(&target_slots, &[])? {
+                let mut resolved = resolved;
+                assign_targets_in_chain(state, &mut resolved, &targets)?;
+                let event_start = events.len();
+                emit_targeting_events(
+                    state,
+                    &declared_targets_in_chain(&resolved),
+                    prepared.object_id,
+                    player,
+                    spell_targeter(state, prepared.object_id),
+                    events,
+                );
+                // CR 601.2c + CR 603.2: stage announcement triggers for the mutating creature spell
+                // before payment, so automatic mana payment (e.g. sacrificing Blood Pet) does not
+                // move the target before triggers match.
+                let pending = pending_cast_from_prepared(&prepared, resolved.clone());
+                super::announcement_triggers::stage_with_pending_owner(
+                    state,
+                    &pending,
+                    events,
+                    event_start,
+                );
+                return check_additional_cost_or_pay(
+                    state,
+                    player,
+                    prepared.object_id,
+                    prepared.card_id,
+                    resolved,
+                    &prepared.mana_cost,
+                    Some(prepared.base_mana_cost.clone()),
+                    prepared.casting_variant,
+                    prepared.casting_permission_index,
+                    prepared.cast_timing_permission,
+                    prepared.origin_zone,
+                    prepared.payment_mode,
+                    prepared.alternative_cost_keyword.clone(),
+                    events,
+                );
+            } else {
+                let selection = begin_target_selection(&target_slots, &[])?;
+                let pending_mutate = pending_cast_from_prepared(&prepared, resolved);
+                return Ok(WaitingFor::TargetSelection {
+                    player,
+                    pending_cast: Box::new(pending_mutate),
+                    target_slots,
+                    mode_labels: Vec::new(),
+                    selection,
+                });
+            }
         }
-        // CR 702.140a: mutate is resolved by the casting pipeline, not by an
-        // `Effect`, so there is no effect tag to name here. `NoOp` is the
-        // honest "the engine has no effect kind for this target" marker and
-        // projects as the neutral `Choose` intent rather than claiming a
-        // semantic the engine does not have.
-        let target_slots = vec![crate::types::game_state::TargetSelectionSlot {
-            legal_targets: legal,
-            optional: false,
-            chooser: None,
-            effect_kind: EffectKind::NoOp,
-            effect_detail: TargetEffectDetail::None,
-        }];
-        if let Some(targets) = auto_select_targets(&target_slots, &[])? {
-            let mut resolved = resolved;
-            assign_targets_in_chain(state, &mut resolved, &targets)?;
-            let event_start = events.len();
-            emit_targeting_events(
-                state,
-                &declared_targets_in_chain(&resolved),
-                prepared.object_id,
-                player,
-                spell_targeter(state, prepared.object_id),
-                events,
-            );
-            // CR 601.2c + CR 603.2: stage announcement triggers for the mutating creature spell
-            // before payment, so automatic mana payment (e.g. sacrificing Blood Pet) does not
-            // move the target before triggers match.
-            let pending = pending_cast_from_prepared(&prepared, resolved.clone());
-            super::announcement_triggers::stage_with_pending_owner(
-                state,
-                &pending,
-                events,
-                event_start,
-            );
-            return check_additional_cost_or_pay(
-                state,
-                player,
-                prepared.object_id,
-                prepared.card_id,
-                resolved,
-                &prepared.mana_cost,
-                Some(prepared.base_mana_cost.clone()),
-                prepared.casting_variant,
-                prepared.casting_permission_index,
-                prepared.cast_timing_permission,
-                prepared.origin_zone,
-                prepared.payment_mode,
-                prepared.alternative_cost_keyword.clone(),
-                events,
-            );
-        } else {
-            let selection = begin_target_selection(&target_slots, &[])?;
-            let pending_mutate = pending_cast_from_prepared(&prepared, resolved);
-            return Ok(WaitingFor::TargetSelection {
-                player,
-                pending_cast: Box::new(pending_mutate),
-                target_slots,
-                mode_labels: Vec::new(),
-                selection,
-            });
-        }
+        None => {}
     }
 
     // CR 702.47a–e + CR 601.2b: Splice onto [subtype] is announced as the spell
@@ -35560,6 +35554,26 @@ pub fn handle_cancel_cast(
     // this path. Unconditional: harmless when no choice was made.
     if let Some(obj) = state.objects.get_mut(&pending.object_id) {
         obj.cast_face_committed = false;
+    }
+
+    // CR 733.1: reverse the spell's elected Bestow or Mutate form even when
+    // the announcement was canceled before it touched any costs.
+    if pending.activation_ability_index.is_none() {
+        let object_id = pending.object_id;
+        if state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.bestow_form.is_some())
+        {
+            revert_bestow_form(state, object_id);
+        }
+        if state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.mutate_form.is_some())
+        {
+            revert_mutate_form(state, object_id);
+        }
     }
 
     if pending.casting_variant == CastingVariant::Prototype {

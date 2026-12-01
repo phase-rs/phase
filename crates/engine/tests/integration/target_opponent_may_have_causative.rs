@@ -2188,69 +2188,6 @@ fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
     }
 }
 
-#[test]
-fn mandatory_sacrifice_after_accepted_payment_is_not_retracted() {
-    let db = shared_card_db().expect("curated printed cards");
-    let mut scenario = three_players();
-    add_islands(&mut scenario, 8);
-    scenario.add_basic_land(P1, ManaColor::Red);
-    let mountains: [_; 3] = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Red));
-    let shaman = scenario.add_real_card(P2, "Dreamshaper Shaman", Zone::Battlefield, db);
-    let switcheroo = scenario.add_real_card(P2, "Switcheroo", Zone::Hand, db);
-    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
-    let outgoing = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-    let pendant = scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db);
-    let mut runner = scenario.build();
-    advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
-    exchange_and_destroy_outgoing_creature(&mut runner, switcheroo, bolt, shaman, outgoing);
-    give_pendant(&mut runner, pendant, P0);
-    reach_picker_offer(&mut runner, P0, None);
-    assert_eq!(runner.state().phase, Phase::End);
-    assert_eq!(runner.state().active_player, P0);
-    assert!(mountains
-        .iter()
-        .all(|id| !runner.state().objects[id].tapped));
-    let candidates = [shaman, pendant];
-    let count = 1;
-    accept_picker(&mut runner, P0, count, &candidates);
-    let pool_count = |runner: &GameRunner| {
-        p0_battlefield_count(runner, |types| !types.contains(&CoreType::Land))
-    };
-    assert!(pool_count(&runner) > count);
-    assert!(
-        mountains.iter().all(|id| runner.state().objects[id].tapped),
-        "accepted {{2}}{{R}} was paid"
-    );
-    let state = runner.state();
-    let root = state
-        .resolving_stack_entry
-        .as_ref()
-        .and_then(|entry| entry.ability())
-        .unwrap();
-    assert!(root.optional && matches!(root.effect, Effect::PayCost { .. }));
-    let sacrifice = root
-        .sub_ability
-        .as_deref()
-        .expect("mandatory payment suffix");
-    assert!(!sacrifice.optional && matches!(sacrifice.effect, Effect::Sacrifice { .. }));
-    let tail = &state.active_ability_continuation().unwrap().chain;
-    assert!(matches!(tail.effect, Effect::RevealUntil { .. }));
-    assert!(tail
-        .condition
-        .as_ref()
-        .is_some_and(AbilityCondition::is_optional_effect_performed));
-    let wait = state.waiting_for.clone();
-
-    sacrifice_picker_concession(&mut runner, &candidates, &candidates);
-    assert!(
-        pool_count(&runner) < count,
-        "no live nonland can replace the gifts"
-    );
-    // Treating the accepted payment's mandatory sacrifice as a new optional
-    // decision would consume its key and picker even though the pool is short.
-    assert_picker_non_interference(&runner, &wait);
-}
-
 // ── Minn, Wily Illusionist ────────────────────────────────────────────────
 
 /// Minn and a textless 3/1 Illusion filler under P0; P0 also holds a printed

@@ -1951,9 +1951,8 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     events: &mut Vec<GameEvent>,
     answers: Option<&PendingCastDepartureAnswers>,
 ) -> DepartureResume {
-    // CR 800.4g: the departing player may be an elected announcing opponent of
-    // an "of an opponent's choice" slot rather than the caster, so the prompt's
-    // cast is cloned to re-elect that announcer before the slots are rebuilt.
+    // Check capture identity before any effect re-election, which can change
+    // the chooser but not the declaration address.
     let (mut pending_cast, prompt_mode_labels, answers) = {
         let WaitingFor::TargetSelection {
             pending_cast,
@@ -1983,29 +1982,50 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             .map(|capture| &capture.answers);
         (pending_cast.clone(), mode_labels.clone(), answers)
     };
-    // CR 800.4g + CR 601.2c + CR 115.1: a group whose announcer left goes to the
-    // controller's replacement opponent, but only when exactly one choosable
-    // opponent survives (see `reelect_unambiguous_announcer`). With two or more
-    // survivors CR 800.4g gives the controller the choice, this reconciler has no
-    // announcing-opponent election to raise, and the ability is left untouched:
-    // the rebuilt slot keeps the departed announcer, the dead-actor repoint below
-    // drops the prompt to priority, and no opponent is silently handed the
-    // declaration.
-    // Check capture identity before re-election, which can change the chooser
-    // but not the declaration address.
-    reelect_unambiguous_announcer(state, &mut pending_cast);
-    let WaitingFor::TargetSelection { selection, .. } = &state.waiting_for else {
-        return DepartureResume::Settled;
+    // CR 115.1b + CR 115.1e + CR 601.2c: a spell's elected keyword form
+    // declares its own target, even when there is no effect target to replay.
+    // An activated ability doesn't inherit its source form's declaration.
+    let keyword_slot = if pending_cast.activation_ability_index.is_none() {
+        super::casting::keyword_spell_target_slot(
+            state,
+            pending_cast.object_id,
+            pending_cast.ability.controller,
+        )
+    } else {
+        None
     };
-    let ability = &pending_cast.ability;
-    let rebuilt = ability_utils::rebuild_target_selection_progress(
-        state,
-        ability,
-        pending_cast.distribute.as_ref(),
-        &pending_cast.target_constraints,
-        selection,
-        answers,
-    );
+    let rebuilt = if let Some(slot) = keyword_slot {
+        if slot.legal_targets.is_empty() {
+            return cancel_after_failed_rebuild(state, &pending_cast, events);
+        }
+        // The only answer would already have completed the original walk.
+        // Reopen the declaration even if exactly one legal target survives.
+        let slots = vec![slot];
+        let selection = ability_utils::begin_target_selection(&slots, &[])
+            .expect("a nonempty keyword target slot admits an unconstrained walk");
+        Ok(Some(RebuiltDepartureTargetSelection::Walk(
+            slots, selection,
+        )))
+    } else {
+        // CR 800.4g + CR 601.2c + CR 115.1: a group whose announcer left goes
+        // to the controller's replacement opponent, but only when exactly one
+        // choosable opponent survives (see `reelect_unambiguous_announcer`).
+        // With two or more survivors the controller must choose. This
+        // reconciler can't raise that election, so the dead-actor repoint
+        // drops the prompt to priority without handing off the declaration.
+        reelect_unambiguous_announcer(state, &mut pending_cast);
+        let WaitingFor::TargetSelection { selection, .. } = &state.waiting_for else {
+            return DepartureResume::Settled;
+        };
+        ability_utils::rebuild_target_selection_progress(
+            state,
+            &pending_cast.ability,
+            pending_cast.distribute.as_ref(),
+            &pending_cast.target_constraints,
+            selection,
+            answers,
+        )
+    };
     let (target_slots, selection) = match rebuilt {
         Ok(Some(RebuiltDepartureTargetSelection::Walk(slots, selection))) => (slots, selection),
         Ok(Some(RebuiltDepartureTargetSelection::Empty)) => {
@@ -2016,7 +2036,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             return DepartureResume::Settled;
         }
         Err(error) => {
-            match ability_utils::build_target_slots_for_announcement(state, ability) {
+            match ability_utils::build_target_slots_for_announcement(state, &pending_cast.ability) {
                 // CR 107.3a + CR 601.2b: X is announced before targets, so the
                 // prompt survives until the controller chooses it. Its slot set
                 // cannot be re-derived before that, so the re-election is carried
