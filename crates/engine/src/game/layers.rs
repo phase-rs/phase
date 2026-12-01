@@ -40,9 +40,9 @@ use crate::types::ability::{
     ActivationRestriction, AttachmentKind, AttachmentReferent, AttackedYouScope, BasicLandType,
     CardTypeSetSource, CastingPermission, ChosenSubtypeKind, CommanderOwnership,
     ContinuousModification, CopiableValues, DefinitionOrigin, Designation, Duration, Effect,
-    FilterProp, ManaContribution, ManaProduction, PlayFromExileProvenance, PlayerFilter,
-    PlayerScope, QuantityExpr, QuantityRef, StaticCondition, StaticDefinition, TargetFilter,
-    TriggerGrantProducerKey, TriggerProducerOrigin, TypedFilter,
+    FilterProp, ManaContribution, ManaProduction, PlayerFilter, PlayerScope, QuantityExpr,
+    QuantityRef, StaticCondition, StaticDefinition, TargetFilter, TriggerGrantProducerKey,
+    TriggerProducerOrigin, TypedFilter,
 };
 use crate::types::ability_visit::{
     each_granter_symbol, granter_symbols_mut, names_unbound_granter, own_fields_name_granter,
@@ -769,8 +769,7 @@ pub(crate) fn casting_permission_duration_is_enforceable(
         // `permission_duration_expires_at` already consumes, asked here too so
         // a scope cannot be unselectable at the table and enforceable here.
         Duration::UntilNextTurnOf { player } => permission_scope_is_keyable(player),
-        // CR 514.2: the arming step rewrites this shape to `UntilEndOfTurn`.
-        // Both arming paths match `PlayerScope::Controller` alone.
+        // CR 514.2: turn-start arming rewrites this shape to `UntilEndOfTurn`.
         Duration::UntilEndOfNextTurnOf { .. } => is_grantee_next_turn_marker(duration),
         // CR 611.2b: enforceable ONLY on an exile-resident grant, and this is
         // the one arm where residency decides.
@@ -871,43 +870,18 @@ pub fn prune_end_of_turn_casting_permissions(state: &mut GameState) {
         .retain(|group| live_single_use_groups.contains(group));
 }
 
-/// CR 500.4 + CR 514.2 + CR 611.2a: the casting-permission seams of the untap
-/// step that begins a turn. An untap step an effect adds begins no turn; it
-/// runs [`prune_added_untap_step_casting_permissions`] instead.
-///
-/// Two jobs, in order:
-///
-/// 1. **Arm** `UntilEndOfNextTurnOf { Controller }` grants keyed on
-///    `active_player` by rewriting them to `UntilEndOfTurn` for cleanup
-///    (CR 514.2). Graveyard Adventure grants arm at the committed turn boundary.
-/// 2. **Expire** every permission whose duration ends here:
-///    `UntilNextTurnOf` ("until your next turn", `PermissionSeam::TurnStart`)
-///    and `UntilNextStepOf { step: Untap }` ("until the next untap step" /
-///    "until its controller's next untap step", `PermissionSeam::UntapStep`).
-///    CR 500.4 is the authority for the second — "As a step or phase begins,
-///    if there are effects that last until that step or phase, those effects
-///    expire." CR 502.3 describes the untap turn-based action and says nothing
-///    about effects ending.
-///
-/// The second shape had no prune before: the parser emits it
-/// (`oracle_nom::duration::step_deadline_scope` pairs `ObjectController` with
-/// `Phase::Untap`) and `prune_controller_untap_step_effects` — the only pass
-/// the untap transition invoked that keyed on an untap-step deadline — retains
-/// `state.transient_continuous_effects` only, which is not where a casting
-/// permission lives.
+/// CR 500.4 + CR 611.2a: the opening untap prunes casting permissions that
+/// last until the next turn or until the next untap step. An added untap step
+/// runs [`prune_added_untap_step_casting_permissions`] for step deadlines only.
 pub fn prune_untap_step_casting_permissions(state: &mut GameState, active_player: PlayerId) {
-    arm_grantee_next_turn_casting_permissions(state, active_player);
     prune_casting_permissions_at(state, PermissionSeam::TurnStart, Some(active_player));
     prune_casting_permissions_at(state, PermissionSeam::UntapStep, Some(active_player));
 }
 
-/// CR 500.11 + CR 614.10a + CR 805.4a: arm graveyard Adventure grants when
-/// the grantee's own or shared turn actually begins, even if untap is skipped.
-/// The grantee stays the same seat for casting. Only the duration is rewritten.
-pub(super) fn arm_graveyard_adventure_next_turn_permissions(
-    state: &mut GameState,
-    active: PlayerId,
-) {
+/// CR 514.2 + CR 614.10a + CR 805.4a: arm end-of-next-turn grants at the start
+/// of the grantee's first unskipped turn, including a shared turn or one with
+/// no untap step. Only the duration is rewritten. Cleanup then expires it.
+pub(super) fn arm_grantee_next_turn_casting_permissions(state: &mut GameState, active: PlayerId) {
     let active_key = super::topology::normalize_shared_turn_recipient(state, active);
     let grantees: Vec<_> = state
         .players
@@ -917,53 +891,23 @@ pub(super) fn arm_graveyard_adventure_next_turn_permissions(
             super::topology::normalize_shared_turn_recipient(state, player) == active_key
         })
         .collect();
-    let should_arm = |permission: &CastingPermission| {
-        matches!(
-            permission,
-            CastingPermission::PlayFromExile {
-                provenance: PlayFromExileProvenance::GraveyardAdventure,
-                granted_to,
-                duration,
-                ..
-            } if grantees.contains(granted_to) && is_grantee_next_turn_marker(duration)
-        )
-    };
-
     state.objects.update_where(
-        |_, obj| obj.zone == Zone::Graveyard && obj.casting_permissions.iter().any(should_arm),
+        |_, obj| {
+            obj.casting_permissions.iter().any(|permission| {
+                permission
+                    .lifetime()
+                    .duration
+                    .is_some_and(is_grantee_next_turn_marker)
+            })
+        },
         |_, obj| {
             for permission in &mut obj.casting_permissions {
-                if should_arm(permission) {
-                    arm_grantee_next_turn_duration(permission.lifetime_mut().0);
-                }
-            }
-        },
-    );
-}
-
-/// Arm grants keyed to the exact active seat on the opening untap step.
-fn arm_grantee_next_turn_casting_permissions(state: &mut GameState, active_player: PlayerId) {
-    state.objects.update_where(
-        |_, obj| !obj.casting_permissions.is_empty(),
-        |_, obj| {
-            for p in obj.casting_permissions.iter_mut() {
-                if matches!(
-                    p,
-                    CastingPermission::PlayFromExile {
-                        provenance: PlayFromExileProvenance::GraveyardAdventure,
-                        ..
-                    }
-                ) {
-                    continue;
-                }
-                // CR 514.2: arming keys on the GRANTEE — "until the end of THEIR
-                // next turn" names the player the grant was made to, not the player
-                // a `PlayerScope::Controller` deadline resolves "your" against. See
-                // `CastingPermission::lifetime_mut` for why the two differ and what
-                // collapsing them costs (Suspend Aggression).
-                let (duration, grantee) = p.lifetime_mut();
-                if grantee == Some(active_player) {
-                    arm_grantee_next_turn_duration(duration);
+                let (duration, grantee) = permission.lifetime_mut();
+                if let Some(duration) = duration.filter(|duration| {
+                    is_grantee_next_turn_marker(duration)
+                        && grantee.is_some_and(|grantee| grantees.contains(&grantee))
+                }) {
+                    *duration = Duration::UntilEndOfTurn;
                 }
             }
         },
@@ -977,12 +921,6 @@ fn is_grantee_next_turn_marker(duration: &Duration) -> bool {
             player: PlayerScope::Controller
         }
     )
-}
-
-fn arm_grantee_next_turn_duration(duration: Option<&mut Duration>) {
-    if let Some(duration) = duration.filter(|duration| is_grantee_next_turn_marker(duration)) {
-        *duration = Duration::UntilEndOfTurn;
-    }
 }
 
 /// CR 500.4 + CR 500.8 + CR 500.9 + CR 500.10: the casting-permission seam
@@ -28579,8 +28517,7 @@ mod tests {
     /// exiled this way" — and its `UntilNextTurnOf { Controller }` deadline is
     /// keyed the other way round (`PermissionLifetime::keyed_player`).
     ///
-    /// Reading the arming through the deadline's key arms the grant on the
-    /// ACTIVATOR's untap step, which extends it by a full turn cycle.
+    /// The deadline's key would arm the grant when the activator's turn begins.
     ///
     /// DISCRIMINATING: both assertions are needed. The first fails if arming
     /// keys on `exiled_by_ability_controller`; the second fails if it keys on
@@ -28629,30 +28566,23 @@ mod tests {
         let mut state = setup();
         let exiled = make_exiled_card(&mut state, PlayerId(1));
         per_owner_grant(&mut state, exiled);
-        prune_untap_step_casting_permissions(&mut state, PlayerId(0));
+        arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(0));
         assert!(
             !armed(&state, exiled),
-            "the ACTIVATOR's untap step must not arm a grant made to someone else"
+            "the activator's turn must leave the owner's grant unarmed"
         );
 
-        let mut state = setup();
-        let exiled = make_exiled_card(&mut state, PlayerId(1));
-        per_owner_grant(&mut state, exiled);
-        prune_untap_step_casting_permissions(&mut state, PlayerId(1));
+        arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(1));
         assert!(
             armed(&state, exiled),
-            "the GRANTEE's untap step arms it (CR 514.2)"
+            "the grantee's turn must arm the same grant"
         );
     }
 
     #[test]
-    fn until_end_of_next_turn_permission_armed_at_untap_expires_at_cleanup() {
-        // CR 514.2: a "until the end of your next turn" play-permission (Light Up
-        // the Stage class) must SURVIVE the grantee's untap step — armed to
-        // UntilEndOfTurn — and expire only at that turn's cleanup, so the exiled
-        // cards are playable throughout the next turn. Contrast
-        // `until_your_next_turn_prune_expires_for_grantee_only`, where
-        // UntilNextTurnOf is removed outright at untap.
+    fn until_end_of_next_turn_permission_armed_at_turn_start_expires_at_cleanup() {
+        // CR 514.2: a Light Up the Stage permission lasts through the grantee's
+        // next turn and expires at that turn's cleanup.
         let mut state = setup();
         let exiled = make_exiled_card(&mut state, PlayerId(0));
         state
@@ -28681,7 +28611,7 @@ mod tests {
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             });
 
-        // Untap step of the grantee's next turn: armed to UntilEndOfTurn, kept.
+        arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(0));
         prune_untap_step_casting_permissions(&mut state, PlayerId(0));
         let perms = &state.objects[&exiled].casting_permissions;
         assert_eq!(
@@ -28697,7 +28627,7 @@ mod tests {
                     ..
                 }
             ),
-            "permission must be armed to UntilEndOfTurn at untap, got {:?}",
+            "permission must be armed to UntilEndOfTurn at turn start, got {:?}",
             perms[0]
         );
 
@@ -28706,6 +28636,67 @@ mod tests {
         assert!(
             state.objects[&exiled].casting_permissions.is_empty(),
             "armed permission expires at the cleanup of the grantee's next turn"
+        );
+    }
+
+    #[test]
+    fn next_turn_casting_permissions_arm_for_the_grantees_shared_turn() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let opponent = PlayerId(2);
+        let exiled = make_exiled_card(&mut state, P1);
+        let marker = Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        };
+        let other_scope = Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::AnyTurn,
+        };
+        let with_alt_ability_cost =
+            |duration, granted_to| CastingPermission::ExileWithAltAbilityCost {
+                cost: AbilityCost::PayLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                },
+                constraint: None,
+                granted_to,
+                duration,
+                source_id: None,
+                cast_cost_modifier: None,
+            };
+        let mut with_alt_mana_cost = alt_cost_permission(Some(marker.clone()), None);
+        let CastingPermission::ExileWithAltCost { granted_to, .. } = &mut with_alt_mana_cost else {
+            unreachable!("the fixture creates a mana alternative cost");
+        };
+        *granted_to = Some(P1);
+        state
+            .objects
+            .get_mut(&exiled)
+            .unwrap()
+            .casting_permissions
+            .extend([
+                with_alt_mana_cost,
+                with_alt_ability_cost(Some(marker.clone()), Some(P1)),
+                with_alt_ability_cost(Some(marker.clone()), Some(opponent)),
+                with_alt_ability_cost(Some(other_scope.clone()), Some(P1)),
+                with_alt_ability_cost(None, Some(P1)),
+                alt_cost_permission(Some(marker.clone()), None),
+            ]);
+
+        arm_grantee_next_turn_casting_permissions(&mut state, P0);
+
+        let durations: Vec<_> = state.objects[&exiled]
+            .casting_permissions
+            .iter()
+            .map(|permission| permission.lifetime().duration)
+            .collect();
+        assert_eq!(
+            durations,
+            [
+                Some(&Duration::UntilEndOfTurn),
+                Some(&Duration::UntilEndOfTurn),
+                Some(&marker),
+                Some(&other_scope),
+                None,
+                Some(&marker),
+            ]
         );
     }
 
@@ -29019,11 +29010,9 @@ mod tests {
         );
     }
 
-    /// CR 500.4 + CR 500.10 + CR 611.2a: an untap step an effect adds ends a
-    /// permission that lasts until the untap step, and neither ends an "until
-    /// your next turn" permission nor arms an "until the end of your next
-    /// turn" one. Paired positive: the untap step that begins the turn does
-    /// both.
+    /// CR 500.4 + CR 500.10 + CR 611.2a: an added untap step expires only the
+    /// untap deadline. The opening untap also prunes "until your next turn".
+    /// The end-of-next-turn grant remains unchanged by either prune.
     #[test]
     fn an_added_untap_step_ends_only_untap_step_permissions() {
         let board = || {
@@ -29093,7 +29082,9 @@ mod tests {
         prune_untap_step_casting_permissions(&mut state, PlayerId(0));
         assert_eq!(
             durations(&state, exiled),
-            vec![Some(Duration::UntilEndOfTurn)]
+            vec![Some(Duration::UntilEndOfNextTurnOf {
+                player: PlayerScope::Controller,
+            })]
         );
     }
 
@@ -38492,7 +38483,7 @@ mod object_sweep_sharing_tests {
 
     // ---- S2: arm_grantee_next_turn_casting_permissions ----
 
-    /// BASE-shaped unguarded `arm_grantee_next_turn_casting_permissions`.
+    /// Unguarded reference for the individual-turn fixture below.
     fn reference_arm_grantee_next_turn_casting_permissions(
         state: &mut GameState,
         active_player: PlayerId,
@@ -38526,10 +38517,11 @@ mod object_sweep_sharing_tests {
         )
     }
 
-    /// Sharing witness: no object holds a casting permission.
+    /// Sharing witness: no object holds the end-of-next-turn marker.
     #[test]
-    fn arming_without_permissions_keeps_store_shared() {
-        let (state, _) = exiled_fixture();
+    fn arming_without_next_turn_markers_keeps_store_shared() {
+        let (mut state, ids) = exiled_fixture();
+        grant(&mut state, ids[0], turn_start_kept());
         assert_sweep_keeps_store_shared(state, |state| {
             arm_grantee_next_turn_casting_permissions(state, P0)
         });
@@ -38564,7 +38556,7 @@ mod object_sweep_sharing_tests {
         grant(&mut state, ids[0], next_turn_grant(P0));
         grant(&mut state, ids[1], next_turn_grant(P1));
         grant(&mut state, ids[1], next_turn_grant(P0));
-        // Needs the sweep (holds a permission) but nothing is armed.
+        // Passes the marker filter, but the other player's grant stays unarmed.
         grant(&mut state, ids[2], next_turn_grant(P1));
         assert_sweep_matches_reference(
             &state,
@@ -38895,20 +38887,17 @@ mod object_sweep_sharing_tests {
 
     // ---- Call-site pins ----
 
-    /// Call-site pin (S2): the untap-step seam still arms the active
-    /// player's "until the end of your next turn" grants.
+    /// The start-of-turn armer owns this marker. The opening untap prune
+    /// leaves an unarmed grant alone when exercised directly.
     #[test]
-    fn untap_step_prune_arms_grantee_next_turn_permissions() {
+    fn untap_step_prune_leaves_grantee_next_turn_permissions_unarmed() {
         let (mut state, ids) = exiled_fixture();
         grant(&mut state, ids[0], next_turn_grant(P0));
         prune_untap_step_casting_permissions(&mut state, P0);
-        assert!(matches!(
+        assert_eq!(
             state.objects[&ids[0]].casting_permissions.as_slice(),
-            [CastingPermission::PlayFromExile {
-                duration: Duration::UntilEndOfTurn,
-                ..
-            }]
-        ));
+            &[next_turn_grant(P0)]
+        );
     }
 
     /// Call-site pin (S13): a full layer evaluation still retires an active

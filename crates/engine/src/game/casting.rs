@@ -39339,16 +39339,19 @@ fn is_blocked_from_casting_from_zone(
     false
 }
 
-/// CR 601.3 + CR 101.2: the effect that stops `player` from beginning to cast `obj` from its
-/// current zone, as the message shown for it. The cast proposal and suspend's hand ability
-/// (CR 702.62c) both read it; split second (CR 702.61a) is asked beside it. `fused` projects a
-/// pre-payment fused split spell (CR 702.102b).
+/// CR 601.3 + CR 101.2: the reason `player` cannot begin to cast `obj` from its current zone,
+/// as the message shown for it. The cast proposal and suspend's hand ability (CR 702.62c) both
+/// read it. `fused` projects a pre-payment fused split spell (CR 702.102b).
 fn cast_prohibition(
     state: &GameState,
     player: PlayerId,
     obj: &GameObject,
     fused: bool,
 ) -> Option<&'static str> {
+    // CR 702.61a: a spell with split second on the stack prevents casting other spells.
+    if super::keywords::stack_has_split_second(state) {
+        return Some("Split second prevents casting spells");
+    }
     // CR 101.2: "can't" beats a casting permission for the zone (Grafdigger's Cage,
     // Drannith Magistrate).
     if is_blocked_from_casting_from_zone(state, obj, player) {
@@ -39389,11 +39392,10 @@ pub(super) fn hand_cast_may_begin(
     player: PlayerId,
     object_id: ObjectId,
 ) -> bool {
-    state.objects.get(&object_id).is_some_and(|obj| {
-        // CR 702.61a: "players can't cast other spells".
-        !super::keywords::stack_has_split_second(state)
-            && cast_prohibition(state, player, obj, false).is_none()
-    })
+    state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| cast_prohibition(state, player, obj, false).is_none())
 }
 
 /// CR 602.5 + CR 605.1a: shared predicate — does one `CantBeActivated` static

@@ -1,7 +1,7 @@
 //! CR 400.7e + CR 715.3a: the dies trigger finds the card in the graveyard
 //! and lets its controller cast the Adventure as a spell from there.
 
-use engine::ai_support::legal_actions;
+use engine::ai_support::{legal_actions, validated_candidate_actions_for_semantic_owner};
 use engine::database::card_db::CardDatabase;
 use engine::game::casting::{
     display_spell_cost, for_each_structurally_selectable_alternate_spell_payload,
@@ -9,6 +9,7 @@ use engine::game::casting::{
     StructurallySelectableAlternateSpellPayload,
 };
 use engine::game::engine::apply;
+use engine::game::keywords::stack_has_split_second;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{CastingPermission, PlayFromExileProvenance};
@@ -195,6 +196,17 @@ fn advance_to_turn_phase(
                 attacks: vec![],
                 bands: vec![],
             },
+            WaitingFor::ChooseDrawStepOrder {
+                player,
+                ref candidates,
+                ref ordered,
+            } if state.phase == Phase::Draw => {
+                // CR 121.2d + CR 805.6a: choose the leading seat to draw first.
+                assert_eq!(player, state.active_player);
+                assert_eq!(candidates, &[player, PlayerId(player.0 + 1)]);
+                assert!(ordered.is_empty());
+                GameAction::ChooseDrawStepPlayer { player }
+            }
             ref other => panic!("unexpected prompt while advancing to turn {turn}: {other:?}"),
         };
         runner.act(action).expect("advance an ordinary turn");
@@ -526,6 +538,91 @@ fn hildibrand_manderville_graveyard_adventure() {
 }
 
 #[test]
+fn split_second_blocks_a_direct_graveyard_adventure_cast() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["Swamp"; 6]);
+    }
+    let card = scenario.add_real_card(P0, "Hildibrand Manderville", Zone::Battlefield, cards());
+    let support = printed_support_cards();
+    let feeder = scenario.add_real_card(P0, "Carrion Feeder", Zone::Battlefield, support);
+    let shock = scenario.add_real_card(P1, "Sudden Shock", Zone::Hand, support);
+    let swamps: [_; 3] = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Black));
+    for _ in 0..2 {
+        scenario.add_basic_land(P1, ManaColor::Red);
+    }
+    let mut runner = scenario.build();
+    let grant_turn = runner.state().turn_number;
+    assert!(!sacrifice_and_resolve(&mut runner, feeder, card));
+    advance_to_main(&mut runner, grant_turn + 1, P1);
+
+    runner.cast(shock).target_player(P0).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes with Sudden Shock on the stack");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(runner.state().stack.last().unwrap().id, shock);
+    assert!(stack_has_split_second(runner.state()));
+    assert!(swamps.iter().all(|id| !runner.state().objects[id].tapped));
+
+    // CR 702.61a: both the offer and a direct submission must respect the live spell.
+    assert!(!offers_cast(&runner, card));
+    let mut blocked = GameRunner::from_state(runner.state().clone());
+    let direct_cast = blocked.act(cast_action(&blocked, card));
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to resolve Sudden Shock");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().players[0].life, 18);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes again after Sudden Shock resolves");
+    assert!(offers_cast(&runner, card));
+    cast_adventure_and_resolve(&mut runner, card, "Gentleman's Rise", true, 3);
+
+    assert!(
+        direct_cast.is_err(),
+        "a direct CastSpell must reject Gentleman's Rise under Sudden Shock"
+    );
+}
+
+fn reach_main_after_stasis_skips_untap(
+    runner: &mut GameRunner,
+    stasis: ObjectId,
+    marker: ObjectId,
+    grant_turn: u32,
+) {
+    advance_to_main(runner, grant_turn + 1, P1);
+    advance_to_turn_phase(runner, grant_turn + 2, P0, Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().turn_number, grant_turn + 2);
+    assert!(
+        runner.state().objects[&marker].tapped,
+        "Stasis skipped untap"
+    );
+    assert!(matches!(
+        runner.state().stack.last().unwrap().kind,
+        StackEntryKind::TriggeredAbility { source_id, .. } if source_id == stasis
+    ));
+    pass_priority_round(runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::UnlessPayment { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::PayUnlessCost { pay: false })
+        .expect("decline Stasis upkeep payment");
+    assert_eq!(runner.state().objects[&stasis].zone, Zone::Graveyard);
+
+    advance_to_main(runner, grant_turn + 2, P0);
+}
+
+#[test]
 fn hildibrands_permission_expires_after_a_turn_with_no_untap_step() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -546,29 +643,7 @@ fn hildibrands_permission_expires_after_a_turn_with_no_untap_step() {
 
     assert!(!sacrifice_and_resolve(&mut runner, feeder, card));
     assert!(offers_cast(&runner, card));
-    advance_to_main(&mut runner, grant_turn + 1, P1);
-    advance_to_turn_phase(&mut runner, grant_turn + 2, P0, Phase::Upkeep);
-    assert_eq!(runner.state().active_player, P0);
-    assert_eq!(runner.state().turn_number, grant_turn + 2);
-    assert!(
-        runner.state().objects[&marker].tapped,
-        "Stasis skipped untap"
-    );
-    assert!(matches!(
-        runner.state().stack.last().unwrap().kind,
-        StackEntryKind::TriggeredAbility { source_id, .. } if source_id == stasis
-    ));
-    pass_priority_round(&mut runner);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::UnlessPayment { player: P0, .. }
-    ));
-    runner
-        .act(GameAction::PayUnlessCost { pay: false })
-        .expect("decline Stasis upkeep payment");
-    assert_eq!(runner.state().objects[&stasis].zone, Zone::Graveyard);
-
-    advance_to_main(&mut runner, grant_turn + 2, P0);
+    reach_main_after_stasis_skips_untap(&mut runner, stasis, marker, grant_turn);
     assert!(
         offers_cast(&runner, card),
         "the grant is live on the next own turn"
@@ -587,6 +662,88 @@ fn hildibrands_permission_expires_after_a_turn_with_no_untap_step() {
     );
     let action = cast_action(&runner, card);
     assert!(runner.act(action).is_err());
+}
+
+#[test]
+fn impulse_and_adventure_permissions_expire_together_after_skipped_untap() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P1, &["Swamp"; 6]);
+    let support = printed_support_cards();
+    let card = scenario.add_real_card(P0, "Hildibrand Manderville", Zone::Battlefield, cards());
+    let feeder = scenario.add_real_card(P0, "Carrion Feeder", Zone::Battlefield, support);
+    let stasis = scenario.add_real_card(P0, "Stasis", Zone::Battlefield, support);
+    let impulse = scenario.add_real_card(P0, "Reckless Impulse", Zone::Hand, support);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, support);
+    let mountain = scenario.add_real_card(P0, "Mountain", Zone::Library, support);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Swamp", Zone::Library, support);
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let marker = scenario.add_basic_land(P0, ManaColor::Blue);
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&marker).unwrap().tapped = true;
+    let grant_turn = runner.state().turn_number;
+
+    assert!(!sacrifice_and_resolve(&mut runner, feeder, card));
+    let exiled = runner.cast(impulse).resolve();
+    exiled.assert_zone(&[bolt, mountain], Zone::Exile);
+    assert!(matches!(
+        exiled.final_waiting_for(),
+        WaitingFor::Priority { player: P0 }
+    ));
+    reach_main_after_stasis_skips_untap(&mut runner, stasis, marker, grant_turn);
+
+    // CR 611.2a + CR 614.10a: both grants last through the turn that occurred
+    // even though its untap step was skipped. Spend them only in this branch.
+    let mut live = GameRunner::from_state(runner.state().clone());
+    assert!(offers_cast(&live, bolt));
+    let paid = live.cast(bolt).target_player(P1).commit();
+    assert!(paid.events().iter().any(|event| matches!(
+        event,
+        GameEvent::SpellCast { object_id, cast_mana_spent: Some(1), .. } if *object_id == bolt
+    )));
+    paid.resolve().assert_life_delta(P1, -3);
+    assert!(offers_cast(&live, card));
+    cast_adventure_and_resolve(&mut live, card, "Gentleman's Rise", true, 3);
+
+    // CR 514.2: check both unused permissions at P0's first priority after cleanup.
+    advance_to_turn_phase(&mut runner, grant_turn + 3, P1, Phase::Upkeep);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 gains priority");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert!(runner.act(cast_action(&runner, card)).is_err());
+    assert!(
+        runner.act(cast_action(&runner, bolt)).is_err(),
+        "the unused Reckless Impulse permission expired at the same cleanup"
+    );
+}
+
+fn sacrifice_on_shared_turn(runner: &mut GameRunner, feeder: ObjectId, card: ObjectId) {
+    assert_eq!(runner.state().active_player, P0);
+    let trigger = sacrifice(runner, feeder, card);
+    assert_eq!(runner.state().stack.last().unwrap().controller, P1);
+    runner.pass_holding_team().expect("grantee's team passes");
+    assert_eq!(runner.state().stack.last().unwrap().id, trigger);
+    let resolution = runner.pass_holding_team().expect("the other team passes");
+    assert!(resolution.iter().any(|event| matches!(
+        event, GameEvent::StackResolved { object_id } if *object_id == trigger
+    )));
+    for _ in 0..2 {
+        runner
+            .pass_holding_team()
+            .expect("resolve the Feeder activation");
+    }
+    assert!(runner.state().stack.is_empty());
 }
 
 #[test]
@@ -611,21 +768,7 @@ fn hildibrands_permission_expires_after_the_grantees_shared_turn() {
     );
     let mut runner = scenario.build();
     let grant_turn = runner.state().turn_number;
-    assert_eq!(runner.state().active_player, P0);
-    let trigger = sacrifice(&mut runner, feeder, card);
-    assert_eq!(runner.state().stack.last().unwrap().controller, P1);
-    runner.pass_holding_team().expect("grantee's team passes");
-    assert_eq!(runner.state().stack.last().unwrap().id, trigger);
-    let resolution = runner.pass_holding_team().expect("the other team passes");
-    assert!(resolution.iter().any(|event| matches!(
-        event, GameEvent::StackResolved { object_id } if *object_id == trigger
-    )));
-    for _ in 0..2 {
-        runner
-            .pass_holding_team()
-            .expect("resolve the Feeder activation");
-    }
-    assert!(runner.state().stack.is_empty());
+    sacrifice_on_shared_turn(&mut runner, feeder, card);
 
     advance_to_main(&mut runner, grant_turn + 2, P0);
     assert!(matches!(
@@ -657,6 +800,114 @@ fn hildibrands_permission_expires_after_the_grantees_shared_turn() {
     assert!(
         apply(runner.state_mut(), P1, action).is_err(),
         "the grant expired at the shared turn's cleanup"
+    );
+}
+
+#[test]
+fn mosswood_casts_adventure_as_the_second_seat_on_its_shared_turn() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, PlayerId(2), PlayerId(3)] {
+        scenario.with_library_top(player, &["Swamp"; 6]);
+    }
+    let [p0_swamps, p1_swamps] = [P0, P1].map(|player| {
+        [
+            scenario.add_basic_land(player, ManaColor::Black),
+            scenario.add_basic_land(player, ManaColor::Black),
+        ]
+    });
+    let card = scenario.add_real_card(P1, "Mosswood Dreadknight", Zone::Battlefield, cards());
+    let feeder = scenario.add_real_card(
+        P1,
+        "Carrion Feeder",
+        Zone::Battlefield,
+        printed_support_cards(),
+    );
+    let mut runner = scenario.build();
+    let grant_turn = runner.state().turn_number;
+    sacrifice_on_shared_turn(&mut runner, feeder, card);
+    assert!(runner.state().players[1].graveyard.contains(&card));
+
+    // CR 117.1a + CR 805.4 + CR 805.5a: it is P1's main phase too, but
+    // team priority does not let P0 use P1's graveyard cast permission.
+    advance_to_main(&mut runner, grant_turn + 2, P0);
+    let action = cast_action(&runner, card);
+    let mut teammate = runner.state().clone();
+    assert!(p0_swamps.iter().all(|id| !teammate.objects[id].tapped));
+    assert!(apply(&mut teammate, P0, action.clone()).is_err());
+    let mut unused = GameRunner::from_state(runner.state().clone());
+    assert!(p1_swamps
+        .iter()
+        .all(|id| !runner.state().objects[id].tapped));
+    let offered = validated_candidate_actions_for_semantic_owner(runner.state(), P1)
+        .iter()
+        .any(|candidate| {
+            matches!(candidate.action, GameAction::CastSpell { object_id, .. } if object_id == card)
+        });
+    let offer = apply(runner.state_mut(), P1, action)
+        .expect("P1 can start casting Dread Whispers in their team's main phase")
+        .waiting_for;
+    assert!(offered, "P1 is also offered the Adventure cast");
+    assert!(matches!(
+        offer,
+        WaitingFor::CastOffer { player: P1, kind: CastOfferKind::Adventure { object_id, .. } }
+            if object_id == card
+    ));
+    runner
+        .act(GameAction::ChooseAdventureFace { creature: false })
+        .expect("P1 chooses Dread Whispers and pays with two Swamps");
+    let spell = runner
+        .state()
+        .stack
+        .last()
+        .expect("paid Adventure on the stack");
+    assert_eq!(spell.id, card);
+    assert_eq!(spell.controller, P1);
+    assert_eq!(runner.state().objects[&card].name, "Dread Whispers");
+    assert!(matches!(
+        spell.kind,
+        StackEntryKind::Spell {
+            casting_variant: CastingVariant::Adventure,
+            actual_mana_spent: 2,
+            ..
+        }
+    ));
+    assert!(p0_swamps
+        .iter()
+        .all(|id| !runner.state().objects[id].tapped));
+    assert!(p1_swamps.iter().all(|id| runner.state().objects[id].tapped));
+
+    runner.pass_holding_team().expect("first team passes");
+    let resolution = runner.pass_holding_team().expect("resolve Dread Whispers");
+    assert!(resolution
+        .iter()
+        .any(|event| matches!(event, GameEvent::CardDrawn { player_id: P1, .. })));
+    assert!(resolution.iter().any(|event| matches!(
+        event,
+        GameEvent::LifeChanged {
+            player_id: P1,
+            amount: -1,
+            ..
+        }
+    )));
+    // CR 715.3d: the resolved Adventure goes to exile.
+    assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+
+    // CR 514.2: after cleanup, repeat at a main phase with the same timing and mana.
+    advance_to_main(&mut unused, grant_turn + 4, P0);
+    assert!(unused.state().players[1].graveyard.contains(&card));
+    assert!(p1_swamps
+        .iter()
+        .all(|id| !unused.state().objects[id].tapped));
+    let action = cast_action(&unused, card);
+    assert!(
+        apply(unused.state_mut(), P1, action).is_err(),
+        "the unused graveyard permission expired at the previous shared turn's cleanup"
     );
 }
 
@@ -1109,4 +1360,54 @@ fn saved_impulse_grant_without_provenance_still_casts_from_exile() {
         WaitingFor::Priority { .. }
     ));
     assert_eq!(restored.state().players[1].life, 17);
+}
+
+#[test]
+fn second_seat_can_cast_divination_from_hand_on_its_shared_turn() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P1, &["Island"; 2]);
+    let card = scenario.add_real_card(P1, "Divination", Zone::Hand, printed_support_cards());
+    let islands: [_; 3] = std::array::from_fn(|_| scenario.add_basic_land(P1, ManaColor::Blue));
+    let mut runner = scenario.build();
+
+    // CR 117.1a + CR 805.4a + CR 805.5a: P0 represents the team, so
+    // the same empty main phase and team priority also let P1 cast a sorcery.
+    assert_eq!(runner.state().active_player, P0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(runner.state().stack.is_empty());
+    let offered = validated_candidate_actions_for_semantic_owner(runner.state(), P1)
+        .iter()
+        .any(|candidate| {
+            matches!(candidate.action, GameAction::CastSpell { object_id, .. } if object_id == card)
+        });
+    let action = cast_action(&runner, card);
+    let outcome = apply(runner.state_mut(), P1, action)
+        .expect("P1 can cast Divination from hand in their team's main phase");
+    assert!(offered, "P1 is also offered the hand cast");
+    assert!(outcome.events.iter().any(|event| matches!(
+        event,
+        GameEvent::SpellCast { object_id, cast_mana_spent: Some(3), .. } if *object_id == card
+    )));
+    let spell = runner
+        .state()
+        .stack
+        .last()
+        .expect("Divination on the stack");
+    assert_eq!(spell.id, card);
+    assert_eq!(spell.controller, P1);
+    assert!(islands.iter().all(|id| runner.state().objects[id].tapped));
+
+    runner.pass_holding_team().expect("first team passes");
+    let events = runner.pass_holding_team().expect("resolve Divination");
+    let draws = events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::CardDrawn { player_id: P1, .. }))
+        .count();
+    assert_eq!(draws, 2);
+    assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
 }
