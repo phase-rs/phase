@@ -562,16 +562,6 @@ export default defineConfig(({ mode }) => {
   },
   build: {
     target: "esnext",
-    // Browser proofs use the production adapters and real engine worker, but
-    // the driver is never emitted by deployment/release builds.
-    ...(process.env.PHASE_E2E === "1" ? {
-      rollupOptions: {
-        input: {
-          app: path.resolve(__dirname, "index.html"),
-          p2pSettlement: path.resolve(__dirname, "p2p-settlement-proof.html"),
-        },
-      },
-    } : {}),
   },
   };
 });

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 // No app imports: e2e belongs to tsconfig.node.json (no DOM library). The
-// opt-in built entry owns browser types, production adapters and real WASM.
+// separate built entry owns browser types, production adapters and real WASM.
 const BOLT_TEXT = "Lightning Bolt deals 3 damage to any target.";
 const commonFace = {
   power: null, toughness: null, loyalty: null, defense: null,
@@ -31,6 +31,8 @@ type SettlementReport = {
   oracleText: string;
   before: { life: number; stack: number; waiting: unknown };
   finished: { life: number; stack: number; waiting: unknown };
+  passEvents: Array<{ type: string; data?: unknown }>;
+  laterPreference: null | { stopsBefore: unknown; stopsAfter: unknown; publishedFinalBoard: boolean };
   prematureTerminals: number;
   statusBeforeFinalPublication: string;
   zeroCountResults: Array<{ kind: string; events: number; logEntries: number }>;
@@ -39,12 +41,14 @@ type SettlementReport = {
   order: string[];
   answerRevision: number | null;
   answerWaiting: unknown;
+  answerCommitment: string | null;
+  terminalCommitments: string[];
   terminalRevisions: number[];
   answerIndex: number;
   terminalIndex: number;
 };
 
-for (const point of ["viewer", "closing-read", "zero-count"] as const) {
+for (const point of ["viewer", "closing-read", "zero-count", "after-pass"] as const) {
   test(point === "zero-count"
     ? "zero-count debug creates cannot suppress the lethal guest pass's terminal publication"
     : `a lethal guest pass settles before terminal teardown when SetPhaseStops overlaps its ${point}`, async ({ page, browser }) => {
@@ -69,7 +73,7 @@ for (const point of ["viewer", "closing-read", "zero-count"] as const) {
           const api = Reflect.get(globalThis, "settlementGuest") as Record<string, (...args: unknown[]) => unknown>;
           return api[method](...args);
         }, { method, args }));
-        await page.goto("/p2p-settlement-proof.html");
+        await page.goto("http://127.0.0.1:4174/p2p-settlement-proof.html");
         await guestPage.goto(page.url());
         await page.waitForFunction(() => typeof Reflect.get(globalThis, "runP2PSettlementProof") === "function");
         await guestPage.waitForFunction(() => typeof Reflect.get(globalThis, "initializeSettlementGuest") === "function");
@@ -95,6 +99,17 @@ for (const point of ["viewer", "closing-read", "zero-count"] as const) {
     expect(report.oracleText).toBe(BOLT_TEXT);
     expect(report.before).toEqual({ life: 3, stack: 1, waiting: { type: "Priority", data: { player: 1 } } });
     expect(report.finished).toEqual({ life: 0, stack: 0, waiting: { type: "GameOver", data: { winner: 0 } } });
+    expect(report.passEvents.filter((event) => event.type === "GameOver")).toEqual([
+      { type: "GameOver", data: { winner: 0 } },
+    ]);
+    expect(report.passEvents.filter((event) => event.type === "DamageDealt")).toEqual([
+      expect.objectContaining({ data: expect.objectContaining({ target: { Player: 1 }, amount: 3 }) }),
+    ]);
+    if (point === "after-pass") {
+      expect(report.laterPreference).not.toBeNull();
+      expect(report.laterPreference!.stopsAfter).not.toEqual(report.laterPreference!.stopsBefore);
+      expect(report.laterPreference!.publishedFinalBoard).toBe(true);
+    }
     expect(report.prematureTerminals, "an ambient publication must not terminate an unanswered command").toBe(0);
     expect(report.statusBeforeFinalPublication).toBe("pending");
     if (point === "zero-count") {
@@ -106,11 +121,19 @@ for (const point of ["viewer", "closing-read", "zero-count"] as const) {
       expect(report.zeroCountPublications).toBe(0);
     }
     expect(report.answerRevision).toEqual(expect.any(Number));
-    expect(report.terminalRevisions, "accepted no-ops must not orphan the finishing publication").toEqual([report.answerRevision]);
+    expect(report.terminalRevisions, "ambient updates must not steal or orphan the finishing publication").toEqual([report.answerRevision]);
+    expect(report.answerCommitment).toEqual(expect.stringMatching(/^sha256:/));
+    expect(report.terminalCommitments).toEqual([report.answerCommitment]);
     expect(report.outcome.status, report.outcome.error).toBe("resolved");
-    expect(report.outcome.events).toContainEqual(expect.objectContaining({
-      type: "DamageDealt", data: expect.objectContaining({ target: { Player: 1 }, amount: 3 }),
-    }));
+    if (point === "after-pass") {
+      // The later preference overtook this projection. Completion still
+      // succeeds, without pairing stale transition events with a newer board.
+      expect(report.outcome.events).toEqual([]);
+    } else {
+      expect(report.outcome.events).toContainEqual(expect.objectContaining({
+        type: "DamageDealt", data: expect.objectContaining({ target: { Player: 1 }, amount: 3 }),
+      }));
+    }
     expect(report.order).toEqual(["resolved", "terminal"]);
     expect(report.answerWaiting).toEqual({ type: "GameOver", data: { winner: 0 } });
     expect(report.answerIndex).toBeGreaterThanOrEqual(0);

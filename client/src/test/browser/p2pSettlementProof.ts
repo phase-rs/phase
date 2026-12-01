@@ -1,10 +1,11 @@
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
-import type { GameAction, GameEvent, SubmitResult } from "../../adapter/types";
+import type { GameAction, GameEvent, PhaseStop, SubmitResult } from "../../adapter/types";
 import type { WasmAdapter } from "../../adapter/wasm-adapter";
 import { formatMetadata } from "../../data/formatRegistry";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import type { P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
+import { p2pFinalStateCommitment } from "../../services/p2pTerminalResult";
 
 function gate() {
   let resolve!: () => void;
@@ -96,7 +97,7 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
   await guest.initialize();
 });
 
-async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count") {
+async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass") {
   const hostChannel = channel;
   const guest = {
     submitAction: (action: GameAction, actor: number) => callGuest<SubmitResult>("submitAction", [action, actor]),
@@ -172,8 +173,12 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     requirePremise(before.players[1].life === 3 && before.stack.length === 1, "guest is at 3 life with Bolt unresolved");
     await hostChannel.getSentMessages();
     hostChannel.sent.length = 0;
+    const passEvents: GameEvent[] = [];
+    host.onEvent((event) => {
+      if (event.type === "stateChanged") passEvents.push(...event.events);
+    });
 
-    let holdAmbient = true;
+    let holdAmbient = point !== "after-pass";
     let holdGuestProjection = false;
     wasm.getViewerTransitionSnapshot = async (...args) => {
       if (point !== "closing-read" && holdAmbient) {
@@ -195,18 +200,50 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       }
       return originalSnapshot();
     };
-    const ambient = host.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 0);
-    await ambientEntered.promise;
-    const unchanged = (await originalSnapshot()).state;
-    requirePremise(unchanged.waiting_for.type === "Priority" && unchanged.waiting_for.data.player === 1 && unchanged.stack.length === 1, "SetPhaseStops leaves the guest's final priority decision unchanged");
+    let ambient: Promise<SubmitResult> | null = null;
+    if (point !== "after-pass") {
+      ambient = host.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 0);
+      await ambientEntered.promise;
+      const unchanged = (await originalSnapshot()).state;
+      requirePremise(unchanged.waiting_for.type === "Priority" && unchanged.waiting_for.data.player === 1 && unchanged.stack.length === 1, "SetPhaseStops leaves the guest's final priority decision unchanged");
+    }
     holdGuestProjection = true;
     await callGuest("startPass");
     await guestProjectionEntered.promise;
     const finished = (await originalSnapshot()).state;
     requirePremise(finished.waiting_for.type === "GameOver" && finished.waiting_for.data.winner === 0, "the guest's real pass resolved lethal Bolt");
     requirePremise(finished.players[1].life === 0 && finished.stack.length === 0, "Bolt dealt exactly 3 damage and left the stack");
-    releaseAmbient.resolve();
-    await ambient;
+    let laterPreference: {
+      stopsBefore: PhaseStop[];
+      stopsAfter: PhaseStop[];
+      publishedFinalBoard: boolean;
+    } | null = null;
+    if (point === "after-pass") {
+      requirePremise((await callGuest<GuestReport>("report")).outcome.status === "pending", "the applied lethal pass still awaits its publication");
+      const stopsBefore = finished.phase_stops?.[0] ?? [];
+      const stops: PhaseStop[] = stopsBefore.length === 0 ? [{ phase: "End", scope: "AllTurns" }] : [];
+      const beforePreference = (await hostChannel.getSentMessages()).length;
+      await host.submitAction({ type: "SetPhaseStops", data: { stops } }, 0);
+      const afterPreference = (await originalSnapshot()).state;
+      requirePremise(afterPreference.waiting_for.type === "GameOver" && afterPreference.players[1].life === 0 && afterPreference.stack.length === 0, "the later preference leaves the lethal resolution intact");
+      requirePremise(JSON.stringify(afterPreference.phase_stops?.[0] ?? []) === JSON.stringify(stops), "the engine accepted the changed phase stop after the lethal pass applied");
+      const preferenceFrames = ((await hostChannel.getSentMessages()) as P2PMessage[]).slice(beforePreference);
+      laterPreference = {
+        stopsBefore,
+        stopsAfter: afterPreference.phase_stops?.[0] ?? [],
+        publishedFinalBoard: preferenceFrames.some((frame) =>
+          frame.type === "state_update"
+          && frame.requestId === undefined
+          && frame.completedRequestId === undefined
+          && frame.state.waiting_for.type === "GameOver"
+          && frame.state.players[1].life === 0
+          && frame.state.stack.length === 0),
+      };
+      requirePremise(laterPreference.publishedFinalBoard, "the later preference published the final board without the held command's completion");
+    } else {
+      releaseAmbient.resolve();
+      await ambient;
+    }
     const premature = ((await hostChannel.getSentMessages()) as P2PMessage[])
       .filter((frame) => frame.type === "terminal_result");
     // At REVIEWED_HEAD this drain durably accepts the ambient terminal and
@@ -264,10 +301,14 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       statusBeforeFinalPublication,
       outcome,
       order,
+      passEvents,
+      laterPreference,
       zeroCountResults,
       zeroCountPublications,
       answerRevision: answer?.type === "state_update" ? answer.revision : null,
       answerWaiting: answer?.type === "state_update" ? answer.state.waiting_for : null,
+      answerCommitment: answer?.type === "state_update" ? await p2pFinalStateCommitment(answer.state) : null,
+      terminalCommitments: statements.map((frame) => frame.result.finalStateCommitment),
       terminalRevisions: statements.map((frame) => frame.result.revision),
       answerIndex: frames.indexOf(answer!),
       terminalIndex: frames.findIndex((frame) => frame.type === "terminal_result"),

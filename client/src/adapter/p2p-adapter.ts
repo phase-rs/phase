@@ -1722,6 +1722,9 @@ export class P2PHostAdapter implements EngineAdapter {
   private authoritativeRevision = 0;
   /** Browser-only fence for pairing an accepted transition with its projection. */
   private browserMutationGeneration = 0;
+  /** The engine's finishing transition owns terminal delivery until its
+   * correlated fan-out starts; later preferences cannot steal that close. */
+  private pendingBrowserTerminalTransition: BrowserTransition | null = null;
   /**
    * How far along each guest seat is, on two different signals — because the
    * two failure directions are not symmetric:
@@ -2345,7 +2348,11 @@ export class P2PHostAdapter implements EngineAdapter {
     browserMutation = this.nativeBridge === null,
   ): BrowserTransition {
     if (browserMutation) this.browserMutationGeneration += 1;
-    return { result, generation: this.browserMutationGeneration };
+    const transition = { result, generation: this.browserMutationGeneration };
+    if (browserMutation && result.events.some((event) => event.type === "GameOver")) {
+      this.pendingBrowserTerminalTransition = transition;
+    }
+    return transition;
   }
 
   /**
@@ -4118,6 +4125,13 @@ export class P2PHostAdapter implements EngineAdapter {
   ): Promise<void> {
     if (!this.ownsAuthority()) return;
     if (this.nativeBridge) return;
+    const finishing = this.pendingBrowserTerminalTransition === transition;
+    // Consume ownership inside the delivery FIFO, after any earlier ambient
+    // publication and before claiming/sending the finishing command's answer.
+    // A later preference may already have changed the projection generation.
+    // Still require coherence across THIS publication's async reads.
+    const terminalGeneration = finishing ? this.browserMutationGeneration : transition.generation;
+    if (finishing) this.pendingBrowserTerminalTransition = null;
     const revision = ++this.authoritativeRevision;
     this.claimSettlementEcho(answered, revision);
     const sends: Array<Promise<boolean>> = [];
@@ -4165,11 +4179,15 @@ export class P2PHostAdapter implements EngineAdapter {
       this.restoreRewoundSeats(closingSnapshot);
       this.announceTakeback(resolvedTakebackEvent(takeback));
     }
-    // An overtaken publication may have projected the current final board,
-    // but it does not own the finishing transition's completion. Only that
-    // transition's queued publication may commit the terminal revision, after
-    // claiming and sending its answer. Re-check AFTER the async snapshot read.
-    if (transition.generation === this.browserMutationGeneration) {
+    // A live final board is not terminal ownership: a finishing command can
+    // still be awaiting its host snapshot and have no completion echo yet.
+    // Earlier AND later ambient publications must wait for its fan-out.
+    // Re-check coherence after the async closing read, including for an owner
+    // whose projection was already overtaken when its fan-out started.
+    if (
+      this.pendingBrowserTerminalTransition === null
+      && terminalGeneration === this.browserMutationGeneration
+    ) {
       await this.commitTerminalIfComplete(closingSnapshot, revision, terminalReason);
     }
   }
@@ -4876,6 +4894,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.guestAckedRevisions.clear();
     this.settlementIngress.clear();
     this.settlementEchoes.clear();
+    this.pendingBrowserTerminalTransition = null;
     this.pendingRedeliveries.clear();
     this.issuedTerminalResults.clear();
     this.terminalResultReceipts.clear();
