@@ -1403,6 +1403,7 @@ const PARTITION_FIXTURES: Record<
   LearnChoice: NO_TARGET_REF_LEGAL_SET,
   ClashChooseOpponent: NO_TARGET_REF_LEGAL_SET,
   ChooseStartingPlayer: NO_TARGET_REF_LEGAL_SET,
+  ChooseDrawStepOrder: NO_TARGET_REF_LEGAL_SET,
   ChooseFromZoneOpponentChooser: NO_TARGET_REF_LEGAL_SET,
   ChooseAnnouncingOpponent: NO_TARGET_REF_LEGAL_SET,
   ChooseGiftRecipient: NO_TARGET_REF_LEGAL_SET,

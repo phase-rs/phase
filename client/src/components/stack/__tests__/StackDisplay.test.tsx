@@ -497,4 +497,54 @@ describe("StackDisplay real grouped surfaces", () => {
       hud.remove();
     }
   });
+  it.each(["touch", "pen", "mouse"])("uses real arcs for %s taps, outside dismissal, and departed entries", (pointerType) => {
+    const state = seed({ grouped: false, printings: [printingA, printingA, printingA] });
+    const details = state.derived?.stack_entry_details;
+    if (!details) throw new Error("seed must publish stack details");
+    for (const detail of Object.values(details)) {
+      detail.targets = [{ target: { Player: 1 }, label: "Opponent" }];
+    }
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const id = this.getAttribute("data-stack-entry");
+      if (id !== null) return new DOMRect(100 + (Number(id) - 10) * 300, 100, 80, 120);
+      if (this.hasAttribute("data-player-hud")) return new DOMRect(1000, 500, 40, 40);
+      if (this.hasAttribute("data-stack-pile-scroller")) return new DOMRect(0, 0, 1200, 800);
+      return originalRect.call(this);
+    });
+    const hud = document.createElement("div");
+    hud.dataset.playerHud = "1";
+    document.body.appendChild(hud);
+    const expectActive = (id: number) => {
+      frame();
+      const active = document.querySelectorAll('path[fill="none"][stroke="#C9B037"]');
+      expect(active).toHaveLength(1);
+      expect(active[0]).toHaveAttribute("d", expect.stringMatching(`^M ${140 + (id - 10) * 300} 160 `));
+    };
+    try {
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      expectActive(12);
+      fireEvent.pointerDown(row(10), { pointerType, pointerId: 1, isPrimary: true, button: 0 });
+      fireEvent.pointerUp(row(10), { pointerType, pointerId: 1 });
+      fireEvent.click(row(10));
+      expectActive(pointerType === "mouse" ? 12 : 10);
+      fireEvent.mouseEnter(row(11));
+      expectActive(11);
+      fireEvent.mouseLeave(row(11));
+      expectActive(pointerType === "mouse" ? 12 : 10);
+      fireEvent.pointerDown(document.body, { pointerType });
+      expectActive(12);
+      fireEvent.pointerDown(row(10), { pointerType, pointerId: 2, isPrimary: true, button: 0 });
+      fireEvent.pointerUp(row(10), { pointerType, pointerId: 2 });
+      fireEvent.click(row(10));
+      act(() => useGameStore.setState({ gameState: { ...state, stack: state.stack.slice(1) } }));
+      expectActive(12);
+      // No mouseleave accompanies removal of the hovered top entry.
+      fireEvent.mouseEnter(row(12));
+      act(() => useGameStore.setState({ gameState: { ...state, stack: [state.stack[1]] } }));
+      expectActive(11);
+    } finally {
+      hud.remove();
+    }
+  });
 });

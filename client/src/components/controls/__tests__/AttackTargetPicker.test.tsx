@@ -12,6 +12,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import {
   buildGameObjectWithCoreTypes,
   buildObjectMap,
+  gameObjectFactory,
 } from "../../../test/factories/gameObjectFactory.ts";
 import { buildFormatConfig, buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
 
@@ -683,6 +684,99 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
     );
     expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 2 creatures/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Attack Opp 3 \(Player — 20 life\) with 2 creatures/ })).toBeInTheDocument();
+  });
+
+  describe("Horde seats (no life total)", () => {
+    function makeHordeState(librarySize: number, hordeCreatures: number) {
+      const state = makeState();
+      state.players = state.players.map((player) =>
+        player.id === 1
+          ? {
+              ...player,
+              // Frozen starting value — the labels below must never show it.
+              life: 100,
+              has_no_life_total: true,
+              library: Array.from({ length: librarySize }, (_, n) => 500 + n),
+            }
+          : player,
+      );
+      if (hordeCreatures > 0) {
+        const creatures = Array.from({ length: hordeCreatures }, (_, i) =>
+          gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(201 + i).build(),
+        );
+        state.objects = { ...state.objects, ...buildObjectMap(...creatures) };
+        state.battlefield = creatures.map((c) => c.id);
+      }
+      return state;
+    }
+
+    it("labels a Horde seat by deck count instead of life", () => {
+      useGameStore.setState({ gameState: makeHordeState(34, 0) });
+      renderPicker();
+
+      expect(
+        screen.getByRole("button", { name: /Attack Opp 2 \(Horde — 34 cards\) with 3 creatures/ }),
+      ).toBeInTheDocument();
+    });
+
+    it("shows the current deck count with no mill projection for a Horde seat", () => {
+      // Mill replacements (Bruvac doubles) apply in the engine pipeline after
+      // the pre-replacement preview this draft reads, so any client-side mill
+      // projection can contradict the engine result. The picker shows the
+      // deck count only — no `N → M`, no mills claim, no Lethal.
+      const state = makeHordeState(3, 2);
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+        },
+      });
+      renderPicker();
+      enterDistribute();
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      expect(screen.getAllByText("Opp 2 (Horde — 3 cards)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/→/).length).toBe(0);
+      expect(screen.queryAllByText(/mills/).length).toBe(0);
+      expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
+      // The engine-previewed damage totals still show beneath the label.
+      expect(attackTotals().getByText("2 attackers · 4 damage")).toBeInTheDocument();
+    });
+
+    it("shows each Horde deck count with no projection in a two-Horde game", () => {
+      // Two-Horde shape: BOTH seats 1 and 2 are Horde seats. Assigning lethal
+      // damage to seat 1's two-card deck must not produce any mill outcome —
+      // the other deck still holds cards and the side survives.
+      const state = makeHordeState(2, 0);
+      state.players = state.players.map((player) =>
+        player.id === 2
+          ? {
+              ...player,
+              life: 100,
+              has_no_life_total: true,
+              library: Array.from({ length: 30 }, (_, n) => 700 + n),
+            }
+          : player,
+      );
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+        },
+      });
+      renderPicker();
+      enterDistribute();
+
+      // Reach guard: the second Horde deck is really in the scenario.
+      expect(screen.getAllByText("Opp 3 (Horde — 30 cards)").length).toBeGreaterThan(0);
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      expect(screen.getAllByText("Opp 2 (Horde — 2 cards)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/→/).length).toBe(0);
+      expect(screen.queryAllByText(/mills/).length).toBe(0);
+      expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
+    });
   });
 });
 

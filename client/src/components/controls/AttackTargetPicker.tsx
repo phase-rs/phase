@@ -7,6 +7,7 @@ import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts"
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { formatLifeReadout, lifeReadout } from "../../hooks/useDisplayedLife.ts";
+import { hordeLibraryCount, seatHasNoLifeTotal } from "../../hooks/useHordeClock.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -180,12 +181,24 @@ export function AttackTargetPicker({
 
   function getTargetLabel(target: AttackTarget, showProjectedLife = false): string {
     if (target.type === "Player") {
-      const readout = lifeReadout(gameState, target.data);
       const name = target.data === myId
         ? t("attackTargetPicker.you")
         : isTeammateSeat(gameState, myId, target.data)
           ? t("attackTargetPicker.ally")
           : playerNames.get(target.data) ?? `Opp ${target.data + 1}`;
+      // A seat with no life total (the Horde) gets its current deck count and
+      // NO mill projection: damage mills instead of reducing life, and mill
+      // replacements (Bruvac doubles) apply in the engine pipeline after the
+      // pre-replacement preview this draft reads — so any client-side `N → M`
+      // or Lethal call can contradict the engine result. The per-target
+      // attacker/damage totals below still show (engine-previewed damage).
+      if (seatHasNoLifeTotal(gameState, target.data)) {
+        return t("attackTargetPicker.hordeTarget", {
+          name,
+          library: hordeLibraryCount(gameState, target.data),
+        });
+      }
+      const readout = lifeReadout(gameState, target.data);
       if (readout.magnitude === "Unbounded") {
         return t("attackTargetPicker.playerTarget", { name, life: formatLifeReadout(readout) });
       }

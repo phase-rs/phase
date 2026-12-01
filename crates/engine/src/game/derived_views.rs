@@ -21,7 +21,8 @@ use crate::analysis::resource::ResourceAxis;
 use crate::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
-    combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split, ExcessRoute,
+    combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
+    normal_assignment_total, ExcessRoute,
 };
 use crate::game::effects::deal_damage::DamageContext;
 use crate::game::filter::{matches_target_filter, FilterContext};
@@ -521,6 +522,14 @@ pub struct HordeView {
     pub hero_player_ids: Vec<PlayerId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deployed_boss_ids: Vec<ObjectId>,
+    /// Per-Horde-seat census of phased-in creatures that seat controls
+    /// (`horde::horde_creature_counts`): the creature clause of the defeat
+    /// condition, which the defeat-clock renders. Sparse — a Horde seat with
+    /// no phased-in creatures has no entry, and the key is omitted entirely
+    /// when no Horde seat controls one. An older server/peer that omits this
+    /// key deserializes to empty, which reads as zero everywhere.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub creature_counts: BTreeMap<PlayerId, u32>,
 }
 
 /// Display-only turn-order chip row. `turns_from_now == 0` is the current
@@ -1180,6 +1189,12 @@ pub struct DerivedViews {
     /// outside that prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combat_damage_suggestion: Option<CombatDamageSplit>,
+
+    /// CR 510.1c + CR 702.19b: the total for normal assignment on the open
+    /// `WaitingFor::AssignCombatDamage` prompt, including zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat_damage_normal_total: Option<u32>,
+
     /// CR 102.3 + CR 805.1: teammate membership per seat — the other seats on
     /// the seat's side of the team grouping (`topology::sides`), in side
     /// order. Departed seats stay listed (sides are stable across
@@ -1863,6 +1878,15 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
         unblocked_attack_previews: unblocked_attack_previews(state),
         attack_targets: attack_targets(state),
         combat_damage_suggestion: combat_damage_suggestion(state),
+        combat_damage_normal_total: match &state.waiting_for {
+            WaitingFor::AssignCombatDamage {
+                total_damage,
+                blockers,
+                trample,
+                ..
+            } => Some(normal_assignment_total(*total_damage, blockers, *trample)),
+            _ => None,
+        },
         teammates: teammate_seats(state),
         ..DerivedViews::default()
     };
@@ -2557,7 +2581,14 @@ pub fn derive_filtered_views(
 /// order; Bosses are the deployed set (`boss::bosses_in_command_zone`). Valid
 /// on filtered state: seats are public topology and deployed Bosses are
 /// face-up command-zone objects, so viewer redaction preserves everything this
-/// reads.
+/// reads. The creature census reads the public battlefield characteristics
+/// (controller/phase_status/card_types) of the viewer's delivered snapshot,
+/// which the viewer filter preserves (the `card_types` clearing in
+/// `visibility.rs` is Command-zone-only). That snapshot can carry
+/// viewer-specific staged payment state: the authorized payer receives the
+/// staged battlefield and other viewers the canonical base
+/// (`payment_transaction.rs`), so each census counts the board its viewer is
+/// shown.
 fn horde_view(state: &GameState) -> HordeView {
     let horde_seats = crate::game::horde::horde_seats(state);
     let hero_player_ids = state
@@ -2570,6 +2601,7 @@ fn horde_view(state: &GameState) -> HordeView {
         horde_seat_ids: horde_seats,
         hero_player_ids,
         deployed_boss_ids: crate::game::boss::bosses_in_command_zone(state),
+        creature_counts: crate::game::horde::horde_creature_counts(state),
     }
 }
 
@@ -4782,24 +4814,198 @@ mod tests {
         );
     }
 
+    /// The Horde view publishes the engine's per-seat phased-in creature
+    /// census: Horde-controlled phased-in creatures count per seat, a
+    /// survivor's creature and a Horde non-creature don't, production
+    /// phase-outs decrement down to sparse-absent, and a two-Horde deck
+    /// reports both seats' unequal counts.
+    #[test]
+    fn horde_view_publishes_per_seat_creature_census() {
+        let (mut state, horde, _boss) = setup_horde_game_with_boss();
+        let survivor = state
+            .seat_order
+            .iter()
+            .copied()
+            .find(|id| *id != horde)
+            .expect("a survivor seat");
+
+        // {horde: 2}: two phased-in Horde creatures, plus the exclusions — a
+        // survivor creature and a Horde enchantment.
+        let ooze = create_object(
+            &mut state,
+            CardId(9101),
+            horde,
+            "Horde Ooze".into(),
+            Zone::Battlefield,
+        );
+        let beast = create_object(
+            &mut state,
+            CardId(9102),
+            horde,
+            "Horde Beast".into(),
+            Zone::Battlefield,
+        );
+        for id in [ooze, beast] {
+            state
+                .objects
+                .get_mut(&id)
+                .expect("seeded Horde creature")
+                .card_types
+                .core_types
+                .push(CoreType::Creature);
+        }
+        let elf = create_object(
+            &mut state,
+            CardId(9103),
+            survivor,
+            "Survivor Elf".into(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&elf)
+            .expect("seeded survivor creature")
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        let aura = create_object(
+            &mut state,
+            CardId(9104),
+            horde,
+            "Horde Aura".into(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&aura)
+            .expect("seeded Horde enchantment")
+            .card_types
+            .core_types
+            .push(CoreType::Enchantment);
+
+        let census = |state: &GameState| {
+            derive_views(state, None)
+                .horde
+                .expect("Horde games project a Horde view")
+                .creature_counts
+        };
+        assert_eq!(
+            census(&state).get(&horde),
+            Some(&2),
+            "two phased-in Horde creatures census as {{horde: 2}}"
+        );
+        assert_eq!(
+            census(&state).len(),
+            1,
+            "the survivor's creature and the Horde enchantment are excluded"
+        );
+
+        // Production phase-outs walk the count 2 → 1 → sparse-absent.
+        let mut events = Vec::new();
+        crate::game::phasing::phase_out_object(
+            &mut state,
+            ooze,
+            crate::game::game_object::PhaseOutCause::Directly,
+            &mut events,
+        );
+        assert_eq!(
+            census(&state).get(&horde),
+            Some(&1),
+            "phasing one of two creatures out decrements to 1"
+        );
+        crate::game::phasing::phase_out_object(
+            &mut state,
+            beast,
+            crate::game::game_object::PhaseOutCause::Directly,
+            &mut events,
+        );
+        assert!(
+            !census(&state).contains_key(&horde),
+            "no phased-in creatures leaves the seat sparsely absent"
+        );
+
+        // Two-Horde deck: each seat reports its own count (1 vs 3).
+        let (mut two, first, _) = setup_horde_game_with_boss();
+        let second = two
+            .seat_order
+            .iter()
+            .copied()
+            .find(|id| *id != first)
+            .expect("a second seat");
+        two.horde_seats = vec![first, second];
+        for (index, seat) in [first, second, second, second].into_iter().enumerate() {
+            let id = create_object(
+                &mut two,
+                CardId(9200 + index as u64),
+                seat,
+                format!("Two-seat creature {index}"),
+                Zone::Battlefield,
+            );
+            two.objects
+                .get_mut(&id)
+                .expect("seeded two-seat creature")
+                .card_types
+                .core_types
+                .push(CoreType::Creature);
+        }
+        let two_census = census(&two);
+        assert_eq!(
+            two_census.get(&first),
+            Some(&1),
+            "the first Horde seat censuses its own single creature"
+        );
+        assert_eq!(
+            two_census.get(&second),
+            Some(&3),
+            "the second Horde seat censuses its own three creatures"
+        );
+    }
+
     /// Wire shape: the Horde view serializes through `ClientGameStateRef` →
-    /// JSON → `ClientGameState`, and the empty Boss list omits its key.
+    /// JSON → `ClientGameState`; the populated census key round-trips, and the
+    /// empty Boss list and empty census omit their keys.
     #[test]
     fn horde_view_round_trip_through_wire() {
-        let (state, horde, boss) = setup_horde_game_with_boss();
+        let (mut state, horde, boss) = setup_horde_game_with_boss();
+        for (index, card) in [CardId(9301), CardId(9302)].into_iter().enumerate() {
+            let id = create_object(
+                &mut state,
+                card,
+                horde,
+                format!("Wire creature {index}"),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .expect("seeded wire creature")
+                .card_types
+                .core_types
+                .push(CoreType::Creature);
+        }
         let json =
             serde_json::to_string(&ClientGameStateRef::wrap(&state, None)).expect("serialize");
         assert!(
             json.contains("deployed_boss_ids"),
             "Boss key present when a Boss is deployed"
         );
+        assert!(
+            json.contains("creature_counts"),
+            "census key present when a Horde seat controls creatures"
+        );
         let round: ClientGameState = serde_json::from_str(&json).expect("deserialize");
         let horde_view = round.derived.horde.expect("Horde view survives the wire");
         assert_eq!(horde_view.horde_seat_ids, vec![horde]);
         assert_eq!(horde_view.deployed_boss_ids, vec![boss]);
+        assert_eq!(
+            horde_view.creature_counts.get(&horde),
+            Some(&2),
+            "the populated census round-trips as {{horde: 2}}"
+        );
 
         // Pre-deploy: the view is present (seats are known at setup) but the
-        // Boss list is empty, so its key is omitted.
+        // Boss list is empty, so its key is omitted. The board is empty too,
+        // so the census key is omitted and round-trips empty.
         let (mut undeployed, undeployed_horde, _) = setup_horde_game_with_boss();
         undeployed.command_zone.clear();
         let empty_json = serde_json::to_string(&ClientGameStateRef::wrap(&undeployed, None))
@@ -4812,6 +5018,10 @@ mod tests {
             !empty_json.contains("deployed_boss_ids"),
             "empty Boss list omits its key"
         );
+        assert!(
+            !empty_json.contains("creature_counts"),
+            "empty census omits its key"
+        );
         let empty_round: ClientGameState =
             serde_json::from_str(&empty_json).expect("deserialize pre-deploy");
         let empty_view = empty_round
@@ -4820,6 +5030,10 @@ mod tests {
             .expect("pre-deploy view survives the wire");
         assert_eq!(empty_view.horde_seat_ids, vec![undeployed_horde]);
         assert!(empty_view.deployed_boss_ids.is_empty());
+        assert!(
+            empty_view.creature_counts.is_empty(),
+            "the omitted census round-trips empty"
+        );
     }
 
     /// JIT short-circuit: non-Commander formats must return an empty view

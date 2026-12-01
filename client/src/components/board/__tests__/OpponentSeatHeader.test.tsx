@@ -183,6 +183,39 @@ describe("OpponentSeatHeader", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("leaves the Horde clock hoverable outside a target prompt", () => {
+    // The identity block is pointer-events-none, so without the clock's own
+    // override the defeat tooltip is unreachable on hover.
+    const waitingFor = targetSelectionWaitingFor([]);
+    useGameStore.setState({ gameState: createHordeGameState(waitingFor), waitingFor });
+
+    render(<OpponentSeatHeader playerId={1} />);
+
+    const clock = screen.getByTestId("horde-clock-1");
+    expect(clock.parentElement).toHaveClass("pointer-events-auto");
+    expect(clock.getAttribute("title")).toContain("controls no creatures");
+  });
+
+  it("keeps the seat clickable while the clock stays inert during a legal target prompt", () => {
+    const dispatch = vi.fn();
+    const waitingFor = targetSelectionWaitingFor([1]);
+    useGameStore.setState({
+      dispatch,
+      gameState: createHordeGameState(waitingFor),
+      waitingFor,
+    });
+
+    render(<OpponentSeatHeader playerId={1} />);
+
+    // The clock must not intercept the click the full-area target button owns.
+    expect(screen.getByTestId("horde-clock-1").parentElement).toHaveClass("pointer-events-none");
+    fireEvent.click(screen.getByRole("button", { name: "Target Opp 2" }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "ChooseTarget",
+      data: { target: { Player: 1 } },
+    });
+  });
+
   // V8 — the actor-gate fix on the split-board seat surface. The target
   // `<button>` renders only when `isValidPlayerTarget`, which is now
   // `useCanActForWaitingState() && getWaitingForPlayerChoiceIds(waitingFor).includes(playerId)`.

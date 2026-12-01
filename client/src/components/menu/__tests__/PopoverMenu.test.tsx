@@ -20,12 +20,15 @@ afterEach(() => {
 
 describe("PopoverMenu", () => {
   describe("keyboard boundary", () => {
-    function KeyboardPopoverHarness({ variant = "dialog" }: { variant?: "menu" | "dialog" }) {
+    function KeyboardPopoverHarness({ variant = "dialog", ownsActivationKeys = false }: {
+      variant?: "menu" | "dialog";
+      ownsActivationKeys?: boolean;
+    }) {
       useKeyboardShortcuts();
       return (
         <>
           <button type="button">Outside control</button>
-          <PopoverMenu ariaLabel="Keyboard controls" variant={variant}>
+          <PopoverMenu ariaLabel="Keyboard controls" variant={variant} ownsActivationKeys={ownsActivationKeys}>
             {(close) => (
               <>
                 <details>
@@ -145,6 +148,23 @@ describe("PopoverMenu", () => {
       expect(dispatchActionMock).toHaveBeenCalledWith({ type: "PassPriority" });
       expect(dispatch).not.toHaveBeenCalled();
       expect(screen.getByRole("menu", { name: "Keyboard controls" })).toBeInTheDocument();
+    });
+
+    it.each(["Enter", " "])("contains %j in an opted-in menu without preventing native activation", (key) => {
+      setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.priority().build() });
+      render(<KeyboardPopoverHarness variant="menu" ownsActivationKeys />);
+      fireEvent.keyDown(screen.getByRole("button", { name: "Outside control" }), { key });
+      expect(dispatchActionMock).toHaveBeenCalledTimes(1);
+      dispatchActionMock.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Keyboard controls" }));
+      const button = screen.getByRole("button", { name: "Close panel" });
+      button.focus();
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      fireEvent(button, event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(dispatchActionMock).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     });
   });
 
