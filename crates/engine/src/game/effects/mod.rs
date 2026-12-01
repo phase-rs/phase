@@ -17235,12 +17235,6 @@ pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Opt
     Some(resolution_choice_candidates(state, chain, target, |_| true))
 }
 
-/// CR 608.2d: whether a parked untargeted `TargetOnly` choice owns the open
-/// `ChooseFromZoneChoice` prompt, i.e. a resolution is paused on it.
-pub(crate) fn resolution_object_choice_is_open(state: &GameState) -> bool {
-    open_resolution_object_choice(state).is_some()
-}
-
 /// CR 109.5 + CR 608.2c + CR 800.4a: the player an open resolution-time object
 /// choice ("choose a creature you control") is put to is "you", the controller
 /// of the resolving object NOW, not the controller recorded when the choice was
