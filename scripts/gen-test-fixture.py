@@ -19,10 +19,11 @@ Re-run after adding a test that references a new card:
 
     python3 scripts/gen-test-fixture.py
 
-CI enforces the scan-set axis with a coverage-only check against its own
-sets-less export (see the card-data-gate job in .github/workflows/ci.yml).
-Value comparison is skipped there because CI's export lacks sets-derived
-fields (rarities, metadata) that a full local export stamps:
+A coverage-only check verifies the scan-set axis against a sets-less export,
+such as the one the card-data-gate CI job builds. It is available for manual
+use; wiring it into CI is proposed on issue #11545. Value comparison is skipped
+in that mode because a sets-less export lacks sets-derived fields (rarities,
+metadata) that a full local export stamps:
 
     python3 scripts/gen-test-fixture.py --check --coverage-only --export-path data/card-data.json
 

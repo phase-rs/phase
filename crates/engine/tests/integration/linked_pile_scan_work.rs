@@ -416,9 +416,9 @@ fn linked_pile_scan_work_choose_from_zone_offers_exactly_the_pile() {
     assert_eq!(small, large, "scans do not grow with the candidate count");
 }
 
-/// CR 607.2a: "put the exiled cards ... on the bottom of that library" (Collected
-/// Conjuring) moves exactly the pile, with one link-store read at 4 and at 40 unrelated exile
-/// cards.
+/// CR 307.2: resolving Collected Conjuring follows its instruction "Put the exiled cards not
+/// cast this way on the bottom of your library in a random order", which moves exactly the
+/// pile, with one link-store read at 4 and at 40 unrelated exile cards.
 #[test]
 fn linked_pile_scan_work_put_on_bottom_moves_exactly_the_pile() {
     let def = printed_definition("Collected Conjuring", |e| {
