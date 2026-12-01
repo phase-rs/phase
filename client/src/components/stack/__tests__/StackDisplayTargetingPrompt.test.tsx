@@ -36,8 +36,8 @@ vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
 // A landscape phone, the device class of the report (#11004).
 const VIEWPORT_WIDTH = 844;
 const VIEWPORT_HEIGHT = 390;
-// Two entries at 844x390 make a 329px panel: 132x185 cards, a 72px
-// fan step, 14px padding on each side and a 44px header.
+// Two ability entries at 844x390 make a 401px panel: 132x185 cards, a
+// full control-rail step, 14px padding on each side and a 44px header.
 // The viewport inset wins over the centred anchor on this short viewport.
 const UNCOVERED_TOP = 12;
 // The focused layout starts the prompt 0.25rem down; the split layout starts
@@ -205,7 +205,7 @@ describe("StackDisplay under a targeting prompt", () => {
 
   it("leaves a panel that already sits below the prompt where it is", () => {
     // The centred panel remains well below the prompt's 64px bottom edge.
-    const lowerTop = 700 * 0.43 - 329 / 2;
+    const lowerTop = 700 * 0.43 - 401 / 2;
     setViewport(VIEWPORT_WIDTH, 700);
     mockPromptEdges(() => FOCUSED_PROMPT);
     seed();
@@ -272,31 +272,44 @@ describe("StackDisplay under a targeting prompt", () => {
     expect(panelTop()).toBe(84 + PROMPT_GAP);
   });
 
-  it("follows the prompt when the page moves it without changing its size", () => {
-    // Switching the board to the split layout makes GamePage move the prompt
-    // down through `--game-targeting-prompt-top`. The block keeps its size, so
-    // no observer fires; only the overlay re-rendering with the page sees it.
-    let promptEdges = FOCUSED_PROMPT;
-    mockPromptEdges(() => promptEdges);
-    seed({ prompt: true, seatCount: 3 });
-    const view = render(board());
-    expect(panelTop()).toBe(FOCUSED_PROMPT.bottom + PROMPT_GAP);
+  it.each([
+    ["clears", 390, UNCOVERED_TOP],
+    ["overlaps", 462, SPLIT_PROMPT.bottom + PROMPT_GAP],
+  ] as const)(
+    "follows a same-size prompt move when the split header %s it (%ipx viewport height)",
+    (_case, viewportHeight, splitTop) => {
+      // The taller ability pile leaves the header above the moved prompt at
+      // 390px. At 462px the split anchor overlaps it and must follow below.
+      // Both cases must publish the move without a ResizeObserver callback.
+      setViewport(VIEWPORT_WIDTH, viewportHeight);
+      let promptEdges = FOCUSED_PROMPT;
+      mockPromptEdges(() => promptEdges);
+      seed({ prompt: true, seatCount: 3 });
+      const view = render(board());
+      expect(panelTop()).toBe(FOCUSED_PROMPT.bottom + PROMPT_GAP);
 
-    promptEdges = SPLIT_PROMPT;
-    view.rerender(board({ layout: "split" }));
-    expect(publishedEdges()).toEqual(SPLIT_PROMPT);
-    expect(panelTop()).toBe(SPLIT_PROMPT.bottom + PROMPT_GAP);
-  });
+      promptEdges = SPLIT_PROMPT;
+      view.rerender(board({ layout: "split" }));
+      expect(publishedEdges()).toEqual(SPLIT_PROMPT);
+      expect(panelTop()).toBeCloseTo(splitTop);
+
+      // Moving back must also republish the edges without a size change.
+      promptEdges = FOCUSED_PROMPT;
+      view.rerender(board());
+      expect(publishedEdges()).toEqual(FOCUSED_PROMPT);
+      expect(panelTop()).toBe(FOCUSED_PROMPT.bottom + PROMPT_GAP);
+    },
+  );
 
   // Exercise the header's gap boundary, not just wholly separated prompts.
-  // Seven entries make a 660px panel; six make 588px; two make 329px.
+  // Vary pile depth and viewport height to straddle the header-gap boundary.
   it.each([
     ["is pinned at the top inset, well clear of", 10, 390, 12, 12],
-    ["ends with room to spare above", 7, 686, 14, 14],
-    ["ends exactly the gap above", 7, 688, 16, 16],
-    ["ends inside the gap above", 7, 700, 28, SPLIT_PROMPT.bottom + PROMPT_GAP],
-    ["overlaps the top of", 6, 638, 38, SPLIT_PROMPT.bottom + PROMPT_GAP],
-    ["sits under", 2, 390, 49, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["ends with room to spare above", 4, 686, 14, 14],
+    ["ends exactly the gap above", 4, 688, 16, 16],
+    ["ends inside the gap above", 4, 700, 28, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["overlaps the top of", 3, 566, 38, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["sits under", 2, 462, 49, SPLIT_PROMPT.bottom + PROMPT_GAP],
   ] as const)(
     "split layout: a header that %s the prompt",
     (_case, entryCount, viewportHeight, uncoveredTop, promptedTop) => {

@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // No app imports: this spec is also checked by the DOM-less Node TS project.
@@ -19,6 +20,13 @@ const longControllerName = "Asmoranomardicadaistinaculdacar";
 const targetIds = [10, 11, 12];
 const triggerId = 100;
 const modalId = 3;
+// Scryfall Oracle and BFZ 139/ja printed_text; retain the Mountain clause.
+const hellkiteTrigger = "Whenever a land you control enters, this creature deals 1 damage to any target. If that land is a Mountain, this creature deals 2 damage instead.";
+const hellkiteJapanese = "飛行上陸 ― 土地が１つあなたのコントロール下で戦場に出るたび、クリーチャー１体かプレイヤー１人を対象とする。アクームのヘルカイトはそれに１点のダメージを与える。その土地が山であるなら、代わりにアクームのヘルカイトはそのクリーチャーかプレイヤーに２点のダメージを与える。";
+const geopedeTrigger = "Whenever a land you control enters, this creature deals 1 damage to each opponent.";
+const landfallIds = [110, 111, 112];
+const boardWidths = [320, 390, 640, 768, 1024, 1440, 1700];
+const stackScales = [0.5, 1, 1.5, 2];
 // Oracle text verified at https://api.scryfall.com/cards/named?exact=Cryptic%20Command.
 const crypticModes = [
   "Counter target spell.",
@@ -59,6 +67,18 @@ const database = {
     card_type: { supertypes: [], core_types: ["Instant"], subtypes: [] },
     power: null, toughness: null, loyalty: null, defense: null,
     oracle_text: `Choose two —\n${crypticModes.map((mode) => `• ${mode}`).join("\n")}`,
+  },
+  "akoum hellkite": {
+    ...emptyDefinitions, name: "Akoum Hellkite", mana_cost: cost(4, ["Red", "Red"]),
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Dragon"] },
+    power: "4", toughness: "4", loyalty: null, defense: null,
+    oracle_text: `Flying\nLandfall — ${hellkiteTrigger}`,
+  },
+  "tunneling geopede": {
+    ...emptyDefinitions, name: "Tunneling Geopede", mana_cost: cost(2, ["Red"]),
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Insect"] },
+    power: "3", toughness: "2", loyalty: null, defense: null,
+    oracle_text: `Landfall — ${geopedeTrigger}`,
   },
 };
 
@@ -148,20 +168,64 @@ function modalBoardState(targetCount: 1 | 2, paid: boolean) {
   };
 }
 
+// Post-landfall, post-target-selection native saves. WASM, not the test,
+// supplies display groups and labels. Different selected targets prevent
+// coalescing even though all three Hellkites have the same printed ability.
+function landfallBoardState(kind: "hellkites" | "geopede") {
+  const base = boardState(false, 0, false);
+  const card = database[kind === "hellkites" ? "akoum hellkite" : "tunneling geopede"];
+  const ids = kind === "hellkites" ? landfallIds : landfallIds.slice(0, 1);
+  const description = kind === "hellkites" ? hellkiteTrigger : geopedeTrigger;
+  const sources = ids.map((id) => ({
+    ...base.objects[1], id, card_id: kind === "hellkites" ? 6 : 7,
+    name: card.name, zone: "Battlefield", timestamp: id, entered_battlefield_turn: 1,
+    card_types: card.card_type, mana_cost: card.mana_cost,
+    power: Number(card.power), base_power: Number(card.power),
+    toughness: Number(card.toughness), base_toughness: Number(card.toughness),
+    color: ["Red"], base_color: ["Red"],
+  }));
+  return {
+    ...base,
+    objects: Object.fromEntries([
+      ...targetIds.map((id) => [id, { ...base.objects[id], owner: 0, controller: 0 }]),
+      ...sources.map((source) => [source.id, source]),
+    ]),
+    battlefield: [...targetIds, ...ids], next_object_id: 300, next_timestamp: 300,
+    stack: ids.map((source_id, index) => ({
+      id: 200 + index, source_id, controller: 0,
+      kind: { type: "TriggeredAbility", data: {
+        source_id, source_name: card.name, description,
+        ability: {
+          source_id, controller: 0, source_card_id: kind === "hellkites" ? 6 : 7, description,
+          // A Mountain entered; Hellkite's Mountain branch deals two.
+          effect: kind === "hellkites" ? shockEffect : {
+            type: "DealDamage", amount: { type: "Fixed", value: 1 },
+            target: { type: "Controller" },
+          },
+          player_scope: kind === "geopede" ? { type: "Opponent" } : undefined,
+          targets: kind === "geopede" ? [] : [index < 2 ? { Player: index } : { Object: landfallIds[0] }],
+        },
+      } },
+    })),
+  };
+}
+
 test.use({ hasTouch: true });
 
-async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, withShock = false, logPanelLastChoice = "open", targetCount = targetIds.length, coveredShock = false, modal }: {
+async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, withShock = false, logPanelLastChoice = "open", targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5 }: {
   language?: "en" | "ja"; dock?: "left" | "right"; dx?: number; withShock?: boolean; logPanelLastChoice?: "open" | "closed";
   targetCount?: number; coveredShock?: boolean; modal?: { targetCount: 1 | 2; paid: boolean };
+  landfall?: "hellkites" | "geopede"; scale?: number;
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/card-data.ja.json", (route) => route.fulfill({ json: {
     "elder deep-fiend": { name: "老いたる深海鬼", oracle_text: elderJapanese },
+    "akoum hellkite": { name: "アクームのヘルカイト", oracle_text: hellkiteJapanese },
   } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ language, dock, dx, logPanelLastChoice }) => {
+  await page.addInitScript(({ language, dock, dx, logPanelLastChoice, scale }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
       language, stackDockSide: dock, logPanelLastChoice, cardSize: "small", multiplayerBoardLayout: "focused",
       multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
@@ -169,7 +233,7 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
       priorityPassingMode: "FullControl",
       flexLayout: {
         gridBands: { top: { pct: 12, pxCap: 100 }, bottom: { pct: 18, pxCap: 150 } },
-        widgets: { stackPanel: { dx, dy: 0 } }, scales: { stack: 0.5 },
+        widgets: { stackPanel: { dx, dy: 0 } }, scales: { stack: scale },
         opponentHudByTableSize: {}, activePreset: "custom",
       },
     } }));
@@ -207,14 +271,16 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
       }
       send.call(this, message, options);
     };
-  }, { language, dock, dx, logPanelLastChoice });
+  }, { language, dock, dx, logPanelLastChoice, scale });
   await page.goto("/");
   await page.getByRole("button", { name: language === "ja" ? "ゲーム状態を読み込む" : "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
+  await page.getByRole("textbox").fill(JSON.stringify(landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
   await page.getByRole("button", { name: language === "ja" ? "読み込む" : "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  await expect(page.locator("[data-stack-entry]")).toHaveCount(modal ? 4 : withShock ? 3 : 2);
-  await expect(page.locator(`[data-stack-entry="${triggerId}"]`)).toContainText(triggerText);
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(landfall ? landfall === "hellkites" ? 3 : 1 : modal ? 4 : withShock ? 3 : 2);
+  await expect(page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`)).toContainText(
+    landfall ? landfall === "hellkites" ? hellkiteTrigger : geopedeTrigger : triggerText,
+  );
   await expect.poll(() => page.evaluate(() => {
     const observation = window as unknown as EngineObservation;
     return observation.stackReviewPendingRequests === 0
@@ -235,6 +301,20 @@ async function rectangle(control: Locator) {
   const box = await control.boundingBox();
   if (!box) throw new Error("Visible stack control has no bounding box");
   return box;
+}
+
+async function headerRectangles(header: Locator, count: string) {
+  const items = header.getByText("Stack", { exact: true })
+    .or(header.getByText(count, { exact: true }))
+    .or(header.getByRole("button"));
+  await expect(items).toHaveCount(4);
+  // Locator unions are in DOM order: title, count, dock, collapse.
+  // One synchronous browser callback keeps the shared motion transform
+  // identical for every rectangle, including the abutting button edges.
+  return items.evaluateAll((elements) => elements.map((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x, y, width, height };
+  }));
 }
 
 async function expectCompactEntry(entry: Locator) {
@@ -540,36 +620,33 @@ test("review F3: narrowest panel keeps title/count and independent 44px header c
   await expect(page.locator('[data-stack-entry="2"]')).toContainText("Shock");
   // Reach the narrow configuration before checking the actual hit boxes.
   // Width alone must not reject the reviewed head's even narrower panel.
-  expect((await rectangle(panel)).width).toBeLessThanOrEqual(200);
+  await waitForStill(panel);
+  expect((await rectangle(panel)).width).toBeLessThanOrEqual(200.05);
   for (const side of ["left", "right"] as const) {
     const dock = page.getByRole("button", { name: `Dock stack on the ${side}`, exact: true });
     const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
-    const a = await rectangle(dock);
-    const b = await rectangle(collapse);
+    // Changing docks starts a new entrance spring. Neither measure nor tap
+    // the header while it is still travelling across the board.
+    await waitForStill(panel);
+    const header = collapse.locator("..").locator("..");
+    const [title, count, a, b] = await headerRectangles(header, "3");
     for (const box of [a, b]) {
       expect(box.width).toBeGreaterThanOrEqual(43.99); // Subpixel layout noise.
       expect(box.height).toBeGreaterThanOrEqual(43.99);
     }
-    expect(a.x + a.width).toBeLessThanOrEqual(b.x);
+    expect(a.x + a.width).toBeLessThanOrEqual(b.x + 0.05);
     await hitTest(dock);
     await hitTest(collapse);
-    const header = collapse.locator("..").locator("..");
-    const title = await rectangle(header.getByText("Stack", { exact: true }));
-    const count = await rectangle(header.getByText("3", { exact: true }));
-    expect(title.x + title.width).toBeLessThanOrEqual(count.x);
-    expect(count.x + count.width).toBeLessThanOrEqual(a.x);
+    expect(title.x + title.width).toBeLessThanOrEqual(count.x + 0.05);
+    expect(count.x + count.width).toBeLessThanOrEqual(a.x + 0.05);
     await tap(page, dock);
   }
+  await waitForStill(panel);
   await tap(page, page.getByRole("button", { name: "Collapse stack panel", exact: true }));
   const tab = page.getByTestId("stack-collapsed-tab");
   // The tab appears while the collapse spring is still moving it. A tap aimed
   // at a position it is leaving would miss, so wait until it holds still.
-  await expect.poll(() => tab.evaluate(async (element) => {
-    const first = element.getBoundingClientRect();
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const second = element.getBoundingClientRect();
-    return Math.abs(first.x - second.x) + Math.abs(first.y - second.y);
-  })).toBeLessThan(0.05);
+  await waitForStill(tab);
   await tap(page, tab);
   await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true })).toBeFocused();
 });
@@ -682,6 +759,134 @@ for (const targetCount of [1, 2] as const) {
       await page.keyboard.press("Escape");
       await expect(all).toBeFocused();
       expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+    });
+  }
+}
+
+async function waitForStill(element: Locator) {
+  await expect.poll(async () => {
+    const a = await rectangle(element);
+    await delay(200);
+    const b = await rectangle(element);
+    return Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
+      + Math.abs(a.width - b.width) + Math.abs(a.height - b.height);
+  }).toBeLessThan(0.05);
+}
+
+for (const dock of ["left", "right"] as const) {
+  for (const scale of stackScales) {
+    test(`latest F1: adjacent ability controls belong to their own entry, ${dock}, ${scale}x`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 1000 });
+      await loadBoard(page, { language: "ja", dock, scale, landfall: "hellkites", logPanelLastChoice: "closed" });
+      const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+      const labels = ["Player 0", "Player 1", "Akoum Hellkite"];
+      const controls = entries.map((entry) => [
+        entry.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true }),
+        entry.getByRole("button", { name: "すべての対象", exact: true }),
+        entry.getByRole("button", { name: "この誘発を自動パス", exact: true }),
+      ]);
+      // Reach: separate WASM-authored groups, not three fabricated display rows.
+      for (const [index, entry] of entries.entries()) {
+        await expect(entry).toContainText(hellkiteTrigger);
+        await expect(entry.getByText(`→ ${labels[index]}`, { exact: true })).toHaveCount(1);
+      }
+      if (scale === 0.5) for (const entry of entries) await expectCompactEntry(entry);
+      await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
+      for (const width of boardWidths) {
+        await page.setViewportSize({ width, height: 1000 });
+        await waitForStill(entries[2]);
+        // All pairs, not just the reported lower-yield/upper-target pair.
+        const boxes = await Promise.all(controls.flat().map(rectangle));
+        for (const [index, a] of boxes.entries()) {
+          expect(a.width).toBeGreaterThanOrEqual(43.99);
+          expect(a.height).toBeGreaterThanOrEqual(43.99);
+          for (const b of boxes.slice(index + 1)) {
+            expect(Math.min(
+              Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x),
+              Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y),
+            )).toBeLessThanOrEqual(0.05);
+          }
+        }
+        for (const [entryIndex, row] of controls.entries()) {
+          for (const [slot, control] of row.entries()) {
+            await control.scrollIntoViewIfNeeded();
+            await waitForStill(control);
+            await tap(page, control);
+            // An adjacent entry opening an identically named surface is wrong.
+            await expect(control).toHaveAttribute("aria-expanded", "true");
+            for (const other of controls.filter((_, index) => index !== entryIndex)) {
+              await expect(other[slot]).toHaveAttribute("aria-expanded", "false");
+            }
+            if (slot === 0) {
+              await expect(page.getByRole("dialog")).toContainText(hellkiteJapanese);
+            } else if (slot === 1) {
+              await expect(page.getByRole("dialog").locator("li")).toHaveText([`→ ${labels[entryIndex]}`]);
+            } else {
+              await expect(page.getByRole("menu", { name: "この誘発を自動パス", exact: true })).toBeVisible();
+              await expect(page.getByRole("dialog")).toHaveCount(0);
+            }
+            await page.keyboard.press("Escape");
+            await expect(control).toHaveAttribute("aria-expanded", "false");
+          }
+        }
+      }
+      expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+    });
+
+    test(`latest F2: bounded header and rail, ${dock}, ${scale}x`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await loadBoard(page, { dock, scale, landfall: "geopede", logPanelLastChoice: "closed" });
+      const entry = page.locator('[data-stack-entry="200"]');
+      await expect(entry).toContainText(geopedeTrigger);
+      await expect(entry).toHaveAccessibleName(/Tunneling Geopede/);
+      // Premise: the persisted supported 2x setting really reached a large
+      // card. Do not let a preference-migration/reset silently test 0.5x.
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!)
+        .state.flexLayout.scales.stack)).toBe(scale);
+      if (scale === 2) expect((await rectangle(entry)).width).toBeGreaterThan(200);
+      const panel = page.getByTestId("stack-panel");
+      const board = panel.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " contain-paint ")][1]');
+      for (const width of boardWidths) {
+        await page.setViewportSize({ width, height: 844 });
+        await waitForStill(panel);
+        const bounds = await rectangle(board);
+        const frame = await rectangle(panel);
+        expect(frame.x).toBeGreaterThanOrEqual(bounds.x - 0.05);
+        expect(frame.x + frame.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.05);
+        const swap = page.getByRole("button", { name: `Dock stack on the ${dock === "left" ? "right" : "left"}`, exact: true });
+        const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
+        const header = collapse.locator("..").locator("..");
+        const boxes = await headerRectangles(header, "1");
+        for (const [index, box] of boxes.entries()) {
+          expect(box.x).toBeGreaterThanOrEqual(bounds.x - 0.05);
+          expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.05);
+          if (index > 0) expect(boxes[index - 1].x + boxes[index - 1].width).toBeLessThanOrEqual(box.x + 0.05);
+          if (index >= 2) {
+            expect(box.width).toBeGreaterThanOrEqual(43.99);
+            expect(box.height).toBeGreaterThanOrEqual(43.99);
+          }
+        }
+        await hitTest(swap);
+        await hitTest(collapse);
+        const yieldControl = entry.getByRole("button", { name: "Auto-pass this trigger", exact: true });
+        await yieldControl.scrollIntoViewIfNeeded();
+        await waitForStill(yieldControl);
+        await tap(page, yieldControl);
+        await expect(page.getByRole("menu", { name: "Auto-pass this trigger", exact: true })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await tap(page, collapse);
+        const tab = page.getByTestId("stack-collapsed-tab");
+        await waitForStill(tab);
+        await tap(page, tab);
+        await waitForStill(panel);
+        await expect(collapse).toBeFocused();
+        // Exercise the real dock action, then restore this matrix's dock.
+        await tap(page, swap);
+        const back = page.getByRole("button", { name: `Dock stack on the ${dock}`, exact: true });
+        await waitForStill(back);
+        await tap(page, back);
+        await waitForStill(panel);
+      }
     });
   }
 }

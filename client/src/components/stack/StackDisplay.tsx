@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { StackEntry } from "./StackEntry.tsx";
-import { STACK_ABILITY_RAIL_WIDTH_PX, stackFanStepPx } from "./stackLayout.ts";
+import { STACK_ABILITY_RAIL_HEIGHT_PX, STACK_ABILITY_RAIL_WIDTH_PX, stackFanStepPx } from "./stackLayout.ts";
 import { pressureMultiplier } from "../../utils/stackPressure.ts";
 import { effectiveStackPressure } from "../../utils/stackThroughput.ts";
 import { StackTargetArcs } from "./StackTargetArcs.tsx";
@@ -274,6 +274,20 @@ export function StackDisplay({
     setPanelAnchor(container?.closest<HTMLElement>(`[data-flex-zone="${STACK_PANEL_ZONE}"]`) ?? null);
   }, []);
   const actionRailTopPx = useActionRailTopUnderPanel(panelAnchor);
+  // CSS resolves the containing board's width, safe areas and dock inset.
+  // Observe that bounded anchor, not the viewport (a desktop log can share it).
+  const [anchorWidth, setAnchorWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!panelAnchor) return;
+    const measure = () => {
+      const width = panelAnchor.getBoundingClientRect().width;
+      if (width > 0) setAnchorWidth(width);
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(panelAnchor);
+    return () => observer?.disconnect();
+  }, [panelAnchor]);
 
   useEffect(() => {
     function handleResize() {
@@ -368,12 +382,11 @@ export function StackDisplay({
         viewport.width < 1440 ? 0.86 : 1;
   const heightScale = viewport.height < 820 ? 0.9 : 1;
   const responsiveScale = widthScale * heightScale * userStackScale;
-  const cardSize = {
+  const preferredCardSize = {
     width: Math.max(112, Math.round(rawCardSize.width * responsiveScale)),
     height: Math.max(156, Math.round(rawCardSize.height * responsiveScale)),
   };
-  const staggerX = viewport.width < 768 ? 5 : STAGGER_X;
-  const staggerY = stackFanStepPx(cardSize.height);
+  const preferredStaggerX = viewport.width < 768 ? 5 : STAGGER_X;
   const panelPaddingX = viewport.width < 768 ? 12 : PANEL_PADDING_X;
   const panelPaddingY = viewport.width < 768 ? 10 : PANEL_PADDING_Y;
   const rightOffsetPx =
@@ -394,10 +407,35 @@ export function StackDisplay({
   const abilityRailWidth = displayStack.some((entry) => entry.kind.type !== "Spell")
     ? STACK_ABILITY_RAIL_WIDTH_PX
     : 0;
-  const pileWidth = cardSize.width + staggerX * (displayStack.length - 1) + abilityRailWidth;
-  const pileHeight = cardSize.height + staggerY * (displayStack.length - 1);
-  // Keep the title/count and two real 44px controls visible at the size floor.
-  const panelWidth = Math.max(200, pileWidth + panelPaddingX * 2);
+  const gaps = Math.max(0, displayStack.length - 1);
+  const preferredPanelWidth = Math.max(
+    200, preferredCardSize.width + preferredStaggerX * gaps + abilityRailWidth + panelPaddingX * 2 + 2,
+  );
+  const panelWidth = Math.min(preferredPanelWidth, anchorWidth ?? preferredPanelWidth);
+  // Fit the card and rail first, then spend remaining room on the fan. Neither
+  // scaling nor a deep stack may put controls beyond the panel's clipped body.
+  const cardWidth = Math.min(
+    preferredCardSize.width, Math.max(112, Math.floor(panelWidth - panelPaddingX * 2 - abilityRailWidth - 2)),
+  );
+  const cardSize = {
+    width: cardWidth,
+    height: Math.max(156, Math.round(preferredCardSize.height * cardWidth / preferredCardSize.width)),
+  };
+  const staggerX = gaps === 0 ? 0 : Math.min(
+    preferredStaggerX, Math.max(0, (panelWidth - panelPaddingX * 2 - abilityRailWidth - cardSize.width - 2) / gaps),
+  );
+  let nextEntryTop = 0;
+  const entryTops = displayStack.map((entry) => {
+    const top = nextEntryTop;
+    // The outgoing entry's rail must clear its successor, including spells.
+    // Keep the in-card text/controller clearance independent of this fan step.
+    nextEntryTop += Math.max(
+      stackFanStepPx(cardSize.height), entry.kind.type === "Spell" ? 0 : STACK_ABILITY_RAIL_HEIGHT_PX,
+    );
+    return top;
+  });
+  const pileWidth = cardSize.width + staggerX * gaps + abilityRailWidth;
+  const pileHeight = cardSize.height + (entryTops.at(-1) ?? 0);
   // The height that shows the whole pile.
   const fullPanelHeight = pileHeight + panelPaddingY * 2 + PANEL_HEADER_HEIGHT;
   const collapsedOffset = Math.max(0, panelWidth - COLLAPSED_PEEK_PX);
@@ -473,13 +511,20 @@ export function StackDisplay({
   );
   // Anchor to the docked edge. Only the right side reserves room for the right
   // action rail (`--game-right-rail-offset`); the left edge has no such rail.
-  const panelAnchorStyle: CSSProperties = dockedLeft
-    ? { top: panelTopPx, left: `calc(env(safe-area-inset-left) + ${isCollapsed ? 0 : rightOffsetPx}px)` }
-    : {
-        top: panelTopPx,
-        right: isCollapsed ? "env(safe-area-inset-right)"
-          : `calc(env(safe-area-inset-right) + ${rightOffsetPx}px + var(--game-right-rail-offset, 0px))`,
-      };
+  const panelAnchorStyle: CSSProperties = {
+    width: preferredPanelWidth,
+    // Percentages resolve against GamePage's paint-contained board, including
+    // when its log column opens. Use the expanded bound while collapsed too,
+    // so the slide distance and the saved-offset restoration stay unchanged.
+    maxWidth: `calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right) - ${rightOffsetPx}px - ${dockedLeft ? "0px" : "var(--game-right-rail-offset, 0px)"})`,
+    ...(dockedLeft
+      ? { top: panelTopPx, left: `calc(env(safe-area-inset-left) + ${isCollapsed ? 0 : rightOffsetPx}px)` }
+      : {
+          top: panelTopPx,
+          right: isCollapsed ? "env(safe-area-inset-right)"
+            : `calc(env(safe-area-inset-right) + ${rightOffsetPx}px + var(--game-right-rail-offset, 0px))`,
+        }),
+  };
   // Freeze the dock anchor while AnimatePresence retains the departing panel.
   const lastPanelAnchorStyle = useRef<CSSProperties | null>(null);
   useLayoutEffect(() => {
@@ -490,7 +535,7 @@ export function StackDisplay({
 
   const entryStyles = displayStack.map((entry, index) => ({
     position: "absolute" as const,
-    top: index * staggerY,
+    top: entryTops[index],
     left: index * staggerX,
     // Cards overlap to form the stack pile. Raise the inspected card above
     // every sibling so its engine-provided targets, modes, and paid-cost chips
