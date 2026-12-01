@@ -664,7 +664,6 @@ face = [
   { key = "eunuchs' intrigues", class = "wrong_player", clauses = ["Target opponent chooses a creature they control.", "Other creatures they control can't block this turn."] },
   { key = "euroakus", class = "wrong_object", clauses = ["They each get +1/+1 until end of turn for each card in your hand."] },
   { key = "evangelize", class = "target_wrong", clauses = ["Gain control of target creature of an opponent's choice they control."] },
-  { key = "evercoat ursine", class = "wrong_object", clauses = ["Whenever this creature deals combat damage to a player, if there are cards exiled with it, you may play one of them without paying its mana cost."] },
   { key = "evershrike", class = "missing_effect", clauses = ["You may put an Aura card with mana value X or less from your hand onto the battlefield attached to it."] },
   { key = "every hope shall vanish", class = "wrong_zone", clauses = ["Choose a nonland card from each of those hands.", "Those players discard those cards."] },
   { key = "every last vestige shall rot", class = "wrong_count", clauses = ["If you do, put each nonland permanent target player controls with mana value X or less on the bottom of its owner's library."] },
