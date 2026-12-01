@@ -366,9 +366,25 @@ export function removeOneCopy(entries: DeckEntry[], card: string | DeckEntry): D
 }
 
 export function addOneCopy(entries: DeckEntry[], name: string): DeckEntry[] {
-  const index = entries.findIndex((entry) => entry.name === name);
-  if (index === -1) return [...entries, { count: 1, name }];
-  return entries.map((entry, i) => i === index ? { ...entry, count: entry.count + 1 } : entry);
+  const selected = entries.findIndex((entry) => entry.name === name);
+  const unmarked: DeckEntry = { name, count: 1 };
+  if (selected === -1) return [...entries, unmarked];
+
+  const { sourcePrinting } = entries[selected];
+  if (sourcePrinting) unmarked.sourcePrinting = sourcePrinting;
+  const printingKey = deckEntryPrintingKey(unmarked);
+  const index = entries.findIndex((entry) =>
+    entry.finishIntent === undefined && deckEntryPrintingKey(entry) === printingKey,
+  );
+  if (index !== -1) {
+    return entries.map((entry, i) => i === index ? { ...entry, count: entry.count + 1 } : entry);
+  }
+
+  let groupEnd = selected + 1;
+  while (groupEnd < entries.length && deckEntryPrintingKey(entries[groupEnd]) === printingKey) {
+    groupEnd += 1;
+  }
+  return [...entries.slice(0, groupEnd), unmarked, ...entries.slice(groupEnd)];
 }
 
 export function removeCommandersFromMain(deck: ParsedDeck): ParsedDeck {

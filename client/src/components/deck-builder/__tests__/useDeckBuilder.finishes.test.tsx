@@ -5,6 +5,8 @@ import {
   installFifoWebLocks, resetSavedDeckLibraryForTests, uninstallWebLocks,
 } from "../../../test/helpers/webLocks";
 import { parseMtgaDeck } from "../../../services/deckParser";
+import { submitParsedDeck } from "../../../services/deckSubmission";
+import type { ScryfallCard } from "../../../services/scryfall";
 import { useDeckBuilder } from "../useDeckBuilder";
 
 const mocks = vi.hoisted(() => ({
@@ -13,10 +15,20 @@ const mocks = vi.hoisted(() => ({
   canonicalCardNames: vi.fn(async (names: string[]) => names),
   commanderEligible: vi.fn(async (_name: string) => false),
   partners: vi.fn(async (..._args: unknown[]) => [] as string[]),
+  printings: vi.fn(),
 }));
 
 vi.mock("../../../adapter/wasm-adapter", () => ({
-  getSharedAdapter: () => ({ canonicalCardNames: mocks.canonicalCardNames }),
+  getSharedAdapter: () => ({
+    canonicalCardNames: mocks.canonicalCardNames,
+    getCardFaceData: async () => ({ scryfall_oracle_id: "witness" }),
+    checkDeckPrintingsBounds: async () => undefined,
+    resolveDeckPrintingFinishes: async () => [{ foil: "standard" }],
+  }),
+}));
+vi.mock("../../../services/scryfall", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/scryfall")>(),
+  getCardPrintings: mocks.printings,
 }));
 vi.mock("../../../hooks/useDeckCardData", () => ({
   useDeckCardData: () => ({ cardDataCache: mocks.cache, cacheCards: mocks.cacheCards }),
@@ -44,6 +56,49 @@ afterEach(async () => {
   cleanup();
   uninstallWebLocks();
   await resetSavedDeckLibraryForTests();
+});
+
+it("submits a name-based addition as an unmarked copy of the imported art", async () => {
+  const name = "Eternal Witness";
+  mocks.printings.mockResolvedValueOnce([{
+    set: "cmm", collector_number: "286", games: ["paper"], finishes: ["foil", "nonfoil"],
+  }]);
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  act(() => result.current.handleImport(parseMtgaDeck(`Deck\n1 ${name} (CMM) 286 *F*`)));
+  act(() => result.current.handleAddCard({ name } as ScryfallCard));
+
+  const submitted = await submitParsedDeck(result.current.deck, { artChain: [], artOverrides: {} });
+  const art = { set_code: "cmm", collector_number: "286" };
+  expect(submitted.main_deck).toEqual([name, name]);
+  expect(submitted.printings).toEqual([
+    { section: "main_deck", name, count: 1, printing: { ...art, finish: { foil: "standard" } } },
+    { section: "main_deck", name, count: 1, printing: art },
+  ]);
+});
+
+it("returns a name-only commander to the first printing group as an unmarked copy", () => {
+  const name = "Squall, SeeD Mercenary";
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Commander", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  const deck = parseMtgaDeck([
+    "Commander", `1 ${name}`, "Deck", `2 ${name} (FIN) 243 *F*`, `1 ${name} (FIN) 547`,
+  ].join("\n"));
+  act(() => result.current.handleImport(deck));
+  expect(result.current.commanders).toEqual([name]);
+  const [marked, alternate] = result.current.deck.main;
+  expect(marked.finishIntent).toBe("foil");
+  expect(alternate.sourcePrinting?.collectorNumber).toBe("547");
+
+  act(() => result.current.handleRemoveCommander(name));
+  expect(result.current.commanders).toEqual([]);
+  expect(result.current.deck.main).toEqual([
+    marked,
+    { name, count: 1, sourcePrinting: marked.sourcePrinting },
+    alternate,
+  ]);
 });
 
 it("moves, saves, reopens and edits the requested finish independently", async () => {

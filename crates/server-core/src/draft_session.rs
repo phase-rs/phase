@@ -1622,26 +1622,20 @@ fn authorize_client_draft_action(seat: usize, action: DraftAction) -> Result<Dra
             card_instance_ids,
         }),
         // The seat is table authority and is overwritten with the authenticated
-        // one. The designation and companion are carried through, and fresh draft
-        // submissions carry owner art only.
+        // one. Submission data is carried through unchanged.
         DraftAction::SubmitDeck {
             main_deck,
             commanders,
             companion,
-            mut printings,
+            printings,
             ..
-        } => {
-            for row in &mut printings {
-                row.printing.finish = None;
-            }
-            Ok(DraftAction::SubmitDeck {
-                seat: seat as u8,
-                main_deck,
-                commanders,
-                companion,
-                printings,
-            })
-        }
+        } => Ok(DraftAction::SubmitDeck {
+            seat: seat as u8,
+            main_deck,
+            commanders,
+            companion,
+            printings,
+        }),
         // The seat is table authority and is overwritten with the
         // authenticated one; the pile and the decision are player data and are
         // carried through untouched. EXACTLY `Pick`'s contract above. The

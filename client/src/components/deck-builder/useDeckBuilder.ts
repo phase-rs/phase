@@ -871,8 +871,7 @@ export function useDeckBuilder({
   const handleRemoveCommander = useCallback((cardName: string) => {
     markDirty();
     setCommanders((prev) => prev.filter((n) => n !== cardName));
-    // CR 903.3: the inverse of `handleSetCommander`'s decrement. A card still
-    // present in main gains a copy on its first row rather than a DUPLICATE ROW.
+    // Restore a name-only copy from the commander slot.
     setDeck((prev) => ({
       ...prev,
       main: addOneCopy(prev.main, cardName),
