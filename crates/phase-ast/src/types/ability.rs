@@ -50417,6 +50417,18 @@ mod tests {
         assert_eq!(serde_json::from_str::<ChoiceType>(&json).unwrap(), distinct);
     }
 
+    #[test]
+    fn damage_target_filter_creature_only_serde_bare_string() {
+        // CreatureOnly is a unit variant serializing as a bare string "CreatureOnly".
+        let filter = DamageTargetFilter::CreatureOnly;
+        let json = serde_json::to_string(&filter).unwrap();
+        assert_eq!(json, r#""CreatureOnly""#);
+        assert_eq!(
+            serde_json::from_str::<DamageTargetFilter>(&json).unwrap(),
+            filter
+        );
+    }
+
     /// CR 106.6: `ManaSpendRestriction::is_coverage_supported` must classify each
     /// leaf by whether its lowered semantics are production-live today, and require
     /// every branch of an `Any` disjunction to be coverage-supported.
