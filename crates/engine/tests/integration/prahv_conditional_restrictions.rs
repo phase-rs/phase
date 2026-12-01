@@ -134,7 +134,7 @@ fn cast_before_combat_restricts_only_the_controller_attackers() {
     );
 }
 
-/// CR 601.3a: after the controller attacks, that controller cannot cast spells,
+/// CR 601.3: after the controller attacks, that controller cannot cast spells,
 /// while an opponent's otherwise-legal instant remains castable.
 #[test]
 fn attack_before_cast_restricts_only_the_controller_casts() {
@@ -183,7 +183,7 @@ fn attack_before_cast_restricts_only_the_controller_casts() {
 
     let mut controller_priority_state = runner.state().clone();
     controller_priority_state.waiting_for = WaitingFor::Priority { player: P0 };
-    // CR 500.4: mana empties when the precombat-main step ends. Restore real
+    // CR 500.5: mana empties when the precombat-main step ends. Restore real
     // mana in P0's post-declaration priority window so this negative query is
     // discriminating for Prahv rather than for affordability.
     controller_priority_state.players[P0.0 as usize].mana_pool =
@@ -194,7 +194,7 @@ fn attack_before_cast_restricts_only_the_controller_casts() {
     );
     let mut opponent_priority_state = runner.state().clone();
     opponent_priority_state.waiting_for = WaitingFor::Priority { player: P1 };
-    // CR 500.4: mana empties as the game advances from precombat main to
+    // CR 500.5: mana empties as the game advances from precombat main to
     // declare attackers. Model P1's later priority window with real mana in
     // the pool so the castability assertion tests Prahv, not affordability.
     opponent_priority_state.players[P1.0 as usize].mana_pool = ManaPool::from_units(white_mana(2));

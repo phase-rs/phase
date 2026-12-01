@@ -1204,7 +1204,7 @@ pub(crate) fn parse_per_player_conditional_prohibition(
         .ok()?
         .0;
 
-    // CR 601.3a: "... can't cast spells" — bare (untyped) cast-side prohibition.
+    // CR 601.3: "... can't cast spells" — bare (untyped) cast-side prohibition.
     if let Some(tail) = nom_tag_lower(rest, rest, "cast spells") {
         if tail.trim_end_matches('.').is_empty() {
             return Some(
