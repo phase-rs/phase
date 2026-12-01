@@ -88,6 +88,7 @@ let railTopPx = RAIL_TOP;
 let railSpan = CORNER_RAIL;
 // A Flex Layout drag of the panel sideways.
 let panelDragX = 0;
+let boardHeight: number | null = null;
 
 function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
@@ -173,6 +174,9 @@ function panelAnchorRect(anchor: HTMLElement) {
 function mockLayout() {
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.testid === "board-column") {
+      return new DOMRect(0, 0, window.innerWidth, boardHeight ?? window.innerHeight);
+    }
     if (this.dataset.flexZone === "actionRail") {
       return new DOMRect(railSpan.left, railTopPx, railSpan.right - railSpan.left, RAIL_HEIGHT);
     }
@@ -238,7 +242,7 @@ function board({ rail = true }: { rail?: boolean } = {}) {
   // GamePage renders the stack panel first and the action rail after it, both
   // children of the board column the rail is fixed to the bottom of.
   return (
-    <div data-testid="board-column">
+    <div data-testid="board-column" className="contain-paint">
       <StackDisplay effectiveMultiplayerBoardLayout="focused" />
       {rail && <div data-flex-zone="actionRail" />}
       <div data-player-hud="1" />
@@ -275,6 +279,7 @@ describe("StackDisplay with a stack taller than its room", () => {
     railTopPx = RAIL_TOP;
     railSpan = CORNER_RAIL;
     panelDragX = 0;
+    boardHeight = null;
     resizeObservers.length = 0;
     vi.stubGlobal("ResizeObserver", ControlledResizeObserver);
     mockLayout();
@@ -295,6 +300,25 @@ describe("StackDisplay with a stack taller than its room", () => {
   });
 
   describe("bounds", () => {
+    it.each([true, false])("follows the board shrinking beside the rail, rail present: %s", (rail) => {
+      usePreferencesStore.setState({ stackDockSide: "left" });
+      seed(DEEP_STACK);
+      render(board({ rail }));
+      expect(panelHeight()).toBe(DEEP_INSET_HEIGHT);
+      // Opening the landscape log changes only the board. In particular, no
+      // overlapping rail can supply a bottom edge for the left-docked panel.
+      boardHeight = 240;
+      const columnObservers = observersOf(screen.getByTestId("board-column"));
+      expect(columnObservers).toHaveLength(1);
+      act(() => columnObservers[0].callback([], {} as ResizeObserver));
+      expect(panelTop()).toBe(VIEWPORT_INSET);
+      expect(panelTop() + panelHeight()).toBe(boardHeight - VIEWPORT_INSET);
+      expect(pileScroller()).toHaveClass("overflow-y-auto");
+      expectScrolledToEnd();
+      boardHeight = null;
+      act(() => columnObservers[0].callback([], {} as ResizeObserver));
+      expect(panelHeight()).toBe(DEEP_INSET_HEIGHT);
+    });
     it("ends a deep panel above the rail under it and scrolls its pile to the entry that resolves next", () => {
       seed(DEEP_STACK);
       render(board());

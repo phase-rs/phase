@@ -23,6 +23,14 @@ export type DraggableTarget =
   | { kind: "widget"; key: FlexWidgetKey }
   | { kind: "opponentHud"; tableSize: FlexTableSize };
 
+/** Allowed translations relative to the widget's untransformed anchor. */
+export interface WidgetOffsetBounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
 /** Props to spread onto the inner `motion.div` that wraps a widget's content.
  *  `x`/`y` apply the persisted offset at all times (so a customized layout
  *  survives normal play); `drag` is enabled only in Flex Layout edit mode. */
@@ -77,7 +85,7 @@ function useTargetScale(target: DraggableTarget): number {
  * the call site decides which node to wrap so existing transforms (e.g. a HUD's
  * `-translate-x-1/2`) on the outer node are never clobbered.
  */
-export function useDraggableWidget(target: DraggableTarget): DraggableWidgetProps {
+export function useDraggableWidget(target: DraggableTarget, offsetBounds?: WidgetOffsetBounds): DraggableWidgetProps {
   const flexEditMode = useUiStore((s) => s.flexEditMode);
   const offset = useTargetOffset(target);
   const scale = useTargetScale(target);
@@ -85,17 +93,19 @@ export function useDraggableWidget(target: DraggableTarget): DraggableWidgetProp
   const x = useMotionValue(offset?.dx ?? 0);
   const y = useMotionValue(offset?.dy ?? 0);
   const [dragging, setDragging] = useState(false);
+  const { left, right, top, bottom } = offsetBounds ?? {};
 
-  // Seed/re-sync the motion values from the persisted offset (a preset apply or
-  // reset returns the widget home), THEN visually clamp into the viewport so a
-  // cloud-synced offset from a larger monitor can't strand it off-screen. Both
-  // steps must live in ONE layout effect: a separate passive re-sync would run
-  // after this and overwrite the clamp. The clamp adjusts the motion values
-  // only — it must NOT persist, or it would wrongly flip activePreset to
-  // "custom" on load.
+  // Re-apply the saved preference before fitting the rendered offset. Board
+  // growth restores a customization that was temporarily bounded on a phone.
+  // Neither this fit nor the legacy viewport recovery writes preferences.
   useLayoutEffect(() => {
     x.set(offset?.dx ?? 0);
     y.set(offset?.dy ?? 0);
+    if (left !== undefined && right !== undefined && top !== undefined && bottom !== undefined) {
+      x.set(Math.max(left, Math.min(right, x.get())));
+      y.set(Math.max(top, Math.min(bottom, y.get())));
+      return;
+    }
     const el = ref.current;
     if (!el || offset == null) return;
     const rect = el.getBoundingClientRect();
@@ -111,7 +121,7 @@ export function useDraggableWidget(target: DraggableTarget): DraggableWidgetProp
     if (rect.bottom < VIEWPORT_MARGIN) cy += VIEWPORT_MARGIN - rect.bottom;
     if (cx !== x.get()) x.set(cx);
     if (cy !== y.get()) y.set(cy);
-  }, [offset?.dx, offset?.dy, offset, x, y]);
+  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom]);
 
   const persist = useCallback(
     (next: WidgetOffset) => {

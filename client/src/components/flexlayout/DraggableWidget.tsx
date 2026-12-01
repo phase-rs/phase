@@ -3,6 +3,7 @@ import { motion, useTransform } from "framer-motion";
 import {
   useDraggableWidget,
   type DraggableTarget,
+  type WidgetOffsetBounds,
 } from "../../hooks/useDraggableWidget.ts";
 import { type FlexScaleKey } from "../../stores/preferencesStore.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
@@ -24,6 +25,8 @@ interface DraggableWidgetProps {
   resizeCorner?: "br" | "bl";
   /** A temporary home position, without overwriting the saved expanded offset. */
   offsetMode?: "saved" | "home";
+  /** Optional board-relative translation bounds; saved preferences stay intact. */
+  offsetBounds?: WidgetOffsetBounds;
   children: React.ReactNode;
 }
 
@@ -42,6 +45,7 @@ export function DraggableWidget({
   scaleKey,
   resizeCorner,
   offsetMode = "saved",
+  offsetBounds,
   children,
 }: DraggableWidgetProps) {
   const {
@@ -57,7 +61,7 @@ export function DraggableWidget({
     x,
     y,
     scale,
-  } = useDraggableWidget(target);
+  } = useDraggableWidget(target, offsetBounds);
   const dragEnabled = offsetMode === "saved" && drag;
   // Counter-translate a ghost outline to the docked home position: the node is
   // transformed by `translate(x,y) scale(s)`, so the ghost's own translate lands
@@ -70,6 +74,7 @@ export function DraggableWidget({
       ref={ref}
       data-flex-zone={flexZone}
       drag={dragEnabled}
+      dragConstraints={offsetBounds}
       dragMomentum={dragMomentum}
       dragElastic={dragElastic}
       onDragStart={onDragStart}
