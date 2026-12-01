@@ -1579,6 +1579,8 @@ const STATE_REDELIVERY_TICK_MS = 5_000;
 /** Navigation never waits on a peer. Retain terminal delivery ownership only
  * for this bounded grace period after the UI releases the adapter. */
 const TERMINAL_DISPOSAL_GRACE_MS = 3_000;
+/** Final farewell encoding must not make an explicit release unbounded. */
+const TERMINAL_FAREWELL_GRACE_MS = 250;
 
 /**
  * Cadence of the host's own publication retry. A host snapshot read that failed after
@@ -1645,6 +1647,7 @@ export class P2PHostAdapter implements EngineAdapter {
     timer: ReturnType<typeof setTimeout>;
     recipients: ReadonlySet<PlayerId>;
   } | null = null;
+  private roomReleased = false;
   /** This session's identity in `sharedEngineHost`. */
   private readonly engineClaim = Symbol("p2p-host-engine-claim");
 
@@ -2210,7 +2213,7 @@ export class P2PHostAdapter implements EngineAdapter {
 
   /** Persist the host authority as the engine's opaque trusted envelope. */
   private async persistAuthoritativeState(): Promise<void> {
-    if (!this.ownsAuthority()) return;
+    if (this.disposed || !this.ownsAuthority()) return;
     if (this.nativeBridge) return;
     if (!this.gameId) return;
     try {
@@ -4594,6 +4597,7 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   private async publishHostSnapshotInner(result: SubmitResult): Promise<boolean> {
+    if (this.disposed) return false;
     // Anything an earlier failed publication left behind goes out first and in the
     // same frame, so the host's store sees every accepted transition's events once.
     const transitions = [...this.unpublishedHostTransitions, result];
@@ -4946,6 +4950,18 @@ export class P2PHostAdapter implements EngineAdapter {
     this.disposed = true;
     this.unsubscribeHostConnections();
     this.listeners = [];
+    this.disarmHostPublicationRetry();
+    // Delivery below uses frozen views/results only. Release the worker and
+    // engine claim now, before another page can restore a local game.
+    const owner = this.wasmHostOwner;
+    this.wasmHostOwner = null;
+    if (sharedEngineHost === this.engineClaim) {
+      sharedEngineHost = null;
+      if (owner) void this.wasm.releaseHostSession(true, owner);
+    } else {
+      if (owner) void this.wasm.releaseHostSession(false, owner);
+      else void this.wasm.releaseHostSession(false);
+    }
     if (!this.nativeBridge && this.terminalResult !== null && this.ownsAuthority()) {
       const recipients = new Set(
         [...this.guestSessions.keys(), ...this.pendingTerminalReconnectAcks.keys()]
@@ -4954,12 +4970,31 @@ export class P2PHostAdapter implements EngineAdapter {
       if (recipients.size > 0) {
         this.terminalDisposal = {
           recipients,
-          timer: setTimeout(() => this.disposeResources(), TERMINAL_DISPOSAL_GRACE_MS),
+          timer: setTimeout(() => this.expireTerminalDisposal(), TERMINAL_DISPOSAL_GRACE_MS),
         };
         return;
       }
     }
     this.disposeResources();
+  }
+
+  private expireTerminalDisposal(): void {
+    const disposal = this.terminalDisposal;
+    if (!disposal) return;
+    if (!this.roomReleased) {
+      this.disposeResources();
+      return;
+    }
+    // Receipt delivery had its full grace period. On explicit release a live
+    // guest must learn this is permanent before the peer is destroyed. Use
+    // the existing session FIFO, not the delivery FIFO a state send may hold.
+    disposal.timer = setTimeout(() => this.disposeResources(), TERMINAL_FAREWELL_GRACE_MS);
+    const sessions = new Set([...this.guestSessions.values(), ...this.pendingReconnectSessions.values()]);
+    void Promise.all([...sessions].map((session) =>
+      this.send(session, { type: "host_left", reason: "Host left the game" }),
+    )).finally(() => {
+      if (this.terminalDisposal === disposal) this.disposeResources();
+    });
   }
 
   /** Physical teardown follows exact receipts or the bounded disposal deadline. */
@@ -5014,23 +5049,6 @@ export class P2PHostAdapter implements EngineAdapter {
     // intentionally not an abandonment: a remount/reload reconnects with the
     // stored local tokens. Explicit termination below sends AbandonGame.
     this.nativeBridge?.dispose();
-    // Release only what this session owns. A private engine is disposed as
-    // before; a shared one keeps its worker and card DB and has its state
-    // cleared only when this adapter is the recorded claimant — so a stale or
-    // never-started host cannot wipe a live claimant's game (or a local game
-    // that was never a host's to begin with). Idempotent: `dispose()` really is
-    // called twice on the same instance (GameProvider disposes directly, then
-    // `gameStore.reset()` disposes it again), and the second pass takes the
-    // unclaimed branch. Fire-and-forget from a synchronous `dispose()`.
-    const owner = this.wasmHostOwner;
-    this.wasmHostOwner = null;
-    if (sharedEngineHost === this.engineClaim) {
-      sharedEngineHost = null;
-      if (owner) void this.wasm.releaseHostSession(true, owner);
-    } else {
-      if (owner) void this.wasm.releaseHostSession(false, owner);
-      else void this.wasm.releaseHostSession(false);
-    }
     releaseP2PHostLease(this.authority);
     // Close the broker only when the adapter owns it. When the multiplayer
     // store owns the broker (externally managed), it survives adapter disposal
@@ -5056,9 +5074,10 @@ export class P2PHostAdapter implements EngineAdapter {
       this.dispose();
       return;
     }
-    // A committed result, not host_left, owns terminal teardown. A farewell
-    // here could make the guest terminate before its queued statement arrives.
+    // Prefer the committed result and its receipt. Only an explicit release
+    // that exhausts the drain deadline falls back to the permanent farewell.
     if (!this.nativeBridge && this.terminalResult !== null) {
+      this.roomReleased = true;
       if (this.gameId) void clearP2PHostSession(this.gameId);
       this.dispose();
       return;
@@ -5165,6 +5184,9 @@ export class P2PHostAdapter implements EngineAdapter {
       this.recordTerminalReceipt(pid, sourceSession, msg.result);
       return;
     }
+    // During a receipt drain only ACKs/receipts may drive delivery; no guest
+    // request (including takebacks) may touch the engine released to local play.
+    if (this.disposed) return;
     const pid = this.authenticatedGuestPlayerId(sourceSession, msg);
     if (pid === null) return;
     const session = sourceSession;
@@ -5772,6 +5794,9 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.terminalResult !== null) {
       const retained = this.browserPublishedViews.get(pid);
       if (retained?.revision === this.terminalResult.revision) return retained;
+      if (this.disposed) {
+        throw hostDisposedError();
+      }
     }
     while (this.ownsAuthority()) {
       const revision = this.authoritativeRevision;

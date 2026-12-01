@@ -1151,8 +1151,19 @@ export class WasmAdapter
     this.assertInitialized("restoreState");
     await this.requireCardDb();
     const json = JSON.stringify(state);
-    if (this.engine) await this.engine.restoreState(json);
-    else await this.fallback!.restoreState(json);
+    try {
+      if (this.engine) await this.engine.restoreState(json);
+      else await this.fallback!.restoreState(json);
+    } catch (error) {
+      // The restore ingress has a legacy string refusal, unlike init's typed
+      // envelope. Normalize it once for worker and main-thread callers: this
+      // says nothing about the saved data's compatibility.
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === "restore_game_state refused: undo is disabled in multiplayer sessions") {
+        throw new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, message, false);
+      }
+      throw error;
+    }
     this.invalidateAiDecisionDiagnostics();
   }
 

@@ -1,17 +1,30 @@
+import { createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import "../../i18n";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
-import type { GameAction, GameEvent, PhaseStop, SubmitResult } from "../../adapter/types";
-import type { WasmAdapter } from "../../adapter/wasm-adapter";
+import { persistedGameStateView, type GameAction, type GameEvent, type PhaseStop, type SubmitResult } from "../../adapter/types";
+import { getSharedAdapter, type WasmAdapter } from "../../adapter/wasm-adapter";
 import { formatMetadata } from "../../data/formatRegistry";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import type { PeerSession } from "../../network/peer";
 import { decodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
+import { GameProvider } from "../../providers/GameProvider";
+import { loadCheckpoints, loadGame, saveCheckpoints, saveResumableGameStrict } from "../../services/gamePersistence";
+import { useGameStore } from "../../stores/gameStore";
+import { useUiStore } from "../../stores/uiStore";
 
 function gate() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
+}
+
+async function nextTurn(): Promise<void> {
+  const turn = gate();
+  setTimeout(turn.resolve, 0);
+  await turn.promise;
 }
 
 function requirePremise(value: unknown, message: string): asserts value {
@@ -94,6 +107,9 @@ type GuestReport = {
   completions: number;
   stateAcks: Array<{ revision: number; completedRequestId?: number }>;
   terminalWireOrder: Array<{ type: string; envelope: number }>;
+  roomClosures: string[];
+  reconnectAttempts: number[];
+  terminated: boolean;
 };
 
 function callGuest<T = void>(method: string, args: unknown[] = []): Promise<T> {
@@ -102,7 +118,93 @@ function callGuest<T = void>(method: string, args: unknown[] = []): Promise<T> {
 }
 
 type GuestPreferencePoint = "guest-queued-preference" | "guest-queued-preference-lost-reply" | "guest-persist-preference" | "guest-persist-preference-lost-terminal";
-type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-before-ack" | "completion-ack-host-terminate" | "completion-ack-host-exit-timeout";
+type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-before-ack" | "completion-ack-host-terminate" | "completion-ack-host-exit-timeout"
+  | "completion-ack-host-terminate-timeout" | "completion-ack-host-exit-local-restore" | "completion-ack-host-exit-local-busy";
+
+/** A valid, distinct local game saved by the real worker before it hosts P2P.
+ * Mount the production provider at that game's existing URL, not a replacement
+ * restore/clear implementation. Full control prevents automatic local passes. */
+async function prepareLocalSave(wasm: WasmAdapter) {
+  requirePremise(wasm === getSharedAdapter(), "the memory-constrained host uses the local singleton");
+  await wasm.initialize();
+  const worker = wasm.getEngineClient();
+  requirePremise(worker, "the shared-worker path is active, not main-thread fallback");
+  const config = { ...formatMetadata("Limited")!.default_config, allow_debug_actions: true };
+  await wasm.initializeGame({ player: deck.player, opponent: deck.player }, config, 2, undefined, 0);
+  for (let step = 0; step < 8; step++) {
+    const waiting = (await wasm.getState()).waiting_for;
+    if (waiting.type === "Priority") break;
+    if (waiting.type === "MulliganDecision") {
+      const player = waiting.data.pending.find((candidate) =>
+        !waiting.data.declared?.some((declared) => declared.player === candidate.player));
+      requirePremise(player, "a local mulligan seat is undeclared");
+      await wasm.submitAction({ type: "MulliganDecision", data: { choice: { type: "Keep" } } }, player.player);
+    } else if (waiting.type === "ChooseStartingPlayer") {
+      await wasm.submitAction({ type: "ChooseStartingPlayer", data: { player: 0 } }, waiting.data.player);
+    } else throw new Error(`Unexpected local opening decision: ${waiting.type}`);
+  }
+  requirePremise((await wasm.getState()).waiting_for.type === "Priority", "the local save is a live priority decision");
+  const checkpoint = JSON.parse(await wasm.exportPersistenceState());
+  await wasm.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: 0, life: 17 } } }, 0);
+  const saved = JSON.parse(await wasm.exportPersistenceState());
+  const gameId = "settlement-local-save";
+  await saveResumableGameStrict(gameId, saved);
+  await saveCheckpoints(gameId, [checkpoint]);
+  const checkpoints = await loadCheckpoints(gameId);
+  requirePremise(checkpoints.length === 1 && await loadGame(gameId), "save and undo checkpoint exist in IndexedDB before hosting");
+  await wasm.resetGameState();
+  let root: Root | null = null;
+  const report = {
+    sharedWorker: true,
+    status: "pending",
+    error: "",
+    resetNotified: false,
+    drainOpenAtRestore: false,
+    completionAckHeldAtRestore: false,
+    resumedLife: null as number | null,
+    savedLife: null as number | null,
+    checkpointsPreserved: false,
+    workerSurvived: false,
+    localLifeAfterDrain: null as number | null,
+  };
+  return {
+    report,
+    mount: async () => {
+      useUiStore.setState({ fullControl: true });
+      history.replaceState(null, "", `/game/${gameId}?mode=local`);
+      const container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      root.render(createElement(GameProvider, {
+        gameId: location.pathname.split("/")[2],
+        mode: "local",
+        children: createElement("p", null, "Saved local game"),
+        onResumeReset: () => { report.resetNotified = true; },
+        onNoDeck: (reason) => {
+          report.error = reason ?? "";
+          report.status = report.resetNotified ? "reset" : "refused";
+        },
+      }));
+      await until(() => report.status !== "pending" || useGameStore.getState().gameId === gameId);
+      if (report.status === "pending") report.status = "resumed";
+      const state = useGameStore.getState();
+      report.resumedLife = state.gameId === gameId ? state.gameState?.players[0].life ?? null : null;
+      // Let the provider's failure branch enqueue its real clear before reading.
+      await nextTurn();
+      const retained = await loadGame(gameId);
+      report.savedLife = retained ? persistedGameStateView(retained).players[0].life : null;
+      report.checkpointsPreserved = JSON.stringify(await loadCheckpoints(gameId)) === JSON.stringify(checkpoints);
+      report.workerSurvived = wasm.getEngineClient() === worker;
+    },
+    afterDrain: async () => {
+      report.localLifeAfterDrain = (await wasm.getState()).players[0].life;
+    },
+    unmount: () => {
+      root?.unmount();
+      root = null;
+    },
+  };
+}
 
 /** Hold a real IndexedDB lock, not a replacement persistence implementation.
  * The host's terminal read queues behind it only after the closing check and
@@ -153,6 +255,8 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
   const outcome = { status: "pending", error: "", events: [] as GameEvent[] };
   let submission: Promise<void> | null = null;
   let completions = 0;
+  const roomClosures: string[] = [];
+  const reconnectAttempts: number[] = [];
   const startSubmission = (action: GameAction, actor: number) => {
     channel.sent.length = 0;
     submission = guest.submitAction(action, actor).then((result) => {
@@ -167,6 +271,8 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
     });
   };
   guest.onEvent((event) => {
+    if (event.type === "gameOver") roomClosures.push(event.reason);
+    if (event.type === "reconnecting") reconnectAttempts.push(event.attempt);
     if (event.type === "terminalResult") {
       acceptedTerminals.push(event.result);
       terminalAttempt.resolve();
@@ -196,6 +302,7 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
     finalBoardCommitment: async () => p2pFinalStateCommitment(await guest.getState()),
     phaseStops: async () => (await guest.getState()).phase_stops?.[1] ?? [],
     retainedTerminal: (key: P2PTerminalResult["key"]) => loadP2PTerminalResult(key),
+    closeChannel: () => channel.simulateClose(),
     drain: async () => {
       if (acceptedTerminals.length > 0) {
         // terminate() queues its farewell after the receipt. Wait for its
@@ -212,7 +319,12 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
       const stateAcks = (channel.sent as P2PMessage[]).filter((frame) => frame.type === "state_ack");
       const terminalWireOrder = channel.relayedFrames.filter((frame) =>
         frame.type === "terminal_result_receipt" || frame.type === "disconnect");
-      return { outcome, order, acceptedTerminals, receipts, completions, stateAcks, terminalWireOrder, requestId: request?.type === "action" ? request.requestId : undefined };
+      return {
+        outcome, order, acceptedTerminals, receipts, completions, stateAcks, terminalWireOrder,
+        roomClosures, reconnectAttempts,
+        terminated: Reflect.get(guest, "terminated") === true,
+        requestId: request?.type === "action" ? request.requestId : undefined,
+      };
     },
     dispose: () => guest.dispose(),
   });
@@ -605,6 +717,8 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
   const releaseAmbient = gate();
   const guestProjectionEntered = gate();
   const releaseGuestProjection = gate();
+  const localSave = point === "completion-ack-host-exit-local-restore" || point === "completion-ack-host-exit-local-busy"
+    ? await prepareLocalSave(wasm) : null;
   try {
     await host.initialize();
     connect(hostChannel as unknown as TransportConnection);
@@ -675,7 +789,8 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     hostChannel.sent.length = 0;
     const passEvents: GameEvent[] = [];
     const hostExit = point === "completion-ack-host-exit" || point === "completion-ack-host-exit-before-ack"
-      || point === "completion-ack-host-terminate" || point === "completion-ack-host-exit-timeout";
+      || point === "completion-ack-host-terminate" || point === "completion-ack-host-exit-timeout"
+      || point === "completion-ack-host-terminate-timeout" || localSave !== null;
     const delivery = host as unknown as {
       deliveryQueue: Promise<void>;
       redeliveryTimer: number | null;
@@ -685,6 +800,7 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       issuedTerminalResults: Map<number, P2PTerminalResult>;
       terminalResultReceipts: Set<number>;
       disposed: boolean;
+      terminalDisposal: unknown;
     };
     if (hostExit) {
       // No periodic recovery is possible in this schedule. Both the first
@@ -823,8 +939,10 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       requirePremise(held.length === 1 && held[0].completedRequestId === echo.requestId && held[0].revision === issued.revision, "exactly the finishing reply's real completion ACK is delayed");
       requirePremise(settled.outcome.status === "resolved" && settled.completions === 1, "the finishing reply reached the guest and resolved exactly once before its ACK");
       requirePremise(await callGuest<string>("finalBoardCommitment") === issued.finalStateCommitment, "the guest already holds the committed final board");
-      const beforeAck = point === "completion-ack-host-exit-before-ack";
-      const unresponsive = point === "completion-ack-host-exit-timeout";
+      const localRestore = point === "completion-ack-host-exit-local-restore";
+      const beforeAck = point === "completion-ack-host-exit-before-ack" || localRestore;
+      const explicitTimeout = point === "completion-ack-host-terminate-timeout";
+      const unresponsive = point === "completion-ack-host-exit-timeout" || explicitTimeout;
       const session = delivery.guestSessions.get(1);
       requirePremise(session, "the finishing guest still owns its production session");
       const send = session.send.bind(session);
@@ -858,6 +976,14 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
         receiptBeforeSessionClose = delivery.terminalResultReceipts.has(1);
         close(reason);
       };
+      if (point === "completion-ack-host-exit-local-busy") {
+        // Exercise the occupied restore separately from disposal. The engine
+        // must refuse it without the provider deleting this unrelated save.
+        await localSave!.mount();
+        localSave!.unmount();
+        await nextTurn();
+        requirePremise((await originalSnapshot()).state.waiting_for.type === "GameOver", "refusing local restore leaves the hosted game intact");
+      }
       try {
         if (!beforeAck && !unresponsive) {
           await callGuest("releaseCompletionAcks");
@@ -881,7 +1007,7 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
           // Production lifecycle boundary: navigation unmounts GameProvider,
           // then gameStore.reset disposes the same adapter again. Explicit
           // room release instead enters terminateGame.
-          if (point === "completion-ack-host-terminate") void host.terminateGame();
+          if (point === "completion-ack-host-terminate" || explicitTimeout) void host.terminateGame();
           else {
             host.dispose();
             host.dispose();
@@ -893,6 +1019,13 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
         document.body.append(button);
         Reflect.set(globalThis, "settlementHostExitReady", true);
         await exit.promise;
+        if (localRestore) {
+          const report = localSave!.report;
+          report.drainOpenAtRestore = hostChannel.open && delivery.terminalDisposal !== null;
+          report.completionAckHeldAtRestore = delivery.settlementEchoes.has(1);
+          requirePremise(report.drainOpenAtRestore && report.completionAckHeldAtRestore, "local restore runs during an open drain with the finishing ACK still owed");
+          await localSave!.mount();
+        }
         if (beforeAck) {
           await callGuest("releaseCompletionAcks");
           await stateSendEntered.promise;
@@ -907,6 +1040,12 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
         await until(() => !hostChannel.open);
         const teardownMs = performance.now() - exitAt;
         await hostChannel.getSentMessages();
+        if (localRestore && localSave!.report.status === "resumed") await localSave!.afterDrain();
+        if (explicitTimeout) {
+          // The fake transport does not propagate close automatically. Deliver
+          // the actual loss now and observe the production reconnect decision.
+          await callGuest("closeChannel");
+        }
         const afterAck = await callGuest<GuestReport>("report");
         const retainedTerminal = await callGuest<P2PTerminalResult | null>("retainedTerminal", [issued.key]);
         return {
@@ -931,6 +1070,10 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
           hostAcknowledged: receiptBeforeSessionClose,
           hostDisposed: delivery.disposed && !hostChannel.open,
           periodicRecoveryDisabled: delivery.redeliveryTimer === null,
+          roomClosures: afterAck.roomClosures,
+          reconnectAttempts: afterAck.reconnectAttempts,
+          guestTerminated: afterAck.terminated,
+          localResume: localSave?.report ?? null,
         };
       } finally {
         releaseStateSend.resolve();
@@ -973,6 +1116,7 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     releaseGuestProjection.resolve();
     wasm.getSnapshot = originalSnapshot;
     wasm.getViewerTransitionSnapshot = originalProjection;
+    localSave?.unmount();
     await callGuest("dispose").catch(() => {});
     host.dispose();
   }

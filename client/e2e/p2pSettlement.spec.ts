@@ -110,6 +110,22 @@ type SettlementReport = {
     hostAcknowledged: boolean;
     hostDisposed: boolean;
     periodicRecoveryDisabled: boolean;
+    roomClosures: string[];
+    reconnectAttempts: number[];
+    guestTerminated: boolean;
+    localResume: null | {
+      sharedWorker: boolean;
+      status: string;
+      error: string;
+      resetNotified: boolean;
+      drainOpenAtRestore: boolean;
+      completionAckHeldAtRestore: boolean;
+      resumedLife: number | null;
+      savedLife: number | null;
+      checkpointsPreserved: boolean;
+      workerSurvived: boolean;
+      localLifeAfterDrain: number | null;
+    };
   };
   prematureTerminals: number;
   statusBeforeFinalPublication: string;
@@ -126,11 +142,12 @@ type SettlementReport = {
   terminalIndex: number;
 };
 
-for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass", "completion-ack-host-exit", "completion-ack-host-exit-before-ack", "completion-ack-host-terminate", "completion-ack-host-exit-timeout", "guest-queued-preference", "guest-queued-preference-lost-reply", "guest-persist-preference", "guest-persist-preference-lost-terminal"] as const) {
+for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass", "completion-ack-host-exit", "completion-ack-host-exit-before-ack", "completion-ack-host-terminate", "completion-ack-host-exit-timeout", "completion-ack-host-terminate-timeout", "completion-ack-host-exit-local-restore", "completion-ack-host-exit-local-busy", "guest-queued-preference", "guest-queued-preference-lost-reply", "guest-persist-preference", "guest-persist-preference-lost-terminal"] as const) {
   const lostReply = point === "guest-queued-preference-lost-reply";
   const guestPreference = point === "guest-queued-preference" || lostReply || point === "guest-persist-preference" || point === "guest-persist-preference-lost-terminal";
   const hostExit = point === "completion-ack-host-exit" || point === "completion-ack-host-exit-before-ack"
-    || point === "completion-ack-host-terminate" || point === "completion-ack-host-exit-timeout";
+    || point === "completion-ack-host-terminate" || point === "completion-ack-host-exit-timeout"
+    || point === "completion-ack-host-terminate-timeout" || point === "completion-ack-host-exit-local-restore" || point === "completion-ack-host-exit-local-busy";
   test(hostExit
     ? `terminal delivery survives production host teardown without a sweep: ${point}`
     : lostReply
@@ -148,6 +165,12 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
     const guestPage = await guestContext.newPage();
     const report = await (async () => {
       try {
+        if (point === "completion-ack-host-exit-local-restore" || point === "completion-ack-host-exit-local-busy") {
+          // Exercise getHostAdapter's actual memory-constrained-device branch.
+          await page.addInitScript(() => {
+            Object.defineProperty(Reflect.get(globalThis, "navigator"), "userAgent", { value: "Android Mobile" });
+          });
+        }
         for (const endpoint of [page, guestPage]) {
           await endpoint.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
         }
@@ -181,8 +204,13 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
         if (hostExit) {
           await page.waitForFunction(() => Reflect.get(globalThis, "settlementHostExitReady") === true);
           await page.getByRole("button", { name: "Return to Menu" }).click();
-          await expect(page.getByText("Menu", { exact: true })).toBeVisible();
-          await expect(page).toHaveURL(/\/\?view=menu$/);
+          if (point === "completion-ack-host-exit-local-restore") {
+            await expect(page.getByText("Saved local game", { exact: true })).toBeVisible();
+            await expect(page).toHaveURL(/\/game\/settlement-local-save\?mode=local$/);
+          } else {
+            await expect(page.getByText("Menu", { exact: true })).toBeVisible();
+            await expect(page).toHaveURL(/\/\?view=menu$/);
+          }
         }
         return await proof;
       } finally {
@@ -285,7 +313,9 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
     }
     if (hostExit) {
       const exit = report.hostExit!;
-      const deferredAck = point === "completion-ack-host-exit-before-ack" || point === "completion-ack-host-exit-timeout";
+      const explicitTimeout = point === "completion-ack-host-terminate-timeout";
+      const localRestore = point === "completion-ack-host-exit-local-restore";
+      const deferredAck = point === "completion-ack-host-exit-before-ack" || point === "completion-ack-host-exit-timeout" || explicitTimeout || localRestore;
       expect(exit).toBeDefined();
       expect(exit.initialTerminalDeferred, "the initial terminal check ran before the held completion ACK").toBe(true);
       expect(exit.hostTerminalEmitted).toBe(true);
@@ -305,8 +335,13 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
       expect(exit.teardownMs, "a missing ACK/receipt cannot keep resources alive indefinitely").toBeLessThan(10_000);
       expect(exit.completions).toBe(1);
       expect(report.outcome.status, report.outcome.error).toBe("resolved");
-      if (point === "completion-ack-host-exit-timeout") {
+      if (point === "completion-ack-host-exit-timeout" || explicitTimeout) {
         expect(exit.teardownMs, "the grace deadline, not immediate cancellation, ends an unresponsive delivery").toBeGreaterThanOrEqual(2_500);
+        if (explicitTimeout) {
+          expect(exit.roomClosures, "an open guest receives the permanent room-close signal at the explicit-release deadline").toEqual(["Host left the game"]);
+          expect(exit.guestTerminated).toBe(true);
+          expect(exit.reconnectAttempts, "closing the channel after host_left must not start reconnecting").toEqual([]);
+        }
         expect(exit.receiptBeforeSessionClose).toBe(false);
         expect(exit.hostAcknowledged).toBe(false);
         expect(exit.acceptedTerminals).toEqual([]);
@@ -323,6 +358,28 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
       expect(exit.receipts).toEqual([exit.issuedTerminal]);
       expect(exit.receiptBeforeSessionClose, "the host must validate the receipt before closing the production PeerSession").toBe(true);
       expect(exit.hostAcknowledged).toBe(true);
+      if (point === "completion-ack-host-terminate") {
+        expect(exit.roomClosures, "healthy explicit release must deliver the committed result, not host_left").toEqual([]);
+      }
+      if (localRestore || point === "completion-ack-host-exit-local-busy") {
+        const local = exit.localResume!;
+        expect(local.sharedWorker).toBe(true);
+        expect(local.workerSurvived).toBe(true);
+        expect(local.resetNotified, "busy is not evidence of an incompatible save").toBe(false);
+        expect(local.savedLife, "the separate local save survives host teardown and restore refusal").toBe(17);
+        expect(local.checkpointsPreserved).toBe(true);
+        if (localRestore) {
+          expect(local.drainOpenAtRestore).toBe(true);
+          expect(local.completionAckHeldAtRestore).toBe(true);
+          expect(local.status, local.error).toBe("resumed");
+          expect(local.resumedLife).toBe(17);
+          expect(local.localLifeAfterDrain, "late transport cleanup cannot reset the resumed local worker").toBe(17);
+        } else {
+          expect(local.status).toBe("refused");
+          expect(local.error).toBe("restore_game_state refused: undo is disabled in multiplayer sessions");
+          expect(local.resumedLife).toBeNull();
+        }
+      }
     }
     if (point === "after-pass") {
       expect(report.laterPreference).not.toBeNull();
