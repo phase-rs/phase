@@ -54,7 +54,15 @@ it("keeps a shared base sheen beneath all three foil sweeps", () => {
     /\.card-foil-overlay(?:\[data-card-foil="(etched|surge)"\])?\s*\{([^{}]*)\}/g,
   )];
   expect(bases.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched", "surge"]);
-  expect(bases[0][2]).toMatch(/--foil-sheen:\s*linear-gradient\(/);
+  const sheen = bases[0][2].match(/--foil-sheen:\s*linear-gradient\(115deg,([^;]+)\);/);
+  expect(sheen).not.toBeNull();
+  const alphas = [...sheen![1].matchAll(/#[\da-f]{6}([\da-f]{2})\b/gi)]
+    .map(([, alpha]) => Number.parseInt(alpha, 16));
+  expect(alphas).toHaveLength(3);
+  for (const [index, original] of [0x12, 0x0b, 0x14].entries()) {
+    expect(alphas[index]).toBeGreaterThanOrEqual(original * 2.5);
+    expect(alphas[index]).toBeLessThanOrEqual(original * 3);
+  }
   for (const [, , declarations] of bases) {
     expect(declarations).toMatch(/background(?:-image)?:[^;]*var\(--foil-sheen\)/);
   }
@@ -96,6 +104,54 @@ it("keeps the base visible while hiding the moving sweep and highlight for reduc
   const reduced = stylesheet.split("@media (prefers-reduced-motion: reduce)")[1];
   expect(reduced).toMatch(/\.card-foil-overlay\[data-foil-motion\]\s*\{[^}]*opacity: \.7;/);
   expect(reduced).toMatch(/\.card-foil-overlay::before,\s*\.card-foil-overlay > span\s*\{\s*display: none;/);
+  expect(reduced).not.toMatch(/background|--foil-sheen/);
+});
+
+it("spreads sequential object IDs across phases and periods and preserves timing across renders", async () => {
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  const ids = [41, 42, 43];
+  const card = (id: number, alt: string) =>
+    <CardFoilImage key={alt} src={witness.source.src} ownerFace={witness} foilObjectId={id} alt={alt} />;
+  const tree = (prefix: string, preview = false) => (
+    <>
+      {ids.map((id) => card(id, `${prefix} ${id}`))}
+      {preview && createPortal(card(41, "Preview 41"), document.body)}
+    </>
+  );
+  const timing = async (name: string) => {
+    const image = screen.getByRole<HTMLImageElement>("img", { name });
+    imageState(image, image.src);
+    await act(async () => fireEvent.load(image));
+    const layer = image.nextElementSibling as HTMLElement;
+    expect(layer.dataset.cardFoil).toBe("standard");
+    return ["--foil-offset", "--foil-period-scale"].map((property) => {
+      const value = layer.style.getPropertyValue(property);
+      expect(value).not.toBe("");
+      return Number(value);
+    });
+  };
+  const view = render(tree("Board"));
+  const timings = [];
+  for (const id of ids) timings.push(await timing(`Board ${id}`));
+
+  view.rerender(tree("Board", true));
+  expect(await timing("Board 41")).toEqual(timings[0]);
+  expect(await timing("Preview 41")).toEqual(timings[0]);
+  view.rerender(tree("Graveyard"));
+  expect(await timing("Graveyard 41")).toEqual(timings[0]);
+
+  for (const [index, [phase, period]] of timings.entries()) {
+    expect(phase).toBeGreaterThanOrEqual(0);
+    expect(phase).toBeLessThan(1);
+    expect(period).toBeGreaterThanOrEqual(0.8);
+    expect(period).toBeLessThanOrEqual(1.2);
+    for (const [otherPhase, otherPeriod] of timings.slice(index + 1)) {
+      const phaseGap = Math.abs(phase - otherPhase);
+      expect(Math.min(phaseGap, 1 - phaseGap)).toBeGreaterThan(0.08);
+      expect(Math.abs(period - otherPeriod)).toBeGreaterThan(0.05);
+    }
+  }
+  expect(stylesheet).toMatch(/var\(--card-foil-time, 0\)\s*\/\s*\(var\(--foil-period\)\s*\*\s*var\(--foil-period-scale\)\)\s*\+\s*var\(--foil-offset\)/);
 });
 
 it("uses one clock for three loaded treatments including a portal and restarts after reduced motion", async () => {

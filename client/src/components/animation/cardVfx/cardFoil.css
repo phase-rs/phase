@@ -6,13 +6,13 @@
   mix-blend-mode: screen;
   --foil-period: 5200;
   --foil-position: 50%;
-  --foil-sheen: linear-gradient(115deg, #f6c7ff12, #fff1bc0b 48%, #abdcff14);
+  --foil-sheen: linear-gradient(115deg, #f6c7ff30, #fff1bc1d 48%, #abdcff35);
   background-image: var(--foil-sheen);
 }
 
 @supports (opacity: mod(0.5, 1)) {
   .card-foil-overlay[data-foil-motion="moving"] {
-    --foil-position: calc(mod(var(--card-foil-time, 0) / var(--foil-period) + var(--foil-offset), 1) * 100%);
+    --foil-position: calc(mod(var(--card-foil-time, 0) / (var(--foil-period) * var(--foil-period-scale)) + var(--foil-offset), 1) * 100%);
   }
 }
 

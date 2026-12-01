@@ -84,6 +84,13 @@ export function CardFoilImage({ ownerFace, foilHidden, foilObjectId, foilTilt, .
 
 type Finish = ReturnType<typeof displayFinish>;
 
+function spreadFoilSeed(seed: number) {
+  // MurmurHash3's finalizer spreads nearby identities across the unit interval.
+  let hash = Math.imul(seed ^ (seed >>> 16), 0x85ebca6b);
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+  return ((hash ^ (hash >>> 16)) >>> 0) / 2 ** 32;
+}
+
 function normalize(url: string, node: HTMLImageElement) {
   if (!url) return "";
   try {
@@ -141,7 +148,9 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
   const moving = useContext(FoilClock);
   const slot = useId();
   const identity = String(objectId ?? slot);
-  const offset = Array.from(identity).reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 0);
+  const seed = Array.from(identity).reduce((hash, char) => Math.imul(hash, 31) + char.charCodeAt(0), 0);
+  const offset = spreadFoilSeed(seed);
+  const periodScale = 0.8 + 0.4 * spreadFoilSeed(seed ^ 0x85ebca6b);
   const { src, srcSet } = image;
   const { rungs, src: exactSrc } = source;
   const candidates = finish && srcSet ? cardImageRungs(exactSrc, rungs) : undefined;
@@ -300,7 +309,7 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
           className="card-foil-overlay"
           data-card-foil={finish}
           data-foil-motion={moving ? "moving" : "static"}
-          style={{ "--foil-offset": (Math.imul(offset, 2654435761) >>> 0) / 2 ** 32 } as React.CSSProperties}
+          style={{ "--foil-offset": offset, "--foil-period-scale": periodScale } as React.CSSProperties}
         >
           <span />
         </span>
