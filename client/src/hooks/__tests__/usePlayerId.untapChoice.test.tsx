@@ -1,5 +1,5 @@
 /**
- * Runtime regressions for CR 722.5 + CR 805.8 shared-team turn control on
+ * Runtime regressions for CR 723.5 + CR 805.8 shared-team turn control on
  * teammate prompts (`UntapChoice`, `ChooseUntapSubset`, `ChooseDrawStepOrder`).
  *
  * In 4-player Two-Headed Giant (Team 0 = seats 0/1, Team 1 = seats 2/3), when
@@ -84,7 +84,7 @@ function canAct(): boolean {
   return result.current;
 }
 
-describe("useCanActForWaitingState — shared-team Mindslaver authorization (CR 722.5 + CR 805.8)", () => {
+describe("useCanActForWaitingState — shared-team Mindslaver authorization (CR 723.5 + CR 805.8)", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
     useUiStore.setState({ selectedCardIds: [] });
