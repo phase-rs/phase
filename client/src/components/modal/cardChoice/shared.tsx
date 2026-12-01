@@ -1,9 +1,42 @@
 import type { ParseKeys, TFunction } from "i18next";
+import { useCallback, useState } from "react";
 
 import type { GameObject, ObjectId, WaitingFor } from "../../../adapter/types";
 import { CancelButton } from "../ChoiceOverlay";
 
 export const CHOICE_CARD_IMAGE_CLASS = "";
+
+function canReorder(
+  from: number,
+  to: number,
+  length: number,
+  allowMove?: (from: number, to: number) => boolean,
+) {
+  return Number.isInteger(from) && Number.isInteger(to) &&
+    from >= 0 && from < length && to >= 0 && to < length &&
+    (!allowMove || allowMove(from, to));
+}
+
+export function useReorderCards(
+  cards: ObjectId[],
+  allowMove?: (from: number, to: number) => boolean,
+) {
+  const [order, setOrder] = useState(cards);
+  const canMove = useCallback(
+    (from: number, to: number) => canReorder(from, to, order.length, allowMove),
+    [order.length, allowMove],
+  );
+  const move = useCallback((from: number, to: number) => {
+    setOrder((current) => {
+      if (from === to || !canReorder(from, to, current.length, allowMove)) return current;
+      const next = [...current];
+      const [card] = next.splice(from, 1);
+      next.splice(to, 0, card);
+      return next;
+    });
+  }, [allowMove]);
+  return { order, setOrder, canMove, move };
+}
 
 type SearchChoice = Extract<WaitingFor, { type: "SearchChoice" }>;
 

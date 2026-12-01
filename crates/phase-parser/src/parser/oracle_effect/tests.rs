@@ -16364,9 +16364,9 @@ fn effect_krark_win_flip_chunk_includes_retarget_clause() {
         chunks.len() == 3,
         "expected three sentence chunks, got {chunks:?}"
     );
-    let (is_win, effect_text) =
+    let (result, effect_text) =
         try_parse_coin_flip_branch(chunks[2].trim()).expect("win chunk should parse");
-    assert!(is_win);
+    assert_eq!(result, CoinFlipResult::Won);
     let def = parse_effect_chain(effect_text, AbilityKind::Spell);
     assert!(
         matches!(
@@ -69551,6 +69551,430 @@ fn strip_coin_flip_conditional_no_gate_is_noop() {
     let (cond, body) = strip_coin_flip_conditional("if you do, repeat this process");
     assert_eq!(cond, None);
     assert_eq!(body, "if you do, repeat this process");
+}
+
+// Verbatim Oracle text (MTGJSON `AtomicCards.json`).
+const FRENETIC_SLIVER: &str = "All Slivers have \"{0}: If this permanent is on the battlefield, flip a coin. If you win the flip, exile this permanent and return it to the battlefield under its owner's control at the beginning of the next end step. If you lose the flip, sacrifice it.\"";
+const GOBLIN_ARCHAEOLOGIST: &str = "{R}, {T}: Flip a coin. If you win the flip, destroy target artifact and untap this creature. If you lose the flip, sacrifice this creature.";
+const SORCERERS_STRONGBOX: &str =
+    "{2}, {T}: Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.";
+const INVERT_POLARITY: &str = "Choose target spell, then flip a coin. If you win the flip, gain control of that spell and you may choose new targets for it. If you lose the flip, counter that spell.";
+const DURKWOOD_TRACKER: &str = "{1}{G}, {T}: If this creature is on the battlefield, it deals damage equal to its power to target attacking creature. That creature deals damage equal to its power to this creature.";
+
+/// Every `Effect::FlipCoins` node reachable from `def`, outcome bodies and
+/// delayed payloads included.
+fn flip_coin_nodes(def: &AbilityDefinition) -> Vec<Effect> {
+    let mut nodes = Vec::new();
+    let _ = crate::types::ability_visit::visit_ability_def(def, &mut |effect| {
+        if matches!(effect, Effect::FlipCoins { .. }) {
+            nodes.push(effect.clone());
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    nodes
+}
+
+/// Reach guard: no node reachable from `def` is an honest-failure stub.
+fn assert_tree_has_no_unimplemented(def: &AbilityDefinition, card: &str) {
+    let _ = crate::types::ability_visit::visit_ability_def(def, &mut |effect| {
+        assert!(
+            !matches!(effect, Effect::Unimplemented { .. }),
+            "{card}: no instruction may lower to Unimplemented: {effect:#?}"
+        );
+        std::ops::ControlFlow::Continue(())
+    });
+}
+
+/// The `SourceMatchesFilter` gate a source-zone "is on the battlefield" check
+/// lowers to (CR 400.7: read against the source incarnation).
+fn source_on_battlefield_gate() -> AbilityCondition {
+    AbilityCondition::SourceMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter {
+            properties: vec![FilterProp::InZone {
+                zone: Zone::Battlefield,
+            }],
+            ..Default::default()
+        }),
+    }
+}
+
+/// The activated ability Frenetic Sliver grants to every Sliver (CR 602.1).
+fn frenetic_sliver_granted_ability() -> AbilityDefinition {
+    let parsed = parse_oracle_text(
+        FRENETIC_SLIVER,
+        "Frenetic Sliver",
+        &[],
+        &["Creature".to_string()],
+        &["Sliver".to_string()],
+    );
+    parsed
+        .statics
+        .iter()
+        .flat_map(|static_definition| static_definition.modifications.iter())
+        .find_map(|modification| match modification {
+            ContinuousModification::GrantAbility { definition } => Some((**definition).clone()),
+            _ => None,
+        })
+        .expect("Frenetic Sliver grants its activated ability to every Sliver")
+}
+
+/// CR 705.2 + CR 608.2c: the single head grammar of an inline coin-flip outcome.
+/// The typed result names the outcome; the body keeps its original case.
+#[test]
+fn coin_flip_branch_head_grammar() {
+    use super::conditions::parse_coin_flip_branch_head;
+    use super::imperative::try_parse_coin_flip_branch;
+
+    assert_eq!(
+        parse_coin_flip_branch_head("if you win the flip, x"),
+        Ok(("x", CoinFlipResult::Won))
+    );
+    assert_eq!(
+        parse_coin_flip_branch_head("if you lose the flip, x"),
+        Ok(("x", CoinFlipResult::Lost))
+    );
+    assert_eq!(
+        try_parse_coin_flip_branch("If You Win The Flip, Exile ~"),
+        Some((CoinFlipResult::Won, "Exile ~"))
+    );
+    // CR 603.12: "when you win the flip" is the reflexive-trigger wording, not
+    // an inline outcome; the head needs its comma and the present tense.
+    for rejected in [
+        "when you win the flip, x",
+        "if you win the flip x",
+        "if you won the flip, x",
+    ] {
+        assert!(
+            parse_coin_flip_branch_head(rejected).is_err(),
+            "{rejected:?} is not an inline coin-flip outcome head"
+        );
+    }
+}
+
+/// SHAPE. CR 705.2 + CR 608.2c + CR 603.7a + CR 400.7: Frenetic Sliver's granted
+/// ability is one coin gated on its source being on the battlefield. The won
+/// outcome exiles the source and creates the delayed return of that card; the
+/// lost outcome sacrifices the source.
+#[test]
+fn frenetic_sliver_grants_one_gated_coin_with_owned_outcomes() {
+    let granted = frenetic_sliver_granted_ability();
+    assert_tree_has_no_unimplemented(&granted, "Frenetic Sliver");
+    assert_eq!(
+        flip_coin_nodes(&granted).len(),
+        1,
+        "CR 608.2c: one coin per resolution: {granted:#?}"
+    );
+    // CR 602.2a + CR 608.2c: the opening battlefield check gates the resolution.
+    assert_eq!(granted.condition, Some(source_on_battlefield_gate()));
+    assert!(
+        granted.sub_ability.is_none(),
+        "no instruction follows the flip: {granted:#?}"
+    );
+    let Effect::FlipCoins {
+        flips,
+        win_effect: Some(win),
+        lose_effect: Some(lose),
+        ..
+    } = granted.effect.as_ref()
+    else {
+        panic!("expected one flip carrying both outcomes, got {granted:#?}");
+    };
+    assert_eq!(*flips, CoinFlipRun::single());
+
+    assert!(
+        matches!(
+            win.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "won outcome exiles the source, got {:?}",
+        win.effect
+    );
+    let delayed = win
+        .sub_ability
+        .as_ref()
+        .expect("the return is part of the won outcome");
+    let Effect::CreateDelayedTrigger {
+        condition,
+        effect: payload,
+        uses_tracked_set,
+    } = delayed.effect.as_ref()
+    else {
+        panic!("expected the delayed return, got {:?}", delayed.effect);
+    };
+    assert_eq!(
+        *condition,
+        DelayedTriggerCondition::AtNextPhase { phase: Phase::End }
+    );
+    assert!(
+        *uses_tracked_set,
+        "CR 400.7j: the return finds the card the exile moved"
+    );
+    assert!(
+        matches!(
+            payload.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Exile),
+                destination: Zone::Battlefield,
+                target: TargetFilter::SelfRef,
+                enters_under: None,
+                ..
+            }
+        ),
+        "CR 603.7c + CR 110.2a: the return takes the card from exile under its owner's \
+         control, got {:?}",
+        payload.effect
+    );
+
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "CR 701.21a: the lost outcome sacrifices the source, got {:?}",
+        lose.effect
+    );
+}
+
+/// SHAPE. CR 705.2 + CR 608.2c: a bare " and " conjunct of a coin-flip outcome
+/// stays inside that outcome, so the ability keeps one coin.
+#[test]
+fn coin_flip_outcome_conjuncts_stay_inside_their_outcome() {
+    let archaeologist = parse_oracle_text(
+        GOBLIN_ARCHAEOLOGIST,
+        "Goblin Archaeologist",
+        &[],
+        &["Creature".to_string()],
+        &["Goblin".to_string(), "Artificer".to_string()],
+    );
+    let root = &archaeologist.abilities[0];
+    assert_tree_has_no_unimplemented(root, "Goblin Archaeologist");
+    assert_eq!(flip_coin_nodes(root).len(), 1, "{root:#?}");
+    assert!(root.sub_ability.is_none(), "{root:#?}");
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        lose_effect: Some(lose),
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!("Goblin Archaeologist: expected one flip with both outcomes, got {root:#?}");
+    };
+    assert!(matches!(win.effect.as_ref(), Effect::Destroy { .. }));
+    let untap = win
+        .sub_ability
+        .as_ref()
+        .expect("the untap belongs to the won outcome");
+    assert!(
+        matches!(
+            untap.effect.as_ref(),
+            Effect::SetTapState {
+                target: TargetFilter::SelfRef,
+                state: TapStateChange::Untap,
+                ..
+            }
+        ),
+        "won outcome untaps the source, got {:?}",
+        untap.effect
+    );
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "lost outcome sacrifices the source, got {:?}",
+        lose.effect
+    );
+
+    let strongbox = parse_oracle_text(
+        SORCERERS_STRONGBOX,
+        "Sorcerer's Strongbox",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let root = &strongbox.abilities[0];
+    assert_tree_has_no_unimplemented(root, "Sorcerer's Strongbox");
+    assert_eq!(flip_coin_nodes(root).len(), 1, "{root:#?}");
+    assert!(
+        root.sub_ability.is_none(),
+        "ruling: \"If you lose the flip, nothing happens.\" {root:#?}"
+    );
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        lose_effect: None,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!("Sorcerer's Strongbox: expected one flip with a won outcome, got {root:#?}");
+    };
+    assert!(
+        matches!(
+            win.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "won outcome sacrifices the source, got {:?}",
+        win.effect
+    );
+    let draw = win
+        .sub_ability
+        .as_ref()
+        .expect("the draw belongs to the won outcome");
+    assert!(
+        matches!(
+            draw.effect.as_ref(),
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 3 },
+                ..
+            }
+        ),
+        "won outcome draws three cards, got {:?}",
+        draw.effect
+    );
+
+    // Invert Polarity: only the coin count is pinned here; its outcomes run through the engine
+    // in `issue_11503_frenetic_sliver.rs`.
+    let invert = parse_oracle_text(
+        INVERT_POLARITY,
+        "Invert Polarity",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let root = &invert.abilities[0];
+    assert_eq!(flip_coin_nodes(root).len(), 1, "{root:#?}");
+}
+
+/// CR 608.2c + CR 705.2: a coin-flip outcome's bare "it" binds the source only
+/// when the outcome printed just before it, in the same flip, acted on the
+/// source.
+#[test]
+fn coin_outcome_pronoun_binds_the_source_only_after_a_source_acting_outcome() {
+    let granted = frenetic_sliver_granted_ability();
+    let frenetic_flips = flip_coin_nodes(&granted);
+    let [Effect::FlipCoins {
+        lose_effect: Some(lose),
+        ..
+    }] = frenetic_flips.as_slice()
+    else {
+        panic!("Frenetic Sliver: expected one flip with a lost outcome, got {granted:#?}");
+    };
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "\"sacrifice it\" names the source the won outcome exiled, got {:?}",
+        lose.effect
+    );
+
+    // Negative: Invert Polarity's won outcome acts on the spell the ability
+    // targeted (CR 115.1), not on the source, so "that spell" keeps its binding.
+    let invert = parse_oracle_text(
+        INVERT_POLARITY,
+        "Invert Polarity",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let root = &invert.abilities[0];
+    let invert_flips = flip_coin_nodes(root);
+    let [Effect::FlipCoins {
+        win_effect: Some(_),
+        lose_effect: Some(lose),
+        ..
+    }] = invert_flips.as_slice()
+    else {
+        panic!("Invert Polarity: expected one flip carrying both outcomes, got {root:#?}");
+    };
+    // Reach guard: the lose stub folded right after the win stub, so the
+    // binding gate was evaluated for it.
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Counter {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "\"counter that spell\" keeps the targeted spell, got {:?}",
+        lose.effect
+    );
+}
+
+/// SHAPE. CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening
+/// source-zone check gates its first instruction. Only the first instruction of
+/// the ability's own chain is gated this way.
+#[test]
+fn activated_head_source_zone_gate() {
+    let tracker = parse_oracle_text(
+        DURKWOOD_TRACKER,
+        "Durkwood Tracker",
+        &[],
+        &["Creature".to_string()],
+        &["Giant".to_string()],
+    );
+    let head = &tracker.abilities[0];
+    assert!(
+        matches!(head.effect.as_ref(), Effect::DealDamage { .. }),
+        "Durkwood Tracker: the gated head deals damage, got {:?}",
+        head.effect
+    );
+    assert_eq!(head.condition, Some(source_on_battlefield_gate()));
+    let fight_back = head
+        .sub_ability
+        .as_ref()
+        .expect("sentence 2 follows the head");
+    assert!(matches!(
+        fight_back.effect.as_ref(),
+        Effect::DealDamage { .. }
+    ));
+    assert_eq!(fight_back.condition, None, "the gate is the head's alone");
+
+    // Synthetic: no printed activated ability has a source-zone check after its
+    // first instruction (nearest printed card: Durkwood Tracker). A later
+    // instruction would still read the activation-epoch incarnation after an
+    // earlier instruction of the same resolution moved the source (the #11269
+    // hazard; printed witness: the trigger Auratouched Mage), so it must not be
+    // gated this way.
+    let synthetic = parse_oracle_text(
+        "{T}: Draw a card. If ~ is on the battlefield, you gain 1 life.",
+        "Gate Position Probe",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let root = &synthetic.abilities[0];
+    assert!(
+        matches!(root.effect.as_ref(), Effect::Draw { .. }),
+        "reach guard: the first instruction parses, got {:?}",
+        root.effect
+    );
+    let gain_life = std::iter::successors(Some(root), |def| def.sub_ability.as_deref())
+        .find(|def| matches!(def.effect.as_ref(), Effect::GainLife { .. }))
+        .expect("reach guard: the later instruction parses");
+    assert!(
+        !matches!(
+            gain_life.condition,
+            Some(AbilityCondition::SourceMatchesFilter { .. })
+        ),
+        "a later instruction is never gated on the activation-epoch source, got {:?}",
+        gain_life.condition
+    );
 }
 
 /// CR 705.2 + CR 608.2c: end-to-end — the flip gate feeds a `WhileCondition`

@@ -6577,11 +6577,17 @@ impl TurnGate {
 /// it is a small dedicated enum rather than an overload of `DelayedTriggerLifetime`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WheneverEventExpiry {
-    /// DEFAULT — "this turn" / "this combat" / "until end of turn": the trigger
-    /// ends at the creating turn's cleanup step (CR 514.2). Every pre-existing
+    /// DEFAULT — "this turn" / "until end of turn": the trigger ends at the
+    /// creating turn's cleanup step (CR 514.2). Every pre-existing
     /// `WheneverEvent` card (Hunter's Insight, etc.) is this variant.
     #[default]
     EndOfTurn,
+    /// CR 603.7b + CR 511.2: "this combat" — the trigger fires during the
+    /// combat it was created in and ends at that combat's end-of-combat
+    /// teardown, so it cannot fire in a later same-turn extra combat (Love on
+    /// the Battlefield, Stensian Sanguinist). Cleanup also prunes it as a
+    /// backstop (it is not `UntilControllersNextTurn`).
+    EndOfCombat,
     /// CR 603.7b: "until your next turn" — the trigger fires on intervening
     /// (opponents') turns and ends at the START of the controller's next turn.
     /// `after` is the symbolic `AfterCreationTurn` at parse time, stamped to

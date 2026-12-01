@@ -1560,9 +1560,11 @@
       "badgeTop": "Cima {{order}}",
       "badgeBottom": "Fondo",
       "hintSplit": "Trascina per riordinare · le verdi vanno in cima (la prima è la più alta), le grigie in fondo",
-      "moveEarlier": "Sposta {{card}} prima",
-      "moveLater": "Sposta {{card}} dopo",
       "hintSplitOrderOnly": "Trascina o usa le frecce per riordinare all’interno di ogni pila · un altro giocatore ha scelto quali carte vanno in cima"
+    },
+    "reorder": {
+      "moveEarlier": "Sposta {{card}} in posizione {{position}} prima",
+      "moveLater": "Sposta {{card}} in posizione {{position}} dopo"
     },
     "surveil": {
       "title": "Sorvegliare",
@@ -1974,9 +1976,7 @@
       "title": "Metti il resto in fondo",
       "subtitle_one": "Metti {{count}} carta rivelata in fondo al tuo grimorio",
       "subtitle_other": "Metti {{count}} carte rivelate in fondo al tuo grimorio in qualsiasi ordine",
-      "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila",
-      "moveLeft": "Sposta a sinistra",
-      "moveRight": "Sposta a destra"
+      "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila"
     },
     "libraryArrangement": {
       "title": "Ordina le carte del grimorio",
