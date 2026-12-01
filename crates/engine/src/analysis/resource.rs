@@ -614,18 +614,6 @@ pub struct PeriodicDelta {
     /// call that consumes it.
     #[serde(default)]
     pub seat_life_charge: Vec<(PlayerId, i64)>,
-    /// CR 119.3: per seat, the life one observed repetition GAINED and LOST as separate gross
-    /// edits ([`ResourceVector::frame_wise_gross_life`]), read by `analysis::headroom` to step
-    /// the per-turn gained and lost tallies each edit advances. Neither is a net: a repetition
-    /// that gains 1 and loses 2 advances BOTH tallies, and a seat that only loses advances only
-    /// the lost one.
-    ///
-    /// `None` is a signature that measured no gross edits — a save written before this field
-    /// existed, or a producer that reads no frames — and the headroom reader then charges both
-    /// tallies the charge model's gross bound, the conservative reading. `Some` with no entry for
-    /// a seat states that the seat's life never moved inside the repetition.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seat_life_gross: Option<Vec<SeatGrossLife>>,
     /// CR 514.1: the hand a turn-cycle period carries into each cleanup; `None` off that cover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup: Option<CleanupPair>,
@@ -711,15 +699,6 @@ pub(crate) enum WitnessParking {
 pub struct InstructedMill {
     pub per_repetition: i64,
     pub library: i64,
-}
-
-/// CR 119.3: one seat's gross life edits across one observed repetition — what it gained and
-/// what it lost, each a non-negative magnitude, never netted against the other.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatGrossLife {
-    pub seat: PlayerId,
-    pub gained: i64,
-    pub lost: i64,
 }
 
 /// CR 732.2a: an offer's published per-period signature, by which repetitions it states. A
@@ -2800,44 +2779,6 @@ impl ResourceVector {
             life,
             ..self.clone()
         }
-    }
-
-    /// CR 119.3: per seat, the life gained and the life lost across the legs of `frames`, each
-    /// as its own gross edit. A leg's gain is the larger of its life-total rise and its rise in
-    /// the per-turn gained tally, and its loss likewise against the lost tally, so a gain and a
-    /// loss that cancel inside one leg are both still counted. A tally that falls across a leg
-    /// was reset by a turn boundary and contributes only the life-total movement.
-    #[cfg(test)]
-    pub(crate) fn frame_wise_gross_life(frames: &[&GameState]) -> Vec<SeatGrossLife> {
-        let mut gross: BTreeMap<PlayerId, (i64, i64)> = BTreeMap::new();
-        for leg in frames.windows(2) {
-            let (before, after) = (leg[0], leg[1]);
-            for player in &after.players {
-                let Some(prior) = before.players.iter().find(|p| p.id == player.id) else {
-                    continue;
-                };
-                let moved = i64::from(player.life) - i64::from(prior.life);
-                let tally_rise =
-                    |after: u32, before: u32| after.checked_sub(before).map_or(0, i64::from);
-                let gained = moved.max(0).max(tally_rise(
-                    player.life_gained_this_turn,
-                    prior.life_gained_this_turn,
-                ));
-                let lost = (-moved).max(0).max(tally_rise(
-                    player.life_lost_this_turn,
-                    prior.life_lost_this_turn,
-                ));
-                if gained > 0 || lost > 0 {
-                    let entry = gross.entry(player.id).or_insert((0, 0));
-                    entry.0 += gained;
-                    entry.1 += lost;
-                }
-            }
-        }
-        gross
-            .into_iter()
-            .map(|(seat, (gained, lost))| SeatGrossLife { seat, gained, lost })
-            .collect()
     }
 
     /// Iterate every scalar component of this vector as a signed value, paired
@@ -20861,7 +20802,6 @@ mod tests {
         let delta = life_loss_delta(&[(1, 2)]);
         let published = delta.seat_life_charges(&charges);
         let period = PeriodicDelta {
-            seat_life_gross: None,
             delta,
             victim_slot: vec![(slot.clone(), 2)],
             declarable_victims: SlotCharge::declarable_victims(&charges),
@@ -21064,7 +21004,6 @@ mod tests {
             "reach-guard: the mint's producer reserves the slot on BOTH reached seats"
         );
         let period = PeriodicDelta {
-            seat_life_gross: None,
             delta,
             victim_slot: vec![(slot.clone(), 2)],
             declarable_victims: SlotCharge::declarable_victims(&charges),
@@ -21149,7 +21088,6 @@ mod tests {
             aimed_at: Some(p1),
         }];
         let dipping = PeriodicDelta {
-            seat_life_gross: None,
             delta: life_loss_delta(&[(0, 1), (1, 4)]),
             victim_slot: vec![(slot.clone(), 4)],
             declarable_victims: SlotCharge::declarable_victims(&dipping_charges),
@@ -21212,7 +21150,6 @@ mod tests {
         let onto_p0 = seat_schedule_declaration(&[(&slot, &[0])]);
         let p1_charge = |losses: &[(u8, i64)], reserved: &[(u8, i64)]| {
             let period = PeriodicDelta {
-                seat_life_gross: None,
                 delta: life_loss_delta(losses),
                 victim_slot: vec![(slot.clone(), 2)],
                 declarable_victims: vec![p0, p1],
@@ -21320,7 +21257,6 @@ mod tests {
             "reach-guard: each seat is reserved both slots, net of the one aimed at it"
         );
         let swap = PeriodicDelta {
-            seat_life_gross: None,
             delta: swap_delta,
             victim_slot: vec![(s1.clone(), 3), (s2.clone(), 3)],
             declarable_victims: SlotCharge::declarable_victims(&swap_charges),
@@ -21387,7 +21323,6 @@ mod tests {
             aimed_at: Some(p0),
         }];
         let gain = PeriodicDelta {
-            seat_life_gross: None,
             delta: life_loss_delta(&[(1, 2)]),
             victim_slot: vec![(g.clone(), 2)],
             declarable_victims: SlotCharge::declarable_victims(&gain_charges),
@@ -21435,7 +21370,6 @@ mod tests {
 
         // ⓒ PAY 1, GAIN 1: the frame-wise charge is 1 and the endpoint pair nets nothing.
         let even = PeriodicDelta {
-            seat_life_gross: None,
             delta: ResourceVector::default(),
             victim_slot: Vec::new(),
             declarable_victims: Vec::new(),
@@ -21498,7 +21432,6 @@ mod tests {
             },
         ];
         let landing = PeriodicDelta {
-            seat_life_gross: None,
             delta: life_loss_delta(&[(1, 2)]),
             victim_slot: vec![(s1.clone(), 2), (s2.clone(), 2)],
             declarable_victims: SlotCharge::declarable_victims(&two_slots),
@@ -21551,7 +21484,6 @@ mod tests {
             aimed_at: Some(p1),
         }];
         let leaving = PeriodicDelta {
-            seat_life_gross: None,
             delta: life_loss_delta(&[(1, 2)]),
             victim_slot: vec![(s.clone(), 2)],
             declarable_victims: SlotCharge::declarable_victims(&one_slot),
@@ -21613,7 +21545,6 @@ mod tests {
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
-                seat_life_gross: None,
             }
         };
         let charge = |period: &PeriodicDelta| {
@@ -21973,7 +21904,7 @@ mod tests {
     /// recovers 3 and falls 3 again, a gross loss of 6 and a dip of 3. The gross edits split each
     /// seat's movement into what it gained and what it lost, neither netted against the other.
     #[test]
-    fn frame_wise_life_dip_reads_the_path_and_gross_edits_split_gains_from_losses() {
+    fn frame_wise_life_dip_reads_the_path() {
         let walk = [
             bound_board(&[40, 100, 100, 100]),
             bound_board(&[40, 96, 104, 97]),
@@ -21994,26 +21925,6 @@ mod tests {
                 .life,
             BTreeMap::from([(PlayerId(1), -9), (PlayerId(3), -3)]),
             "the dip is the deepest point below the start, and a seat never below it has none"
-        );
-        assert_eq!(
-            ResourceVector::frame_wise_gross_life(&frames),
-            vec![
-                SeatGrossLife {
-                    seat: PlayerId(1),
-                    gained: 0,
-                    lost: 9,
-                },
-                SeatGrossLife {
-                    seat: PlayerId(2),
-                    gained: 4,
-                    lost: 4,
-                },
-                SeatGrossLife {
-                    seat: PlayerId(3),
-                    gained: 3,
-                    lost: 6,
-                },
-            ]
         );
     }
 
@@ -23277,7 +23188,6 @@ mod tests {
              empty map round-trips whatever the key type"
         );
         let populated = PeriodicDelta {
-            seat_life_gross: None,
             delta,
             victim_slot: vec![(slot.clone(), 1)],
             declarable_victims: vec![PlayerId(1)],
@@ -23493,25 +23403,10 @@ mod tests {
             unbounded: vec![],
             rising: vec![],
             win_kind: Some(WinKind::LethalDamage),
-            // An `UntilLethal` proposal carries the crossing it ends at, or the boundary refuses
-            // it for stating no ending point.
+            // A populated crossing rides the wire beside the populated signature.
             win_kind_at: Some(1),
             template: None,
             per_cycle: Some(PeriodSignature::EveryRepetition(PeriodicDelta {
-                // The gross edits ride the wire too.
-                seat_life_gross: Some(vec![
-                    SeatGrossLife {
-                        seat: PlayerId(0),
-                        gained: 3,
-                        lost: 0,
-                    },
-                    SeatGrossLife {
-                        seat: PlayerId(1),
-                        gained: 0,
-                        lost: 3,
-                    },
-                ]),
-
                 delta,
                 victim_slot: vec![],
                 declarable_victims: vec![],
@@ -28223,7 +28118,6 @@ mod tests {
         domain: &[u8],
     ) -> PeriodicDelta {
         PeriodicDelta {
-            seat_life_gross: None,
             delta,
             victim_slot: victim_slot.to_vec(),
             declarable_victims: domain.iter().copied().map(PlayerId).collect(),

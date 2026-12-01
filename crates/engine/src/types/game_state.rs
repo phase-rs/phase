@@ -21639,14 +21639,6 @@ fn reject_unproved_shortcut_proposal(
             proposal.deliverable_capacity
         ));
     }
-    // CR 732.2a + CR 704.5a: a proposal states its ending point.
-    if !proposal.states_its_ending_point() {
-        return Err(format!(
-            "persisted RespondToShortcut proposal of {:?} with crossing {:?} states no ending \
-             point inside its proved capacity {:?}",
-            proposal.count, proposal.win_kind_at, proposal.deliverable_capacity
-        ));
-    }
     Ok(())
 }
 

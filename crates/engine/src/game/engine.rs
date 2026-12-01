@@ -7377,7 +7377,6 @@ pub(crate) fn replay_bounded_offer(
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
     let periodic = crate::analysis::resource::PeriodicDelta {
         delta: crate::analysis::resource::ResourceVector::published_period(prior, current),
-        seat_life_gross: None,
         victim_slot: Vec::new(),
         declarable_victims: Vec::new(),
         forced_aims: Vec::new(),
@@ -7526,7 +7525,6 @@ pub(crate) fn counted_offer(
         per_cycle: Some(crate::analysis::resource::PeriodSignature::OneRepetition(
             crate::analysis::resource::PeriodicDelta {
                 delta: crate::analysis::resource::ResourceVector::published_period(prior, current),
-                seat_life_gross: None,
                 victim_slot: Vec::new(),
                 declarable_victims: Vec::new(),
                 forced_aims: Vec::new(),

@@ -1,9 +1,10 @@
 //! A loop-shortcut offer states only a count its take can perform (#10543).
 //!
-//! The engine stores life as `i32`, and energy and player counters as `u32`. CR 119.3 sets no
-//! maximum, so a player-resource change whose result does not fit is an engine limit, and the
-//! take refuses it with `EngineError::LifeChangeUnrepresentable`. An offer must therefore never
-//! state a count whose take runs into that limit; it states the representable repetitions.
+//! The engine stores life as `i32`. CR 119.3 sets no maximum, so the `i32` limit is an engine
+//! limit: a life change stops at it rather than failing. An offer still states only the
+//! repetitions whose gains land exactly below the limit, so the count it names is the life it
+//! delivers; a count past them saturates. (Energy and player counters are `u32` and checked, and
+//! the take refuses their overflow; `analysis::headroom` bounds those.)
 //!
 //! The board is the one the issue measured, built from the real cards and driven through
 //! `apply()` under `LoopDetectionMode::Interactive`:

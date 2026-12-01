@@ -3668,7 +3668,6 @@ fn preview_offer_with_points(
             per_cycle: per_cycle.map(|delta| {
                 engine::analysis::resource::PeriodSignature::EveryRepetition(
                     engine::analysis::resource::PeriodicDelta {
-                        seat_life_gross: None,
                         delta,
                         declarable_victims: Vec::new(),
                         forced_aims: Vec::new(),
@@ -4497,7 +4496,6 @@ fn respond_period(
         delta.life.insert(*seat, *amount);
     }
     engine::analysis::resource::PeriodicDelta {
-        seat_life_gross: None,
         delta,
         declarable_victims: Vec::new(),
         forced_aims: Vec::new(),
@@ -8573,7 +8571,7 @@ fn stage_sequenced_offer(
             unbounded: Vec::new(),
             rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
-            // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its `UntilLethal`
+            // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its
             // take ends at, as every production mint does.
             win_kind_at: Some(1_000),
             mandatory: false,

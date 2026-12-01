@@ -340,11 +340,11 @@ pub struct ShortcutProposal {
     /// How the loop wins (from the certificate) — display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub win_kind: Option<WinKind>,
-    /// The count `win_kind` is decided at, copied off the certificate. On an `UntilLethal`
-    /// proposal it is the repetition of the CR 704.5a / CR 704.5c crossing the offer proved —
-    /// the proposal's ENDING POINT: [`ShortcutProposal::shortening_places`] admits only places
-    /// before it, and checked restore and the consumption seam refuse an `UntilLethal` proposal
-    /// whose crossing is absent or outside its proved capacity.
+    /// The count `win_kind` is decided at, copied off the certificate: the repetition of the
+    /// CR 704.5a / CR 704.5c crossing the offer proved, where it proved one. A fixed count past it
+    /// names repetitions after the game has ended, so [`ShortcutProposal::shortening_places`]
+    /// admits only places before it, and [`outcome_at_ending`] states a game-ending outcome only
+    /// for a count that reaches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub win_kind_at: Option<u32>,
     /// PR-7 Phase 4b: an optional CR 732.2a decision template pinning the loop's
@@ -432,14 +432,6 @@ impl ShortcutProposal {
         })
     }
 
-    /// CR 732.2a + CR 704.5a: whether this proposal states the ending point its count names. A
-    /// `Fixed` count is its own ending point, and a proposal without end has none to state.
-    pub fn states_its_ending_point(&self) -> bool {
-        match self.count {
-            IterationCount::Fixed(_) | IterationCount::WithoutEnd => true,
-        }
-    }
-
     /// CR 732.2b: every place a responder may name to shorten this proposal — "a place where
     /// they will make a game choice that's different than what's been proposed". A place at or
     /// past the proposed count names no such choice, so the range ends one below the count.
@@ -466,27 +458,6 @@ impl ShortcutProposal {
             None => places,
         }
     }
-}
-
-/// CR 732.2a + CR 704.5a: whether a proved crossing lies inside `capacity` — at least one
-/// repetition in, and no further than the take can perform. Shared by the declare seam, which asks
-/// it of the offer, and the proposal, which asks it again at restore and consumption.
-pub fn crossing_within(crossing: Option<u32>, capacity: u32) -> bool {
-    crossing.is_some_and(|crossing| (1..=capacity).contains(&crossing))
-}
-
-/// CR 732.2a + CR 704.5a: the repetitions a fixed count of `count` can actually reach — the count
-/// itself, or the proved crossing ([`LoopCertificate::win_kind_at`]) where that comes first. The
-/// crossing's repetition ends the game with the proposer the winner (`win_kind` is set only for
-/// such a take), so a repetition past it is not part of a sequence that "may be legally taken
-/// based on the current game state and the predictable results of the sequence of choices". With
-/// no crossing proved the count states its own end.
-///
-/// THE single authority for a fixed count's reachable end: the declare seam binds the proposal to
-/// it ([`ShortcutProposal::bind_count_to_reachable_end`]), checked restore re-binds a persisted
-/// proposal, and the response range and consumption seam read the bound count.
-pub fn reachable_fixed_count(count: u32, crossing: Option<u32>) -> u32 {
-    crossing.map_or(count, |crossing| count.min(crossing))
 }
 
 /// CR 732.2b/c: an opponent's answer to a proposed loop shortcut. `Accept` lets the

@@ -871,7 +871,6 @@ mod tests {
     /// One repetition's whole-game delta, given only the axes a test cares about.
     fn periodic(library_delta: &[(PlayerId, i64)], life: &[(PlayerId, i64)]) -> PeriodicDelta {
         PeriodicDelta {
-            seat_life_gross: None,
             delta: ResourceVector {
                 library_delta: library_delta.iter().copied().collect(),
                 life: life.iter().copied().collect(),
@@ -896,7 +895,6 @@ mod tests {
     /// certificate would add an in-test hit to the CR 732.2a offer-writer census for no gain.
     fn periodic_poison(poison: &[(PlayerId, i64)]) -> PeriodicDelta {
         PeriodicDelta {
-            seat_life_gross: None,
             delta: ResourceVector {
                 poison: poison.iter().copied().collect(),
                 ..Default::default()
@@ -1195,7 +1193,6 @@ mod tests {
         state.players[P0.0 as usize].life = 18;
         let slot = announced_slot(&mut state, CardId(1));
         let period = PeriodicDelta {
-            seat_life_gross: None,
             delta: ResourceVector {
                 life: [(P1, -2)].into_iter().collect(),
                 ..Default::default()

@@ -2230,7 +2230,7 @@ fn synthetic_lethal_cert() -> LoopCertificate {
         unbounded: vec![],
         rising: vec![],
         win_kind: Some(WinKind::LethalDamage),
-        // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its `UntilLethal`
+        // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its
         // take ends at, as every production mint does — here the last repetition the engine's
         // budget drives, so every place below it stays inside the sequence.
         win_kind_at: Some(1_000),
@@ -9128,14 +9128,14 @@ fn bounded_fixed_count_commits_exactly_n_periods() {
     }
 }
 
-/// CR 732.1b + CR 732.2c: a Ring take of the real Dina/Conqueror drain keeps its first and last
+/// CR 732.1b + CR 732.2c: a recorded take of the real Dina/Conqueror drain keeps its first and last
 /// repetition. One repetition: a Dina, Soul Steeper trigger ("Whenever you gain life, each opponent
 /// loses 1 life.") makes P1, P2 and P3 each lose 1 (CR 119.3); each loss triggers Bloodthirsty
 /// Conqueror ("Whenever an opponent loses life, you gain that much life.") once (CR 603.2c); one of
 /// those resolves and P0 gains 1, and the Dina trigger that gain makes goes on top of the other two
 /// (CR 405.2) and resolves first (CR 405.5).
 #[test]
-fn a_ring_take_of_the_dina_drain_keeps_its_first_and_last_repetition() {
+fn a_recorded_take_of_the_dina_drain_keeps_its_first_and_last_repetition() {
     const P3: PlayerId = PlayerId(3);
     for (count, kept) in [(1, vec![1]), (2, vec![1, 2]), (3, vec![1, 3])] {
         let mut state = restore_dump(&gunzip_dump(include_bytes!(
@@ -9188,12 +9188,13 @@ fn a_ring_take_of_the_dina_drain_keeps_its_first_and_last_repetition() {
     }
 }
 
-/// CR 732.2a + CR 119.3: the real Dina/Conqueror Ring drain near the life limit (#10543). With P0
+/// CR 732.2a + CR 119.3: the real Dina/Conqueror drain near the life limit (#10543). With P0
 /// at `i32::MAX - 2` on the offer frame and opponents holding enough life for 30 repetitions,
-/// the offer bounds declaration at two representable gains; declaring three is refused, and taking
-/// two completes and lands P0 on `i32::MAX`.
+/// the offer bounds declaration at the two gains that land exactly below the cap (the engine's
+/// `repetition_budget`); declaring three is refused, and taking two completes and lands P0 on
+/// `i32::MAX`.
 #[test]
-fn a_ring_take_of_the_dina_drain_near_the_life_limit_is_bounded_and_lands_on_max() {
+fn a_recorded_take_of_the_dina_drain_near_the_life_limit_is_bounded_and_lands_on_max() {
     let mut state = restore_dump(&gunzip_dump(include_bytes!(
         "../fixtures/dina_conqueror_4p.json.gz"
     )));
@@ -9211,7 +9212,7 @@ fn a_ring_take_of_the_dina_drain_near_the_life_limit_is_bounded_and_lands_on_max
     assert_eq!(state.players[0].life, i32::MAX - 2);
     assert_eq!(
         schema.deliverable_capacity, 2,
-        "opponents have 30 life, but P0 can only represent 2 gains"
+        "opponents have 30 life, but only 2 of P0's gains land exactly below the cap"
     );
     assert_eq!(schema.iteration_count, IterationCount::Fixed(2));
 
@@ -9349,8 +9350,8 @@ fn printed_dina_conqueror_long_fixed_offer_commits_its_full_count() {
 }
 
 /// The near-limit printed Dina–Conqueror board of `representable_count_bounds_the_offer`'s second
-/// arm: P0 can represent two more gains and P1 falls on the second repetition.
-fn near_limit_dina_ring_offer() -> GameRunner {
+/// arm: two more of P0's gains land exactly below the cap and P1 falls on the second repetition.
+fn near_limit_dina_offer() -> GameRunner {
     let (mut runner, kickoff, _bolt, _cleric) =
         setup_2p_optional_dina_conqueror(LoopDetectionMode::Interactive);
     runner.state_mut().players[P0.0 as usize].life = i32::MAX - 4;
@@ -9364,7 +9365,7 @@ fn near_limit_dina_ring_offer() -> GameRunner {
     assert_eq!(
         schema.headroom,
         engine::analysis::decision_template::RepresentableHeadroom::Measured,
-        "the Ring producer records that it measured the headroom"
+        "the producer records that it measured the headroom"
     );
     runner
 }
@@ -9379,15 +9380,15 @@ fn restore_runner(payload: serde_json::Value) -> GameRunner {
     )
 }
 
-/// CR 732.2a: a Ring offer's representable headroom is measured over the transient detection
-/// ring, so nothing after its mint can measure it again; the declare seam trusts its capacity only
-/// where the schema records the measurement. A PREDECESSOR's Ring offer — the shape the mint
+/// CR 732.2a: an offer carrying neither its per-period signature nor its confirmed period gives
+/// the declare seam nothing to measure again, so the seam trusts its capacity only where the
+/// schema records the producer's measurement. A PREDECESSOR's offer — the shape the mint
 /// published before the measurement existed: the full engine budget as capacity, no crossing,
 /// no headroom record, no signature and no period — is retired on checked restore to Priority,
 /// and publishes no shortcut endings to AI candidates or viewer interaction.
 #[test]
-fn a_predecessor_ring_offer_without_measured_headroom_takes_no_fixed_count() {
-    let runner = near_limit_dina_ring_offer();
+fn a_predecessor_offer_without_measured_headroom_takes_no_fixed_count() {
+    let runner = near_limit_dina_offer();
     let payload = serde_json::to_value(runner.state()).expect("the offer board serializes");
 
     // The predecessor's payload, built from the live offer by undoing exactly what it lacked.
@@ -9506,7 +9507,7 @@ fn a_predecessor_ring_offer_without_measured_headroom_takes_no_fixed_count() {
             .expect("the refusal is a handback, not an error");
         assert!(
             matches!(declared.state().waiting_for, WaitingFor::Priority { player } if player == P0),
-            "Fixed({count}): an unmeasured Ring offer opens no response window, got {:?}",
+            "Fixed({count}): an unmeasured offer opens no response window, got {:?}",
             declared.state().waiting_for
         );
         assert_eq!(declared.state().players[P0.0 as usize].life, p0_life);

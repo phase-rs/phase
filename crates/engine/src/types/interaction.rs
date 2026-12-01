@@ -1158,8 +1158,7 @@ pub enum InteractionShortcutOutcomeKind {
 /// `count` is the picker count the outcome is stated at, the same pairing
 /// [`InteractionShortcutPreview::count`] makes: a game-ending outcome is reached only at the
 /// count its proved crossing lands on, and the picker stops there. `None` states an outcome that
-/// holds at whatever ending is selected — the offer's own non-numeric ending (`UntilLethal`), or
-/// an accrual such as an advantage.
+/// holds at whatever ending is selected, such as an advantage's accrual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

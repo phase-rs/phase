@@ -400,9 +400,9 @@ pub struct ShortcutDecisionSchema {
     pub deliverable_capacity: u32,
     /// Whether the producer measured the representable headroom `deliverable_capacity` folds in.
     /// The capacity alone cannot say: a capacity at the budget is both "measured, and the whole
-    /// budget fits" and "a save written before the measurement existed". Durable because the
-    /// frames a Ring offer measured over (`GameState::loop_detect_ring`) are transient and do not
-    /// survive a save, so nothing after the mint can measure it again.
+    /// budget fits" and "a save written before the measurement existed". Durable because an
+    /// offer carrying neither its per-period signature nor its confirmed period gives the declare
+    /// seam nothing to measure again, so the producer's measurement is the only one it has.
     #[serde(default)]
     pub headroom: RepresentableHeadroom,
     /// The open per-iteration decision-points needing pins. EMPTY for a choice-free drain.
@@ -460,8 +460,8 @@ fn default_deliverable_capacity() -> u32 {
 ///
 /// An offer carrying its per-period signature or its confirmed period has that headroom
 /// re-derived at declare (`game::engine::handle_declare_shortcut`), so this marker is read only
-/// for the offer that carries neither: a Ring offer, whose measurement was taken over the
-/// transient detection ring and can be stated only by the producer that held it.
+/// for an offer that carries neither, whose headroom can be stated only by the producer that
+/// measured it; an unmeasured one declares no count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepresentableHeadroom {
     /// No measurement: a save written before the field existed. Its capacity is the engine budget
@@ -2122,8 +2122,9 @@ mod tests {
         );
         assert_eq!(
             json["headroom"], "Measured",
-            "the headroom measurement must reach the wire — a Ring offer's measuring frames do \
-             not survive a save, so a dropped key would decode every reload as unmeasured"
+            "the headroom measurement must reach the wire — an offer with neither signature nor \
+             period cannot be measured again, so a dropped key would decode every reload as \
+             unmeasured"
         );
         let back: ShortcutDecisionSchema = serde_json::from_value(json).expect("deserialize");
         assert_eq!(back, schema);
