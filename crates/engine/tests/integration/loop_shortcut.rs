@@ -4149,6 +4149,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
 
     // ── the classifier's own reach-guard: the enum was actually found ──
     let total = enum_variants(&enum_src, "WaitingFor").len();
+    // 151: + `LibraryTopArrangement`, which carries no `DecisionTemplate`.
     assert_eq!(
         total, 151,
         "`WaitingFor` has 151 variants at this tip, read off the `syn` parse. This number is \

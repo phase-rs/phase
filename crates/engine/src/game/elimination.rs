@@ -1021,6 +1021,14 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 800.4a: The departed holders' libraries no longer take part.
+        if let WaitingFor::LibraryTopArrangement { chooser, sets } = &mut state.waiting_for {
+            sets.retain(|set| !leaving_set.contains(&set.holder));
+            if sets.is_empty() {
+                state.waiting_for = WaitingFor::Priority { player: *chooser };
+                resume = DepartureResume::ResolutionTail;
+            }
+        }
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
         // its resolution's tail owed; the caller resumes it and settles the action.
         if simultaneous_unless == DepartureResume::ResolutionTail {
@@ -2844,6 +2852,7 @@ fn abandon_source_bound_resolution_prompt(
                         .as_ref()
                         .is_some_and(|source| source.prompt.controller == player)
             }
+            WaitingFor::LibraryTopArrangement { chooser, .. } => *chooser == player,
             WaitingFor::OpponentGuess {
                 player: guesser,
                 source,

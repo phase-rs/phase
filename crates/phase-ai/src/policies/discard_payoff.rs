@@ -238,6 +238,7 @@ fn candidate_discards_controller(ctx: &PolicyContext<'_>) -> bool {
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }
+        | GameAction::ArrangeLibraryTop { .. }
         | GameAction::ChoosePile { .. }
         | GameAction::ChooseBranch { .. }
         | GameAction::SubmitLifeRedistribution { .. }

@@ -1518,6 +1518,14 @@
     }
   },
   "cardChoice": {
+    "libraryArrangement": {
+      "title": "Arrange library cards",
+      "subtitle": "Move cards between piles and order each pile from first to last.",
+      "library": "Library of {{player}}",
+      "moveEarlier": "Move earlier",
+      "moveToTop": "Move to top",
+      "moveToBottom": "Move to bottom"
+    },
     "eachPlayerCopyChosen": {
       "singleTitle": "Choose a creature to copy",
       "singlePrompt": "The creature you choose is copied.",
@@ -1601,9 +1609,11 @@
       "badgeTop": "Top {{order}}",
       "badgeBottom": "Bottom",
       "hintSplit": "Drag to reorder · green cards go on top (leftmost is topmost), grey cards go on the bottom",
-      "moveEarlier": "Move {{card}} earlier",
-      "moveLater": "Move {{card}} later",
       "hintSplitOrderOnly": "Drag or use the arrow buttons to reorder within each pile · another player chose which cards go on top"
+    },
+    "reorder": {
+      "moveEarlier": "Move {{card}} at position {{position}} earlier",
+      "moveLater": "Move {{card}} at position {{position}} later"
     },
     "surveil": {
       "title": "Surveil",
@@ -2051,9 +2061,7 @@
       "title": "Order the rest on the bottom",
       "subtitle_one": "Put {{count}} revealed card on the bottom of your library",
       "subtitle_other": "Put {{count}} revealed cards on the bottom of your library, in any order",
-      "hint": "Drag to reorder · position 1 ends up on top of this pile",
-      "moveLeft": "Move left",
-      "moveRight": "Move right"
+      "hint": "Drag to reorder · position 1 ends up on top of this pile"
     }
   },
   "specializeColor": {

@@ -1360,6 +1360,16 @@ pub fn candidate_actions_broad_with_probe(
                 }
             }
         }
+        WaitingFor::LibraryTopArrangement { chooser, sets } => vec![candidate(
+            super::library_top_arrangement_action(*chooser, sets, |_, id| {
+                state
+                    .objects
+                    .get(&id)
+                    .map_or(0.0, |card| f64::from(card.mana_cost.mana_value()))
+            }),
+            TacticalClass::Selection,
+            Some(*chooser),
+        )],
         WaitingFor::ScryChoice { player, cards } => select_cards_variants(*player, cards, None),
         // CR 702.60a + CR 608.2d + CR 401.4: the bottom-order response is a full
         // permutation of the revealed pile. The owner of those cards may arrange

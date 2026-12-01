@@ -1302,6 +1302,7 @@ const PARTITION_FIXTURES: Record<
   CrewVehicle: NO_TARGET_REF_LEGAL_SET,
   StationTarget: NO_TARGET_REF_LEGAL_SET,
   SaddleMount: NO_TARGET_REF_LEGAL_SET,
+  LibraryTopArrangement: NO_TARGET_REF_LEGAL_SET,
   ScryChoice: NO_TARGET_REF_LEGAL_SET,
   RippleRevealChoice: NO_TARGET_REF_LEGAL_SET,
   RippleBottomOrder: NO_TARGET_REF_LEGAL_SET,

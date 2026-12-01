@@ -392,7 +392,9 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         Effect::Proliferate => EffectPolarity::Contextual,
         // CR 701.10a: Doubling base P/T on a filter set is beneficial to that set.
         Effect::DoublePTAll { .. } => EffectPolarity::Beneficial,
-        Effect::SkipNextTurn { .. } | Effect::SkipNextStep { .. } => EffectPolarity::Contextual,
+        Effect::SkipNextTurn { .. }
+        | Effect::SkipNextStep { .. }
+        | Effect::ArrangeLibraryTop { .. } => EffectPolarity::Contextual,
         Effect::Regenerate { .. }
         | Effect::RemoveAllDamage { .. }
         | Effect::PreventDamage { .. }
@@ -6079,6 +6081,21 @@ mod live_quantity_targeting_tests {
             },
         };
         assert_eq!(quantity_weight(None, None, None, &unknown, 0.15), 0.15);
+    }
+}
+
+#[cfg(test)]
+mod library_arrangement_polarity_tests {
+    use super::*;
+
+    #[test]
+    fn arranging_a_target_players_library_has_no_fixed_player_impact() {
+        let effect = Effect::ArrangeLibraryTop {
+            count: QuantityExpr::Fixed { value: 5 },
+            holder: TargetFilter::Player,
+        };
+        assert_eq!(effect_polarity(&effect), EffectPolarity::Contextual);
+        assert_eq!(player_impact(None, None, None, &effect), 0.0);
     }
 }
 

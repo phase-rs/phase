@@ -80,6 +80,7 @@ impl CastUndoAction {
             | GameAction::SpendPoolMana { .. }
             | GameAction::UnspendPoolMana { .. }
             | GameAction::SelectCards { .. }
+            | GameAction::ArrangeLibraryTop { .. }
             | GameAction::ChooseRemoveCounterCostDistribution { .. }
             | GameAction::SelectCoinFlips { .. }
             | GameAction::SelectDieRolls { .. }
