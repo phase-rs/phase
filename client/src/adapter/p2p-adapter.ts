@@ -3607,11 +3607,10 @@ export class P2PHostAdapter implements EngineAdapter {
     for (const [pid, session] of this.guestSessions) {
       const report = reports.get(pid);
       if (!report || this.disconnectedSeats.has(pid)) continue;
-      const requestId = this.settlementEchoId(pid, session, revision);
       if (report.kind === "withheld") {
         // A seat client without a snapshot fails a withheld GameStarted instead of reporting it.
         if (this.nativeInitialSetupPending) continue;
-        sends.push(this.send(session, { type: "state_withheld", revision, requestId }));
+        sends.push(this.sendStatePublication(pid, session, { type: "state_withheld", revision }));
         continue;
       }
       const { update } = report;
@@ -3633,10 +3632,9 @@ export class P2PHostAdapter implements EngineAdapter {
           return accepted;
         }));
       } else {
-        sends.push(this.send(session, {
+        sends.push(this.sendStatePublication(pid, session, {
           type: "state_update",
           revision,
-          requestId,
           state: update.snapshot.state,
           events: update.events,
           logEntries: update.logEntries,
@@ -3847,6 +3845,7 @@ export class P2PHostAdapter implements EngineAdapter {
           const delivered = await this.send(session, {
             type: "state_update",
             revision,
+            requestId: this.settlementEchoId(playerId, session, revision),
             state: terminalState,
             events: [],
             ...legalActionsToWire(EMPTY_LEGAL_ACTIONS),
@@ -4065,6 +4064,23 @@ export class P2PHostAdapter implements EngineAdapter {
     if (!echo || echo.session !== session || revision < echo.revision) return undefined;
     return echo.requestId;
   }
+
+  /** Only the answering transition owns an event-bearing completion. Recover
+   * an older applied command without borrowing this publication's payload. */
+  private async sendStatePublication(
+    pid: PlayerId,
+    session: PeerSession,
+    message: Extract<P2PMessage, { type: "state_update" | "state_withheld" }> & { revision: number },
+  ): Promise<boolean> {
+    const requestId = this.settlementEchoId(pid, session, message.revision);
+    if (requestId !== undefined && this.settlementEchoes.get(pid)?.revision !== message.revision) {
+      // Keep this before the state ACK that retires the echo. If the channel
+      // refuses the recovery, leave the seat behind for payload-free resync.
+      if (!(await this.send(session, { type: "action_noop", requestId }))) return false;
+      return this.send(session, message);
+    }
+    return this.send(session, { ...message, requestId });
+  }
   /**
    * Fan out a state update to every connected guest. Each guest gets its own
    * `ViewerTransitionSnapshot` via the engine's combined filter+legal-actions
@@ -4108,10 +4124,9 @@ export class P2PHostAdapter implements EngineAdapter {
           transition.result.events,
           transition.generation,
         );
-        sends.push(this.send(session, {
+        sends.push(this.sendStatePublication(pid, session, {
           type: "state_update",
           revision,
-          requestId: this.settlementEchoId(pid, session, revision),
           state: projected.snapshot.state,
           events: projected.events,
           logEntries: projected.fresh ? transition.result.log_entries : undefined,
