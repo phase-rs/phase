@@ -17023,11 +17023,12 @@ mod tests {
     /// honest swallow warning), so the old singular-only keeper is subsumed.
     /// The same body without the event head still splits.
     /// Printed analogues: the Berserker line is verbatim Bloodsky Massacre II
+    /// (Scryfall); the counter-and-haste line is verbatim The Naked Time II
     /// (Scryfall); the plural-entry line mirrors Raven's Warning II (one-or-more
     /// head with a bare-and payload, damage flavor unmatched). No printed twin
-    /// was identified for the entry, from-hand, instead, for-each-player, or
-    /// counter-and-haste shapes — they remain as synthetic grammar boundaries
-    /// for the same whenever-plus-bare-and composition.
+    /// was identified for the entry, from-hand, instead, or for-each-player
+    /// shapes — they remain as synthetic grammar boundaries for the same
+    /// whenever-plus-bare-and composition.
     #[test]
     fn delayed_entry_life_bodies_stay_whole() {
         for kept in [
@@ -17039,6 +17040,7 @@ mod tests {
             "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life for each player.",
             // Verbatim Bloodsky Massacre II (Scryfall).
             "Whenever a Berserker attacks this turn, you draw a card and you lose 1 life.",
+            // Verbatim The Naked Time II (Scryfall).
             "Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.",
         ] {
             assert_eq!(split_clause_sequence(kept).len(), 1, "{kept}");
