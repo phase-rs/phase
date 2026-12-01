@@ -27,10 +27,10 @@
 //!   one other target creature.\nWhenever another nontoken creature dies, you may exile it.\nPay 1
 //!   life: Choose a creature card exiled with Koh.\nKoh has all activated and triggered abilities
 //!   of the last chosen card."
-//!   Chaos Wand, Artifact (fixture c.jsonl): "{4}, {T}: Target opponent exiles cards from the
-//!   top of their library until they exile an instant or sorcery card. You may cast that card
-//!   without paying its mana cost. Then put the exiled cards that weren't cast this way on the
-//!   bottom of that library in a random order."
+//!   Collected Conjuring {2}{U}{R}, Sorcery (fixture c.jsonl): "Exile the top six cards
+//!   of your library. You may cast up to two sorcery spells with mana value 3 or less from
+//!   among them without paying their mana costs. Put the exiled cards not cast this way on the
+//!   bottom of your library in a random order."
 //!   Mirror of Life Trapping, Artifact (fixture m.jsonl): "Whenever a creature enters,
 //!   if it was cast, exile it, then return all other permanent cards exiled with this artifact to
 //!   the battlefield under their owners' control."
@@ -416,11 +416,12 @@ fn linked_pile_scan_work_choose_from_zone_offers_exactly_the_pile() {
     assert_eq!(small, large, "scans do not grow with the candidate count");
 }
 
-/// CR 607.2a: "put the exiled cards ... on the bottom of that library" (Chaos Wand)
-/// moves exactly the pile, with one link-store read at 4 and at 40 unrelated exile cards.
+/// CR 607.2a: "put the exiled cards ... on the bottom of that library" (Collected
+/// Conjuring) moves exactly the pile, with one link-store read at 4 and at 40 unrelated exile
+/// cards.
 #[test]
 fn linked_pile_scan_work_put_on_bottom_moves_exactly_the_pile() {
-    let def = printed_definition("Chaos Wand", |e| {
+    let def = printed_definition("Collected Conjuring", |e| {
         matches!(e, Effect::PutAtLibraryPosition { .. })
     });
     let measure = |filler: usize| {
