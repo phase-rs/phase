@@ -71,7 +71,7 @@ fn payment_is_deferred_selection(cost: &AbilityCost) -> bool {
             SacrificeRequirement::Count { .. } | SacrificeRequirement::Aggregate { .. } => true,
             // No unless-cost producer emits "sacrifice all"; the per-seat path
             // fails it closed.
-            SacrificeRequirement::All => false,
+            SacrificeRequirement::ObjectCount { .. } | SacrificeRequirement::All => false,
         },
         // CR 701.9a + CR 701.9b: a chosen discard is a choice; a random one is
         // not (the game picks at payment time).

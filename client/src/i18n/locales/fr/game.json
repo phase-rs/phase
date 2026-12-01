@@ -1733,6 +1733,7 @@
       "labelConfirm": "Confirmer ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Choisissez entre {{min}} et {{max}} permanents à sacrifier",
       "title": "Sacrifier",
       "subtitle_one": "Choisissez {{count}} permanent à sacrifier",
       "subtitle_other": "Choisissez {{count}} permanents à sacrifier"

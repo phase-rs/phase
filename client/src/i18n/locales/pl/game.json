@@ -1733,6 +1733,7 @@
       "labelConfirm": "Potwierdź ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Wybierz od {{min}} do {{max}} trwałych do poświęcenia",
       "title": "Poświęć",
       "subtitle_one": "Wybierz {{count}} trwałego do poświęcenia",
       "subtitle_other": "Wybierz {{count}} trwałych do poświęcenia"

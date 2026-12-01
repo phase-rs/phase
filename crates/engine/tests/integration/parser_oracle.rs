@@ -1244,3 +1244,25 @@ mod token_creation_details_render_every_non_unit_count {
         assert_eq!(detail("Cackling Counterpart", text, "count"), None);
     }
 }
+
+#[test]
+fn plumb_the_forbidden_export_keeps_its_copy_clause_unsupported() {
+    use engine::game::coverage::card_face_coverage;
+
+    let face = oracle_face_for(
+        "Plumb the Forbidden",
+        "As an additional cost to cast this spell, you may sacrifice one or more creatures. When you do, copy this spell for each creature sacrificed this way.\nYou draw a card and lose 1 life.",
+        &["Instant"],
+        &[],
+    );
+    let coverage = card_face_coverage(&face);
+    let gaps = coverage.explained_gap_details("plumb the forbidden", &face);
+    assert!(
+        gaps.iter().any(|gap| {
+            gap.handler == "Swallow:AdditionalCostFollowUp"
+                && gap.source_text.as_deref()
+                    == Some("When you do, copy this spell for each creature sacrificed this way.")
+        }),
+        "{gaps:?}"
+    );
+}

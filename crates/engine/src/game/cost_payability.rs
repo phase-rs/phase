@@ -736,10 +736,18 @@ fn object_leg_demand_and_candidates(
                     &cost.target,
                 )
             };
-            let demand = match cost.requirement.fixed_count() {
-                // CR 107.3a: the X sentinel is announced later.
-                Some(count) if count != u32::MAX => ObjectLegDemand::Exactly(count as usize),
-                _ => ObjectLegDemand::Unmodeled,
+            let demand = match &cost.requirement {
+                crate::types::ability::SacrificeRequirement::Count { count }
+                    if *count != u32::MAX =>
+                {
+                    ObjectLegDemand::Exactly(*count as usize)
+                }
+                // CR 107.3a: the X sentinel is announced later. The joint
+                // model also cannot reserve the surplus of a ranged payment.
+                crate::types::ability::SacrificeRequirement::Count { .. }
+                | crate::types::ability::SacrificeRequirement::ObjectCount { .. }
+                | crate::types::ability::SacrificeRequirement::Aggregate { .. }
+                | crate::types::ability::SacrificeRequirement::All => ObjectLegDemand::Unmodeled,
             };
             (demand, candidates)
         }
@@ -1692,6 +1700,21 @@ impl AbilityCostLegPayability for AbilityCost {
                     let (min_count, _) =
                         super::casting::sacrifice_cost_bounds(*count, eligible.len());
                     eligible.len() >= min_count
+                }
+                crate::types::ability::SacrificeRequirement::ObjectCount { bounds } => {
+                    if role != CostSourceRole::SpellBeingCast
+                        || matches!(cost.target, TargetFilter::SelfRef)
+                    {
+                        return false;
+                    }
+                    let eligible = super::casting::find_eligible_sacrifice_targets(
+                        state,
+                        player,
+                        source,
+                        granting_object,
+                        &cost.target,
+                    );
+                    eligible.len() >= bounds.min_count()
                 }
                 crate::types::ability::SacrificeRequirement::Aggregate {
                     stat,

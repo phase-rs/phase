@@ -447,10 +447,12 @@ pub fn is_ability_cost_supported_for_morph(cost: &AbilityCost) -> bool {
         AbilityCost::Reveal { count, .. } => matches!(count, QuantityExpr::Fixed { .. }),
         AbilityCost::Sacrifice(cost) => {
             // `u32::MAX` is the parser sentinel for "X" / "any number of".
-            matches!(
-                cost.requirement,
-                SacrificeRequirement::Count { count } if count != u32::MAX
-            )
+            match cost.requirement {
+                SacrificeRequirement::Count { count } => count != u32::MAX,
+                SacrificeRequirement::ObjectCount { .. }
+                | SacrificeRequirement::Aggregate { .. }
+                | SacrificeRequirement::All => false,
+            }
         }
         AbilityCost::Mana { .. } => true,
         AbilityCost::ManaDynamic { .. }

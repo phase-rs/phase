@@ -7136,7 +7136,8 @@ pub(crate) fn handle_sacrifice_for_cost(
         .ok_or_else(|| {
             EngineError::InvalidAction("sacrifice payment has no selected non-self cost".into())
         })?;
-    let determined_set = matches!(sacrifice.requirement, SacrificeRequirement::All);
+    let requirement = sacrifice.requirement.clone();
+    let determined_set = matches!(requirement, SacrificeRequirement::All);
     let arranged_set;
     let chosen = if determined_set {
         // CR 404.3 + CR 601.2h + CR 118.3: the whole determined set is paid, in the payer's order.
@@ -7298,8 +7299,13 @@ pub(crate) fn handle_sacrifice_for_cost(
     // CR 107.3a + CR 107.3i: A sacrifice-derived X follows the selected
     // count; an X already announced for mana remains the same throughout this
     // activated ability, including a separate zero-count sacrifice cost.
-    if min_count == 0
-        && !determined_set
+    let tracks_legacy_sacrifice_x = match requirement {
+        SacrificeRequirement::Count { .. } => min_count == 0,
+        SacrificeRequirement::ObjectCount { .. }
+        | SacrificeRequirement::Aggregate { .. }
+        | SacrificeRequirement::All => false,
+    };
+    if tracks_legacy_sacrifice_x
         && !matches!(pending.activation_residual, ActivationResidual::XMana)
     {
         pending
@@ -9545,9 +9551,9 @@ fn surface_next_interactive_activation_cost_leg(
                 )
                 .map(Some);
             }
-            SacrificeRequirement::Aggregate { .. } => {
+            SacrificeRequirement::ObjectCount { .. } | SacrificeRequirement::Aggregate { .. } => {
                 return Err(EngineError::InvalidAction(
-                    "aggregate sacrifice cost reached the non-self sacrifice dispatch".into(),
+                    "Unsupported sacrifice cost requirement for activation payment".into(),
                 ));
             }
         };
@@ -14187,9 +14193,13 @@ fn pay_additional_cost_with_source(
         }
         AbilityCost::Sacrifice(cost) => {
             let target = &cost.target;
-            let count = match &cost.requirement {
-                SacrificeRequirement::Count { count } => *count,
-                SacrificeRequirement::Aggregate { .. } => {
+            match &cost.requirement {
+                SacrificeRequirement::Count { .. } => {}
+                SacrificeRequirement::ObjectCount { .. }
+                    if pending.activation_ability_index.is_none()
+                        && !matches!(target, TargetFilter::SelfRef) => {}
+                SacrificeRequirement::ObjectCount { .. }
+                | SacrificeRequirement::Aggregate { .. } => {
                     return Err(EngineError::ActionNotAllowed(
                         "Unsupported sacrifice cost requirement for spell payment".into(),
                     ));
@@ -14209,7 +14219,7 @@ fn pay_additional_cost_with_source(
                         });
                     return finish_pending_cost_or_cast(state, player, pending, events);
                 }
-            };
+            }
             if matches!(target, crate::types::ability::TargetFilter::SelfRef) {
                 if super::static_abilities::player_cant_sacrifice_as_cost(
                     state,
@@ -14272,11 +14282,23 @@ fn pay_additional_cost_with_source(
                         .iter()
                         .any(|kept| kept.selected_object() == Some(*id))
                 });
-                let (min_count, max_count) = super::casting::sacrifice_cost_bounds_with_chosen_x(
-                    count,
-                    eligible.len(),
-                    pending.ability.chosen_x,
-                );
+                // CR 601.2b + CR 601.2h: a minimum number of sacrifices is
+                // a payment choice. Only the legacy count can carry announced X.
+                let (min_count, max_count) = match &cost.requirement {
+                    SacrificeRequirement::Count { count } => {
+                        super::casting::sacrifice_cost_bounds_with_chosen_x(
+                            *count,
+                            eligible.len(),
+                            pending.ability.chosen_x,
+                        )
+                    }
+                    SacrificeRequirement::ObjectCount { bounds } => {
+                        (bounds.min_count(), bounds.max_count(eligible.len()))
+                    }
+                    SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => {
+                        unreachable!("handled before interactive sacrifice selection")
+                    }
+                };
                 if eligible.len() < min_count {
                     if pending.activation_ability_index.is_none() {
                         return Err(EngineError::SpellCastReversed {
@@ -14296,10 +14318,7 @@ fn pay_additional_cost_with_source(
                     min_count,
                     resume: CostResume::SpellCost {
                         spell: Box::new(pending),
-                        cost: Box::new(AbilityCost::Sacrifice(SacrificeCost::count(
-                            target.clone(),
-                            count,
-                        ))),
+                        cost: Box::new(AbilityCost::Sacrifice(cost)),
                         source: cost_source,
                     },
                 });
@@ -15109,23 +15128,27 @@ fn additional_cost_x_max(
             };
             Some(max.try_into().unwrap_or(u32::MAX))
         }
-        AbilityCost::Sacrifice(cost)
-            if cost.requirement == SacrificeRequirement::Count { count: u32::MAX } =>
-        {
-            // CR 601.2b: X in an additional sacrifice cost is announced before later target choices.
-            Some(
-                super::casting::find_eligible_sacrifice_targets(
-                    state,
-                    player,
-                    source_id,
-                    granting_object,
-                    &cost.target,
+        AbilityCost::Sacrifice(cost) => match cost.requirement {
+            SacrificeRequirement::Count { count: u32::MAX } => {
+                // CR 601.2b: X in an additional sacrifice cost is announced before later target choices.
+                Some(
+                    super::casting::find_eligible_sacrifice_targets(
+                        state,
+                        player,
+                        source_id,
+                        granting_object,
+                        &cost.target,
+                    )
+                    .len()
+                    .try_into()
+                    .unwrap_or(u32::MAX),
                 )
-                .len()
-                .try_into()
-                .unwrap_or(u32::MAX),
-            )
-        }
+            }
+            SacrificeRequirement::Count { .. }
+            | SacrificeRequirement::ObjectCount { .. }
+            | SacrificeRequirement::Aggregate { .. }
+            | SacrificeRequirement::All => None,
+        },
         AbilityCost::Exile {
             count: EXILE_COST_X,
             zone: Some(Zone::Graveyard),

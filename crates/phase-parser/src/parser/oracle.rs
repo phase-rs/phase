@@ -56,6 +56,7 @@ use super::oracle_casting::{
     additional_cost_line_text, extract_spend_only_on_x_prefix, is_cast_this_spell_only_line,
     parse_additional_cost_line, parse_casting_restriction_line, parse_conditional_self_payment,
     parse_spell_casting_option_line, split_additional_cost_trailing_spell_reduction,
+    split_additional_cost_when_you_do,
 };
 use super::oracle_class::parse_class_oracle_text;
 use super::oracle_classifier::{
@@ -7158,6 +7159,18 @@ fn parse_normalized_oracle_ir(
         {
             let (cost_line, trailing_reduction) =
                 split_additional_cost_trailing_spell_reduction(cost_text, &cost_text_lower);
+            let (cost_line, trailing_trigger) =
+                split_additional_cost_when_you_do(cost_line, &cost_line.to_lowercase());
+            if let Some(trigger) = trailing_trigger {
+                // CR 601.2h + CR 601.2i: the follow-up belongs to payment
+                // and cast completion. Keep it out of the spell's resolving
+                // instructions and report the exact unsupported sentence.
+                ctx.diagnostics.push(OracleDiagnostic::swallowed_clause(
+                    "AdditionalCostFollowUp",
+                    trigger,
+                    None,
+                ));
+            }
             let cost_lower = cost_line.to_lowercase();
             result.additional_cost = parse_additional_cost_line(&cost_lower, cost_line);
             if result.additional_cost.is_some() {

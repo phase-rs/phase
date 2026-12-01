@@ -9,7 +9,8 @@ use nom::Parser;
 
 use super::oracle_classifier::lower_starts_with;
 use super::oracle_cost::{
-    parse_blight_operand, parse_gerund_cost, parse_oracle_cost, BlightOperand,
+    parse_blight_operand, parse_gerund_cost, parse_minimum_sacrifice_quantifier, parse_oracle_cost,
+    BlightOperand,
 };
 use super::oracle_modal::{
     label_names_rules_term, split_short_label_prefix, FLAVOR_WORD_COST_LABEL_MAX_WORDS,
@@ -70,6 +71,31 @@ pub(crate) fn split_additional_cost_trailing_spell_reduction<'a>(
     };
     let activation_len = line.len() - ". ".len() - reduction_text.len();
     (line[..activation_len].trim(), Some(reduction_text))
+}
+
+/// Split a post-payment trigger from its spell additional cost.
+pub(super) fn split_additional_cost_when_you_do<'a>(
+    line: &'a str,
+    lower: &str,
+) -> (&'a str, Option<&'a str>) {
+    let Some(((), trigger)) = nom_on_lower(line, lower, |input| {
+        value(
+            (),
+            (
+                tag(THIS_SPELL_ADDITIONAL_COST_PREFIX),
+                tag("you may sacrifice "),
+                parse_minimum_sacrifice_quantifier,
+                take_until(". "),
+                tag(". "),
+                peek(tag("when you do, ")),
+            ),
+        )
+        .parse(input)
+    }) else {
+        return (line, None);
+    };
+    let cost_len = line.len() - ". ".len() - trigger.len();
+    (line[..cost_len].trim(), Some(trigger))
 }
 
 /// Parse "As an additional cost to cast this spell, ..." into an `AdditionalCost`.
@@ -159,7 +185,15 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
         let opt_raw = &body_raw[body_raw.len() - opt_lower.len()..];
         let cost =
             super::oracle_cost::parse_single_cost_in(opt_raw, CostChannel::SpellAdditionalCost);
-        if !matches!(cost, AbilityCost::Unimplemented { .. }) {
+        if !matches!(cost, AbilityCost::Unimplemented { .. })
+            || (names_this_spell
+                && preceded(
+                    tag::<_, _, OracleError<'_>>("sacrifice "),
+                    parse_minimum_sacrifice_quantifier,
+                )
+                .parse(opt_lower)
+                .is_ok())
+        {
             return Some(AdditionalCost::Optional {
                 cost,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
@@ -3739,6 +3773,73 @@ Trample";
                     },
                 ],
             }))
+        );
+    }
+}
+
+#[cfg(test)]
+mod ranged_additional_cost_tests {
+    use super::*;
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{CostObjectCount, SacrificeRequirement};
+    use crate::types::oracle_diagnostic::OracleDiagnostic;
+
+    #[test]
+    fn spell_ranged_sacrifice_keeps_an_unrecognized_follow_up_unsupported() {
+        let follow_up = "When you do, reveal the top card of your library.";
+        let raw = format!(
+            "As an additional cost to cast this spell, you may sacrifice one or more creatures. {follow_up}"
+        );
+        let lower = raw.to_lowercase();
+        assert!(matches!(
+            parse_additional_cost_line(&lower, &raw),
+            Some(AdditionalCost::Optional {
+                cost: AbilityCost::Unimplemented { .. },
+                ..
+            })
+        ));
+
+        let parsed = parse_oracle_text(&raw, "Test", &[], &["Instant".to_string()], &[]);
+        let Some(AdditionalCost::Optional {
+            cost: AbilityCost::Sacrifice(cost),
+            ..
+        }) = parsed.additional_cost
+        else {
+            panic!("expected optional sacrifice");
+        };
+        assert_eq!(
+            cost.requirement,
+            SacrificeRequirement::ObjectCount {
+                bounds: CostObjectCount::at_least(1)
+            }
+        );
+        assert!(parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, description, .. }
+                if detector == "AdditionalCostFollowUp"
+                    && description == follow_up
+        )));
+        assert!(parsed.triggers.is_empty());
+    }
+
+    #[test]
+    fn radiant_lotus_retains_its_legacy_activation_sacrifice_parse() {
+        let raw = "{T}, Sacrifice one or more artifacts: Choose a color. Target player adds three mana of the chosen color for each artifact sacrificed this way. (Activate only as an instant.)";
+        let parsed = parse_oracle_text(raw, "Radiant Lotus", &[], &["Artifact".to_string()], &[]);
+        assert!(parsed.additional_cost.is_none());
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("expected one activated ability");
+        };
+        let Some(AbilityCost::Composite { costs }) = ability.cost.as_ref() else {
+            panic!("expected composite activation cost");
+        };
+        let [AbilityCost::Tap, AbilityCost::Sacrifice(cost)] = costs.as_slice() else {
+            panic!("expected tap and sacrifice legs");
+        };
+        assert_eq!(cost.requirement, SacrificeRequirement::count(1));
+        assert_eq!(
+            cost.target,
+            TargetFilter::Typed(crate::types::ability::TypedFilter::default())
         );
     }
 }

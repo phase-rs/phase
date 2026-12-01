@@ -20363,6 +20363,8 @@ pub enum SacrificeRequirement {
         #[serde(default = "default_one")]
         count: u32,
     },
+    /// CR 118.8 + CR 601.2h: A spell additional cost with a typed object-count bound.
+    ObjectCount { bounds: CostObjectCount },
     Aggregate {
         stat: SacrificeAggregateStat,
         comparator: Comparator,
@@ -20386,7 +20388,7 @@ impl SacrificeRequirement {
     pub fn fixed_count(&self) -> Option<u32> {
         match self {
             Self::Count { count } => Some(*count),
-            Self::Aggregate { .. } | Self::All => None,
+            Self::ObjectCount { .. } | Self::Aggregate { .. } | Self::All => None,
         }
     }
 
@@ -20606,7 +20608,9 @@ impl serde::Serialize for SacrificeCost {
         st.serialize_field("target", &self.target)?;
         match &self.requirement {
             SacrificeRequirement::Count { count } => st.serialize_field("count", count)?,
-            SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => {
+            SacrificeRequirement::ObjectCount { .. }
+            | SacrificeRequirement::Aggregate { .. }
+            | SacrificeRequirement::All => {
                 st.serialize_field("requirement", &self.requirement)?;
             }
         }
@@ -56514,6 +56518,39 @@ mod created_referent_classification_tests {
             kind: ChooseOneOfKind::Ordinary,
         };
         assert!(ordinary_branch.publishes_created_referent());
+    }
+
+    #[test]
+    fn sacrifice_object_count_round_trips_without_changing_legacy_counts() {
+        let ranged = SacrificeCost::new(
+            TargetFilter::Typed(TypedFilter::creature()),
+            SacrificeRequirement::ObjectCount {
+                bounds: CostObjectCount::at_least(1),
+            },
+        );
+        let json = serde_json::to_value(&ranged).expect("serialize ranged cost");
+        assert_eq!(
+            json["requirement"],
+            serde_json::json!({
+                "requirement": "object_count",
+                "bounds": { "type": "AtLeast", "count": 1 }
+            }),
+        );
+        assert_eq!(
+            serde_json::from_value::<SacrificeCost>(json).expect("read ranged cost"),
+            ranged,
+        );
+
+        for count in [1, u32::MAX] {
+            let json = serde_json::json!({"target": {"type": "Any"}, "count": count});
+            let legacy: SacrificeCost =
+                serde_json::from_value(json.clone()).expect("read legacy cost");
+            assert_eq!(legacy.requirement, SacrificeRequirement::count(count));
+            assert_eq!(
+                serde_json::to_value(legacy).expect("serialize legacy cost"),
+                json
+            );
+        }
     }
 
     #[test]

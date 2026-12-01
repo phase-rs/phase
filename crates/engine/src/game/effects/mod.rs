@@ -37103,7 +37103,14 @@ pub(crate) fn expand_per_counter(base: &AbilityCost, n: u32) -> AbilityCost {
                 SacrificeRequirement::Count { count } => {
                     SacrificeRequirement::count(count.saturating_mul(n))
                 }
-                req => req.clone(),
+                SacrificeRequirement::ObjectCount { .. } => {
+                    return AbilityCost::Unimplemented {
+                        description: "Ranged sacrifice in a repeated effect cost".into(),
+                    };
+                }
+                req @ (SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All) => {
+                    req.clone()
+                }
             };
             AbilityCost::Sacrifice(SacrificeCost {
                 target: cost.target.clone(),

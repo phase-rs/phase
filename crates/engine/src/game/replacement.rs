@@ -2039,6 +2039,9 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
             } => {
                 format!("Sacrifice creatures with total power {value} ({comparator:?} constraint)")
             }
+            crate::types::ability::SacrificeRequirement::ObjectCount { .. } => {
+                "Unsupported sacrifice cost".to_string()
+            }
             crate::types::ability::SacrificeRequirement::All => {
                 "Sacrifice all permanents".to_string()
             }

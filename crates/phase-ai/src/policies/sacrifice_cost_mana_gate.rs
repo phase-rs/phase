@@ -30,20 +30,17 @@
 //! reject  ⟺  required > 0  ∧  eligible.len() >= required  ∧  spare < required
 //! ```
 //!
+//! For a typed object-count requirement, the engine supplies the minimum.
+//! A mandatory payment can preserve needed sources when it has at least that
+//! many spare eligible permanents.
+//!
 //! # Fail-open holes, each deliberate and each named
 //!
-//! * **`SacrificeRequirement::Aggregate`** — a count predicate cannot answer an
-//!   aggregate constraint ("total power 4 or greater"), so the `let … else`
-//!   declines. Engineering fail-open, not a rules decision; it carries no CR.
-//! * **The `u32::MAX` X sentinel.** `casting::sacrifice_cost_bounds` hands back
-//!   `min = 0`, and `spare < 0` is unsatisfiable on `usize`, so no reject can be
-//!   produced — the fail-open is *arithmetic*. The `required == 0` disjunct in
-//!   `gate_rejects` makes that intent legible and skips a plan realization plus a
-//!   filter pass; it is not what makes the fail-open hold, and no revert of it can
-//!   change a verdict. What *is* structural is the **delegation**: the sentinel
-//!   encoding is never re-spelled here. CR 601.2b is the rules ground for why
-//!   X = 0 must stay castable — the caster announces X, and announcing 0 is a
-//!   legal and free announcement, so gating would forbid a legal play.
+//! * **`SacrificeRequirement::Aggregate` / `All`** — a count predicate alone
+//!   cannot judge these constraints, so the gate declines them.
+//! * **The `u32::MAX` X sentinel.** The engine's
+//!   `casting::sacrifice_cost_bounds` returns a zero minimum, which also
+//!   skips eligibility and plan evaluation. CR 601.2b permits announcing X = 0.
 //! * **`AdditionalCost::OneOf` / `Choice` / `Optional` / `Kicker`** — the payer
 //!   picks the leg or declines entirely (CR 601.2b), so there is no forced loss.
 //! * **The two-site collision.** When a graveyard object carries *both* a
@@ -292,33 +289,22 @@ fn gate_rejects(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
     // Zone-split inside: a non-graveyard cast does NO keyword resolution.
     let cost = mandatory_sacrifice(ctx.state, object)?;
 
-    // An aggregate constraint cannot be answered by a count — fail open. No CR:
-    // this is an engineering fail-open, not a rules implementation.
-    let SacrificeRequirement::Count { count } = cost.requirement else {
-        return None;
+    // CR 107.3a + CR 118.3: the engine's minimum is independent of the
+    // eligible population. Legacy X permits a zero declaration.
+    let required = match cost.requirement {
+        SacrificeRequirement::Count { count } => sacrifice_cost_bounds(count, 0).0,
+        SacrificeRequirement::ObjectCount { bounds } => bounds.min_count(),
+        SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => return None,
     };
+    if required == 0 {
+        return None;
+    }
 
-    // CR 701.21a + CR 118.3: the engine's single eligibility authority —
-    // controller check plus the can't-sacrifice-as-a-cost static. Do NOT
-    // re-derive it here.
+    // CR 701.21a + CR 118.3: the engine's eligibility authority checks control
+    // and sacrifice prohibitions. Leave an unpayable cast to the legality gate.
     let eligible =
         find_eligible_sacrifice_targets(ctx.state, ctx.ai_player, object.id, None, &cost.target);
-
-    // CR 107.3a + CR 118.3: the engine's own minimum for this cost. Delegating is
-    // what is structural — the u32::MAX sentinel encoding is never re-spelled
-    // here, so it cannot drift from the engine. The X fail-open itself is
-    // ARITHMETIC: bounds returns min = 0 and `spare < 0` is unsatisfiable on
-    // usize, so CR 601.2b's "X = 0 is a legal free announcement" holds with or
-    // without the `required == 0` disjunct below; that disjunct makes the intent
-    // legible and skips a plan realization and a filter pass.
-    //
-    // The second conjunct is anti-vacuity: when the cost is not payable at all
-    // the CAST is illegal (CR 601.2e -> CR 733.1), and legality, not tactics, is
-    // the right authority. Without it, `spare < required` is trivially true on an
-    // empty set and the gate would veto every cast whose cost it cannot pay.
-    // This is the same pair, in the same order, that `cost_payability.rs` uses.
-    let (required, _) = sacrifice_cost_bounds(count, eligible.len());
-    if required == 0 || eligible.len() < required {
+    if eligible.len() < required {
         return None;
     }
 
