@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
-import type { WaitingFor } from "../../adapter/types.ts";
+import type { CombatDamageAssignmentMode, GameAction, WaitingFor } from "../../adapter/types.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { ChoiceOverlay, ConfirmButton } from "../modal/ChoiceOverlay.tsx";
@@ -11,6 +11,12 @@ import { gameButtonClass } from "../ui/buttonStyles.ts";
 
 type AssignCombatDamage = Extract<WaitingFor, { type: "AssignCombatDamage" }>;
 type AssignBlockerDamage = Extract<WaitingFor, { type: "AssignBlockerDamage" }>;
+
+const normalAssignmentModes: readonly CombatDamageAssignmentMode[] = ["Normal"];
+const assignmentModeLabels = {
+  Normal: "combat.assignDamageNormally",
+  AsThoughUnblocked: "combat.assignDamageAsThoughUnblocked",
+} as const satisfies Record<CombatDamageAssignmentMode, string>;
 
 /** Resolves object ids to display name + P/T from engine-provided state. */
 function useObjectNamer() {
@@ -92,6 +98,10 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
   const suggestion = useGameStore((s) => s.gameState?.derived?.combat_damage_suggestion);
   const lethalFirstTitle = t("combat.lethalFirstTitle");
 
+  const modes = data.assignment_modes ?? normalAssignmentModes;
+  const [mode, setMode] = useState<CombatDamageAssignmentMode | undefined>(
+    () => modes.includes("Normal") ? "Normal" : modes[0],
+  );
   const [amounts, setAmounts] = useState<number[]>(() =>
     data.blockers.map(() => 0),
   );
@@ -104,11 +114,11 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
   const blockerTotal = amounts.reduce((acc, n) => acc + n, 0);
   const total = blockerTotal + trampleDamage + controllerDamage;
   const remaining = data.total_damage - total;
-  const isValid = draftIsConfirmable(data, amounts, trampleDamage, controllerDamage);
-  // The engine's suggestion as a draft, offered only when the Confirm gate accepts it. The gate
-  // cannot yet accept the empty split of an "as though unblocked" prompt (#10770) or a split
-  // made after a departure left the prompt's loyalty stale, so no fill is offered there.
-  const suggestedAmounts = suggestion &&
+  const showSplit = mode === "Normal" && (data.blockers.length > 0 || data.trample != null);
+  const isValid = mode !== undefined && modes.includes(mode) &&
+    (!showSplit || draftIsConfirmable(data, amounts, trampleDamage, controllerDamage));
+  // The engine's suggestion is available when the normal split form can confirm it.
+  const suggestedAmounts = showSplit && suggestion &&
     data.blockers.map(({ blocker_id }) =>
       suggestion.assignments.find(([id]) => id === blocker_id)?.[1] ?? 0);
   const suggestedDraft = suggestion && suggestedAmounts &&
@@ -136,126 +146,148 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
     if (!isValid || submittedRef.current) return;
     submittedRef.current = true;
     setSubmitted(true);
-    const assignments: [number, number][] = data.blockers.map((b, i) => [
-      b.blocker_id,
-      amounts[i],
-    ]);
-    dispatch({
+    const action: Extract<GameAction, { type: "AssignCombatDamage" }> = {
       type: "AssignCombatDamage",
-      data: { assignments, trample_damage: trampleDamage, controller_damage: controllerDamage },
-    });
-  }, [dispatch, data.blockers, amounts, trampleDamage, controllerDamage, isValid]);
+      data: {
+        mode,
+        assignments: showSplit ? data.blockers.map((b, i) => [b.blocker_id, amounts[i]]) : [],
+        trample_damage: showSplit ? trampleDamage : 0,
+        controller_damage: showSplit ? controllerDamage : 0,
+      },
+    };
+    dispatch(action);
+  }, [dispatch, data.blockers, amounts, trampleDamage, controllerDamage, isValid, mode, showSplit]);
 
   if (submitted) return null;
 
   return (
     <ChoiceOverlay
       title={t("combat.assignDamageTitle", { amount: data.total_damage })}
-      subtitle={t("combat.assignDamageSubtitle", { name: getName(data.attacker_id), remaining })}
+      subtitle={showSplit
+        ? t("combat.assignDamageSubtitle", { name: getName(data.attacker_id), remaining })
+        : getName(data.attacker_id)}
       footer={<ConfirmButton onClick={handleConfirm} disabled={!isValid} label={t("combat.assignDamageButton")} />}
     >
-      <div className="mb-4 space-y-3">
-        {suggestedDraft && (
-          <button
-            className={gameButtonClass({
-              tone: "neutral",
-              size: "xs",
-              className: "!min-h-11 min-w-11",
-            })}
-            aria-label={lethalFirstTitle}
-            title={lethalFirstTitle}
-            onClick={() => {
-              setAmounts(suggestedDraft.amounts);
-              setTrampleDamage(suggestedDraft.trample);
-              setControllerDamage(suggestedDraft.controller);
-            }}
-          >
-            {t("combat.lethalFirstButton")}
-          </button>
-        )}
-        {data.blockers.map((blocker, i) => {
-          const isLethal = amounts[i] >= blocker.lethal_minimum;
-          const stats = getStats(blocker.blocker_id);
-          const name = getName(blocker.blocker_id);
-          return (
+      {modes.length > 1 && (
+        <fieldset className="mb-4 space-y-1">
+          <legend className="text-sm font-medium text-gray-200">{t("combat.damageAssignmentMode")}</legend>
+          {modes.map((offered) => (
+            <label key={offered} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-gray-200">
+              <input
+                type="radio"
+                name="combat-damage-assignment-mode"
+                checked={mode === offered}
+                onChange={() => setMode(offered)}
+              />
+              {t(assignmentModeLabels[offered])}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {showSplit && (
+        <div className="mb-4 space-y-3">
+          {suggestedDraft && (
+            <button
+              className={gameButtonClass({
+                tone: "neutral",
+                size: "xs",
+                className: "!min-h-11 min-w-11",
+              })}
+              aria-label={lethalFirstTitle}
+              title={lethalFirstTitle}
+              onClick={() => {
+                setAmounts(suggestedDraft.amounts);
+                setTrampleDamage(suggestedDraft.trample);
+                setControllerDamage(suggestedDraft.controller);
+              }}
+            >
+              {t("combat.lethalFirstButton")}
+            </button>
+          )}
+          {data.blockers.map((blocker, i) => {
+            const isLethal = amounts[i] >= blocker.lethal_minimum;
+            const stats = getStats(blocker.blocker_id);
+            const name = getName(blocker.blocker_id);
+            return (
+              <StepperRow
+                key={blocker.blocker_id}
+                value={amounts[i]}
+                onDecrement={() => setAmount(i, amounts[i] - 1)}
+                onIncrement={() => setAmount(i, amounts[i] + 1)}
+                decrementDisabled={amounts[i] <= 0}
+                incrementDisabled={remaining <= 0}
+                decrementLabel="−"
+                incrementLabel="+"
+                shortcuts={[
+                  {
+                    key: "lethal",
+                    label: t("combat.lethalButton"),
+                    ariaLabel: t("combat.assignLethalTo", { target: name }),
+                    onClick: () => setAmount(i, Math.min(blocker.lethal_minimum, amounts[i] + remaining)),
+                    disabled: isLethal || remaining <= 0,
+                  },
+                  ...damageShortcuts(t, name, amounts[i], remaining, (value) => setAmount(i, value)),
+                ]}
+              >
+                <span className="text-sm font-medium text-gray-200">
+                  {name}
+                </span>
+                {stats && (
+                  <span className="rounded bg-gray-700/80 px-1.5 py-0.5 text-xs font-medium text-gray-400">
+                    {stats}
+                  </span>
+                )}
+                <span className="text-xs text-gray-500">
+                  {t("combat.lethalLabel", { amount: blocker.lethal_minimum })}
+                </span>
+                {isLethal && (
+                  <span className="rounded bg-red-700/80 px-1.5 py-0.5 text-xs font-bold text-red-100">
+                    {t("combat.lethalBadge")}
+                  </span>
+                )}
+              </StepperRow>
+            );
+          })}
+
+          {data.trample != null && (
             <StepperRow
-              key={blocker.blocker_id}
-              value={amounts[i]}
-              onDecrement={() => setAmount(i, amounts[i] - 1)}
-              onIncrement={() => setAmount(i, amounts[i] + 1)}
-              decrementDisabled={amounts[i] <= 0}
+              value={trampleDamage}
+              valueClassName="text-amber-200"
+              ringClassName="ring-1 ring-amber-600/40"
+              onDecrement={() => setTrampleDamage(Math.max(0, trampleDamage - 1))}
+              onIncrement={() => setTrampleDamage(trampleDamage + 1)}
+              decrementDisabled={trampleDamage <= 0}
               incrementDisabled={remaining <= 0}
               decrementLabel="−"
               incrementLabel="+"
-              shortcuts={[
-                {
-                  key: "lethal",
-                  label: t("combat.lethalButton"),
-                  ariaLabel: t("combat.assignLethalTo", { target: name }),
-                  onClick: () => setAmount(i, Math.min(blocker.lethal_minimum, amounts[i] + remaining)),
-                  disabled: isLethal || remaining <= 0,
-                },
-                ...damageShortcuts(t, name, amounts[i], remaining, (value) => setAmount(i, value)),
-              ]}
+              shortcuts={damageShortcuts(t, trampleLabel, trampleDamage, remaining, setTrampleDamage)}
             >
-              <span className="text-sm font-medium text-gray-200">
-                {name}
+              <span className="text-sm font-medium text-amber-300">
+                {trampleLabel}
               </span>
-              {stats && (
-                <span className="rounded bg-gray-700/80 px-1.5 py-0.5 text-xs font-medium text-gray-400">
-                  {stats}
-                </span>
-              )}
-              <span className="text-xs text-gray-500">
-                {t("combat.lethalLabel", { amount: blocker.lethal_minimum })}
-              </span>
-              {isLethal && (
-                <span className="rounded bg-red-700/80 px-1.5 py-0.5 text-xs font-bold text-red-100">
-                  {t("combat.lethalBadge")}
-                </span>
-              )}
             </StepperRow>
-          );
-        })}
+          )}
 
-        {data.trample != null && (
-          <StepperRow
-            value={trampleDamage}
-            valueClassName="text-amber-200"
-            ringClassName="ring-1 ring-amber-600/40"
-            onDecrement={() => setTrampleDamage(Math.max(0, trampleDamage - 1))}
-            onIncrement={() => setTrampleDamage(trampleDamage + 1)}
-            decrementDisabled={trampleDamage <= 0}
-            incrementDisabled={remaining <= 0}
-            decrementLabel="−"
-            incrementLabel="+"
-            shortcuts={damageShortcuts(t, trampleLabel, trampleDamage, remaining, setTrampleDamage)}
-          >
-            <span className="text-sm font-medium text-amber-300">
-              {trampleLabel}
-            </span>
-          </StepperRow>
-        )}
-
-        {isOverPw && (
-          <StepperRow
-            value={controllerDamage}
-            valueClassName="text-purple-200"
-            ringClassName="ring-1 ring-purple-600/40"
-            onDecrement={() => setControllerDamage(Math.max(0, controllerDamage - 1))}
-            onIncrement={() => setControllerDamage(controllerDamage + 1)}
-            decrementDisabled={controllerDamage <= 0}
-            incrementDisabled={remaining <= 0}
-            decrementLabel="−"
-            incrementLabel="+"
-            shortcuts={damageShortcuts(t, controllerLabel, controllerDamage, remaining, setControllerDamage)}
-          >
-            <span className="text-sm font-medium text-purple-300">
-              {controllerLabel}
-            </span>
-          </StepperRow>
-        )}
-      </div>
+          {isOverPw && (
+            <StepperRow
+              value={controllerDamage}
+              valueClassName="text-purple-200"
+              ringClassName="ring-1 ring-purple-600/40"
+              onDecrement={() => setControllerDamage(Math.max(0, controllerDamage - 1))}
+              onIncrement={() => setControllerDamage(controllerDamage + 1)}
+              decrementDisabled={controllerDamage <= 0}
+              incrementDisabled={remaining <= 0}
+              decrementLabel="−"
+              incrementLabel="+"
+              shortcuts={damageShortcuts(t, controllerLabel, controllerDamage, remaining, setControllerDamage)}
+            >
+              <span className="text-sm font-medium text-purple-300">
+                {controllerLabel}
+              </span>
+            </StepperRow>
+          )}
+        </div>
+      )}
     </ChoiceOverlay>
   );
 }

@@ -1,10 +1,15 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CombatDamageSplit, GameObject, WaitingFor } from "../../../adapter/types.ts";
+import type { InteractionDamageAssignmentMode, InteractionSubmission } from "../../../adapter/generated/interaction";
+import type { CombatDamageAssignmentMode, CombatDamageSplit, GameAction, GameObject, WaitingFor } from "../../../adapter/types.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameObjectWithCoreTypes, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { BlockerDamageAssignmentModal, DamageAssignmentModal } from "../DamageAssignmentModal.tsx";
 
@@ -47,7 +52,38 @@ function setCombatObjects() {
   });
 }
 
-type DamagePrompt = Extract<WaitingFor, { type: "AssignCombatDamage" }>["data"];
+type DamageWaitingFor = Extract<WaitingFor, { type: "AssignCombatDamage" }>;
+type DamagePrompt = DamageWaitingFor["data"];
+type DamageAction = Extract<GameAction, { type: "AssignCombatDamage" }>;
+
+const modeLabels = {
+  Normal: "Assign damage normally",
+  AsThoughUnblocked: "Assign damage as though unblocked",
+} satisfies Record<CombatDamageAssignmentMode, string>;
+
+const submissionModes = {
+  Normal: "normal",
+  AsThoughUnblocked: "asThoughUnblocked",
+} satisfies Record<CombatDamageAssignmentMode, InteractionDamageAssignmentMode>;
+
+const expectedModes = {
+  loneWolfBlocked: ["AsThoughUnblocked", "Normal"],
+  bearsDoubleBlocked: ["Normal"],
+  lastBlockerGone: ["AsThoughUnblocked", "Normal"],
+  bandingBlocker: ["AsThoughUnblocked", "Normal"],
+} as const satisfies Record<string, readonly CombatDamageAssignmentMode[]>;
+
+type CombatBoard = keyof typeof expectedModes;
+type PromptSubmissions<Board, Prompt, Action> = {
+  board: Board;
+  prompt: Prompt;
+  cases: { action: Action; submission: InteractionSubmission }[];
+};
+
+const submissions = JSON.parse(readFileSync(resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../../../fixtures/adapter-contract/combat_damage_submissions.json",
+), "utf8")) as PromptSubmissions<CombatBoard, DamageWaitingFor, DamageAction>[];
 
 const playerTarget = { type: "Player", data: 1 } as const;
 const planeswalkerTarget = { type: "Planeswalker", data: 30 } as const;
@@ -105,7 +141,7 @@ function confirmDamage(assignments: [number, number][], trample = 0, controller 
   fireEvent.click(confirm);
   expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
     type: "AssignCombatDamage",
-    data: { assignments, trample_damage: trample, controller_damage: controller },
+    data: { mode: "Normal", assignments, trample_damage: trample, controller_damage: controller },
   });
 }
 
@@ -119,6 +155,102 @@ describe("DamageAssignmentModal", () => {
   afterEach(() => {
     cleanup();
     useGameStore.setState({ gameState: null });
+  });
+
+  describe("shared combat damage submissions", () => {
+    it("covers each printed board and every mode offered on it exactly once", () => {
+      expect(submissions.map(({ board }) => board).sort()).toEqual(Object.keys(expectedModes).sort());
+      for (const { board, prompt, cases } of submissions) {
+        expect(prompt.data.assignment_modes?.slice().sort()).toEqual(expectedModes[board]);
+        expect(cases.map(({ action }) => action.data.mode).sort()).toEqual(expectedModes[board]);
+      }
+    });
+
+    it.each(submissions.flatMap(({ board, prompt, cases }) => cases.map(({ action, submission }) => ({
+      board, prompt, action, submission, mode: action.data.mode,
+      suggestion: cases.find(({ action }) => action.data.mode === "Normal")?.action.data,
+    }))))("dispatches $mode on $board", ({ board, prompt, action, submission, mode, suggestion }) => {
+      const { data } = prompt;
+      const attacker = gameObjectFactory.creature(2, 2).onBattlefield().ownedBy(0)
+        .named(board === "bearsDoubleBlocked" ? "Grizzly Bears" : "Lone Wolf")
+        .withId(data.attacker_id).build();
+      const blockers = data.blockers.map(({ blocker_id }) => gameObjectFactory
+        .creature(1, board === "bandingBlocker" ? 1 : 4).onBattlefield().ownedBy(1)
+        .named(board === "bandingBlocker" ? "Benalish Hero" : "Horned Turtle")
+        .withId(blocker_id).build());
+      useGameStore.setState({
+        gameState: buildGameState({
+          objects: buildObjectMap(attacker, ...blockers),
+          derived: {
+            attack_targets: { [data.attacker_id]: data.attack_target },
+            combat_damage_suggestion: suggestion,
+          },
+        }),
+      });
+      render(<DamageAssignmentModal data={data} />);
+
+      const offered = expectedModes[board];
+      if (offered.length > 1) {
+        expect(screen.getAllByRole("radio")).toHaveLength(offered.length);
+        for (const expected of offered) {
+          expect(screen.getByRole("radio", { name: modeLabels[expected] })).toBeEnabled();
+        }
+        expect(screen.getByRole("radio", { name: modeLabels.Normal })).toBeChecked();
+        if (blockers.length > 0) {
+          expect(button(lethalFirstTitle)).toBeEnabled();
+          fireEvent.click(screen.getAllByRole("button", { name: "+" })[0]);
+          expect(screen.getByText(/Remaining: 1/)).toBeInTheDocument();
+        }
+        fireEvent.click(screen.getByRole("radio", { name: modeLabels.AsThoughUnblocked }));
+        expect(screen.queryByRole("button", { name: "+" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: lethalFirstTitle })).not.toBeInTheDocument();
+        expect(screen.queryByText(/Remaining:/)).not.toBeInTheDocument();
+        if (mode === "Normal") {
+          fireEvent.click(screen.getByRole("radio", { name: modeLabels.Normal }));
+          if (blockers.length > 0) expect(screen.getByText(/Remaining: 1/)).toBeInTheDocument();
+        }
+        expect(screen.getByRole("radio", { name: modeLabels[mode] })).toBeChecked();
+      } else {
+        expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+      }
+
+      if (action.data.assignments.length > 0) {
+        const increments = screen.getAllByRole("button", { name: "+" });
+        for (const [id, amount] of action.data.assignments) {
+          const index = data.blockers.findIndex(({ blocker_id }) => blocker_id === id);
+          const alreadyAssigned = offered.length > 1 && index === 0 ? 1 : 0;
+          for (let i = alreadyAssigned; i < amount; i++) fireEvent.click(increments[index]);
+        }
+      } else {
+        expect(screen.queryByRole("button", { name: "+" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: lethalFirstTitle })).not.toBeInTheDocument();
+        expect(screen.queryByText(/Remaining:/)).not.toBeInTheDocument();
+      }
+
+      expect(submission.response.type).toBe("assignDamage");
+      if (submission.response.type === "assignDamage") {
+        expect(submission.response.data.mode).toBe(submissionModes[mode]);
+      }
+      expect(dispatchAction).not.toHaveBeenCalled();
+      const confirm = button("Assign Damage");
+      expect(confirm).toBeEnabled();
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+    });
+
+    it("treats an older prompt with no mode list as normal-only", () => {
+      renderDamagePrompt({}, standardSuggestion);
+      expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+      fireEvent.click(button(lethalFirstTitle));
+      confirmDamage(standardSuggestion.assignments, standardSuggestion.trample_damage);
+    });
+
+    it("does not create a mode for an explicit empty offer", () => {
+      renderDamagePrompt({ assignment_modes: [] }, standardSuggestion);
+      expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+      expect(button("Assign Damage")).toBeDisabled();
+    });
   });
 
   it("allows a trampler with insufficient damage for all blockers to assign no excess", () => {
@@ -156,6 +288,7 @@ describe("DamageAssignmentModal", () => {
     expect(dispatchAction).toHaveBeenCalledWith({
       type: "AssignCombatDamage",
       data: {
+        mode: "Normal",
         assignments: [
           [20, 2],
           [21, 2],
@@ -380,7 +513,7 @@ describe("DamageAssignmentModal", () => {
 
       expect(dispatchAction).toHaveBeenCalledWith({
         type: "AssignCombatDamage",
-        data: { assignments: [[20, 2]], trample_damage: 4, controller_damage: 0 },
+        data: { mode: "Normal", assignments: [[20, 2]], trample_damage: 4, controller_damage: 0 },
       });
     });
 
@@ -433,7 +566,7 @@ describe("DamageAssignmentModal", () => {
 
       expect(dispatchAction).toHaveBeenCalledWith({
         type: "AssignCombatDamage",
-        data: { assignments: [[20, 2]], trample_damage: 3, controller_damage: 2 },
+        data: { mode: "Normal", assignments: [[20, 2]], trample_damage: 3, controller_damage: 2 },
       });
     });
 
