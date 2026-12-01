@@ -1524,6 +1524,31 @@ pub fn stack_object_controller(state: &GameState, entry: &StackEntry) -> PlayerI
         .map_or(entry.controller, |obj| obj.controller)
 }
 
+/// CR 112.2 + CR 109.4: the controller a stack row and its display group are
+/// drawn under.
+///
+/// The display variant of [`stack_object_controller`], and the single authority
+/// for the seat a stack entry shows. `derived_views::stack_entry_detail` renders
+/// it and [`group_key`] coalesces on it, so two entries are only "the same thing
+/// twice" when they would be drawn under the same player.
+///
+/// CR 601.2a: the player proposing a spell becomes its controller. Between
+/// `announce_spell_on_stack` and cast finalization, the engine has a stack
+/// entry but the card is still in its origin zone. The display uses the
+/// entry's controller until the object reaches the stack.
+///
+/// CR 113.8: an ability has no `state.objects` row keyed by `entry.id`, so the
+/// `map_or` fallback is the CR 113.8 answer (the controller fixed at trigger or
+/// activation). Two players' identically worded triggers are therefore told
+/// apart here, which is the whole point for display grouping.
+pub(crate) fn stack_display_controller(state: &GameState, entry: &StackEntry) -> PlayerId {
+    state
+        .objects
+        .get(&entry.id)
+        .filter(|obj| obj.zone == Zone::Stack)
+        .map_or(entry.controller, |obj| obj.controller)
+}
+
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the
 /// controller of the object a resolution carrier (`state.resolving_stack_entry`)
 /// records, read now — for a decision the object owes after its resolution began
@@ -4899,6 +4924,7 @@ pub(crate) fn priority_checkpoint_is_settled(state: &GameState) -> bool {
         && state.pending_liminal_entry_resume.is_none()
         && state.pending_token_battlefield_entry.is_none()
         && state.pending_team_draw_step.is_empty()
+        && state.pending_draw_step_teams.is_empty()
         && state.pending_untap_declines.is_empty()
 }
 
@@ -6409,6 +6435,9 @@ pub fn stack_display_groups_revealing(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StackGroupKey {
+    /// The seat returned by `stack_display_controller`. Entries drawn under
+    /// different seats must not coalesce.
+    controller: PlayerId,
     source_name: String,
     tag: &'static str,
     description: Option<String>,
@@ -6426,6 +6455,8 @@ struct StackGroupKey {
 /// visually-identical triggers that fire against different targets (e.g.
 /// N copies of "target player loses 1 life" picking different players)
 /// remain separate — coalescing them would misrepresent the resolution.
+/// A drawn row carries one seat marker: entries coalesce only when
+/// [`stack_display_controller`] gives their rows the same seat.
 fn group_key(
     state: &GameState,
     entry: &StackEntry,
@@ -6463,6 +6494,8 @@ fn group_key(
         | StackEntryKind::CombatDamage { .. } => None,
     };
     StackGroupKey {
+        // Use the row's seat for both spells and abilities.
+        controller: stack_display_controller(state, entry),
         source_name,
         tag,
         description: description.map(str::to_owned),
@@ -10098,6 +10131,67 @@ mod tests {
             groups.len(),
             2,
             "different-named sources must stay separate"
+        );
+        assert_eq!(groups[0].count, 1);
+        assert_eq!(groups[1].count, 1);
+    }
+
+    /// CR 603.3 + CR 603.3a: each player's trigger goes on the stack as an object
+    /// controlled by the player who controlled its source when it triggered, so
+    /// two players' text-identical triggers are separate stack objects.
+    /// Coalescing them draws one player's card with a ×N badge and the other
+    /// player's trigger has no card, name, or seat marker of its own — the
+    /// display would lose the controller, not just a duplicate.
+    #[test]
+    fn stack_display_groups_distinguish_different_controllers() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::identifiers::{CardId, ObjectId};
+
+        let mut state = GameState::new_two_player(42);
+        let mk_effect = || Effect::Unimplemented {
+            name: "test".to_string(),
+            description: None,
+        };
+        // Two Soul Wardens, one per player: same card name, same trigger text,
+        // no targets, no modes, no paid facts. Only the controller differs.
+        for (index, controller) in [PlayerId(0), PlayerId(1)].into_iter().enumerate() {
+            let source = crate::game::zones::create_object(
+                &mut state,
+                CardId(1),
+                controller,
+                "Soul Warden".to_string(),
+                Zone::Battlefield,
+            );
+            state.stack.push_back(StackEntry {
+                id: ObjectId(20_000 + index as u64),
+                source_id: source,
+                controller,
+                kind: StackEntryKind::TriggeredAbility {
+                    source_id: source,
+                    ability: Box::new(ResolvedAbility::new(
+                        mk_effect(),
+                        vec![],
+                        source,
+                        controller,
+                    )),
+                    condition: None,
+                    trigger_event: None,
+                    description: Some(
+                        "Whenever another creature enters, you gain 1 life".to_string(),
+                    ),
+                    source_name: String::new(),
+                    subject_match_count: None,
+                    die_result: None,
+                    provenance: None,
+                },
+            });
+        }
+
+        let groups = stack_display_groups(&state);
+        assert_eq!(
+            groups.len(),
+            2,
+            "two players' identical triggers must not coalesce into one card"
         );
         assert_eq!(groups[0].count, 1);
         assert_eq!(groups[1].count, 1);

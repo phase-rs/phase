@@ -2516,6 +2516,10 @@ pub(crate) enum ZoneCounterImperativeAst {
         mode: crate::types::ability::CounterTransferMode,
         selection: crate::types::ability::CounterMoveSelection,
         target: TargetFilter,
+        /// CR 115.6: a recipient quantifier ("up to one target …", Heroic
+        /// Sacrifice) announces a zero-inclusive slot; `None` for a single
+        /// required target (modular).
+        multi_target: Option<MultiTargetSpec>,
     },
     /// CR 122.1 + CR 603.2c: "put the same number and kind of counters" / "put
     /// one of each of those kinds of counters" — reproduce the triggering
@@ -3605,6 +3609,7 @@ pub(crate) fn duration_governs(effect: &Effect) -> bool {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme

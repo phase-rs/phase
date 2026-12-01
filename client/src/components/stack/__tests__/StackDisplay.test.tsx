@@ -462,4 +462,89 @@ describe("StackDisplay real grouped surfaces", () => {
       hud.remove();
     }
   });
+
+  it("keeps the default active arc on the coalesced group that resolves next", () => {
+    usePreferencesStore.setState({ showOwnerPrintings: false });
+    const state = seed({
+      printings: [printingA, { ...printingA }, { ...printingA }],
+      livePrintings: [printingA, printingA, printingA],
+    });
+    // seed()'s engine group is [10, 11, 12] and draws 10; the raw top of the
+    // stack is 12. Nothing is hovered, so the default highlight must land on
+    // the drawn card's arc, not on an id no arc carries.
+    state.derived!.stack_entry_details!["10"].targets = [{ target: { Player: 1 }, label: "Opponent" }];
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("data-stack-entry") === "10") return new DOMRect(100, 100, 80, 120);
+      if (this.hasAttribute("data-player-hud")) return new DOMRect(1000, 500, 40, 40);
+      // The pile's visible band, which arcs cut their entries to, shows them all.
+      if (this.hasAttribute("data-stack-pile-scroller")) return new DOMRect(0, 0, 1200, 800);
+      return originalRect.call(this);
+    });
+    const hud = document.createElement("div");
+    hud.dataset.playerHud = "1";
+    document.body.appendChild(hud);
+    try {
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      expect(renderedIds()).toEqual([10]);
+      frame();
+      const arc = Array.from(document.querySelectorAll<SVGPathElement>('path[fill="none"]'))
+        .find((path) => path.getAttribute("d")?.startsWith("M 140 160 "));
+      expect(arc).toBeDefined();
+      expect(arc).toHaveAttribute("stroke", "#C9B037");
+      expect(arc).toHaveAttribute("opacity", "1");
+    } finally {
+      hud.remove();
+    }
+  });
+  it.each(["touch", "pen", "mouse"])("uses real arcs for %s taps, outside dismissal, and departed entries", (pointerType) => {
+    const state = seed({ grouped: false, printings: [printingA, printingA, printingA] });
+    const details = state.derived?.stack_entry_details;
+    if (!details) throw new Error("seed must publish stack details");
+    for (const detail of Object.values(details)) {
+      detail.targets = [{ target: { Player: 1 }, label: "Opponent" }];
+    }
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const id = this.getAttribute("data-stack-entry");
+      if (id !== null) return new DOMRect(100 + (Number(id) - 10) * 300, 100, 80, 120);
+      if (this.hasAttribute("data-player-hud")) return new DOMRect(1000, 500, 40, 40);
+      if (this.hasAttribute("data-stack-pile-scroller")) return new DOMRect(0, 0, 1200, 800);
+      return originalRect.call(this);
+    });
+    const hud = document.createElement("div");
+    hud.dataset.playerHud = "1";
+    document.body.appendChild(hud);
+    const expectActive = (id: number) => {
+      frame();
+      const active = document.querySelectorAll('path[fill="none"][stroke="#C9B037"]');
+      expect(active).toHaveLength(1);
+      expect(active[0]).toHaveAttribute("d", expect.stringMatching(`^M ${140 + (id - 10) * 300} 160 `));
+    };
+    try {
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      expectActive(12);
+      fireEvent.pointerDown(row(10), { pointerType, pointerId: 1, isPrimary: true, button: 0 });
+      fireEvent.pointerUp(row(10), { pointerType, pointerId: 1 });
+      fireEvent.click(row(10));
+      expectActive(pointerType === "mouse" ? 12 : 10);
+      fireEvent.mouseEnter(row(11));
+      expectActive(11);
+      fireEvent.mouseLeave(row(11));
+      expectActive(pointerType === "mouse" ? 12 : 10);
+      fireEvent.pointerDown(document.body, { pointerType });
+      expectActive(12);
+      fireEvent.pointerDown(row(10), { pointerType, pointerId: 2, isPrimary: true, button: 0 });
+      fireEvent.pointerUp(row(10), { pointerType, pointerId: 2 });
+      fireEvent.click(row(10));
+      act(() => useGameStore.setState({ gameState: { ...state, stack: state.stack.slice(1) } }));
+      expectActive(12);
+      // No mouseleave accompanies removal of the hovered top entry.
+      fireEvent.mouseEnter(row(12));
+      act(() => useGameStore.setState({ gameState: { ...state, stack: [state.stack[1]] } }));
+      expectActive(11);
+    } finally {
+      hud.remove();
+    }
+  });
 });

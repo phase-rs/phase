@@ -579,8 +579,11 @@ pub(crate) fn parse_cant_search_library(tp: &TextPair<'_>, text: &str) -> Option
             Ok((i, ()))
         })?;
         return Some(
-            StaticDefinition::new(StaticMode::CantSearchLibrary { cause })
-                .description(text.to_string()),
+            StaticDefinition::new(StaticMode::CantSearchLibrary {
+                cause,
+                subject: SearchProhibitionSubject::CauseController,
+            })
+            .description(text.to_string()),
         );
     }
 
@@ -604,8 +607,11 @@ pub(crate) fn parse_cant_search_library(tp: &TextPair<'_>, text: &str) -> Option
     })?;
 
     Some(
-        StaticDefinition::new(StaticMode::CantSearchLibrary { cause })
-            .description(text.to_string()),
+        StaticDefinition::new(StaticMode::CantSearchLibrary {
+            cause,
+            subject: SearchProhibitionSubject::Searcher,
+        })
+        .description(text.to_string()),
     )
 }
 

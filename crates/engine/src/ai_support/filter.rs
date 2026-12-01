@@ -3683,6 +3683,7 @@ mod tests {
                     leading_aims: Vec::new(),
                     counted_take: Default::default(),
                     period: Default::default(),
+                    deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
                 },
             };
             state
@@ -3759,6 +3760,7 @@ mod tests {
                     leading_aims: Vec::new(),
                     counted_take,
                     period: Default::default(),
+                    deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
                 },
             };
             state
