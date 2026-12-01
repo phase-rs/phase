@@ -5812,26 +5812,49 @@ impl ResolutionStack {
                         message: "invalid staged spell-copy base cursor".into(),
                     });
                 }
-                if let Some(base_counts) = &repeat.spell_copy_base_counts {
+                if let (Some(base_counts), Some(copies)) =
+                    (&repeat.spell_copy_base_counts, &repeat.staged_copies)
+                {
+                    let mut started = HashMap::<ObjectId, usize>::new();
+                    for &spell in &repeat.tracked_members[base_start..repeat.next_iteration] {
+                        *started.entry(spell).or_default() += 1;
+                    }
                     let mut occurrences = HashMap::<ObjectId, usize>::new();
                     for &spell in &repeat.tracked_members[base_start..] {
                         *occurrences.entry(spell).or_default() += 1;
                     }
                     // Supported copy-count replacements only add copies.
                     // Removing each entry also checks that each spell occurs once in base_counts.
-                    if repeat.staged_copies.is_none()
-                        || base_counts.iter().any(|&(spell, base)| {
-                            occurrences
-                                .remove(&spell)
-                                .is_none_or(|expanded| base > expanded)
-                        })
-                        || !occurrences.is_empty()
+                    if base_counts.iter().any(|&(spell, base)| {
+                        occurrences
+                            .remove(&spell)
+                            .is_none_or(|expanded| base > expanded)
+                    }) || !occurrences.is_empty()
                     {
                         return Err(ResolutionStackError::InvalidPayload {
                             frame: FrameKind::RepeatFor,
                             message: "invalid staged spell-copy base counts".into(),
                         });
                     }
+                    // Only the current copier can have staged entries. Earlier
+                    // copiers' attempts are retained solely for the handoff cursor.
+                    for copy in copies {
+                        let Some(remaining) =
+                            started.get_mut(&copy.original_id).filter(|n| **n > 0)
+                        else {
+                            return Err(ResolutionStackError::InvalidPayload {
+                                frame: FrameKind::RepeatFor,
+                                message: "staged spell copy has no current started iteration"
+                                    .into(),
+                            });
+                        };
+                        *remaining -= 1;
+                    }
+                } else if repeat.spell_copy_base_counts.is_some() {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy base counts".into(),
+                    });
                 }
             }
             // CR 603.2c: an owner with no linked component child above it has

@@ -1563,8 +1563,7 @@ fn check_losing_borrowed_staff(bonus_started: bool) {
     else {
         panic!("expected the first Bolt retarget");
     };
-    let mut expected_bolts = vec![first_bolt];
-    if bonus_started {
+    let bonus_bolt = if bonus_started {
         events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
         events.extend(choose_copy(&mut runner, &[bolt, shock], bolt));
         let WaitingFor::CopyRetarget {
@@ -1576,12 +1575,13 @@ fn check_losing_borrowed_staff(bonus_started: bool) {
             panic!("expected the bonus Bolt retarget before the Staff left");
         };
         assert_ne!(bonus_bolt, first_bolt);
-        expected_bolts.push(bonus_bolt);
-    }
-    let current_bolt = *expected_bolts.last().unwrap();
+        Some(bonus_bolt)
+    } else {
+        None
+    };
 
-    // CR 800.4a + CR 614.1 + CR 707.10: losing the Staff changes unstarted
-    // iterations. A Bolt already prepared for retargeting remains in the batch.
+    // CR 800.4a + CR 614.1 + CR 707.10c: losing the Staff before publication
+    // removes the bonus copy even while its retarget prompt is open.
     events.extend(
         runner
             .act(GameAction::Concede { player_id: P1 })
@@ -1589,12 +1589,45 @@ fn check_losing_borrowed_staff(bonus_started: bool) {
             .events,
     );
     assert!(!runner.state().battlefield.contains(&staff));
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::CopyRetarget { player: P0, copy_id, .. } if copy_id == current_bolt
-    ));
     assert!(copies(&runner).is_empty());
-    events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+
+    let saved = save(runner.state());
+    let staged = saved["state"]["resolution_frames"]["frames"]
+        .as_array()
+        .expect("serialized resolution frames")
+        .iter()
+        .find_map(|frame| frame["data"]["staged_copies"].as_array())
+        .expect("staged copy batch after Staff loss");
+    if let Some(discarded) = bonus_bolt {
+        assert!(!runner.state().objects.contains_key(&discarded));
+        assert!(staged
+            .iter()
+            .all(|copy| copy["entry"]["id"] != serde_json::json!(discarded)));
+        assert_eq!(staged.len(), 2);
+        let mut malformed = saved.clone();
+        let staged = malformed["state"]["resolution_frames"]["frames"]
+            .as_array_mut()
+            .expect("serialized resolution frames")
+            .iter_mut()
+            .find_map(|frame| frame["data"]["staged_copies"].as_array_mut())
+            .expect("serialized recounted batch");
+        staged[1]["original_id"] = serde_json::json!(bolt);
+        let Err(error) = serde_json::from_value::<PersistedGameState>(malformed) else {
+            panic!("reject more staged Bolt copies than started Bolt iterations");
+        };
+        assert!(error
+            .to_string()
+            .contains("staged spell copy has no current started iteration"));
+    } else {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P0, copy_id, .. } if copy_id == first_bolt
+        ));
+    }
+    let mut runner = GameRunner::from_state(try_restore(saved).expect("restore recounted batch"));
+    if bonus_bolt.is_none() {
+        events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    }
     let WaitingFor::CopyRetarget {
         player: P0,
         copy_id: shock_copy,
@@ -1603,14 +1636,13 @@ fn check_losing_borrowed_staff(bonus_started: bool) {
     else {
         panic!("expected the single Shock retarget after losing the Staff");
     };
+    assert_ne!(Some(shock_copy), bonus_bolt);
     events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
-    let expected: Vec<_> = expected_bolts
-        .iter()
-        .map(|&id| (P0, id, bolt))
-        .chain([(P0, shock_copy, shock)])
-        .collect();
-    assert_eq!(published_spell_copies(&events), expected);
-    assert_eq!(copies(&runner).len(), expected.len());
+    assert_eq!(
+        published_spell_copies(&events),
+        [(P0, first_bolt, bolt), (P0, shock_copy, shock)]
+    );
+    assert_eq!(copies(&runner).len(), 2);
     assert!(runner.state().resolution_stack.is_empty());
     assert!(matches!(
         runner.state().waiting_for,
@@ -1624,7 +1656,7 @@ fn losing_borrowed_staff_removes_an_unstarted_bonus_copy() {
 }
 
 #[test]
-fn losing_borrowed_staff_preserves_a_staged_bonus_copy() {
+fn losing_borrowed_staff_discards_a_staged_bonus_copy_and_closes_its_prompt() {
     check_losing_borrowed_staff(true);
 }
 

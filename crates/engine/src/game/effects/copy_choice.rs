@@ -483,15 +483,17 @@ pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
         None
     };
     // CR 800.4a + CR 614.1 + CR 707.10: departures can change which
-    // replacement effects apply to the unstarted copies of a surviving copier.
+    // replacement effects apply to a surviving copier's unpublished copies.
     if !chooser_left || restored_controller.is_some() {
-        super::refresh_unstarted_spell_copy_counts(state, restored_controller);
+        super::refresh_spell_copy_counts(state, restored_controller);
     }
     if !chooser_left {
-        if !matches!(state.waiting_for, WaitingFor::MemberOrderChoice { .. }) {
-            return false;
-        }
-        if super::reopen_spell_copy_order_choice(state) {
+        let prompt_survives = match state.waiting_for {
+            WaitingFor::CopyRetarget { copy_id, .. } => staged_copy(state, copy_id).is_some(),
+            WaitingFor::MemberOrderChoice { .. } => super::reopen_spell_copy_order_choice(state),
+            _ => unreachable!("the active spell-copy prompt was matched above"),
+        };
+        if prompt_survives {
             return false;
         }
     }

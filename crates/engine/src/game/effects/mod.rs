@@ -3658,13 +3658,9 @@ fn adjusted_spell_copy_count(
     copy_spell::copy_count_with_replacements(state, &bound, repetitions)
 }
 
-/// CR 614.1 + CR 707.10: refresh replacements for unstarted copies.
-/// Preparing a copy fixes that iteration, including a bonus copy whose
-/// retarget prompt is still open.
-fn refresh_unstarted_spell_copy_counts(
-    state: &mut GameState,
-    restored_controller: Option<PlayerId>,
-) {
+/// CR 614.1 + CR 707.10 + CR 707.10c: copy-count replacements apply when the
+/// batch is published to the stack. A staged copy can still be dropped.
+fn refresh_spell_copy_counts(state: &mut GameState, restored_controller: Option<PlayerId>) {
     let Some(frame) = state.active_repeat_for() else {
         return;
     };
@@ -3689,29 +3685,65 @@ fn refresh_unstarted_spell_copy_counts(
             })
             .collect::<Vec<_>>()
     });
-    let remaining: Vec<_> = inherited
+    let adjusted_counts: Vec<_> = inherited
         .as_ref()
         .unwrap_or(base_counts)
         .iter()
-        .flat_map(|&(spell, base)| {
-            let adjusted = adjusted_spell_copy_count(state, &frame.ability, spell, base);
-            let copies = if inherited.is_some() {
-                adjusted
-            } else {
-                adjusted.saturating_sub(started_for(spell))
-            };
-            std::iter::repeat_n(spell, copies)
+        .map(|&(spell, base)| {
+            (
+                spell,
+                adjusted_spell_copy_count(state, &frame.ability, spell, base),
+            )
         })
         .collect();
     let frame = state.active_repeat_for_mut().expect("active copy batch");
+    frame.tracked_members.truncate(next);
     if let Some(inherited) = inherited {
         frame.spell_copy_base_counts = Some(inherited);
         frame.spell_copy_base_start = Some(next);
+        started_counts.clear();
+    } else {
+        // Preserve the first surviving iterations of each spell in their
+        // chosen order. Skipped preparations still count as started attempts.
+        let mut unfilled_counts: HashMap<_, _> = adjusted_counts.iter().copied().collect();
+        let mut index = 0;
+        frame.tracked_members.retain(|spell| {
+            let in_previous_copiers_prefix = index < start;
+            index += 1;
+            in_previous_copiers_prefix || take_spell_copy_slot(&mut unfilled_counts, spell)
+        });
+        started_counts = adjusted_counts
+            .iter()
+            .map(|&(spell, adjusted)| (spell, adjusted - unfilled_counts[&spell]))
+            .collect();
+
+        // Earlier copiers' staged copies were removed on their departure.
+        // Keep the earliest staged copies of each spell within its new count.
+        let mut staged_slots = started_counts.clone();
+        frame
+            .staged_copies
+            .as_mut()
+            .expect("copy batch")
+            .retain(|copy| take_spell_copy_slot(&mut staged_slots, &copy.original_id));
     }
-    frame.tracked_members.truncate(next);
-    frame.tracked_members.extend(remaining);
+    let next = frame.tracked_members.len();
+    frame
+        .tracked_members
+        .extend(adjusted_counts.into_iter().flat_map(|(spell, adjusted)| {
+            let started = started_counts.get(&spell).copied().unwrap_or_default();
+            std::iter::repeat_n(spell, adjusted - started)
+        }));
+    frame.next_iteration = next;
     frame.total_iterations = frame.tracked_members.len();
     frame.order_fixed = Some(next);
+}
+
+fn take_spell_copy_slot(slots: &mut HashMap<ObjectId, usize>, spell: &ObjectId) -> bool {
+    let Some(remaining) = slots.get_mut(spell).filter(|remaining| **remaining > 0) else {
+        return false;
+    };
+    *remaining -= 1;
+    true
 }
 
 fn reopen_spell_copy_order_choice(state: &mut GameState) -> bool {
