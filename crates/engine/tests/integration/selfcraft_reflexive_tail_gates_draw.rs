@@ -44,6 +44,12 @@ fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
 /// Drive one Selfcraft cast through its ETB, answering the sacrifice offer
 /// with `accept` and sacrificing `fodder` + countering `recipient` when
 /// accepted.
+///
+/// CR 603.12 + CR 603.3d: the counter target is chosen when the REFLEXIVE
+/// trigger goes on the stack — after the sacrifice resolves — never with the
+/// ETB trigger, and never on the decline leg. The prompt counters below fail
+/// on a target prompt before the sacrifice, a target prompt after decline,
+/// or a missing reflexive target prompt after acceptance.
 fn resolve_selfcraft_etb(
     runner: &mut GameRunner,
     craft: ObjectId,
@@ -52,6 +58,8 @@ fn resolve_selfcraft_etb(
     recipient: ObjectId,
 ) {
     runner.cast(craft).commit();
+    let mut saw_offer = 0;
+    let mut saw_target = 0;
     for _ in 0..40 {
         match runner.state().waiting_for.clone() {
             WaitingFor::OrderTriggers { triggers, .. } => {
@@ -60,11 +68,12 @@ fn resolve_selfcraft_etb(
             }
             WaitingFor::Priority { .. } => {
                 if runner.state().stack.is_empty() {
-                    return;
+                    break;
                 }
                 runner.act(GameAction::PassPriority).expect("pass priority");
             }
             WaitingFor::OptionalEffectChoice { .. } => {
+                saw_offer += 1;
                 runner
                     .act(GameAction::DecideOptionalEffect { accept })
                     .expect("answer the sacrifice offer");
@@ -78,30 +87,21 @@ fn resolve_selfcraft_etb(
                     })
                     .expect("sacrifice the artifact");
             }
-            WaitingFor::TargetSelection { selection, .. } => {
-                assert!(accept, "no counter target on the decline leg");
+            WaitingFor::TargetSelection { selection, .. }
+            | WaitingFor::TriggerTargetSelection { selection, .. } => {
+                assert!(accept, "no counter-target prompt on the decline leg");
+                assert_eq!(
+                    runner.state().objects[&fodder].zone,
+                    Zone::Graveyard,
+                    "the reflexive target is chosen after the sacrifice resolves"
+                );
                 assert!(
                     selection
                         .current_legal_targets
                         .contains(&TargetRef::Object(recipient)),
                     "the recipient is a legal counter target"
                 );
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(recipient)),
-                    })
-                    .expect("target the counter");
-            }
-            // CR 603.3d: the reflexive counter target is announced when the
-            // ETB trigger goes on the stack — on both legs (it goes unused
-            // when declined).
-            WaitingFor::TriggerTargetSelection { selection, .. } => {
-                assert!(
-                    selection
-                        .current_legal_targets
-                        .contains(&TargetRef::Object(recipient)),
-                    "the recipient is a legal counter target"
-                );
+                saw_target += 1;
                 runner
                     .act(GameAction::ChooseTarget {
                         target: Some(TargetRef::Object(recipient)),
@@ -111,7 +111,20 @@ fn resolve_selfcraft_etb(
             other => panic!("unexpected prompt resolving Selfcraft: {other:?}"),
         }
     }
-    panic!("Selfcraft resolution never finished");
+    assert_eq!(saw_offer, 1, "the sacrifice is offered exactly once");
+    assert_eq!(
+        saw_target,
+        if accept { 1 } else { 0 },
+        "the reflexive target prompt appears exactly on acceptance"
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution returns to an empty stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "resolution returns to priority"
+    );
 }
 
 #[test]

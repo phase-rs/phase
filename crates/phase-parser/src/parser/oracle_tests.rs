@@ -646,6 +646,55 @@ fn thousand_faced_shadow_enters_from_hand_binds_origin_hand() {
     );
 }
 
+/// CR 603.7a + CR 608.2c: the full printed Brass Infiniscope activated
+/// ability keeps its bare-and payload whole — the gain nests inside the
+/// "when you next cast" watcher instead of splitting into a sibling. A
+/// regression that splits the gain back out fails here even though the
+/// committed fixture already nests it.
+#[test]
+fn brass_infiniscope_full_ability_nests_gain_in_watcher() {
+    let parsed = parse(
+        "{T}: Add {C}{C}. When you next cast a spell with {X} in its mana cost this turn, you draw a card and gain half X life, rounded down.",
+        "Brass Infiniscope",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    let root = &parsed.abilities[0];
+    assert!(
+        matches!(root.effect.as_ref(), Effect::Mana { .. }),
+        "activation produces mana, got {:?}",
+        root.effect
+    );
+    let watcher = root
+        .sub_ability
+        .as_deref()
+        .expect("watcher follows the mana step");
+    let Effect::CreateDelayedTrigger { effect, .. } = watcher.effect.as_ref() else {
+        panic!(
+            "watcher installs the delayed trigger, got {:?}",
+            watcher.effect
+        );
+    };
+    assert!(
+        matches!(effect.effect.as_ref(), Effect::Draw { .. }),
+        "draw heads the watcher payload, got {:?}",
+        effect.effect
+    );
+    let gain = effect
+        .sub_ability
+        .as_deref()
+        .expect("gain nested in the watcher payload");
+    assert!(
+        matches!(gain.effect.as_ref(), Effect::GainLife { .. }),
+        "gain tails the watcher payload, got {:?}",
+        gain.effect
+    );
+    assert!(gain.sub_ability.is_none(), "nothing after the gain");
+    assert!(watcher.sub_ability.is_none(), "no split sibling");
+}
+
 // Printed Oracle text and metadata verified against MTGJSON AtomicCards.
 const DIAGNOSTIC_JULIUS: &str = "Dr. Julius Jumblemorph is every creature type (even if this card isn't on the battlefield).\nWhenever a host you control enters, you may search your library and/or graveyard for a card with augment and combine it with that host. If you search your library this way, shuffle.";
 const DIAGNOSTIC_JERMANE: &str = "{G}, {T}: Put two +1/+1 counters on target creature with four or more legs.\n{1}{G}{G}, {T}: Until end of turn, all creatures able to block target creature with four or more legs do so.";
