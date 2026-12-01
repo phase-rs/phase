@@ -14,10 +14,12 @@ use super::rules::{GameScenario, Phase, P0, P1};
 use engine::game::scenario::GameRunner;
 use engine::types::ability::AbilityKind;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{GameRng, RandomDraw, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::zones::Zone;
+use rand::Rng;
 
 /// Negative Zone Portal — verbatim Oracle text (Scryfall).
 const PORTAL_ORACLE: &str = concat!(
@@ -172,6 +174,207 @@ fn portal_silent_with_three_creatures_and_a_land() {
     );
 }
 
+/// Reset the game RNG to a fixed seed so upcoming flips and random picks are
+/// deterministic. Mirrors `coin_flip_branch_targets::pin_outcomes`.
+fn reset_rng(runner: &mut GameRunner, seed: u64) {
+    let state = runner.state_mut();
+    state.rng_seed = seed;
+    state.rng_word_pos = 0;
+    state.rng = GameRng::seed_from_u64(seed);
+}
+
+/// Force the next coin flips to the requested win/loss sequence by seed
+/// search, then reset the game RNG to the found seed. Mirrors
+/// `coin_flip_branch_targets::pin_outcomes`.
+fn pin_outcomes(runner: &mut GameRunner, outcomes: &[bool]) {
+    let seed = (0..100_000)
+        .find(|&seed| {
+            let mut rng = GameRng::seed_from_u64(seed);
+            outcomes
+                .iter()
+                .all(|&won| rng.draw(RandomDraw::Outcome).random_bool(0.5) == won)
+        })
+        .expect("bounded seed search finds the requested outcome sequence");
+    reset_rng(runner, seed);
+}
+
+/// Won/lost results of the flips in `events` (the Portal's controller flips).
+fn flips_won(events: &[GameEvent]) -> Vec<bool> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CoinFlipped { player_id, won } => {
+                assert_eq!(*player_id, P0);
+                Some(*won)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Pass priority until the Portal upkeep trigger is on the stack, then
+/// resolve everything, collecting events.
+fn resolve_portal_upkeep_trigger(runner: &mut GameRunner, portal: ObjectId) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        if portal_trigger_on_stack(runner, portal) {
+            break;
+        }
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority")
+                .events,
+        );
+    }
+    assert!(
+        portal_trigger_on_stack(runner, portal),
+        "the upkeep trigger must go on the stack"
+    );
+    for _ in 0..40 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority")
+                .events,
+        );
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "the trigger must resolve, stuck at {:?}",
+        runner.state().waiting_for
+    );
+    events
+}
+
+/// A won flip leaves the Portal and its whole pile in place: the sacrifice
+/// and the return both live in the loss branch, so neither may run.
+#[test]
+fn portal_win_leaves_portal_and_pile_in_place() {
+    let (mut runner, portal, stocked) = setup(4, 1);
+    exile_all(&mut runner, portal, &stocked);
+    pin_outcomes(&mut runner, &[true]);
+    advance_to_p0_next_upkeep(&mut runner);
+    let events = resolve_portal_upkeep_trigger(&mut runner, portal);
+    assert_eq!(
+        flips_won(&events),
+        vec![true],
+        "the pinned flip must resolve as a win"
+    );
+    assert_eq!(
+        runner.state().objects[&portal].zone,
+        Zone::Battlefield,
+        "a won flip must not sacrifice the Portal"
+    );
+    for &card in &stocked {
+        assert_eq!(
+            runner.state().objects[&card].zone,
+            Zone::Exile,
+            "a won flip must leave the pile in place"
+        );
+    }
+}
+
+/// A lost flip sacrifices the Portal and returns exactly one randomly
+/// selected linked card to its owner's hand.
+#[test]
+fn portal_loss_sacrifices_and_returns_exactly_one_linked_card() {
+    let (mut runner, portal, stocked) = setup(4, 1);
+    exile_all(&mut runner, portal, &stocked);
+    pin_outcomes(&mut runner, &[false]);
+    advance_to_p0_next_upkeep(&mut runner);
+    let events = resolve_portal_upkeep_trigger(&mut runner, portal);
+    assert_eq!(
+        flips_won(&events),
+        vec![false],
+        "the pinned flip must resolve as a loss"
+    );
+    assert_eq!(
+        runner.state().objects[&portal].zone,
+        Zone::Graveyard,
+        "a lost flip sacrifices the Portal"
+    );
+    let returned: Vec<ObjectId> = stocked
+        .iter()
+        .copied()
+        .filter(|id| runner.state().objects[id].zone != Zone::Exile)
+        .collect();
+    assert_eq!(
+        returned.len(),
+        1,
+        "exactly one linked card returns, got {returned:?}"
+    );
+    assert!(
+        runner.state().players[P1.0 as usize]
+            .hand
+            .contains(&returned[0]),
+        "the returned card goes to its owner's (P1's) hand"
+    );
+}
+
+/// The loss-branch return pool is every linked card, not the
+/// creature-filtered pile the intervening-if counts: some seed loses the
+/// flip with the exiled land as the random return. The bounded search is
+/// self-healing across RNG-consumption changes (a hardcoded seed would not
+/// be); the panic diagnoses a creature-only pool.
+#[test]
+fn portal_loss_can_return_the_exiled_land() {
+    for seed in 0..1000u64 {
+        let (mut runner, portal, stocked) = setup(4, 1);
+        exile_all(&mut runner, portal, &stocked);
+        reset_rng(&mut runner, seed);
+        advance_to_p0_next_upkeep(&mut runner);
+        resolve_portal_upkeep_trigger(&mut runner, portal);
+        // setup stocks creatures first, then lands.
+        let land = *stocked.last().unwrap();
+        if runner.state().objects[&portal].zone == Zone::Graveyard
+            && runner.state().players[P1.0 as usize].hand.contains(&land)
+        {
+            return;
+        }
+    }
+    panic!("no seed in 0..1000 loses the flip with the land returned — the return pool may exclude noncreatures");
+}
+
+/// RESOLVER: the linked-exile count over production-built links — unfiltered
+/// counts every linked card (3), the creature narrowing counts only linked
+/// creature cards (2). The links come from the Portal's activated ability
+/// through the production activation pipeline, not hand-built state.
+#[test]
+fn linked_exile_count_narrows_over_production_links() {
+    use engine::game::quantity::resolve_quantity;
+    use engine::types::ability::{QuantityExpr, QuantityRef, TypeFilter};
+
+    let (mut runner, portal, stocked) = setup(2, 1);
+    exile_all(&mut runner, portal, &stocked);
+    let state = runner.state();
+    let unfiltered = QuantityExpr::Ref {
+        qty: QuantityRef::CardsExiledBySource {
+            card_types: Vec::new(),
+        },
+    };
+    assert_eq!(resolve_quantity(state, &unfiltered, P0, portal), 3);
+    let creatures = QuantityExpr::Ref {
+        qty: QuantityRef::CardsExiledBySource {
+            card_types: vec![TypeFilter::Creature],
+        },
+    };
+    assert_eq!(
+        resolve_quantity(state, &creatures, P0, portal),
+        2,
+        "only the two linked creature cards count"
+    );
+}
+
 /// SHAPE: the full Portal text parses the upkeep trigger with a
 /// `QuantityComparison(CardsExiledBySource{[Creature]} GE 4)` intervening-if
 /// and no `Effect::Unimplemented` anywhere — the old shape left the
@@ -230,4 +433,53 @@ fn portal_upkeep_trigger_shape_has_filtered_count_condition() {
         );
         node = def.sub_ability.as_deref();
     }
+
+    // BRANCH: the flip keeps its whole lose sentence — the sacrifice AND the
+    // random return both live in lose_effect (the Oracle text states no win
+    // branch). A post-flip continuation (the escape F1 closed) fails the
+    // lose walk below.
+    let mut saw_flip = false;
+    let mut node = trigger.execute.as_deref();
+    while let Some(def) = node {
+        if let Effect::FlipCoins {
+            win_effect,
+            lose_effect,
+            ..
+        } = def.effect.as_ref()
+        {
+            saw_flip = true;
+            assert!(
+                win_effect.is_none(),
+                "the Oracle text states no win branch, got {win_effect:?}"
+            );
+            let lose = lose_effect.as_ref().expect("the lose branch must exist");
+            let mut seen = Vec::new();
+            let mut saw_sacrifice = false;
+            let mut saw_return_to_hand = false;
+            let mut lose_node = Some(lose.as_ref());
+            while let Some(lose_def) = lose_node {
+                match lose_def.effect.as_ref() {
+                    Effect::Sacrifice { .. } => saw_sacrifice = true,
+                    Effect::ChangeZone { destination, .. } if *destination == Zone::Hand => {
+                        saw_return_to_hand = true
+                    }
+                    Effect::Unimplemented { .. } => {
+                        panic!(
+                            "reach-guard: no Unimplemented in the lose branch, got {:?}",
+                            lose_def.effect
+                        )
+                    }
+                    other => seen.push(format!("{other:?}")),
+                }
+                lose_node = lose_def.sub_ability.as_deref();
+            }
+            assert!(saw_sacrifice, "the lose branch must sacrifice the Portal");
+            assert!(
+                saw_return_to_hand,
+                "the lose branch must return a linked card to hand, other nodes: {seen:?}"
+            );
+        }
+        node = def.sub_ability.as_deref();
+    }
+    assert!(saw_flip, "the trigger body must flip a coin");
 }

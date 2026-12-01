@@ -7348,12 +7348,23 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         //     for any non-legacy-12 ref (ability_rw.rs `ability_rw_profile`),
         //     collapsing that mirror to a fail-open read-live path. So fail-closed
         //     member-bound is the correct, not merely safe, verdict.
+        // §L1 + CR 406.6 + CR 607.2a + CR 205 + CR 400.1: the linked-exile
+        // count reads the per-source pile (member-bound, like its siblings
+        // below) AND the live types of the exiled cards — a zone-and-census
+        // membership read over the exile zone, mirroring the ZoneCardCount
+        // arm. Empty card_types (unfiltered count) ⇒ Any census.
+        QuantityRef::CardsExiledBySource { card_types } => {
+            let mut p = reads_board_of(StateKind::SetMembership);
+            p.reads_membership_census = census_of_zone_card_types(card_types);
+            p.reads_membership_zones = ZoneSpan::one(Zone::Exile);
+            p.bind_per_member();
+            p
+        }
         // CR 603.10a (PR-6.75 c5): per-source tracked/exiled/chosen storage and
         // per-instance cast-context memory (X paid, kicker/convoke/vote/additional-
         // cost counts) are bound per member instance — each trigger stack object
         // carries its own stored value ⇒ refuse batch-T1 (fail-closed).
-        QuantityRef::CardsExiledBySource { .. }
-        | QuantityRef::ExiledCardPower { .. }
+        QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ChosenNumber
@@ -9548,6 +9559,48 @@ mod tests {
                 "quantity member-unbound expected for {r:?}"
             );
         }
+    }
+
+    /// §L1: `CardsExiledBySource { card_types }` profiles the typed exile
+    /// read (census from the type list, zone pinned to exile) alongside the
+    /// per-source binding — mirroring the ZoneCardCount arm. Unfiltered
+    /// (empty types) keeps the Any census with the binding retained.
+    /// REVERT-FAIL: the old grouped arm records only the per-member binding,
+    /// so both census assertions read None.
+    #[test]
+    fn linked_exile_count_profiles_typed_exile_read_and_member_binding() {
+        let typed = rw_quantity_ref(&QuantityRef::CardsExiledBySource {
+            card_types: vec![TypeFilter::Creature],
+        });
+        assert!(
+            typed.reads_member_bound(),
+            "the per-source pile binding must be retained"
+        );
+        assert_eq!(
+            typed.reads_membership_census,
+            Census::Tags(["creature".to_string()].into_iter().collect()),
+            "creature narrowing must profile a creature census, got {:?}",
+            typed.reads_membership_census
+        );
+        assert_eq!(
+            typed.reads_membership_zones,
+            ZoneSpan::one(Zone::Exile),
+            "the linked pile lives in exile, got {:?}",
+            typed.reads_membership_zones
+        );
+        let unfiltered = rw_quantity_ref(&QuantityRef::CardsExiledBySource {
+            card_types: Vec::new(),
+        });
+        assert!(
+            unfiltered.reads_member_bound(),
+            "the unfiltered count keeps the per-source binding"
+        );
+        assert_eq!(
+            unfiltered.reads_membership_census,
+            Census::Any,
+            "empty card_types must stay census-Any, got {:?}",
+            unfiltered.reads_membership_census
+        );
     }
 
     /// B-7 — `Choose{persist:true}` stores per-source `chosen_attributes` (member-

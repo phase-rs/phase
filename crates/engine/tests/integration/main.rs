@@ -82,6 +82,7 @@ mod cost_mod_cast_origin_not_hand;
 mod counter_removed_last_counter_threshold;
 mod cr732_shortcut_journal_retention;
 mod create_card_copy_with_chosen_name;
+mod creeping_inn_attack_exile_life;
 mod cross_slot_target_binding;
 mod crossway_troublemakers_attacking_keywords;
 mod cunning_rhetoric_attacks_you_scope_4736;

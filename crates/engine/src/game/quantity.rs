@@ -19382,60 +19382,6 @@ mod tests {
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 2);
     }
 
-    // CR 406.6 + CR 607.2a + CR 205.2a: a card_types narrowing counts only
-    // linked exiled cards matching one of the types (Negative Zone Portal:
-    // "four or more creature cards exiled with ~").
-    #[test]
-    fn cards_exiled_by_source_card_types_narrows_the_count() {
-        let mut state = GameState::new_two_player(42);
-        let source = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Source".to_string(),
-            Zone::Battlefield,
-        );
-        let link_card = |state: &mut GameState, card_id: u64, name: &str, core: CoreType| {
-            let id = create_object(
-                state,
-                CardId(card_id),
-                PlayerId(1),
-                name.to_string(),
-                Zone::Exile,
-            );
-            state.objects.get_mut(&id).unwrap().card_types.core_types = vec![core];
-            state.exile_links.push(ExileLink {
-                source_id: source,
-                exiled_id: id,
-                kind: ExileLinkKind::TrackedBySource,
-                supplier: None,
-            });
-        };
-        link_card(&mut state, 10, "Exiled Creature A", CoreType::Creature);
-        link_card(&mut state, 11, "Exiled Creature B", CoreType::Creature);
-        link_card(&mut state, 12, "Exiled Land", CoreType::Land);
-
-        let unfiltered = QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource {
-                card_types: Vec::new(),
-            },
-        };
-        assert_eq!(
-            resolve_quantity(&state, &unfiltered, PlayerId(0), source),
-            3
-        );
-        let creatures = QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource {
-                card_types: vec![TypeFilter::Creature],
-            },
-        };
-        assert_eq!(
-            resolve_quantity(&state, &creatures, PlayerId(0), source),
-            2,
-            "only the two linked creature cards count"
-        );
-    }
-
     #[test]
     fn resolve_quantity_player_count_opponent_lost_life() {
         let mut state = GameState::new_two_player(42);
