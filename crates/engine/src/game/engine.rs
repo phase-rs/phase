@@ -26379,27 +26379,26 @@ mod bounded_offer_conjunct_tests {
     /// conjuncts the first has. After adoption, `effects::upfront_optional_gate` is the only
     /// place the set is assembled, and the census is what keeps it that way.
     ///
-    /// MEASURED counts, not derived ones. The plan's derivation predicted `2 / 2 / 2 / 1 / 2`
-    /// and the tree measured `2 / 2 / 2 / 1 / 2`; the gate family's decline route then moved
-    /// from the wrapper spelling to the reason spelling, and the tree measures
-    /// `2 / 2 / 2 / 1 / 1 / 2`. If these ever disagree the MEASURED value is what belongs
-    /// here.
+    /// The original plan and census agreed at `2 / 2 / 2 / 1 / 2`. The gate's
+    /// decline route later moved from the wrapper spelling to the reason spelling.
+    /// The current pins are `2 / 3 / 2 / 4 / 1 / 2`; each new consumer must be
+    /// adjudicated as a driver, a read-only query, or a duplicate gate.
     ///
     /// | predicate | production sites | where |
     /// |---|---|---|
     /// | `has_kind_driven_repeat` | 2 | `upfront_optional_gate` + `repeat_for_outermost_with_scope_or_unless` |
-    /// | `has_member_driven_repeat_after_hydration` | 2 | `upfront_optional_gate` + `resolve_chain_body`'s driver guard |
+    /// | `has_member_driven_repeat_after_hydration` | 3 | `upfront_optional_gate` + `resolve_chain_body`'s driver guard and per-member unless-payment gate |
     /// | `is_repeated_optional_payment` | 2 | `upfront_optional_gate` + `resolve_chain_body`'s driver dispatch |
-    /// | `optional_prompt_player` | 2 | `upfront_optional_gate` + `offer_repeated_payment` (names who is asked each CR 603.12a payment offer; opens no up-front window) |
+    /// | `optional_prompt_player` | 4 | `upfront_optional_gate` + three chooser-only consumers: `offer_repeated_payment`, `optional_rider_chooser`, and `direct_optional_sacrifice_is_admitted` |
     /// | `optional_effect_is_infeasible` | 1 | `upfront_optional_gate`'s probe arm (the decline route moved to the reason authority below) |
     /// | `optional_effect_infeasibility` | 2 | the boolean wrapper's own body (`.is_some()`) + `resolve_chain_body`'s decline route, which needs the `Conjunction`/`Instruction` reason |
     ///
     /// **THE NON-AUTHORITY SITES ARE NOT COPIES, AND FOLDING THEM IN WOULD BE WRONG.**
-    /// They consume these predicates to decide WHICH DRIVER RUNS — whether a counted repeat
-    /// has to wrap scoped/unless-pay instructions (CR 608.2c), which repeat driver takes the
-    /// ability, and the CR 603.12a repeated-payment dispatch that fires *because* the up-front
-    /// gate suppressed itself. That is a different question from "does one up-front window
-    /// open", and it is asked after the gate has already declined.
+    /// The driver sites decide which repeat, payment, or decline path runs, not whether
+    /// one up-front window opens. The chooser-only sites name the recipient of a
+    /// repeated payment offer, order combat prevention riders, or prove at departure
+    /// that the announced chooser owns the already-open direct sacrifice picker.
+    /// None of those chooser queries opens an up-front window or selects a driver.
     ///
     /// **HONEST GUARANTEE.** This enforces that no fourth copy is built OUT OF THESE
     /// PREDICATES. A copy that re-derives the same conjunct from `ability.repeat_for` (or from
@@ -26466,7 +26465,7 @@ mod bounded_offer_conjunct_tests {
                 3,
             ),
             (format!("is_repeated_optional{}payment(", '_'), 2),
-            (format!("optional_prompt{}player(", '_'), 3),
+            (format!("optional_prompt{}player(", '_'), 4),
             // The boolean wrapper and the reason-returning authority are ONE gate
             // family, counted in the same census: the wrapper is the authority's
             // `.is_some()`, and the decline route in `resolve_chain_body` reads the
@@ -26552,9 +26551,11 @@ mod bounded_offer_conjunct_tests {
              DRIVER rather than opening an up-front window — plus `offer_repeated_payment`, \
              which only names who is asked a driver's per-iteration offer, and \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
-             \"may\" would ask so Phase D orders the choices in APNAP order (CR 101.4), so a \
-             NEW site is a \
-             decision to adjudicate here and not a number to move. Within the gate family \
+             \"may\" would ask so Phase D orders the choices in APNAP order (CR 101.4), \
+             and `direct_optional_sacrifice_is_admitted`, which only names the announced \
+             chooser to prove ownership of the already-open direct sacrifice picker at \
+             departure. A NEW site is a decision to adjudicate here and not a number to \
+             move. Within the gate family \
              itself, moving a site between the wrapper spelling (`optional_effect_is_infeasible`) \
              and the reason spelling (`optional_effect_infeasibility`) is not a count change.\
              \nsites={sites:#?}"
