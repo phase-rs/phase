@@ -3,9 +3,9 @@ import type { GameAction, GameEvent, PhaseStop, SubmitResult } from "../../adapt
 import type { WasmAdapter } from "../../adapter/wasm-adapter";
 import { formatMetadata } from "../../data/formatRegistry";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
-import type { P2PMessage } from "../../network/protocol";
+import { decodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
-import { p2pFinalStateCommitment } from "../../services/p2pTerminalResult";
+import { p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 
 function gate() {
   let resolve!: () => void;
@@ -31,12 +31,21 @@ async function until(predicate: () => boolean): Promise<void> {
  * inspection of bytes published after the old guest's terminal teardown. */
 class BinaryConnection extends FakeDataConnection {
   readonly peer = "settlement-proof";
+  dropNextTerminal = false;
+  droppedTerminals = 0;
 
   override send(data: unknown): void {
     requirePremise(data instanceof Uint8Array, "the production peer sends binary envelopes");
     super.send(data);
     const relay = Reflect.get(globalThis, "relaySettlementBytes") as (bytes: number[]) => Promise<void>;
-    this.pendingDecodes.push(relay(Array.from(data)));
+    this.pendingDecodes.push((async () => {
+      if (this.dropNextTerminal && (await decodeWireMessage(data)).type === "terminal_result") {
+        this.dropNextTerminal = false;
+        this.droppedTerminals += 1;
+        return;
+      }
+      await relay(Array.from(data));
+    })());
   }
 }
 
@@ -49,6 +58,8 @@ type GuestReport = {
   outcome: { status: string; error: string; events: GameEvent[] };
   order: string[];
   requestId?: number;
+  acceptedTerminals: P2PTerminalResult[];
+  receipts: P2PTerminalResult[];
 };
 
 function callGuest<T = void>(method: string, args: unknown[] = []): Promise<T> {
@@ -59,14 +70,19 @@ function callGuest<T = void>(method: string, args: unknown[] = []): Promise<T> {
 Reflect.set(globalThis, "initializeSettlementGuest", async () => {
   const guest = new P2PGuestAdapter(deck, peer, "settlement-proof", channel as unknown as TransportConnection);
   const terminal = gate();
+  const terminalAttempt = gate();
+  const acceptedTerminals: P2PTerminalResult[] = [];
   const order: string[] = [];
   const outcome = { status: "pending", error: "", events: [] as GameEvent[] };
   let submission: Promise<void> | null = null;
   guest.onEvent((event) => {
     if (event.type === "terminalResult") {
+      acceptedTerminals.push(event.result);
+      terminalAttempt.resolve();
       order.push("terminal");
       terminal.resolve();
     }
+    if (event.type === "terminalUnavailable") terminalAttempt.resolve();
   });
   Reflect.set(globalThis, "settlementGuest", {
     initializeGame: () => guest.initializeGame(),
@@ -88,16 +104,154 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
       await channel.getSentMessages();
     },
     waitTerminal: () => terminal.promise,
+    waitTerminalAttempt: () => terminalAttempt.promise,
+    finalBoardCommitment: async () => p2pFinalStateCommitment(await guest.getState()),
     report: (): GuestReport => {
       const request = (channel.sent as P2PMessage[]).find((frame) => frame.type === "action");
-      return { outcome, order, requestId: request?.type === "action" ? request.requestId : undefined };
+      const receipts = (channel.sent as P2PMessage[])
+        .filter((frame) => frame.type === "terminal_result_receipt")
+        .map((frame) => frame.result);
+      return { outcome, order, acceptedTerminals, receipts, requestId: request?.type === "action" ? request.requestId : undefined };
     },
     dispose: () => guest.dispose(),
   });
   await guest.initialize();
 });
 
-async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass") {
+/** Schedule the production sweep explicitly so it cannot recover the dropped
+ * statement before the queued preference has had its turn in the FIFO. */
+async function runQueuedPreferenceProof(
+  host: P2PHostAdapter,
+  wasm: WasmAdapter,
+  hostChannel: BinaryConnection,
+  oracleText: string,
+) {
+  const delivery = host as unknown as {
+    deliveryQueue: Promise<void>;
+    redeliveryTimer: number | null;
+    queueLaggingRedeliveries(): void;
+    terminalResultReceipts: Set<number>;
+  };
+  window.clearInterval(delivery.redeliveryTimer ?? undefined);
+  delivery.redeliveryTimer = null;
+  const originalSnapshot = wasm.getSnapshot.bind(wasm);
+  const closingReadEntered = gate();
+  const releaseClosingRead = gate();
+  let holdClosingRead = true;
+  wasm.getSnapshot = async () => {
+    if (holdClosingRead) {
+      holdClosingRead = false;
+      closingReadEntered.resolve();
+      await releaseClosingRead.promise;
+    }
+    return originalSnapshot();
+  };
+  try {
+    const hostPass = host.submitAction({ type: "PassPriority" }, 0);
+    void hostPass.catch(() => {});
+    await closingReadEntered.promise;
+    const before = (await originalSnapshot()).state;
+    requirePremise(before.waiting_for.type === "Priority" && before.waiting_for.data.player === 1, "the host pass has given the guest priority while its closing read is held");
+    requirePremise(before.players[1].life === 3 && before.stack.length === 1, "the guest still faces the unresolved lethal Bolt");
+    await hostChannel.getSentMessages();
+    hostChannel.sent.length = 0;
+    const passEvents: GameEvent[] = [];
+    host.onEvent((event) => {
+      if (event.type === "stateChanged") passEvents.push(...event.events);
+    });
+
+    const hostPassQueue = delivery.deliveryQueue;
+    await callGuest("startPass");
+    await until(() => delivery.deliveryQueue !== hostPassQueue);
+    const finishingQueue = delivery.deliveryQueue;
+    const finished = (await originalSnapshot()).state;
+    requirePremise(finished.waiting_for.type === "GameOver" && finished.waiting_for.data.winner === 0, "the guest's real pass resolved lethal Bolt before its publication");
+    requirePremise(finished.players[1].life === 0 && finished.stack.length === 0, "Bolt dealt exactly 3 damage and left the stack");
+    const stopsBefore = finished.phase_stops?.[0] ?? [];
+    const stops: PhaseStop[] = stopsBefore.length === 0 ? [{ phase: "End", scope: "AllTurns" }] : [];
+    const preference = host.submitAction({ type: "SetPhaseStops", data: { stops } }, 0);
+    void preference.catch(() => {});
+    await until(() => delivery.deliveryQueue !== finishingQueue);
+    const afterPreference = (await originalSnapshot()).state;
+    const stopsAfter = afterPreference.phase_stops?.[0] ?? [];
+    requirePremise(JSON.stringify(stopsAfter) === JSON.stringify(stops) && JSON.stringify(stopsAfter) !== JSON.stringify(stopsBefore), "the changed phase stop applied and queued behind the finishing publication");
+    requirePremise(afterPreference.waiting_for.type === "GameOver" && afterPreference.players[1].life === 0 && afterPreference.stack.length === 0, "the queued preference leaves the lethal resolution intact");
+    const publicationsBeforeRelease = ((await hostChannel.getSentMessages()) as P2PMessage[])
+      .filter((frame) => frame.type === "state_update" || frame.type === "terminal_result").length;
+    requirePremise(publicationsBeforeRelease === 0, "both publications are still blocked behind the host pass's closing read");
+    const statusBeforeFinalPublication = (await callGuest<GuestReport>("report")).outcome.status;
+    requirePremise(statusBeforeFinalPublication === "pending", "the lethal pass still awaits its correlated publication");
+
+    hostChannel.dropNextTerminal = true;
+    releaseClosingRead.resolve();
+    await Promise.all([hostPass, preference]);
+    await callGuest("waitSubmission");
+    const beforeRecovery = [...await hostChannel.getSentMessages()] as P2PMessage[];
+    const firstTerminal = beforeRecovery.find((frame) => frame.type === "terminal_result");
+    requirePremise(firstTerminal?.type === "terminal_result" && hostChannel.droppedTerminals === 1, "only the first production terminal statement was dropped");
+    const settled = await callGuest<GuestReport>("report");
+    const finalBoardCommitment = await callGuest<string>("finalBoardCommitment");
+
+    // This is the interval's real callback, including nomination, the delivery
+    // FIFO, reconnectHandoff, terminal validation and recipient-bound replay.
+    delivery.queueLaggingRedeliveries();
+    await delivery.deliveryQueue;
+    const frames = (await hostChannel.getSentMessages()) as P2PMessage[];
+    const recoveryFrames = frames.slice(beforeRecovery.length);
+    if (recoveryFrames.some((frame) => frame.type === "terminal_result")) {
+      // Observe acceptance OR rejection; a bad binding must fail assertions,
+      // not leave this proof waiting forever for a successful terminal.
+      await callGuest("waitTerminalAttempt");
+      await callGuest("waitSubmission");
+    }
+    const { outcome, order, requestId, acceptedTerminals, receipts } = await callGuest<GuestReport>("report");
+    requirePremise(requestId !== undefined, "the guest sent the pass through the production binary decoder");
+    const answer = frames.find((frame) => frame.type === "state_update" && frame.requestId === requestId);
+    const recoveryBoard = recoveryFrames.find((frame) => frame.type === "state_update");
+    const statements = frames.filter((frame) => frame.type === "terminal_result");
+    return {
+      oracleText,
+      before: { life: before.players[1].life, stack: before.stack.length, waiting: before.waiting_for },
+      finished: { life: finished.players[1].life, stack: finished.stack.length, waiting: finished.waiting_for },
+      passEvents,
+      laterPreference: null,
+      prematureTerminals: publicationsBeforeRelease,
+      statusBeforeFinalPublication,
+      zeroCountResults: [],
+      zeroCountPublications: 0,
+      outcome,
+      order,
+      answerRevision: answer?.type === "state_update" ? answer.revision : null,
+      answerWaiting: answer?.type === "state_update" ? answer.state.waiting_for : null,
+      answerCommitment: answer?.type === "state_update" ? await p2pFinalStateCommitment(answer.state) : null,
+      terminalCommitments: statements.map((frame) => frame.result.finalStateCommitment),
+      terminalRevisions: statements.map((frame) => frame.result.revision),
+      answerIndex: frames.indexOf(answer!),
+      terminalIndex: frames.findIndex((frame) => frame.type === "terminal_result"),
+      recovery: {
+        stopsBefore,
+        stopsAfter,
+        publicationsBeforeRelease,
+        droppedTerminals: hostChannel.droppedTerminals,
+        statusBeforeRecovery: settled.outcome.status,
+        orderBeforeRecovery: settled.order,
+        publishedRevisions: beforeRecovery.filter((frame) => frame.type === "state_update").map((frame) => frame.revision),
+        revision: recoveryBoard?.type === "state_update" ? recoveryBoard.revision : null,
+        commitment: recoveryBoard?.type === "state_update" ? await p2pFinalStateCommitment(recoveryBoard.state) : null,
+        finalBoardCommitment,
+        issuedTerminal: firstTerminal.result,
+        acceptedTerminals,
+        receipts,
+        hostAcknowledged: delivery.terminalResultReceipts.has(1),
+      },
+    };
+  } finally {
+    releaseClosingRead.resolve();
+    wasm.getSnapshot = originalSnapshot;
+  }
+}
+
+async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass") {
   const hostChannel = channel;
   const guest = {
     submitAction: (action: GameAction, actor: number) => callGuest<SubmitResult>("submitAction", [action, actor]),
@@ -167,6 +321,9 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     const cast = await host.getState();
     requirePremise(cast.waiting_for.type === "Priority" && cast.waiting_for.data.player === 0, "host holds priority after casting");
     requirePremise(cast.stack.length === 1 && cast.stack[0].source_id === bolt.id, "Bolt is the only spell on the stack");
+    if (point === "queued-after-pass") {
+      return await runQueuedPreferenceProof(host, wasm, hostChannel, face.oracle_text);
+    }
     await host.submitAction({ type: "PassPriority" }, 0);
     const before = await host.getState();
     requirePremise(before.waiting_for.type === "Priority" && before.waiting_for.data.player === 1, "guest has the final pass");
@@ -303,6 +460,7 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       order,
       passEvents,
       laterPreference,
+      recovery: null,
       zeroCountResults,
       zeroCountPublications,
       answerRevision: answer?.type === "state_update" ? answer.revision : null,

@@ -33,6 +33,22 @@ type SettlementReport = {
   finished: { life: number; stack: number; waiting: unknown };
   passEvents: Array<{ type: string; data?: unknown }>;
   laterPreference: null | { stopsBefore: unknown; stopsAfter: unknown; publishedFinalBoard: boolean };
+  recovery: null | {
+    stopsBefore: unknown;
+    stopsAfter: unknown;
+    publicationsBeforeRelease: number;
+    droppedTerminals: number;
+    statusBeforeRecovery: string;
+    orderBeforeRecovery: string[];
+    publishedRevisions: number[];
+    revision: number | null;
+    commitment: string | null;
+    finalBoardCommitment: string;
+    issuedTerminal: unknown;
+    acceptedTerminals: unknown[];
+    receipts: unknown[];
+    hostAcknowledged: boolean;
+  };
   prematureTerminals: number;
   statusBeforeFinalPublication: string;
   zeroCountResults: Array<{ kind: string; events: number; logEntries: number }>;
@@ -48,10 +64,12 @@ type SettlementReport = {
   terminalIndex: number;
 };
 
-for (const point of ["viewer", "closing-read", "zero-count", "after-pass"] as const) {
+for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass"] as const) {
   test(point === "zero-count"
     ? "zero-count debug creates cannot suppress the lethal guest pass's terminal publication"
-    : `a lethal guest pass settles before terminal teardown when SetPhaseStops overlaps its ${point}`, async ({ page, browser }) => {
+    : point === "queued-after-pass"
+      ? "a preference queued behind the lethal pass cannot strand recovery after the first terminal is lost"
+      : `a lethal guest pass settles before terminal teardown when SetPhaseStops overlaps its ${point}`, async ({ page, browser }) => {
     // Separate storage is essential: each real tab retains its own recipient
     // terminal. A single-context proof would fail on an IndexedDB collision.
     const guestContext = await browser.newContext({ serviceWorkers: "block" });
@@ -121,11 +139,12 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass"] as co
       expect(report.zeroCountPublications).toBe(0);
     }
     expect(report.answerRevision).toEqual(expect.any(Number));
-    expect(report.terminalRevisions, "ambient updates must not steal or orphan the finishing publication").toEqual([report.answerRevision]);
+    const terminalCopies = point === "queued-after-pass" ? 2 : 1;
+    expect(report.terminalRevisions, "ambient updates must not steal or orphan the finishing publication").toEqual(Array(terminalCopies).fill(report.answerRevision));
     expect(report.answerCommitment).toEqual(expect.stringMatching(/^sha256:/));
-    expect(report.terminalCommitments).toEqual([report.answerCommitment]);
+    expect(report.terminalCommitments).toEqual(Array(terminalCopies).fill(report.answerCommitment));
     expect(report.outcome.status, report.outcome.error).toBe("resolved");
-    if (point === "after-pass") {
+    if (point === "after-pass" || point === "queued-after-pass") {
       // The later preference overtook this projection. Completion still
       // succeeds, without pairing stale transition events with a newer board.
       expect(report.outcome.events).toEqual([]);
@@ -138,5 +157,21 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass"] as co
     expect(report.answerWaiting).toEqual({ type: "GameOver", data: { winner: 0 } });
     expect(report.answerIndex).toBeGreaterThanOrEqual(0);
     expect(report.terminalIndex).toBeGreaterThan(report.answerIndex);
+    if (point === "queued-after-pass") {
+      expect(report.recovery).not.toBeNull();
+      const recovery = report.recovery!;
+      expect(recovery.stopsAfter).not.toEqual(recovery.stopsBefore);
+      expect(recovery.publicationsBeforeRelease).toBe(0);
+      expect(recovery.droppedTerminals).toBe(1);
+      expect(recovery.statusBeforeRecovery).toBe("resolved");
+      expect(recovery.orderBeforeRecovery).toEqual(["resolved"]);
+      expect(recovery.publishedRevisions, "the already-queued preference must not advance committed authority").toEqual([report.answerRevision]);
+      expect(recovery.revision).toBe(report.answerRevision);
+      expect(recovery.commitment).toBe(report.answerCommitment);
+      expect(recovery.finalBoardCommitment).toBe(report.answerCommitment);
+      expect(recovery.acceptedTerminals).toEqual([recovery.issuedTerminal]);
+      expect(recovery.receipts).toEqual([recovery.issuedTerminal]);
+      expect(recovery.hostAcknowledged).toBe(true);
+    }
   });
 }

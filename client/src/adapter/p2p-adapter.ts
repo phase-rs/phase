@@ -4125,6 +4125,11 @@ export class P2PHostAdapter implements EngineAdapter {
   ): Promise<void> {
     if (!this.ownsAuthority()) return;
     if (this.nativeBridge) return;
+    // Check inside the delivery FIFO: an action admitted before the terminal
+    // committed may already be queued behind its finishing publication.
+    // Advancing here would orphan the issued terminal at its final revision;
+    // reconnect and redelivery must keep replaying that same authority.
+    if (this.terminalResult !== null) return;
     const finishing = this.pendingBrowserTerminalTransition === transition;
     // Consume ownership inside the delivery FIFO, after any earlier ambient
     // publication and before claiming/sending the finishing command's answer.
