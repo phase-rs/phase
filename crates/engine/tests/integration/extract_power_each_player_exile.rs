@@ -148,7 +148,7 @@ fn extract_power_exiles_top_card_of_each_player() {
 }
 
 /// T-E1: EACH player's exiled top card carries a free-play permission for P0
-/// (CR 401.1: every seat has a library, including the caster; CR 118.9a: the
+/// (CR 401.1: every seat has a library, including the caster; CR 118.9: the
 /// "without paying" grant). All three Bears are offered to P0, cast free with
 /// an empty pool, and consumed; P1/P2 are never offered (grantee binding).
 ///
@@ -229,7 +229,7 @@ fn extract_power_all_player_exile_grants_p0_a_usable_cast_permission() {
         );
     }
 
-    // Each cast is free (CR 118.9a): the pool stays empty throughout, each
+    // Each cast is free (CR 118.9): the pool stays empty throughout, each
     // Bear lands on the battlefield under P0, and nothing re-offers.
     assert_eq!(
         pool_total(&runner, P0),
@@ -671,7 +671,7 @@ fn extract_power_free_permission_lingers_into_next_turn() {
         "still exiled next turn"
     );
 
-    // Still offered next turn, and still free (CR 118.9a): no mana anywhere.
+    // Still offered next turn, and still free (CR 118.9): no mana anywhere.
     assert!(
         can_cast(&runner, bears),
         "CR 611.2a: the lingering free grant is still live next turn"
