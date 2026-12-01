@@ -25,8 +25,8 @@ import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 import { ColumnEdgeHandle } from "../flexlayout/ColumnEdgeHandle.tsx";
 import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
-import { groupCardScale } from "./groupRenderMode.ts";
-import { permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
+import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
+import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -265,14 +265,26 @@ export function PlayerArea({
   // the resting pose. Resolve dimensions inside each row's own CSS context.
   const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
   const faceVar = battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card";
-  const tapClearance = tapSweepClearance(faceVar, tapAngle);
   const tapPadding = (groups: GroupedPermanent[]): CSSProperties => {
     const scale = groups.reduce((largest, group) => Math.max(largest, groupCardScale(group)), 1);
+    let outset = 0;
+    let rotations = 1;
+    for (const group of groups) {
+      // Staggered/expanded copies already reserve their offsets in layout.
+      // Inspect every member, not just the collapsed representative.
+      if (group.count >= GROUP_COLLAPSE_THRESHOLD) outset = Math.max(outset, PERMANENT_BADGE_OUTSET_PX);
+      for (const id of group.ids) {
+        const paint = permanentPaintEnvelope(id, gameState.objects, gameState.derived);
+        outset = Math.max(outset, paint.outset);
+        rotations = Math.max(rotations, paint.rotations);
+      }
+    }
+    const tapClearance = tapSweepClearance(faceVar, tapAngle * rotations);
     return {
-      paddingBlock: `calc(${tapClearance.block} * ${scale})`,
+      paddingBlock: `calc(${tapClearance.block} * ${scale} + ${outset}px)`,
       // The scroller clips horizontally too. Keep the old lands gutter as a
-      // floor, and include oversized melded faces in both rotation envelopes.
-      paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale}))`,
+      // floor. Fixed-pixel attachment/badge offsets must not shrink with cards.
+      paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale} + ${outset}px))`,
     };
   };
   // The viewer's own area (mode "full"). Only this area exposes the lands↔support
