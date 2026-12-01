@@ -571,6 +571,7 @@ pub enum InteractionActionCode {
     SubmitSideboard,
     ChoosePlayDraw,
     ChooseStartingPlayer,
+    ChooseDrawStepPlayer,
     ChooseOption,
     SubmitVoteCandidate,
     SubmitSpellbookDraft,

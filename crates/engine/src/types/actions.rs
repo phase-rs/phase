@@ -459,6 +459,11 @@ pub enum GameAction {
     ChooseStartingPlayer {
         player: PlayerId,
     },
+    /// CR 121.2d + CR 805.6a: answer to `WaitingFor::ChooseDrawStepOrder` —
+    /// the team member who draws next in the draw step.
+    ChooseDrawStepPlayer {
+        player: PlayerId,
+    },
     ChooseOption {
         choice: String,
     },
@@ -2190,6 +2195,7 @@ impl GameAction {
             | Self::SubmitSideboard { .. }
             | Self::ChoosePlayDraw { .. }
             | Self::ChooseStartingPlayer { .. }
+            | Self::ChooseDrawStepPlayer { .. }
             | Self::ChooseOption { .. }
             | Self::SubmitVoteCandidate { .. }
             | Self::SubmitSpellbookDraft { .. }
@@ -2539,6 +2545,7 @@ impl GameAction {
             | GameAction::SubmitSideboard { .. }
             | GameAction::ChoosePlayDraw { .. }
             | GameAction::ChooseStartingPlayer { .. }
+            | GameAction::ChooseDrawStepPlayer { .. }
             | GameAction::ChooseOption { .. }
             | GameAction::SubmitVoteCandidate { .. }
             | GameAction::SubmitSpellbookDraft { .. }

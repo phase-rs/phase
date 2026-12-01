@@ -16233,12 +16233,26 @@ fn apply_non_priority_pass_action(
                     }
                 }
                 UntapStepProgress::AfterTurnBasedActions => {
-                    // CR 502.3: Declines are recorded; now either surface the
-                    // required bounded `ChooseUntapSubset` prompt (a MaxUntapPerType
-                    // cap is over its limit after declines) or untap + advance.
-                    let skipped: std::collections::HashSet<ObjectId> =
-                        declined.into_iter().collect();
-                    untap_completion_waiting_for(state, &mut events, *progress, skipped)
+                    // CR 502.3 + CR 805.4: on a shared team turn, advance to the
+                    // next living teammate who has optional-decline candidates
+                    // before moving on to MaxUntapPerType subset prompts.
+                    if let Some((next_player, next_candidates)) =
+                        turns::next_untap_choice_after(state, Some(*player))
+                    {
+                        WaitingFor::UntapChoice {
+                            player: next_player,
+                            candidates: next_candidates,
+                            chosen_not_to_untap: declined,
+                            progress: *progress,
+                        }
+                    } else {
+                        // CR 502.3: Declines are recorded; now either surface the
+                        // required bounded `ChooseUntapSubset` prompt (a MaxUntapPerType
+                        // cap is over its limit after declines) or untap + advance.
+                        let skipped: std::collections::HashSet<ObjectId> =
+                            declined.into_iter().collect();
+                        untap_completion_waiting_for(state, &mut events, *progress, skipped)
+                    }
                 }
                 // CR 502.1 + CR 502.3: a prompt raised before phasing restarts the step.
                 UntapStepProgress::BeforeTurnBasedActions => {
@@ -17315,6 +17329,13 @@ fn apply_non_priority_pass_action(
             &mut events,
         )
         .map_err(EngineError::InvalidAction)?,
+        // CR 121.2d + CR 805.6a: under shared team turns, a team with 2+
+        // living players drawing during the draw step chooses the order in
+        // which its players draw.
+        (
+            WaitingFor::ChooseDrawStepOrder { .. },
+            GameAction::ChooseDrawStepPlayer { player: chosen },
+        ) => turns::handle_choose_draw_step_player(state, chosen, &mut events)?,
         (
             waiting_for @ WaitingFor::AbilityModeChoice { .. },
             GameAction::SelectModes { indices },

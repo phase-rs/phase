@@ -1484,6 +1484,51 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 candidates: super::topology::turn_representatives(state),
             };
         }
+        // CR 121.2d + CR 800.4a: drop departed seats from a pending team
+        // draw-step order prompt; if fewer than two candidates remain, finalize
+        // the team's order and continue draining the draw step.
+        WaitingFor::ChooseDrawStepOrder {
+            player,
+            candidates,
+            ordered,
+        } => {
+            let alive_candidates: Vec<PlayerId> = candidates
+                .into_iter()
+                .filter(|&p| players::is_alive(state, p))
+                .collect();
+            let alive_ordered: Vec<PlayerId> = ordered
+                .into_iter()
+                .filter(|&p| players::is_alive(state, p))
+                .collect();
+            if alive_candidates.len() >= 2 {
+                let next_player = if players::is_alive(state, player) {
+                    player
+                } else {
+                    alive_candidates[0]
+                };
+                state.waiting_for = WaitingFor::ChooseDrawStepOrder {
+                    player: next_player,
+                    candidates: alive_candidates,
+                    ordered: alive_ordered,
+                };
+            } else {
+                let mut final_order = alive_ordered;
+                final_order.extend(alive_candidates);
+                let group = if !state.pending_draw_step_teams.is_empty() {
+                    state.pending_draw_step_teams.remove(0)
+                } else {
+                    final_order.clone()
+                };
+                state.pending_team_draw_step =
+                    super::turns::expand_ordered_draw_group(&final_order, &group);
+                state.waiting_for = WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                };
+                if let Some(wf) = super::turns::advance_draw_step_groups(state, events) {
+                    state.waiting_for = wf;
+                }
+            }
+        }
         WaitingFor::OpeningHandBottomCards { pending, reason } => {
             let alive: Vec<_> = pending
                 .into_iter()

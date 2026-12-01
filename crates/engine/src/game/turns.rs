@@ -1952,6 +1952,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // resumed at the START of the next turn's Draw step instead of being
     // re-seeded for the new active player.
     state.pending_team_draw_step.clear();
+    state.pending_draw_step_teams.clear();
 
     let completed_player = state.active_player;
     let completed_turn_key =
@@ -2488,6 +2489,30 @@ pub enum UntapCompletion {
     LeaveDeferred,
 }
 
+/// CR 502.3 + CR 805.4: find the first active-turn player (optionally strictly
+/// after `after` in `turn_players` order) who controls a tapped permanent with
+/// `MayChooseNotToUntap`.
+pub(crate) fn next_untap_choice_after(
+    state: &GameState,
+    after: Option<PlayerId>,
+) -> Option<(PlayerId, Vec<ObjectId>)> {
+    let turn_players = super::players::turn_players(state);
+    let start_idx = match after {
+        None => 0,
+        Some(done) => turn_players
+            .iter()
+            .position(|&p| p == done)
+            .map_or(turn_players.len(), |idx| idx + 1),
+    };
+    for &player in &turn_players[start_idx..] {
+        let candidates = untap_choice_candidates(state, player);
+        if !candidates.is_empty() {
+            return Some((player, candidates));
+        }
+    }
+    None
+}
+
 /// CR 502.1 + CR 502.2 + CR 502.3: run the untap step from its first turn-based action.
 /// Phasing, the phase-in reconciliation, the day/night check and the layer flush happen
 /// exactly once, before either CR 502.3 determination reads the board, so a permanent that
@@ -2497,10 +2522,11 @@ pub enum UntapCompletion {
 /// Both determinations it can raise record `UntapStepProgress::AfterTurnBasedActions`.
 pub fn begin_untap_step(state: &mut GameState, events: &mut Vec<GameEvent>) -> UntapCompletion {
     perform_untap_step_turn_based_actions(state, events);
-    let candidates = untap_choice_candidates(state, state.active_player);
-    if !candidates.is_empty() {
+    // CR 502.3 + CR 805.4: on a shared team turn every living member of the
+    // active team determines which permanents they control will untap.
+    if let Some((player, candidates)) = next_untap_choice_after(state, None) {
         return UntapCompletion::Determination(Box::new(WaitingFor::UntapChoice {
-            player: state.active_player,
+            player,
             candidates,
             chosen_not_to_untap: Vec::new(),
             progress: UntapStepProgress::AfterTurnBasedActions,
@@ -2524,17 +2550,20 @@ pub fn resume_untap_step(
     events: &mut Vec<GameEvent>,
     chosen_not_to_untap: HashSet<ObjectId>,
 ) -> UntapCompletion {
-    let active = state.active_player;
-    if let Some((group, max)) = max_untap_subset_prompt(state, active, &chosen_not_to_untap) {
-        // Persist the declines so the subset resolution can fold the unchosen
-        // complement in alongside them when it finally executes the untap.
-        state.pending_untap_declines = chosen_not_to_untap.into_iter().collect();
-        return UntapCompletion::Determination(Box::new(WaitingFor::ChooseUntapSubset {
-            player: active,
-            group,
-            max,
-            progress: UntapStepProgress::AfterTurnBasedActions,
-        }));
+    // CR 502.3 + CR 805.4: enforce per-player MaxUntapPerType determinations
+    // for every living member of the active team on a shared team turn.
+    for player in super::players::turn_players(state) {
+        if let Some((group, max)) = max_untap_subset_prompt(state, player, &chosen_not_to_untap) {
+            // Persist the declines so the subset resolution can fold the unchosen
+            // complement in alongside them when it finally executes the untap.
+            state.pending_untap_declines = chosen_not_to_untap.into_iter().collect();
+            return UntapCompletion::Determination(Box::new(WaitingFor::ChooseUntapSubset {
+                player,
+                group,
+                max,
+                progress: UntapStepProgress::AfterTurnBasedActions,
+            }));
+        }
     }
     untap_permanents(state, events, &chosen_not_to_untap);
     // CR 500.5: Untap completion owns one committed phase entry;
@@ -2647,14 +2676,17 @@ pub(crate) fn perform_untap_step_turn_based_actions(
     }
 }
 
-/// CR 502.3: the untap step's third turn-based action.
+/// CR 502.3 + CR 805.4: the untap step's third turn-based action.
+/// Under the shared team turns option, every living member of the active team
+/// (`players::turn_players`) untaps their eligible permanents alongside any
+/// granted non-turn-player untaps in one simultaneous deduplicated pass.
 fn untap_permanents(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     chosen_not_to_untap: &HashSet<ObjectId>,
 ) {
     let untap_start = events.len();
-    let active = state.active_player;
+    let turn_players = super::players::turn_players(state);
 
     // CR 502.3: Collect object IDs that have a CantUntap transient effect
     // (e.g., "doesn't untap during its controller's next untap step").
@@ -2701,7 +2733,7 @@ fn untap_permanents(
             state
                 .objects
                 .get(id)
-                .is_some_and(|obj| obj.controller == active)
+                .is_some_and(|obj| turn_players.contains(&obj.controller))
                 && ((has_cant_untap_static
                     && super::static_abilities::check_static_ability(
                         state,
@@ -2719,12 +2751,13 @@ fn untap_permanents(
         })
         .collect();
 
-    // CR 502.3: Apply `MaxUntapPerType` caps (Smoke / Damping Field / Winter Orb).
-    // Each cap holds excess matching permanents tapped. The player's declines
-    // (and CantUntap) already reduce each group; the cap then forces any
-    // remaining excess beyond `max` to stay tapped, in deterministic order. This
-    // is the authoritative enforcement: it holds whether or not the player was
-    // prompted to determine which untap (AI / auto-play paths may not decline).
+    // CR 502.3 + CR 805.4: Apply `MaxUntapPerType` caps (Smoke / Damping Field /
+    // Winter Orb) per active-turn player. Each cap holds excess matching
+    // permanents tapped. The player's declines (and CantUntap) already reduce
+    // each group; the cap then forces any remaining excess beyond `max` to stay
+    // tapped, in deterministic order. This is the authoritative enforcement: it
+    // holds whether or not the player was prompted to determine which untap
+    // (AI / auto-play paths may not decline).
     let mut max_untap_skipped: HashSet<ObjectId> = HashSet::new();
     let restrictions = max_untap_restrictions(state);
     if !restrictions.is_empty() {
@@ -2732,27 +2765,29 @@ fn untap_permanents(
         already_skipped.extend(chosen_not_to_untap.iter().copied());
         already_skipped.extend(cant_untap_ids.iter().copied());
         already_skipped.extend(intrinsic_cant_untap.iter().copied());
-        for (filter, max) in &restrictions {
-            for id in max_untap_excess(state, active, filter, *max, &already_skipped) {
-                already_skipped.insert(id);
-                max_untap_skipped.insert(id);
+        for &player in &turn_players {
+            for (filter, max) in &restrictions {
+                for id in max_untap_excess(state, player, filter, *max, &already_skipped) {
+                    already_skipped.insert(id);
+                    max_untap_skipped.insert(id);
+                }
             }
         }
     }
 
-    // CR 502.3 + CR 702.26b: a permanent that phased out earlier in this step (CR 502.1) is
-    // treated as though it does not exist, so it is not untapped and stays tapped.
-    // CR 502.3: Skip permanents that have CantUntap (transient or intrinsic)
-    // or are held tapped by a MaxUntapPerType cap.
+    // CR 502.3 + CR 702.26b + CR 805.4: a permanent that phased out earlier in
+    // this step (CR 502.1) is treated as though it does not exist, so it is not
+    // untapped and stays tapped. Every living member of the active team untaps
+    // their eligible permanents except those held tapped by declines, CantUntap
+    // (transient or intrinsic), or a MaxUntapPerType cap.
     let mut to_untap: Vec<ObjectId> = state
         .battlefield
         .iter()
         .copied()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|obj| obj.controller == active && is_untap_candidate(obj))
+            state.objects.get(id).is_some_and(|obj| {
+                turn_players.contains(&obj.controller) && is_untap_candidate(obj)
+            })
         })
         .filter(|id| {
             !chosen_not_to_untap.contains(id)
@@ -2764,14 +2799,14 @@ fn untap_permanents(
 
     // CR 502.3 + CR 113.6: Seedborn-Muse-class grants add other players'
     // permanents to this same untap. "Then they untap them all
-    // simultaneously": the active player's permanents and every granted
+    // simultaneously": the active team's permanents and every granted
     // permanent form ONE set, so a permanent named by overlapping grants
     // (Seedborn Muse plus Teferi's emblem) is untapped — or, CR 122.1d, has a
     // stun counter removed instead — exactly once.
     //
-    // "Doesn't untap during your untap step" restrictions (Grim Monolith,
-    // Frozen Shade) do not apply to a granted permanent: this is another
-    // player's untap step, not its controller's.
+    // "Doesn't untap during your untap step" restrictions (Grim Monolith) do
+    // not apply to a granted permanent: this is another player's untap step,
+    // not its controller's.
     let mut in_set: HashSet<ObjectId> = to_untap.iter().copied().collect();
     to_untap.extend(
         granted_untap_ids(state)
@@ -2783,9 +2818,16 @@ fn untap_permanents(
         untap_through_replacement(state, id, events);
     }
 
-    // CR 502.3: Prune "until controller's next untap step" effects AFTER the untap
-    // step has been processed, so the permanent skips exactly one untap.
-    super::layers::prune_controller_untap_step_effects(state, active);
+    // CR 502.3 + CR 805.4: Prune "until controller's next untap step" effects
+    // AFTER the untap step has been processed, for every living turn player so
+    // each active teammate's frozen permanent skips exactly one untap.
+    if turn_players.is_empty() {
+        super::layers::prune_controller_untap_step_effects(state, state.active_player);
+    } else {
+        for &player in &turn_players {
+            super::layers::prune_controller_untap_step_effects(state, player);
+        }
+    }
     // CR 502.3 + CR 502.4: "becomes untapped" triggers also wait for priority.
     hold_turn_based_action_triggers(state, events, untap_start);
 }
@@ -3251,27 +3293,39 @@ fn untap_through_replacement(state: &mut GameState, id: ObjectId, events: &mut V
 /// CR 616.1 competing-replacement choice still reaches every queued
 /// teammate once the choice resolves — this function only needs to run once
 /// per step, at first entry.
-pub fn execute_draw(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<WaitingFor> {
-    if state.pending_team_draw_step.is_empty() {
-        state.pending_team_draw_step.push(state.active_player);
-        if super::topology::side_takes_shared_turn(state, state.active_player) {
-            state
-                .pending_team_draw_step
-                .extend(super::players::teammates(state, state.active_player));
-        }
+/// CR 121.2c + CR 121.2d + CR 805.6a: Collect the team draw groups owed during
+/// this draw step, in APNAP team order:
+/// 1. The active player (or active team's living members under shared team
+///    turns, CR 805.4b).
+/// 2. Each nonactive team/player in turn order that controls one or more
+///    functioning `DrawsDuringEachOtherPlayersDrawStep` static abilities
+///    (CR 113.6 + CR 114.4), preserving multiplicity when a player controls
+///    multiple such grants.
+fn collect_draw_step_team_groups(state: &GameState) -> Vec<Vec<PlayerId>> {
+    let mut groups = Vec::new();
+    let active_team = super::players::turn_players(state);
+    if !active_team.is_empty() {
+        groups.push(active_team);
+    }
 
-        // CR 504.1 + CR 113.6 + CR 114.4: continuous statics that make their
-        // controller draw during another player's draw step (Teferi, Who Slows
-        // the Sunset's emblem). A grant applies only in a draw step that is not
-        // its controller's own (CR 805.4a: every member of the active team is an
-        // active player); its "each opponent's" scope (CR 102.3) is the
-        // `DuringOpponentsTurn` condition `game_active_statics` evaluates.
-        // CR 121.2c + CR 805.6a: the active player (team) draws first, then each
-        // other player in turn order — `apnap_order` walks that order.
-        for player in super::players::apnap_order(state) {
-            if super::players::is_turn_player(state, player) {
-                continue;
-            }
+    // CR 504.1 + CR 113.6 + CR 114.4: continuous statics that make their
+    // controller draw during another player's draw step (Teferi, Who Slows
+    // the Sunset's emblem). A grant applies only in a draw step that is not
+    // its controller's own (CR 805.4a: every member of the active team is an
+    // active player); its "each opponent's" scope (CR 102.3) is the
+    // `DuringOpponentsTurn` condition `game_active_statics` evaluates.
+    // CR 121.2c + CR 121.2d + CR 805.6a: the active team draws first, then each
+    // nonactive team/player in turn order — `apnap_choice_groups` walks that
+    // team order.
+    for team_group in super::topology::apnap_choice_groups(state) {
+        if team_group
+            .iter()
+            .any(|&player| super::players::is_turn_player(state, player))
+        {
+            continue;
+        }
+        let mut team_draws = Vec::new();
+        for player in team_group {
             let draw_count = super::functioning_abilities::game_active_statics(state)
                 .filter(|(obj, def)| {
                     obj.controller == player
@@ -3279,11 +3333,159 @@ pub fn execute_draw(state: &mut GameState, events: &mut Vec<GameEvent>) -> Optio
                 })
                 .count();
             for _ in 0..draw_count {
-                state.pending_team_draw_step.push(player);
+                team_draws.push(player);
             }
         }
+        if !team_draws.is_empty() {
+            groups.push(team_draws);
+        }
     }
-    drain_pending_team_draw_step(state, events)
+
+    groups
+}
+
+/// Distinct players in `group`, preserving first-seen order.
+fn distinct_draw_seats(group: &[PlayerId]) -> Vec<PlayerId> {
+    let mut distinct = Vec::new();
+    for &seat in group {
+        if !distinct.contains(&seat) {
+            distinct.push(seat);
+        }
+    }
+    distinct
+}
+
+/// CR 121.2d + CR 805.6a: Expand a team's chosen seat ordering back into the
+/// per-draw queue while keeping all draws owed to a given player contiguous.
+pub(crate) fn expand_ordered_draw_group(ordered: &[PlayerId], group: &[PlayerId]) -> Vec<PlayerId> {
+    let mut expanded = Vec::with_capacity(group.len());
+    for &seat in ordered {
+        let count = group.iter().filter(|&&p| p == seat).count();
+        for _ in 0..count {
+            expanded.push(seat);
+        }
+    }
+    expanded
+}
+
+/// CR 504.1 + CR 121.2c + CR 121.2d + CR 805.6a: Drain the currently ordered
+/// team's draw queue and advance through any remaining team draw groups.
+/// Whenever a shared-turn team group has two or more distinct living players
+/// drawing, surface `WaitingFor::ChooseDrawStepOrder` so that team chooses its
+/// draw order ("in whatever order that team likes") before its seats are seeded
+/// into `state.pending_team_draw_step`.
+pub(crate) fn advance_draw_step_groups(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Option<WaitingFor> {
+    loop {
+        if !state.pending_team_draw_step.is_empty() {
+            if let Some(wf) = drain_pending_team_draw_step(state, events) {
+                return Some(wf);
+            }
+        }
+        while let Some(group) = state.pending_draw_step_teams.first() {
+            let living_group: Vec<PlayerId> = group
+                .iter()
+                .copied()
+                .filter(|&p| super::players::is_alive(state, p))
+                .collect();
+            if living_group.is_empty() {
+                state.pending_draw_step_teams.remove(0);
+                continue;
+            }
+            let distinct = distinct_draw_seats(&living_group);
+            if distinct.len() >= 2 && super::topology::side_takes_shared_turn(state, distinct[0]) {
+                state.pending_draw_step_teams[0] = living_group;
+                let wf = WaitingFor::ChooseDrawStepOrder {
+                    player: distinct[0],
+                    candidates: distinct,
+                    ordered: Vec::new(),
+                };
+                state.waiting_for = wf.clone();
+                return Some(wf);
+            }
+            state.pending_draw_step_teams.remove(0);
+            state.pending_team_draw_step = living_group;
+            break;
+        }
+        if state.pending_team_draw_step.is_empty() {
+            return None;
+        }
+    }
+}
+
+/// CR 504.1: During the draw step, the active player draws a card.
+/// CR 614.1a: Routes through the replacement pipeline so effects like Dredge apply.
+/// Returns `Some(WaitingFor)` if a team draw-order choice or a replacement
+/// effect needs player interaction.
+/// CR 805.4b + CR 121.2d + CR 805.6a: under the shared team turns option, every
+/// player on the active team draws in whatever order that team likes, then each
+/// nonactive player/team with a draw-step static draws in turn order.
+pub fn execute_draw(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<WaitingFor> {
+    if state.pending_team_draw_step.is_empty() && state.pending_draw_step_teams.is_empty() {
+        state.pending_draw_step_teams = collect_draw_step_team_groups(state);
+    }
+    advance_draw_step_groups(state, events)
+}
+
+/// CR 121.2d + CR 805.6a: Answer `WaitingFor::ChooseDrawStepOrder` with the
+/// team member who draws next. For 3+ player teams, re-prompts while two or
+/// more seats remain unordered; once one seat remains, seeds
+/// `state.pending_team_draw_step` in the team's chosen order and drains the
+/// draw step through the shared continuation.
+pub(crate) fn handle_choose_draw_step_player(
+    state: &mut GameState,
+    chosen: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, super::engine::EngineError> {
+    let (player, candidates, mut ordered) = match &state.waiting_for {
+        WaitingFor::ChooseDrawStepOrder {
+            player,
+            candidates,
+            ordered,
+        } => (*player, candidates.clone(), ordered.clone()),
+        _ => {
+            return Err(super::engine::EngineError::InvalidAction(
+                "draw-step order choice is not pending".to_string(),
+            ));
+        }
+    };
+    if !candidates.contains(&chosen) {
+        return Err(super::engine::EngineError::InvalidAction(format!(
+            "Chosen draw-step player {chosen:?} is not an eligible candidate"
+        )));
+    }
+    ordered.push(chosen);
+    let remaining: Vec<PlayerId> = candidates
+        .into_iter()
+        .filter(|&seat| seat != chosen && super::players::is_alive(state, seat))
+        .collect();
+    if remaining.len() >= 2 {
+        return Ok(WaitingFor::ChooseDrawStepOrder {
+            player,
+            candidates: remaining,
+            ordered,
+        });
+    }
+    ordered.extend(remaining);
+    let group = if !state.pending_draw_step_teams.is_empty() {
+        state.pending_draw_step_teams.remove(0)
+    } else {
+        ordered.clone()
+    };
+    state.pending_team_draw_step = expand_ordered_draw_group(&ordered, &group);
+    // Clear the ChooseDrawStepOrder prompt before executing draws so
+    // replacement continuations and `start_draw_sequence` observe a clean
+    // priority baseline when checking whether a draw paused.
+    state.waiting_for = active_player_priority(state);
+    let draw_start = events.len();
+    let paused = advance_draw_step_groups(state, events);
+    hold_turn_based_action_triggers(state, events, draw_start);
+    if let Some(wf) = paused {
+        return Ok(wf);
+    }
+    Ok(active_player_priority(state))
 }
 
 /// CR 504.1 + CR 805.4b: Drain `state.pending_team_draw_step` front-to-back,
@@ -3308,15 +3510,15 @@ pub(crate) fn drain_pending_team_draw_step(
     None
 }
 
-/// CR 121.2c + CR 805.4b: continue a draw step whose front draw paused on a
-/// replacement choice. The paused player keeps the front of
-/// `state.pending_team_draw_step` until their whole draw instruction has
+/// CR 121.2c + CR 121.2d + CR 805.4b + CR 805.6a: continue a draw step whose
+/// front draw paused on a replacement choice. The paused player keeps the front
+/// of `state.pending_team_draw_step` until their whole draw instruction has
 /// finished, including any draws a replacement added (Quantum Riddler's "that
 /// many cards plus one") and any nested substitute frames on
-/// `state.resolution_stack`; only then does the queue advance, so "the active
-/// player performs all of their draws first, then each other player in turn
-/// order does the same." While any frame of that draw instruction or another
-/// replacement choice is still live, nothing advances.
+/// `state.resolution_stack`; only then does the queue advance to the remaining
+/// seats of this team and any subsequent team draw groups. While any frame of
+/// that draw instruction or another replacement choice is still live, nothing
+/// advances.
 pub(crate) fn continue_draw_step_queue(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -3328,7 +3530,12 @@ pub(crate) fn continue_draw_step_queue(
         return None;
     }
     state.pending_team_draw_step.remove(0);
-    drain_pending_team_draw_step(state, events)
+    let draw_start = events.len();
+    let paused = advance_draw_step_groups(state, events);
+    if paused.is_some() {
+        hold_turn_based_action_triggers(state, events, draw_start);
+    }
+    paused
 }
 
 fn execute_draw_for(
@@ -9583,14 +9790,27 @@ card into your hand at the beginning of your next end step.";
         let mut events = Vec::new();
         let result = execute_draw(&mut state, &mut events);
 
-        assert!(result.is_none(), "no replacement pause expected here");
+        assert!(
+            matches!(
+                result,
+                Some(WaitingFor::ChooseDrawStepOrder {
+                    player: PlayerId(0),
+                    ref candidates,
+                    ..
+                }) if candidates == &[PlayerId(0), PlayerId(1)]
+            ),
+            "CR 121.2d + CR 805.6a: 2HG active team must choose its draw order; got {result:?}"
+        );
+        let settled =
+            handle_choose_draw_step_player(&mut state, PlayerId(0), &mut events).expect("order");
+        assert!(matches!(settled, WaitingFor::Priority { .. }));
         assert!(state.players[0].hand.contains(&card0));
         assert!(state.players[1].hand.contains(&card1));
         assert!(state.players[0].has_drawn_this_turn);
         assert!(state.players[1].has_drawn_this_turn);
         assert!(
-            state.pending_team_draw_step.is_empty(),
-            "the draw-step queue must be fully drained, not left with stale entries"
+            state.pending_team_draw_step.is_empty() && state.pending_draw_step_teams.is_empty(),
+            "the draw-step queues must be fully drained, not left with stale entries"
         );
     }
 
@@ -9620,11 +9840,228 @@ card into your hand at the beginning of your next end step.";
         let mut events = Vec::new();
         let result = execute_draw(&mut state, &mut events);
 
-        assert!(result.is_none(), "no replacement pause expected here");
+        assert!(
+            matches!(
+                result,
+                Some(WaitingFor::ChooseDrawStepOrder {
+                    player: PlayerId(1),
+                    ref candidates,
+                    ..
+                }) if candidates == &[PlayerId(1), PlayerId(2), PlayerId(3)]
+            ),
+            "CR 121.2d + CR 805.6a: 3-hero team must choose its draw order; got {result:?}"
+        );
+        let second =
+            handle_choose_draw_step_player(&mut state, PlayerId(3), &mut events).expect("1st pick");
+        state.waiting_for = second.clone();
+        assert!(
+            matches!(
+                second,
+                WaitingFor::ChooseDrawStepOrder {
+                    player: PlayerId(1),
+                    ref candidates,
+                    ref ordered,
+                } if candidates == &[PlayerId(1), PlayerId(2)] && ordered == &[PlayerId(3)]
+            ),
+            "second choice must offer remaining 2 heroes; got {second:?}"
+        );
+        let settled =
+            handle_choose_draw_step_player(&mut state, PlayerId(1), &mut events).expect("2nd pick");
+        assert!(matches!(settled, WaitingFor::Priority { .. }));
         assert!(state.players[0].library.contains(&archenemy_card));
         for (offset, card) in hero_cards.iter().enumerate() {
             assert!(state.players[offset + 1].hand.contains(card));
         }
+        let draw_order: Vec<PlayerId> = events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::CardDrawn { player_id, .. } => Some(*player_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            draw_order,
+            vec![PlayerId(3), PlayerId(1), PlayerId(2)],
+            "CR 121.2d: 3-hero team draws in its exact chosen order"
+        );
+    }
+
+    /// CR 502.3 + CR 805.4: Under shared team turns (2HG), the untap step's
+    /// normal untap, `MayChooseNotToUntap`, `MaxUntapPerType`, and transient
+    /// `CantUntap` expiry all include the non-representative active teammate
+    /// (`PlayerId(1)` when `PlayerId(0)` represents Team 0).
+    #[test]
+    fn shared_team_untap_covers_non_representative_teammate_permanents_and_restrictions() {
+        use crate::types::ability::{
+            ContinuousModification, Duration, PlayerScope, StaticDefinition, TargetFilter,
+            TypedFilter,
+        };
+        use crate::types::card_type::CoreType;
+
+        let mut state = GameState::new(crate::types::FormatConfig::two_headed_giant(), 4, 0);
+        state.active_player = PlayerId(0);
+        state.phase = Phase::Untap;
+
+        let p0_land = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "P0 Plains".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&p0_land)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+        state.objects.get_mut(&p0_land).unwrap().tapped = true;
+
+        let p1_land = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "P1 Plains".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&p1_land)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+        state.objects.get_mut(&p1_land).unwrap().tapped = true;
+
+        let p1_optional = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "P1 Optional Artifact".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&p1_optional).unwrap().tapped = true;
+        state
+            .objects
+            .get_mut(&p1_optional)
+            .unwrap()
+            .static_definitions
+            .push(StaticDefinition::new(StaticMode::MayChooseNotToUntap));
+
+        let p1_frozen = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(1),
+            "P1 Frozen Creature".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&p1_frozen).unwrap().tapped = true;
+        state.add_transient_continuous_effect(
+            p1_frozen,
+            PlayerId(2),
+            Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player: PlayerScope::Controller,
+            },
+            TargetFilter::SpecificObject { id: p1_frozen },
+            vec![ContinuousModification::AddStaticMode {
+                mode: StaticMode::CantUntap,
+            }],
+            None,
+        );
+
+        // 1. Optional untap determination surfaces for active teammate P1.
+        let mut events = Vec::new();
+        let completion = begin_untap_step(&mut state, &mut events);
+        assert!(
+            matches!(
+                completion,
+                UntapCompletion::Determination(ref wf)
+                    if matches!(
+                        wf.as_ref(),
+                        WaitingFor::UntapChoice { player, candidates, .. }
+                            if *player == PlayerId(1) && candidates == &[p1_optional]
+                    )
+            ),
+            "CR 502.3 + CR 805.4: P1's MayChooseNotToUntap must surface on Team 0's untap; got {completion:?}"
+        );
+
+        // 2. Resuming with P1's optional permanent declined untaps both P0's
+        //    and P1's Plains, keeps P1's declined artifact and frozen creature
+        //    tapped, AND expires P1's transient CantUntap effect.
+        let mut declined = HashSet::new();
+        declined.insert(p1_optional);
+        let _ = resume_untap_step(&mut state, &mut events, declined);
+        assert!(!state.objects[&p0_land].tapped, "P0's Plains untaps");
+        assert!(
+            !state.objects[&p1_land].tapped,
+            "P1's Plains untaps during Team 0's shared untap step"
+        );
+        assert!(
+            state.objects[&p1_optional].tapped,
+            "P1's declined permanent stays tapped"
+        );
+        assert!(
+            state.objects[&p1_frozen].tapped,
+            "P1's frozen permanent stays tapped during this untap step"
+        );
+        assert!(
+            state.transient_continuous_effects.is_empty(),
+            "CR 502.3 + CR 805.4: P1's 'until controller's next untap step' freeze must expire after Team 0's untap step"
+        );
+
+        // 3. MaxUntapPerType cap (Winter Orb: max 1 land per player) prompts P1
+        //    when P1 has 2 tapped lands and P0 has 1.
+        let orb = create_object(
+            &mut state,
+            CardId(5),
+            PlayerId(2),
+            "Winter Orb".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&orb)
+            .unwrap()
+            .static_definitions
+            .push(StaticDefinition::new(StaticMode::MaxUntapPerType {
+                filter: TargetFilter::Typed(TypedFilter::new(
+                    crate::types::ability::TypeFilter::Land,
+                )),
+                max: 1,
+            }));
+        let p1_land2 = create_object(
+            &mut state,
+            CardId(6),
+            PlayerId(1),
+            "P1 Plains 2".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&p1_land2)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+        state.objects.get_mut(&p0_land).unwrap().tapped = true;
+        state.objects.get_mut(&p1_land).unwrap().tapped = true;
+        state.objects.get_mut(&p1_land2).unwrap().tapped = true;
+        state.phase = Phase::Untap;
+        let cap_completion = resume_untap_step(&mut state, &mut events, HashSet::new());
+        assert!(
+            matches!(
+                cap_completion,
+                UntapCompletion::Determination(ref wf)
+                    if matches!(
+                        wf.as_ref(),
+                        WaitingFor::ChooseUntapSubset { player, group, max, .. }
+                            if *player == PlayerId(1) && *max == 1 && group.len() == 2
+                    )
+            ),
+            "CR 502.3 + CR 805.4: MaxUntapPerType must prompt active teammate P1 when over cap; got {cap_completion:?}"
+        );
     }
 
     #[test]

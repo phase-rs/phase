@@ -4150,8 +4150,8 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     // ── the classifier's own reach-guard: the enum was actually found ──
     let total = enum_variants(&enum_src, "WaitingFor").len();
     assert_eq!(
-        total, 150,
-        "`WaitingFor` has 150 variants at this tip, read off the `syn` parse. This number is \
+        total, 151,
+        "`WaitingFor` has 151 variants at this tip, read off the `syn` parse. This number is \
          pinned so a variant REMOVED is as visible as one added; if you added a variant and it \
          carries no `DecisionTemplate`, update this number. A wildly different count means the \
          reader lost its anchor, and every assertion below would then be measuring an empty enum"
@@ -4253,6 +4253,11 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     // `GameAction::SelectCards` in `engine_resolution_choices`. Measured, not inferred
     // from the diff: that body holds NO `DecisionTemplate` (zero matches), so it is not a
     // third carrier and the carrier assertion below is unchanged by it.
+
+    // 150 ⇒ 151 is ADJUDICATED: CR 121.2d + CR 805.6a shared-team draw-step ordering added
+    // `ChooseDrawStepOrder { player: PlayerId, candidates: Vec<PlayerId>, ordered: Vec<PlayerId> }`.
+    // Its body holds NO `DecisionTemplate`, directly or through a field type, and carries only
+    // public seat ids, so neither the carrier assertion nor the redaction loop changes.
 
     let carriers = carriers_in_source(&enum_src, "WaitingFor", &corpus, &marker, true);
     assert_eq!(

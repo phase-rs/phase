@@ -9947,11 +9947,26 @@ mod tests {
         );
 
         let mut events = Vec::new();
-        let paused = super::super::turns::execute_draw(&mut state, &mut events);
+        let order_prompt = super::super::turns::execute_draw(&mut state, &mut events);
         assert!(
-            paused.is_some(),
-            "P0's draw must pause on the competing-replacement choice"
+            matches!(
+                order_prompt,
+                Some(WaitingFor::ChooseDrawStepOrder {
+                    player: PlayerId(0),
+                    ref candidates,
+                    ..
+                }) if candidates == &[PlayerId(0), PlayerId(1)]
+            ),
+            "CR 121.2d: 2HG active team chooses its draw order first; got {order_prompt:?}"
         );
+        state.priority_player = PlayerId(0);
+        apply_as_current(
+            &mut state,
+            GameAction::ChooseDrawStepPlayer {
+                player: PlayerId(0),
+            },
+        )
+        .expect("choose P0 first");
         assert_eq!(
             state.pending_team_draw_step,
             vec![PlayerId(0), PlayerId(1)],

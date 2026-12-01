@@ -705,10 +705,17 @@ fn overlapping_emblem_and_seedborn_muse_remove_one_stun_counter_only() {
     );
 }
 
-/// CR 102.3 + CR 805.4 + CR 502.3: In a 4-player Two-Headed Giant game (P0+P1
-/// vs P2+P3), P1's Teferi emblem says "during each opponent's untap step" — so
-/// it untaps P1's Grim Monolith during the opposing team's (P2+P3) untap step
-/// and leaves it tapped during P1's own team's (P0+P1) untap step.
+/// CR 102.3 + CR 805.4 + CR 502.3 + CR 121.2d: In a 4-player Two-Headed Giant
+/// game (P0+P1 vs P2+P3), P1 controls Teferi's emblem, Seedborn Muse, Grim
+/// Monolith, and a Plains.
+/// - During the opposing team's (P2+P3) untap step, P1's emblem/Muse untap both
+///   P1's Grim Monolith and P1's Plains.
+/// - During P1's own team's (P0+P1, represented by P0) untap step, normal
+///   shared-turn untap (`players::turn_players`) untaps P1's Plains while P1's
+///   Grim Monolith stays tapped (neither Teferi's emblem nor Seedborn Muse
+///   grants an untap on P1's own team's turn).
+/// - On both teams' draw steps, the active team chooses its draw order before
+///   P1's emblem draw (opposing turn only).
 #[test]
 fn two_headed_giant_emblem_skips_team_untap_and_untaps_on_opposing_team_turn() {
     let db = crate::support::shared_card_db().expect("integration card fixture must load");
@@ -716,7 +723,9 @@ fn two_headed_giant_emblem_skips_team_untap_and_untaps_on_opposing_team_turn() {
     scenario.at_phase(Phase::PreCombatMain);
 
     let teferi = scenario.add_real_card(P1, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+    let _muse = scenario.add_real_card(P1, "Seedborn Muse", Zone::Battlefield, db);
     let monolith = scenario.add_real_card(P1, "Grim Monolith", Zone::Battlefield, db);
+    let plains = scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
 
     for seat in [P0, P1, P2, P3] {
         for _ in 0..6 {
@@ -755,25 +764,27 @@ fn two_headed_giant_emblem_skips_team_untap_and_untaps_on_opposing_team_turn() {
         "reach: P1's Teferi emblem is in the command zone"
     );
 
-    // P1 taps Grim Monolith for mana ({T}: Add {C}{C}{C}).
+    // P1 taps both Grim Monolith and Plains for mana.
     let monolith_mana_ability = runner.state().objects[&monolith]
         .abilities
         .iter()
         .position(|a| matches!(*a.effect, Effect::Mana { .. }))
         .expect("Grim Monolith must have its mana ability");
-    apply(
-        runner.state_mut(),
-        P1,
-        GameAction::ActivateAbility {
-            source_id: monolith,
-            ability_index: monolith_mana_ability,
-            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
-        },
-    )
-    .expect("P1 taps Grim Monolith for mana");
+    for (source_id, ability_index) in [(monolith, monolith_mana_ability), (plains, 0)] {
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P1 taps permanent for mana");
+    }
     assert!(
-        runner.state().objects[&monolith].tapped,
-        "reach: Grim Monolith is tapped before opposing team's turn"
+        runner.state().objects[&monolith].tapped && runner.state().objects[&plains].tapped,
+        "reach: both Grim Monolith and Plains are tapped before opposing team's turn"
     );
 
     // Advance to the opposing team's (Team 1, representative P2) upkeep.
@@ -781,37 +792,58 @@ fn two_headed_giant_emblem_skips_team_untap_and_untaps_on_opposing_team_turn() {
     assert_eq!(runner.state().active_player, P2);
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert!(
-        !runner.state().objects[&monolith].tapped,
-        "CR 102.3 + CR 502.3: Teferi's emblem must untap P1's Grim Monolith during the opposing team's untap step"
+        !runner.state().objects[&monolith].tapped && !runner.state().objects[&plains].tapped,
+        "CR 102.3 + CR 502.3: P1's emblem/Seedborn Muse must untap P1's Grim Monolith and Plains during the opposing team's untap step"
     );
 
-    // Advance into Team 1's draw step: Team 1 draws and P1 gets the emblem draw.
-    let team1_draw_events =
+    // Advance into Team 1's draw step: Team 1 chooses its draw order (CR 121.2d
+    // + CR 805.6a), then P1 gets the emblem draw.
+    let mut team1_draw_events =
         advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P2);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDrawStepOrder { player, candidates, .. }
+                if *player == P2 && candidates == &[P2, P3]
+        ),
+        "CR 121.2d: Team 1 must choose its draw order; got {:?}",
+        runner.state().waiting_for
+    );
+    let order_result = runner
+        .act(GameAction::ChooseDrawStepPlayer { player: P3 })
+        .expect("Team 1 chooses P3 to draw first");
+    team1_draw_events.extend(order_result.events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P2),
+        "Team 1 must hold priority after draw step finishes; got {:?}",
+        runner.state().waiting_for
+    );
     assert_eq!(
         draw_event_players(&team1_draw_events),
-        vec![P2, P3, P1],
-        "CR 805.6a + CR 121.2c: Team 1 draws first, then P1 draws from Teferi's emblem"
+        vec![P3, P2, P1],
+        "CR 805.6a + CR 121.2d: Team 1 draws in its chosen order (P3, P2), then P1 draws from Teferi's emblem"
     );
 
-    // Pass Team 1's priority so Team 0 holds priority, then P1 re-taps Grim
-    // Monolith for mana before Team 0's next untap step.
+    // Pass Team 1's priority so Team 0 holds priority, then P1 re-taps both
+    // Grim Monolith and Plains before Team 0's next untap step.
     runner
         .pass_holding_team()
         .expect("Team 1 passes priority in draw step");
-    apply(
-        runner.state_mut(),
-        P1,
-        GameAction::ActivateAbility {
-            source_id: monolith,
-            ability_index: monolith_mana_ability,
-            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
-        },
-    )
-    .expect("P1 re-taps Grim Monolith for mana");
+    for (source_id, ability_index) in [(monolith, monolith_mana_ability), (plains, 0)] {
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P1 re-taps permanent for mana");
+    }
     assert!(
-        runner.state().objects[&monolith].tapped,
-        "reach: Grim Monolith is tapped before Team 0's next untap step"
+        runner.state().objects[&monolith].tapped && runner.state().objects[&plains].tapped,
+        "reach: both Grim Monolith and Plains are tapped before Team 0's next untap step"
     );
 
     // Advance to Team 0's next upkeep (P0 representing Team 0 again).
@@ -819,18 +851,435 @@ fn two_headed_giant_emblem_skips_team_untap_and_untaps_on_opposing_team_turn() {
     assert_eq!(runner.state().active_player, P0);
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert!(
+        !runner.state().objects[&plains].tapped,
+        "CR 502.3 + CR 805.4: normal shared-turn untap must untap active teammate P1's Plains on Team 0's turn"
+    );
+    assert!(
         runner.state().objects[&monolith].tapped,
-        "CR 102.3 + CR 805.4: Teferi's emblem must NOT untap P1's Grim Monolith during P1's own team's untap step"
+        "CR 102.3 + CR 805.4 + CR 502.3: neither Teferi's emblem nor Seedborn Muse may untap P1's Grim Monolith during P1's own team's untap step"
     );
 
-    // Advance into Team 0's draw step: P1 draws only once (shared-team draw,
-    // CR 805.4b), not an extra emblem draw.
-    let team0_draw_events =
+    // Advance into Team 0's draw step: Team 0 chooses its draw order and P1
+    // draws only once (shared-team draw, CR 805.4b), not an extra emblem draw.
+    let mut team0_draw_events =
         advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P0);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDrawStepOrder { player, candidates, .. }
+                if *player == P0 && candidates == &[P0, P1]
+        ),
+        "CR 121.2d: Team 0 must choose its draw order; got {:?}",
+        runner.state().waiting_for
+    );
+    let team0_order_result = runner
+        .act(GameAction::ChooseDrawStepPlayer { player: P1 })
+        .expect("Team 0 chooses P1 to draw first");
+    team0_draw_events.extend(team0_order_result.events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "Team 0 must hold priority after draw step finishes; got {:?}",
+        runner.state().waiting_for
+    );
     assert_eq!(
         draw_event_players(&team0_draw_events),
-        vec![P0, P1],
-        "CR 102.3 + CR 805.4b: Team 0's draw step must not grant P1 an extra emblem draw"
+        vec![P1, P0],
+        "CR 102.3 + CR 805.4b + CR 121.2d: Team 0 draws in its chosen order without an extra emblem draw for P1"
+    );
+}
+
+/// CR 121.2d + CR 805.6a + CR 614.11a: In Two-Headed Giant, P1 has Teferi's
+/// emblem, P2 activates Words of Wind during Team 1's upkeep, and P3 controls
+/// Quantum Riddler (the only permanent P3 controls) with an empty hand.
+/// - Selecting P3 first lets P3 draw two cards via Quantum Riddler BEFORE P2's
+///   Words of Wind bounces Quantum Riddler, and then P1 draws from Teferi's
+///   emblem before priority (`[P3, P3, P1]`).
+/// - Selecting P2 first settles Words of Wind first, bouncing Quantum Riddler
+///   before P3 draws so P3 draws only one card (`[P3, P1]`).
+#[test]
+fn two_headed_giant_active_team_chooses_draw_order_with_riddler_words_of_wind_and_emblem() {
+    for choose_p3_first in [true, false] {
+        let db = crate::support::shared_card_db().expect("integration card fixture must load");
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+
+        let teferi =
+            scenario.add_real_card(P1, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+        let p0_plains = scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        let p1_plains = scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+        let words = scenario.add_real_card(P2, "Words of Wind", Zone::Battlefield, db);
+        let p2_island = scenario.add_real_card(P2, "Island", Zone::Battlefield, db);
+        let riddler = scenario.add_real_card(P3, "Quantum Riddler", Zone::Battlefield, db);
+
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..6 {
+                scenario.add_real_card(seat, "Plains", Zone::Library, db);
+            }
+        }
+
+        let mut runner = scenario.build();
+        set_teferi_loyalty(&mut runner, teferi, 7);
+
+        // P1 resolves Teferi's −7 emblem on Team 0's main phase.
+        let minus_seven = teferi_minus_seven_index(&runner, teferi);
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ActivateAbility {
+                source_id: teferi,
+                ability_index: minus_seven,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P1 activates Teferi −7");
+        runner.advance_until_stack_empty();
+
+        // Advance to Team 1's (P2+P3) upkeep.
+        advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P2);
+        assert_eq!(runner.state().active_player, P2);
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        assert!(
+            runner.state().players[P3.0 as usize].hand.is_empty(),
+            "reach: P3 has an empty hand so Quantum Riddler's replacement applies"
+        );
+
+        // P2 taps Island for {U} and activates Words of Wind ({1}).
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::ActivateAbility {
+                source_id: p2_island,
+                ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P2 taps Island for mana");
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::ActivateAbility {
+                source_id: words,
+                ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P2 activates Words of Wind");
+        runner.advance_until_stack_empty();
+
+        // Pass upkeep priority into Team 1's draw step.
+        let mut draw_step_events =
+            advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P2);
+        assert_eq!(runner.state().active_player, P2);
+        assert_eq!(runner.state().phase, Phase::Draw);
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::ChooseDrawStepOrder { player, candidates, .. }
+                    if *player == P2 && candidates == &[P2, P3]
+            ),
+            "CR 121.2d: active team must choose its draw order; got {:?}",
+            runner.state().waiting_for
+        );
+        assert!(
+            draw_event_players(&draw_step_events).is_empty(),
+            "no cards may be drawn before the active team chooses its draw order"
+        );
+
+        // Active team picks P3 first (or P2 first for the discriminating control).
+        let first_drawer = if choose_p3_first { P3 } else { P2 };
+        let order_res = runner
+            .act(GameAction::ChooseDrawStepPlayer {
+                player: first_drawer,
+            })
+            .expect("active team submits draw-step order choice");
+        draw_step_events.extend(order_res.events);
+
+        if choose_p3_first {
+            // P3 drew both Riddler cards immediately, then P2 paused on Words of Wind.
+            assert_eq!(
+                draw_event_players(&draw_step_events),
+                vec![P3, P3],
+                "CR 121.2d: selecting P3 first must emit both Quantum Riddler draws before Words of Wind"
+            );
+            assert!(
+                runner.state().objects[&riddler].zone == Zone::Battlefield,
+                "Quantum Riddler is still on the battlefield while Words of Wind prompts"
+            );
+        } else {
+            assert!(
+                draw_event_players(&draw_step_events).is_empty(),
+                "selecting P2 first must pause on Words of Wind before anyone draws"
+            );
+        }
+
+        // Words of Wind must be open on EffectZoneChoice (each player returns a
+        // permanent they control), with P1's emblem draw still waiting behind it.
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::EffectZoneChoice { .. }
+            ),
+            "reach: Words of Wind must pause on permanent-return choice; got {:?}",
+            runner.state().waiting_for
+        );
+
+        // Answer every player's Words of Wind return choice (P3 returns Riddler).
+        for _ in 0..16 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::EffectZoneChoice { player, cards, .. } => {
+                    let pick = if player == P3 {
+                        assert!(
+                            cards.contains(&riddler),
+                            "P3 must choose Quantum Riddler to return"
+                        );
+                        riddler
+                    } else if player == P0 && cards.contains(&p0_plains) {
+                        p0_plains
+                    } else if player == P1 && cards.contains(&p1_plains) {
+                        p1_plains
+                    } else {
+                        cards[0]
+                    };
+                    let res = runner
+                        .act(GameAction::SelectCards { cards: vec![pick] })
+                        .expect("answer Words of Wind return choice");
+                    draw_step_events.extend(res.events);
+                }
+                WaitingFor::Priority { .. } => break,
+                other => panic!("unexpected waiting state while settling Words of Wind: {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            runner.state().objects[&riddler].zone,
+            Zone::Hand,
+            "Words of Wind returned Quantum Riddler to P3's hand"
+        );
+        assert_eq!(runner.state().phase, Phase::Draw);
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P2),
+            "draw step must land on Team 1's priority window after Words of Wind and P1's emblem draw; got {:?}",
+            runner.state().waiting_for
+        );
+        assert!(runner.state().stack.is_empty());
+        assert!(runner.state().pending_team_draw_step.is_empty());
+        assert!(runner.state().pending_draw_step_teams.is_empty());
+        assert!(runner.state().resolution_stack.is_empty());
+
+        let expected_draws = if choose_p3_first {
+            vec![P3, P3, P1]
+        } else {
+            vec![P3, P1]
+        };
+        assert_eq!(
+            draw_event_players(&draw_step_events),
+            expected_draws,
+            "CR 121.2d + CR 805.6a (choose_p3_first={choose_p3_first}): draw order must match team choice, then P1's emblem draw"
+        );
+    }
+}
+
+/// CR 121.2d + CR 805.6a: When BOTH players on a nonactive team (P0 and P1)
+/// hold Teferi emblems, the active team (P2+P3) first chooses its own draw
+/// order and completes its draws, and then the nonactive team (P0+P1) chooses
+/// the order of its emblem draws before priority.
+#[test]
+fn two_headed_giant_nonactive_team_with_two_emblems_orders_emblem_draws() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let p0_teferi =
+        scenario.add_real_card(P0, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+    let p1_teferi =
+        scenario.add_real_card(P1, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+    for seat in [P0, P1, P2, P3] {
+        for _ in 0..6 {
+            scenario.add_real_card(seat, "Plains", Zone::Library, db);
+        }
+    }
+
+    let mut runner = scenario.build();
+    set_teferi_loyalty(&mut runner, p0_teferi, 7);
+    set_teferi_loyalty(&mut runner, p1_teferi, 7);
+
+    // Both P0 and P1 resolve Teferi's −7 during Team 0's shared main phase.
+    let p0_idx = teferi_minus_seven_index(&runner, p0_teferi);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ActivateAbility {
+            source_id: p0_teferi,
+            ability_index: p0_idx,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .expect("P0 activates Teferi −7");
+    runner.advance_until_stack_empty();
+
+    let p1_idx = teferi_minus_seven_index(&runner, p1_teferi);
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::ActivateAbility {
+            source_id: p1_teferi,
+            ability_index: p1_idx,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .expect("P1 activates Teferi −7");
+    runner.advance_until_stack_empty();
+
+    // Advance to Team 1's upkeep, then step into Team 1's draw step.
+    advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Upkeep, P2);
+    let mut draw_events = advance_to_phase_and_turn_collecting_events(&mut runner, Phase::Draw, P2);
+
+    // 1. Active team (P2+P3) orders its draws: pick P3 first.
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDrawStepOrder { player, candidates, .. }
+                if *player == P2 && candidates == &[P2, P3]
+        ),
+        "active team must order its draws first; got {:?}",
+        runner.state().waiting_for
+    );
+    let active_order_res = runner
+        .act(GameAction::ChooseDrawStepPlayer { player: P3 })
+        .expect("Team 1 picks P3 first");
+    draw_events.extend(active_order_res.events);
+    assert_eq!(
+        draw_event_players(&draw_events),
+        vec![P3, P2],
+        "active team completes its draws before nonactive team orders its emblem draws"
+    );
+
+    // 2. Nonactive team (P0+P1) orders its emblem draws: pick P1 first.
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDrawStepOrder { player, candidates, .. }
+                if *player == P0 && candidates == &[P0, P1]
+        ),
+        "CR 805.6a: nonactive team with two emblem drawers must choose its order; got {:?}",
+        runner.state().waiting_for
+    );
+    let nonactive_order_res = runner
+        .act(GameAction::ChooseDrawStepPlayer { player: P1 })
+        .expect("Team 0 picks P1 first");
+    draw_events.extend(nonactive_order_res.events);
+
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P2),
+        "draw step must land on Team 1's priority; got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        draw_event_players(&draw_events),
+        vec![P3, P2, P1, P0],
+        "CR 121.2d + CR 805.6a: active team draws in chosen order (P3, P2), then nonactive team draws in chosen order (P1, P0)"
+    );
+}
+
+/// CR 114.4: Serializing and deserializing a live `GameState` holding Teferi's
+/// command-zone emblem preserves both static modes (`DrawsDuringEachOtherPlayersDrawStep`
+/// must not degrade to `StaticMode::Other`), and advancing the restored state
+/// into the opponent's draw step still grants the emblem draw.
+#[test]
+fn emblem_draw_mode_survives_serialized_game_state_round_trip() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let teferi = scenario.add_real_card(P0, "Teferi, Who Slows the Sunset", Zone::Battlefield, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Plains", Zone::Library, db);
+        scenario.add_real_card(P1, "Island", Zone::Library, db);
+    }
+
+    let mut runner = scenario.build();
+    set_teferi_loyalty(&mut runner, teferi, 7);
+
+    let minus_seven = teferi_minus_seven_index(&runner, teferi);
+    runner.activate(teferi, minus_seven).resolve();
+
+    // Round-trip the full GameState through JSON (the wire/persistence codec).
+    let wire_json =
+        serde_json::to_string(runner.state()).expect("GameState with Teferi emblem must serialize");
+    assert!(
+        wire_json.contains("DrawsDuringEachOtherPlayersDrawStep"),
+        "serialized GameState must carry the typed draw-step static mode"
+    );
+    let mut restored: engine::types::game_state::GameState =
+        serde_json::from_str(&wire_json).expect("serialized GameState must deserialize cleanly");
+
+    let emblem_id = restored
+        .command_zone
+        .iter()
+        .copied()
+        .find(|id| restored.objects[id].is_emblem && restored.objects[id].controller == P0)
+        .expect("restored state must retain P0's emblem in the command zone");
+    let emblem = &restored.objects[&emblem_id];
+    assert!(
+        emblem
+            .static_definitions
+            .iter_all()
+            .any(|sd| sd.mode == StaticMode::DrawsDuringEachOtherPlayersDrawStep),
+        "restored emblem live static_definitions must preserve DrawsDuringEachOtherPlayersDrawStep"
+    );
+    assert!(
+        emblem
+            .base_static_definitions
+            .iter()
+            .any(|sd| sd.mode == StaticMode::DrawsDuringEachOtherPlayersDrawStep),
+        "restored emblem base_static_definitions must preserve DrawsDuringEachOtherPlayersDrawStep"
+    );
+    assert!(
+        !emblem
+            .static_definitions
+            .iter_all()
+            .any(|sd| matches!(sd.mode, StaticMode::Other(_))),
+        "restored emblem must not degrade any static mode into StaticMode::Other"
+    );
+
+    // Advance the restored state into P1's draw step through production actions
+    // and verify the restored emblem still grants P0 a draw.
+    let p0_hand_before = restored.players[P0.0 as usize].hand.len();
+    let p1_hand_before = restored.players[P1.0 as usize].hand.len();
+    for _ in 0..80 {
+        if restored.active_player == P1 && restored.phase == Phase::Draw {
+            break;
+        }
+        let action = match restored.waiting_for.clone() {
+            WaitingFor::Priority { player } => (player, GameAction::PassPriority),
+            WaitingFor::DeclareAttackers { player, .. } => (
+                player,
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            ),
+            WaitingFor::DeclareBlockers { player, .. } => (
+                player,
+                GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+            ),
+            other => panic!("unexpected prompt on restored state: {other:?}"),
+        };
+        apply(&mut restored, action.0, action.1).expect("advance restored state");
+    }
+    assert_eq!(restored.active_player, P1);
+    assert_eq!(restored.phase, Phase::Draw);
+    assert_eq!(
+        restored.players[P1.0 as usize].hand.len(),
+        p1_hand_before + 1,
+        "P1 draws for turn on restored state"
+    );
+    assert_eq!(
+        restored.players[P0.0 as usize].hand.len(),
+        p0_hand_before + 1,
+        "restored Teferi emblem must still grant P0 a draw on P1's draw step"
     );
 }
 

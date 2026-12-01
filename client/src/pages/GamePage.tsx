@@ -137,6 +137,7 @@ import { ZoneOpponentChooserModal } from "../components/modal/ZoneOpponentChoose
 import { PileOpponentModal } from "../components/modal/PileOpponentModal.tsx";
 import { AnnouncingOpponentModal } from "../components/modal/AnnouncingOpponentModal.tsx";
 import { GiftRecipientModal } from "../components/modal/GiftRecipientModal.tsx";
+import { DrawStepOrderModal } from "../components/modal/DrawStepOrderModal.tsx";
 import { EntryControllerModal } from "../components/modal/EntryControllerModal.tsx";
 import { ReplacementDecisionOrderModal } from "../components/modal/ReplacementDecisionOrderModal.tsx";
 import { TributeModal } from "../components/modal/TributeModal.tsx";
@@ -2148,6 +2149,7 @@ function GamePageContent({
             <PileOpponentModal />
             <AnnouncingOpponentModal />
             <GiftRecipientModal />
+            <DrawStepOrderModal />
             <EntryControllerModal />
             <ReplacementDecisionOrderModal />
             <TributeModal />

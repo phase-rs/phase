@@ -24538,6 +24538,18 @@ pub enum WaitingFor {
         player: PlayerId,
         candidates: Vec<PlayerId>,
     },
+    /// CR 121.2d + CR 805.6a: under the shared team turns option, a team with
+    /// two or more living players drawing in the draw step chooses the order in
+    /// which its players draw. `player` is the team's deciding representative,
+    /// `candidates` are the team's still-unordered seats, and `ordered` holds
+    /// seats already placed ahead of them (for 3+ player teams). Answered by
+    /// `GameAction::ChooseDrawStepPlayer { player }`.
+    ChooseDrawStepOrder {
+        player: PlayerId,
+        candidates: Vec<PlayerId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ordered: Vec<PlayerId>,
+    },
     /// Player must choose from a named set of options (creature type, color, etc.).
     NamedChoice {
         player: PlayerId,
@@ -27048,6 +27060,7 @@ impl WaitingFor {
             WaitingFor::BetweenGamesSideboard { .. } => "BetweenGamesSideboard",
             WaitingFor::BetweenGamesChoosePlayDraw { .. } => "BetweenGamesChoosePlayDraw",
             WaitingFor::ChooseStartingPlayer { .. } => "ChooseStartingPlayer",
+            WaitingFor::ChooseDrawStepOrder { .. } => "ChooseDrawStepOrder",
             WaitingFor::NamedChoice { .. } => "NamedChoice",
             WaitingFor::OpponentGuess { .. } => "OpponentGuess",
             WaitingFor::SpellbookDraft { .. } => "SpellbookDraft",
@@ -27219,6 +27232,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { player, .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { player, .. }
             | WaitingFor::ChooseStartingPlayer { player, .. }
+            | WaitingFor::ChooseDrawStepOrder { player, .. }
             | WaitingFor::NamedChoice { player, .. }
             | WaitingFor::OpponentGuess { player, .. }
             | WaitingFor::SpellbookDraft { player, .. }
@@ -27601,6 +27615,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
@@ -27817,6 +27832,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
@@ -32915,6 +32931,15 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_team_draw_step: Vec<PlayerId>,
 
+    /// CR 121.2d + CR 805.6a: Remaining team draw groups owed during the
+    /// current draw step (active team first, then each nonactive team with
+    /// granted draw-step draws in APNAP order). A shared-turn team group with
+    /// two or more distinct living players opens
+    /// `WaitingFor::ChooseDrawStepOrder` before its seats are expanded into
+    /// `pending_team_draw_step`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_draw_step_teams: Vec<Vec<PlayerId>>,
+
     /// CR 502.3: Transient untap-step carry. When a `MaxUntapPerType` cap
     /// (Smoke / Stoic Angel / Damping Field) raises `WaitingFor::ChooseUntapSubset`,
     /// the permanents the active player already chose not to untap (from the
@@ -35162,6 +35187,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -42740,6 +42766,7 @@ impl GameState {
             deferred_step_trigger_resume: None,
             step_entry_resume: None,
             pending_team_draw_step: Vec::new(),
+            pending_draw_step_teams: Vec::new(),
             pending_untap_declines: Vec::new(),
             current_trigger_event: None,
             announced_source_x: None,
@@ -46880,6 +46907,7 @@ impl GameState {
             deferred_step_trigger_resume: _,
             step_entry_resume: _,
             pending_team_draw_step: _,
+            pending_draw_step_teams: _,
             pending_untap_declines: _,
             current_trigger_match_count: _,
             announced_source_x: _,
@@ -48560,6 +48588,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         deferred_step_trigger_resume: _,
         step_entry_resume: _,
         pending_team_draw_step: _,
+        pending_draw_step_teams: _,
         pending_untap_declines: _,
         current_trigger_event: _,
         current_trigger_match_count: _,
