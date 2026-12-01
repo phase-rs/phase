@@ -35,9 +35,12 @@ function creature(id: number, name: string, power: number, toughness: number): G
   });
 }
 
-function setObjects(...objects: GameObject[]) {
+function setObjects(objects: GameObject[], normalTotal?: number) {
   useGameStore.setState({
-    gameState: buildGameState({ objects: buildObjectMap(...objects) }),
+    gameState: buildGameState({
+      objects: buildObjectMap(...objects),
+      derived: normalTotal === undefined ? undefined : { combat_damage_normal_total: normalTotal },
+    }),
   });
 }
 
@@ -138,6 +141,7 @@ const standardSuggestion: CombatDamageSplit = {
 function renderDamagePrompt(
   overrides: Partial<DamagePrompt> = {},
   suggestion?: CombatDamageSplit,
+  normalTotal = overrides.total_damage ?? 10,
 ) {
   const data: DamagePrompt = {
     player: 0,
@@ -163,6 +167,7 @@ function renderDamagePrompt(
       ),
       derived: {
         attack_targets: { [data.attacker_id]: data.attack_target },
+        combat_damage_normal_total: normalTotal,
         combat_damage_suggestion: suggestion,
       },
     }),
@@ -224,8 +229,10 @@ describe("DamageAssignmentModal", () => {
         viewerInteraction: damageInteraction(data, responseSpec, candidateIds, submission.interactionId),
         gameState: buildGameState({
           objects: buildObjectMap(attacker, ...blockers),
+          waiting_for: prompt,
           derived: {
             attack_targets: { [data.attacker_id]: data.attack_target },
+            combat_damage_normal_total: responseSpec.data.total,
             combat_damage_suggestion: suggestion,
           },
         }),
@@ -291,21 +298,33 @@ describe("DamageAssignmentModal", () => {
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
     });
 
-    it("uses the projected ordinary total for the active attacker", () => {
+    it.each(["matching schema", "state without interaction"])("uses the ordinary total from %s", (authority) => {
       const fixture = submissions.find(({ board }) => board === "bearsDoubleBlocked");
       if (!fixture) throw new Error("Missing the ordinary damage fixture");
       const { prompt, responseSpec, candidateIds, cases: [{ action, submission }] } = fixture;
       const data = { ...prompt.data, total_damage: 3 };
-      const current = damageInteraction(data, responseSpec, candidateIds, submission.interactionId);
-      const stale = damageInteraction(
-        { ...data, attacker_id: 99 },
-        { ...responseSpec, data: { ...responseSpec.data, total: 1 } },
-        candidateIds,
-        "prior.0.1" as InteractionId,
-      );
-      useGameStore.setState({
-        viewerInteraction: { ...current, opportunities: [...stale.opportunities, ...current.opportunities] },
-      });
+      const waiting_for = { ...prompt, data };
+      if (authority === "matching schema") {
+        const current = damageInteraction(data, responseSpec, candidateIds, submission.interactionId);
+        const stale = damageInteraction(
+          { ...data, attacker_id: 99 },
+          { ...responseSpec, data: { ...responseSpec.data, total: 1 } },
+          candidateIds,
+          "prior.0.1" as InteractionId,
+        );
+        useGameStore.setState({
+          gameState: buildGameState({ waiting_for }),
+          viewerInteraction: { ...current, opportunities: [...stale.opportunities, ...current.opportunities] },
+        });
+      } else {
+        useGameStore.setState({
+          gameState: buildGameState({
+            waiting_for,
+            derived: { combat_damage_normal_total: responseSpec.data.total },
+          }),
+          viewerInteraction: null,
+        });
+      }
       render(<DamageAssignmentModal data={data} />);
 
       expect(screen.getByRole("heading", { name: "Assign 2 Combat Damage" })).toBeInTheDocument();
@@ -316,25 +335,53 @@ describe("DamageAssignmentModal", () => {
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
     });
 
-    it.each(["older projection", "no projection"])("confirms an empty ordinary split with %s", (projection) => {
+    it.each(["stale schema", "no interaction"])("uses the state's zero ordinary total with %s", (interaction) => {
       const fixture = submissions.find(({ board }) => board === "lastBlockerGone");
       if (!fixture) throw new Error("Missing the empty damage fixture");
-      const { prompt: { data }, responseSpec, candidateIds, cases: [{ submission }] } = fixture;
-      if (projection === "older projection") {
-        useGameStore.setState({
-          viewerInteraction: damageInteraction(
+      const { prompt, responseSpec, candidateIds, cases: [{ submission }] } = fixture;
+      const { data } = prompt;
+      useGameStore.setState({
+        gameState: buildGameState({
+          waiting_for: prompt,
+          derived: { combat_damage_normal_total: responseSpec.data.total },
+        }),
+        viewerInteraction: interaction === "stale schema"
+          ? damageInteraction(
             data,
             { ...responseSpec, data: { ...responseSpec.data, total: data.total_damage } },
             candidateIds,
             submission.interactionId,
-          ),
-        });
-      }
+          )
+          : null,
+      });
       render(<DamageAssignmentModal data={data} />);
 
       expect(screen.getByRole("radio", { name: modeLabels.Normal })).toBeChecked();
       expect(screen.getByRole("heading", { name: "No Combat Damage to Assign" })).toBeInTheDocument();
+      expect(button("Assign Damage")).toBeEnabled();
+      fireEvent.click(screen.getByRole("radio", { name: modeLabels.AsThoughUnblocked }));
+      expect(screen.getByRole("heading", { name: "Assign 2 Combat Damage" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("radio", { name: modeLabels.Normal }));
       confirmDamage([]);
+    });
+
+    it("requires the engine's total to confirm an ordinary split", () => {
+      const fixture = submissions.find(({ board }) => board === "lastBlockerGone");
+      if (!fixture) throw new Error("Missing the empty damage fixture");
+      const { prompt } = fixture;
+      useGameStore.setState({
+        gameState: buildGameState({ waiting_for: prompt }),
+        viewerInteraction: null,
+      });
+      render(<DamageAssignmentModal data={prompt.data} />);
+
+      fireEvent.click(screen.getByRole("radio", { name: modeLabels.AsThoughUnblocked }));
+      expect(button("Assign Damage")).toBeEnabled();
+      fireEvent.click(screen.getByRole("radio", { name: modeLabels.Normal }));
+      const confirm = button("Assign Damage");
+      expect(confirm).toBeDisabled();
+      fireEvent.click(confirm);
+      expect(dispatchAction).not.toHaveBeenCalled();
     });
 
     it("treats an older prompt with no mode list as normal-only", () => {
@@ -352,22 +399,13 @@ describe("DamageAssignmentModal", () => {
   });
 
   it("allows a trampler with insufficient damage for all blockers to assign no excess", () => {
-    render(
-      <DamageAssignmentModal
-        data={{
-          player: 0,
-          attacker_id: 10,
-          total_damage: 4,
-          blockers: [
-            { blocker_id: 20, lethal_minimum: 3 },
-            { blocker_id: 21, lethal_minimum: 3 },
-          ],
-          trample: "Standard",
-          defending_player: 1,
-          attack_target: { type: "Player", data: 1 },
-        }}
-      />,
-    );
+    renderDamagePrompt({
+      total_damage: 4,
+      blockers: [
+        { blocker_id: 20, lethal_minimum: 3 },
+        { blocker_id: 21, lethal_minimum: 3 },
+      ],
+    });
 
     const assignButton = screen.getByRole("button", { name: "Assign Damage" });
     const incrementButtons = screen.getAllByRole("button", { name: "+" });
@@ -465,7 +503,7 @@ describe("DamageAssignmentModal", () => {
         assignments: [],
         trample_damage: 0,
         controller_damage: 0,
-      });
+      }, 0);
       expect(screen.queryByRole("button", { name: lethalFirstTitle })).not.toBeInTheDocument();
     });
 
@@ -569,7 +607,7 @@ describe("DamageAssignmentModal", () => {
     // Colossal Dreadmaw (6/6): "Trample (This creature can deal excess combat damage to the
     // player or planeswalker it's attacking.)" blocked by Grizzly Bears (2/2).
     function renderDreadmawBlockedByBears() {
-      setObjects(creature(10, "Colossal Dreadmaw", 6, 6), creature(20, "Grizzly Bears", 2, 2));
+      setObjects([creature(10, "Colossal Dreadmaw", 6, 6), creature(20, "Grizzly Bears", 2, 2)], 6);
       render(
         <DamageAssignmentModal
           data={{
@@ -631,10 +669,10 @@ describe("DamageAssignmentModal", () => {
     it("fills the planeswalker controller row under trample over planeswalkers", () => {
       // Thrasta, Tempest's Roar (7/7, "Trample, haste" / "Trample over planeswalkers")
       // attacking Jace Beleren (loyalty 3), blocked by Grizzly Bears.
-      setObjects(
+      setObjects([
         creature(10, "Thrasta, Tempest's Roar", 7, 7),
         creature(20, "Grizzly Bears", 2, 2),
-      );
+      ], 7);
       render(
         <DamageAssignmentModal
           data={{
@@ -671,11 +709,11 @@ describe("DamageAssignmentModal", () => {
     it("is shared by the banding blocker division modal", () => {
       // CR 510.1d + CR 702.22k: Hill Giant (3/3) blocking a band of Benalish Hero
       // ("Banding (...)") and Grizzly Bears.
-      setObjects(
+      setObjects([
         creature(40, "Hill Giant", 3, 3),
         creature(50, "Benalish Hero", 1, 1),
         creature(51, "Grizzly Bears", 2, 2),
-      );
+      ]);
       render(
         <BlockerDamageAssignmentModal
           data={{ player: 0, blocker_id: 40, total_damage: 3, attackers: [50, 51] }}

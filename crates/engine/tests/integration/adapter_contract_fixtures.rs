@@ -1,4 +1,5 @@
 use engine::game::combat::AttackTarget;
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::dungeon::DungeonId;
 use engine::game::engine::apply_with_rejection;
 use engine::game::game_object::GameObject;
@@ -156,9 +157,10 @@ fn combat_damage_submissions_cover_all_modes_on_live_offers() {
             LoneWolfBlocked | LastBlockerGone | BandingBlocker => &[Normal, AsThoughUnblocked],
         };
         assert_modes(assignment_modes.iter().copied(), expected_modes);
+        let expected_prompt = serde_json::to_value(&fixture.prompt).unwrap();
         assert_eq!(
             serde_json::to_value(&state.waiting_for).unwrap(),
-            serde_json::to_value(&fixture.prompt).unwrap(),
+            expected_prompt,
             "{board:?}"
         );
 
@@ -170,8 +172,11 @@ fn combat_damage_submissions_cover_all_modes_on_live_offers() {
         let [offer] = interaction.opportunities.as_slice() else {
             panic!("expected one damage offer for {board:?}");
         };
+        let InteractionResponseSpec::AssignDamage { total, .. } = &fixture.response_spec else {
+            panic!("expected the assignment fixture to include a damage schema for {board:?}");
+        };
         let InteractionOpportunityResponse::Schema {
-            spec: spec @ InteractionResponseSpec::AssignDamage { total, modes, .. },
+            spec: spec @ InteractionResponseSpec::AssignDamage { modes, .. },
             candidates,
         } = &offer.response
         else {
@@ -195,6 +200,19 @@ fn combat_damage_submissions_cover_all_modes_on_live_offers() {
         let empty_normal = board == LastBlockerGone;
         assert_eq!(*total, if empty_normal { 0 } else { 2 });
         assert_eq!(offer.progress.confirmable, empty_normal);
+        let client = serde_json::to_value(ClientGameStateRef::wrap_filtered(
+            &state,
+            &filtered,
+            Some(actor),
+        ))
+        .unwrap();
+        assert_eq!(client["state"]["waiting_for"], expected_prompt, "{board:?}");
+        assert_eq!(client["state"]["waiting_for"]["data"]["total_damage"], 2);
+        assert_eq!(
+            client["derived"]["combat_damage_normal_total"],
+            json!(total),
+            "{board:?}"
+        );
 
         let mut covered = Vec::new();
         for case in &fixture.cases {
@@ -267,7 +285,7 @@ fn combat_damage_submissions_cover_all_modes_on_live_offers() {
             LastBlockerGone => {}
         }
 
-        if board == BearsDoubleBlocked {
+        if matches!(board, BearsDoubleBlocked | LastBlockerGone) {
             let mut restored = state.clone();
             let mut wire = serde_json::to_value(&restored.waiting_for).unwrap();
             // Old saves omitted the mode list and the action's mode field.
@@ -275,7 +293,18 @@ fn combat_damage_submissions_cover_all_modes_on_live_offers() {
                 .as_object_mut()
                 .unwrap()
                 .remove("assignment_modes");
-            restored.waiting_for = serde_json::from_value(wire.clone()).unwrap();
+            restored.waiting_for = serde_json::from_value(wire).unwrap();
+            if board == LastBlockerGone {
+                let client =
+                    serde_json::to_value(ClientGameStateRef::wrap(&restored, Some(actor))).unwrap();
+                let prompt = &client["state"]["waiting_for"];
+                assert_eq!(prompt["type"], "AssignCombatDamage");
+                assert_eq!(prompt["data"]["player"], json!(actor));
+                assert_eq!(prompt["data"]["attacker_id"], json!(attacker));
+                assert_eq!(prompt["data"]["assignment_modes"], json!([Normal]));
+                assert_eq!(prompt["data"]["total_damage"], 2);
+                assert_eq!(client["derived"]["combat_damage_normal_total"], 0);
+            }
             let mut old_action = serde_json::to_value(&normal.action).unwrap();
             old_action["data"].as_object_mut().unwrap().remove("mode");
             apply_with_rejection(

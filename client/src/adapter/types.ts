@@ -5029,6 +5029,8 @@ export interface DerivedViews {
    * Mirrors `engine::game::derived_views::DerivedViews::combat_damage_suggestion`.
    */
   combat_damage_suggestion?: CombatDamageSplit;
+  /** Engine-projected total for normal assignment on the open AssignCombatDamage prompt, including zero. */
+  combat_damage_normal_total?: number;
 }
 
 /** Mirrors `engine::types::game_state::CombatDamageSplit`. */

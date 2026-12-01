@@ -97,22 +97,21 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
   );
   // The engine supplies the complete one-tap draft for this prompt.
   const suggestion = useGameStore((s) => s.gameState?.derived?.combat_damage_suggestion);
-  const projectedNormalTotal = useGameStore((s) => {
+  const normalTotal = useGameStore((s) => {
+    const deliveredTotal = s.gameState?.derived?.combat_damage_normal_total;
+    if (deliveredTotal !== undefined) return deliveredTotal;
+
     for (const { response, surfaces } of s.viewerInteraction?.opportunities ?? []) {
       if (response.type !== "schema") continue;
-      const { spec, candidates } = response.data;
+      const { spec } = response.data;
       if (spec.type !== "assignDamage" || !surfaces.some((surface) =>
         surface.type === "object" && surface.data.role === "source" &&
         surface.data.reference === String(data.attacker_id)
       )) continue;
-      // Earlier projections could report the attacker's power for an empty form.
-      return candidates.length === 0 ? 0 : spec.data.total;
+      return spec.data.total;
     }
     return undefined;
   });
-  // Legacy prompts without a matching projection supply the amount and rows directly.
-  const normalTotal = projectedNormalTotal ??
-    (data.blockers.length > 0 || data.trample != null ? data.total_damage : 0);
   const lethalFirstTitle = t("combat.lethalFirstTitle");
 
   const modes = data.assignment_modes ?? normalAssignmentModes;
@@ -130,15 +129,16 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
   const isOverPw = data.trample === "OverPlaneswalkers" && data.pw_controller != null;
   const blockerTotal = amounts.reduce((acc, n) => acc + n, 0);
   const total = blockerTotal + trampleDamage + controllerDamage;
-  const remaining = normalTotal - total;
-  const showSplit = mode === "Normal" && normalTotal > 0;
+  const showSplit = mode === "Normal" && normalTotal !== undefined && normalTotal > 0;
+  const remaining = showSplit ? normalTotal - total : 0;
   const isValid = mode !== undefined && modes.includes(mode) &&
-    (!showSplit || draftIsConfirmable(data, normalTotal, amounts, trampleDamage, controllerDamage));
+    (mode !== "Normal" || (normalTotal !== undefined &&
+      (!showSplit || draftIsConfirmable(data, normalTotal, amounts, trampleDamage, controllerDamage))));
   // The engine's suggestion is available when the normal split form can confirm it.
   const suggestedAmounts = showSplit && suggestion &&
     data.blockers.map(({ blocker_id }) =>
       suggestion.assignments.find(([id]) => id === blocker_id)?.[1] ?? 0);
-  const suggestedDraft = suggestion && suggestedAmounts &&
+  const suggestedDraft = showSplit && suggestion && suggestedAmounts &&
     draftIsConfirmable(data, normalTotal, suggestedAmounts, suggestion.trample_damage, suggestion.controller_damage)
     ? { amounts: suggestedAmounts, trample: suggestion.trample_damage, controller: suggestion.controller_damage }
     : undefined;
@@ -150,6 +150,7 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
       ? t("combat.attackTargetTrample", { name: getName(attackTarget.data) })
       : t("combat.defendingPlayerTrample");
   const controllerLabel = t("combat.pwControllerTrample");
+  const modeTotal = mode === "AsThoughUnblocked" ? data.total_damage : normalTotal;
 
   const setAmount = useCallback((index: number, value: number) => {
     setAmounts((prev) => {
@@ -179,9 +180,11 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
 
   return (
     <ChoiceOverlay
-      title={mode === "Normal" && !showSplit
+      title={mode === "Normal" && normalTotal === 0
         ? t("combat.noDamageToAssignTitle")
-        : t("combat.assignDamageTitle", { amount: mode === "Normal" ? normalTotal : data.total_damage })}
+        : modeTotal === undefined
+          ? t("combat.assignDamageButton")
+          : t("combat.assignDamageTitle", { amount: modeTotal })}
       subtitle={showSplit
         ? t("combat.assignDamageSubtitle", { name: getName(data.attacker_id), remaining })
         : getName(data.attacker_id)}
