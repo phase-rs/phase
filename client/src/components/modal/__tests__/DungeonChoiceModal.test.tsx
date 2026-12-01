@@ -300,6 +300,9 @@ const ART_BY_ORACLE_ID: Record<string, string> = {
     "https://cards.scryfall.io/normal/front/7/0/70b284bd.jpg",
 };
 
+// The prompt is a dialog too; the preview is the one named for a dungeon.
+const PREVIEW = { name: /^Venturing in / };
+
 describe("DungeonChoiceModal preview", () => {
   beforeEach(() => {
     dispatchMock.mockClear();
@@ -319,7 +322,7 @@ describe("DungeonChoiceModal preview", () => {
 
   it("stays closed until the player hovers an option", () => {
     mount(chooseDungeon);
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("dialog", PREVIEW)).toBeNull();
   });
 
   it("previews the hovered dungeon's card with the marker on its entry room", async () => {
@@ -353,10 +356,10 @@ describe("DungeonChoiceModal preview", () => {
     const lostMine = optionButton("Scry 1.");
 
     fireEvent.mouseEnter(lostMine);
-    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", PREVIEW)).toBeInTheDocument();
 
     fireEvent.mouseLeave(lostMine);
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("dialog", PREVIEW)).toBeNull();
   });
 
   // The genuine engine→client contract: the committed fixture is bytes the
@@ -407,7 +410,7 @@ describe("DungeonChoiceModal preview", () => {
     ).toBeInTheDocument();
 
     fireEvent.blur(tomb);
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("dialog", PREVIEW)).toBeNull();
   });
 
   // Keyboard focus opens the preview; brushing the pointer across and off the
@@ -426,7 +429,7 @@ describe("DungeonChoiceModal preview", () => {
     expect(screen.getByRole("dialog", { name: /Tomb of Annihilation/ })).toBeInTheDocument();
 
     fireEvent.blur(tomb);
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("dialog", PREVIEW)).toBeNull();
   });
 
   // The preview announces every room, not just the entry: a screen-reader

@@ -857,9 +857,12 @@ fn every_waiting_for_arm_declares_its_acting_authority() {
     // `UnlessBlightChoice` names the payer as `ActingAuthority::One(player)`.
     // That player selects one creature with `SelectCards` or declines with
     // `PayUnlessCost { pay: false }`.
-    if declared.len() != 150 {
+    // `LibraryTopArrangement` names its `chooser` as `ActingAuthority::One`: the
+    // looking player answers every library's top and bottom piles with
+    // `ArrangeLibraryTop`.
+    if declared.len() != 151 {
         failures.push(format!(
-            "PIN declared.len()={} != 150.\n\
+            "PIN declared.len()={} != 151.\n\
              \n\
              Adding a `WaitingFor` variant IS the counted event this gate exists to make loud. \
              Repair it by ADJUDICATING, not by bumping the number:\n\

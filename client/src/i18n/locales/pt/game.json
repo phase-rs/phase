@@ -1560,9 +1560,11 @@
       "badgeTop": "Topo {{order}}",
       "badgeBottom": "Fundo",
       "hintSplit": "Arraste para reordenar · as verdes vão para o topo (a primeira no topo), as cinzas para o fundo",
-      "moveEarlier": "Mover {{card}} para antes",
-      "moveLater": "Mover {{card}} para depois",
       "hintSplitOrderOnly": "Arraste ou use as setas para reordenar dentro de cada pilha · outro jogador escolheu quais cartas vão para o topo"
+    },
+    "reorder": {
+      "moveEarlier": "Mover {{card}} na posição {{position}} para antes",
+      "moveLater": "Mover {{card}} na posição {{position}} para depois"
     },
     "surveil": {
       "title": "Vigiar",
@@ -1974,9 +1976,15 @@
       "title": "Coloque o resto no fundo",
       "subtitle_one": "Coloque {{count}} card revelado no fundo do seu grimório",
       "subtitle_other": "Coloque {{count}} cards revelados no fundo do seu grimório em qualquer ordem",
-      "hint": "Arraste para reordenar · a posição 1 fica no topo desta pilha",
-      "moveLeft": "Mover para a esquerda",
-      "moveRight": "Mover para a direita"
+      "hint": "Arraste para reordenar · a posição 1 fica no topo desta pilha"
+    },
+    "libraryArrangement": {
+      "title": "Organizar cards do grimório",
+      "subtitle": "Mova cards entre as pilhas e ordene cada pilha do primeiro ao último.",
+      "library": "Grimório de {{player}}",
+      "moveEarlier": "Mover para antes",
+      "moveToTop": "Mover para o topo",
+      "moveToBottom": "Mover para o fundo"
     },
     "heroEvent": {
       "chromeOverload": {

@@ -1560,9 +1560,11 @@
       "badgeTop": "Arriba {{order}}",
       "badgeBottom": "Fondo",
       "hintSplit": "Arrastra para reordenar · las verdes van arriba (la primera es la superior), las grises al fondo",
-      "moveEarlier": "Mover {{card}} antes",
-      "moveLater": "Mover {{card}} después",
       "hintSplitOrderOnly": "Arrastra o usa las flechas para reordenar dentro de cada montón · otro jugador eligió qué cartas van arriba"
+    },
+    "reorder": {
+      "moveEarlier": "Mover {{card}} en la posición {{position}} hacia delante",
+      "moveLater": "Mover {{card}} en la posición {{position}} hacia atrás"
     },
     "surveil": {
       "title": "Vigilar",
@@ -1974,9 +1976,15 @@
       "title": "Pon el resto en el fondo",
       "subtitle_one": "Pon {{count}} carta mostrada en el fondo de tu biblioteca",
       "subtitle_other": "Pon {{count}} cartas mostradas en el fondo de tu biblioteca en cualquier orden",
-      "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón",
-      "moveLeft": "Mover a la izquierda",
-      "moveRight": "Mover a la derecha"
+      "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón"
+    },
+    "libraryArrangement": {
+      "title": "Ordenar cartas de la biblioteca",
+      "subtitle": "Mueve cartas entre las pilas y ordena cada pila de la primera a la última.",
+      "library": "Biblioteca de {{player}}",
+      "moveEarlier": "Mover antes",
+      "moveToTop": "Mover arriba",
+      "moveToBottom": "Mover abajo"
     },
     "heroEvent": {
       "chromeOverload": {

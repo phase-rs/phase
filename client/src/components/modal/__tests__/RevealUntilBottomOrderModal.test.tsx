@@ -86,8 +86,10 @@ describe("RevealUntilBottomOrderModal", () => {
 
     expect(screen.getByText(/Order the rest on the bottom/i)).toBeInTheDocument();
     expect(screen.getByText(/Put 2 revealed cards on the bottom of your library/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Lightning Bolt/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Counterspell/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move Lightning Bolt at position 1 later" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Move Counterspell at position 2 earlier" })).toBeEnabled();
+    expect(screen.getByRole("group", { name: "Lightning Bolt" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Counterspell" })).toBeInTheDocument();
 
     const confirmButton = screen.getByRole("button", { name: /Done|Confirm/i });
     fireEvent.click(confirmButton);
@@ -116,9 +118,9 @@ describe("RevealUntilBottomOrderModal", () => {
 
     render(<CardChoiceModal />);
 
-    const moveRightButtons = screen.getAllByRole("button", { name: /Move right/i });
-    expect(moveRightButtons[0]).not.toBeDisabled();
-    fireEvent.click(moveRightButtons[0]);
+    const moveLater = screen.getByRole("button", { name: "Move Lightning Bolt at position 1 later" });
+    expect(moveLater).not.toBeDisabled();
+    fireEvent.click(moveLater);
 
     const confirmButton = screen.getByRole("button", { name: /Done|Confirm/i });
     fireEvent.click(confirmButton);
@@ -141,7 +143,7 @@ describe("RevealUntilBottomOrderModal", () => {
     setWaitingFor(waitingFor, objects, selectInteraction("session.1.1"));
     render(<CardChoiceModal />);
 
-    fireEvent.click(screen.getAllByRole("button", { name: /Move right/i })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move Lightning Bolt at position 1 later" }));
     act(() => {
       setWaitingFor(waitingFor, objects, selectInteraction("session.1.2"));
     });
