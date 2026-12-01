@@ -581,3 +581,92 @@ fn this_combat_rider_does_not_fire_in_extra_combat() {
     assert_eq!(counters(&runner, bear_b), 1, "B: combat 1 only");
     assert_eq!(counters(&runner, bear_c), 1, "C: combat 2 only");
 }
+
+/// Protocol F2 round-trip: a live state containing the combat-scoped rider
+/// must serde round-trip with `EndOfCombat` intact, and the restored state
+/// must keep playing (current peers). Previous-version peers are refused
+/// before state delivery by the exact-match version gate (see
+/// `full_game_floor_is_current_only_not_a_rollout_window`), which the
+/// accompanying `game` protocol record moves.
+#[test]
+fn end_of_combat_rider_round_trips_through_serialized_state() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Love on the Battlefield", LOVE_ORACLE);
+    let bear_a = scenario.add_creature(P0, "Bear A", 2, 2).id();
+    let bear_b = scenario.add_creature(P0, "Bear B", 2, 2).id();
+    stock_library(&mut scenario);
+    let mut runner = scenario.build();
+
+    // Hand-drive one combat; the moment the attack trigger creates the
+    // combat-scoped rider, round-trip the live state and keep playing from
+    // the restored copy.
+    let mut round_tripped = false;
+    for _ in 0..200 {
+        if matches!(
+            runner.state().phase,
+            Phase::PostCombatMain | Phase::End | Phase::Cleanup
+        ) && runner.state().stack.is_empty()
+        {
+            break;
+        }
+        if !round_tripped && has_end_of_combat_rider(&runner) {
+            let json = serde_json::to_string(runner.state()).expect("the state serializes");
+            assert!(
+                json.contains("EndOfCombat"),
+                "the serialized state must carry the combat-scoped expiry"
+            );
+            let restored: engine::types::game_state::GameState =
+                serde_json::from_str(&json).expect("the state deserializes");
+            *runner.state_mut() = restored;
+            assert!(
+                has_end_of_combat_rider(&runner),
+                "the rider must survive the round-trip with its expiry"
+            );
+            round_tripped = true;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order: Vec<usize> = (0..triggers.len()).collect();
+                let _ = runner.act(GameAction::OrderTriggers { order });
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                let attacks = vec![
+                    (bear_a, AttackTarget::Player(P1)),
+                    (bear_b, AttackTarget::Player(P1)),
+                ];
+                runner
+                    .declare_attackers(&attacks)
+                    .expect("declare two attackers");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                let _ = runner.act(GameAction::DeclareBlockers {
+                    assignments: vec![],
+                });
+            }
+            _ => {
+                if runner.act(GameAction::PassPriority).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    runner.advance_until_stack_empty();
+
+    assert!(round_tripped, "the rider must appear mid-combat");
+    // The restored state played correctly to the end.
+    assert_eq!(counters(&runner, bear_a), 1, "A countered after restore");
+    assert_eq!(counters(&runner, bear_b), 1, "B countered after restore");
+}
+
+fn has_end_of_combat_rider(runner: &GameRunner) -> bool {
+    runner.state().delayed_triggers.iter().any(|trigger| {
+        matches!(
+            trigger.condition,
+            DelayedTriggerCondition::WheneverEvent {
+                expiry: WheneverEventExpiry::EndOfCombat,
+                ..
+            }
+        )
+    })
+}
