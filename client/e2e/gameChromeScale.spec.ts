@@ -510,6 +510,22 @@ test("compact default bands: hiding keywords leaves the opponent's only Darkstee
   }
 });
 
+async function expectDefault4KBands(page: Page) {
+  const grid = page.getByTestId("player-area-0")
+    .locator('xpath=ancestor::*[contains(@style, "grid-template-rows")][1]');
+  // Assert the EFFECTIVE default bands, not just an absent preference. Zeroing
+  // either band gives the old clipping code enough room to evade this witness.
+  await expect.poll(() => grid.evaluate((element) => {
+    const css = getComputedStyle(element);
+    const height = element.getBoundingClientRect().height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+    const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
+    return Math.max(
+      Math.abs(rows[0] - Math.min(height * 0.12, 200)),
+      Math.abs(rows[2] - Math.min(height * 0.18, 300)),
+    );
+  })).toBeLessThan(0.6);
+}
+
 for (const display of ["art_crop", "full_card"] as const) {
   for (const { tapRotation, auraCount } of (["mtga", "classic"] as const).flatMap((tapRotation) =>
     [0, 1, 2].map((auraCount) => ({ tapRotation, auraCount })))) {
@@ -520,10 +536,9 @@ for (const display of ["art_crop", "full_card"] as const) {
       await page.setViewportSize({ width: 3840, height: 2160 });
       await loadBoard(page, {
         seats: 2, scene: "tap-animation", display, tapRotation, motion: "normal", auraCount,
-        // Give the two-Aura sibling room for the whole expanded stack. The
-        // review's one-Aura witness retains the default bands and viewport.
-        bands: auraCount > 1 ? { top: { pct: 0, pxCap: 0 }, bottom: { pct: 0, pxCap: 0 } } : undefined,
+        // All attachment cases retain the unchanged default saved bands.
       });
+      await expectDefault4KBands(page);
       expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(false);
       expect(await page.evaluate(() => {
         const saved: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
@@ -540,6 +555,10 @@ for (const display of ["art_crop", "full_card"] as const) {
       await page.clock.runFor(1200); // Settle mount/selection layout before measuring.
       await expect(rows.locator("[data-permanent-card]")).toHaveCount(1 + auraCount);
       await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
+      const paintedScale = await land.evaluate((element) => {
+        if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
+        return element.getBoundingClientRect().width / element.offsetWidth;
+      });
       if (auraCount > 0) {
         // The witness must contain a real, upright Aura face offset beyond the
         // host, not an unattached support card or a hidden/collapsed duplicate.
@@ -549,13 +568,13 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect(aura).not.toHaveAttribute("data-tap-angle");
           await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
           await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
-          expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width))
+          expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
             .toBeCloseTo(display === "art_crop" ? 22 : 26, 0);
           const hostBox = (await land.boundingBox())!;
           const auraBox = (await aura.boundingBox())!;
           expect(auraBox.width).toBeCloseTo(hostBox.width, 0);
           expect(auraBox.height).toBeCloseTo(hostBox.height, 0);
-          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1), 0);
+          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * paintedScale, 0);
           expect(Math.abs(auraBox.y - hostBox.y)).toBeLessThan(0.6);
         }
       }
@@ -569,6 +588,11 @@ for (const display of ["art_crop", "full_card"] as const) {
       expect(face.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
       expect(face.height).toBeGreaterThan(180);
       expect(face.angle).toBeCloseTo(0, 1);
+      // Keep the reviewed Medium witness well above thumbnail size even if its
+      // complete swept group needs a small fit adjustment.
+      expect((await land.boundingBox())!.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
+      expect((await land.boundingBox())!.height).toBeGreaterThan(180);
+      expect((await rows.boundingBox())!.height).toBeLessThan(425);
       await rows.evaluate((element) => { element.scrollTop = 0; });
 
       // Shipped Sandbox Click Mode -> Debug/SetTapped -> real WASM snapshot ->
@@ -668,18 +692,22 @@ for (const display of ["art_crop", "full_card"] as const) {
     // witness above; retain its live sweep and every attachment/support case.
     if (display === "full_card" && tapRotation === "mtga" && auraCount === 0) continue;
 
-    test(`4K ${display}, ${tapRotation}, ${auraCount} Wild Growth: the first tapped Forest fits at scroll origin and support stays reachable`, async ({ page }) => {
+    // Replace a weaker settled no-Aura duplicate with an oversized expanded
+    // group; do not add another costly browser case. Its live zero-Aura sibling
+    // above remains, along with every one/two-Aura transition.
+    const settledAuraCount = display === "art_crop" && tapRotation === "classic" && auraCount === 0 ? 8 : auraCount;
+    test(`4K ${display}, ${tapRotation}, ${settledAuraCount} Wild Growth: the first tapped Forest fits at scroll origin and support stays reachable`, async ({ page }) => {
       await page.setViewportSize({ width: 3840, height: 2160 });
       await loadBoard(page, {
-        seats: 2, scene: "tapped", display, tapRotation, auraCount,
-        bands: auraCount > 1 ? { top: { pct: 0, pxCap: 0 }, bottom: { pct: 0, pxCap: 0 } } : undefined,
+        seats: 2, scene: "tapped", display, tapRotation, auraCount: settledAuraCount,
       });
+      await expectDefault4KBands(page);
       const area = page.getByTestId("player-area-1");
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
-      if (auraCount > 1) await land.click();
-      await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
-      await expect(land.locator("[data-keyword-badge]")).toHaveCount(auraCount);
+      if (settledAuraCount > 1) await land.click();
+      await expect(land.locator("[data-permanent-card]")).toHaveCount(settledAuraCount);
+      await expect(land.locator("[data-keyword-badge]")).toHaveCount(settledAuraCount);
       const support = area.locator('[data-permanent-card="121"]');
       // No support or Battle above/beside the first land. Forest's printed
       // mana ability has left it tapped; local priority holds the snapshot.
@@ -697,20 +725,115 @@ for (const display of ["art_crop", "full_card"] as const) {
       });
       expect(premise.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
       expect(premise.height).toBeGreaterThan(180);
-      await expect.poll(() => land.evaluate((element) => {
+      // A large attachment count must fit as a group, not hide the host behind
+      // its own reserved top padding or leave only an offscreen peek.
+      expect((await land.boundingBox())!.width).toBeGreaterThan(40);
+      expect((await land.boundingBox())!.height).toBeGreaterThan(40);
+      const groupClipping = () => land.evaluate((element) => {
         const band = element.closest("[data-opponent-rows-scroller]")?.getBoundingClientRect();
         if (!band) throw new Error("No opponent scrollport");
         return Math.max(...[element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))].map((face) => {
           const rect = face.getBoundingClientRect();
           return Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right);
         }));
-      })).toBeLessThan(0.6);
+      });
+      await expect.poll(groupClipping).toBeLessThan(0.6);
       expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
+      if (settledAuraCount > 0) {
+        // Run after the paint assertion: the maintainer-reviewed head must fail
+        // on clipping first. The previous correction passes in Chromium but
+        // leaves a CSS length/length expression that Firefox/WebKit reject.
+        const fittedRow = land.locator('xpath=ancestor::*[@data-debug-label="Lands"][1]');
+        const readZoom = () => fittedRow.evaluate((element) => {
+          if (!(element instanceof HTMLElement)) throw new Error("Not a fitted row");
+          return element.style.zoom;
+        });
+        await expect.poll(readZoom).toMatch(/^\d+(?:\.\d+)?$/);
+        if (settledAuraCount === 8) await page.waitForTimeout(1200); // Settle layout before capturing the recovery reference.
+        const initialZoom = Number(await readZoom());
+        expect(initialZoom).toBeGreaterThan(0);
+        expect(initialZoom).toBeLessThanOrEqual(1);
+        if (settledAuraCount === 8) {
+          expect(initialZoom, "an oversized real attachment group requires fitting").toBeLessThan(0.9);
+          const initialPaintBounds = await land.evaluate((element) =>
+            [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))]
+              .flatMap((face) => {
+                const rect = face.getBoundingClientRect();
+                return [rect.x, rect.y, rect.width, rect.height];
+              }));
+          const mounted = await land.elementHandle();
+          if (!mounted) throw new Error("No mounted Forest");
+          try {
+            for (const viewport of [{ width: 2560, height: 1440 }, { width: 3840, height: 2160 }]) {
+              await page.setViewportSize(viewport);
+              await page.waitForTimeout(1200); // Measure after the resize/layout springs, not during them.
+              await expect.poll(groupClipping).toBeLessThan(0.6);
+              await expect.poll(readZoom).toMatch(/^\d+(?:\.\d+)?$/);
+              expect(await land.evaluate((element, original) => element === original && original.isConnected, mounted)).toBe(true);
+              expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
+              const stability = await land.evaluateHandle((element) => {
+                const row = element.closest('[data-debug-label="Lands"]');
+                if (!(row instanceof HTMLElement)) throw new Error("Not a fitted row");
+                const viewport = element.closest("[data-opponent-rows-scroller]");
+                if (!viewport) throw new Error("No opponent scrollport");
+                const faces = [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))];
+                const readings: { zoom: string; bounds: number[]; clipping: number; scrollTop: number }[] = [];
+                let frame = 0;
+                const sample = () => {
+                  const band = viewport.getBoundingClientRect();
+                  const rects = faces.map((face) => face.getBoundingClientRect());
+                  readings.push({
+                    zoom: row.style.zoom,
+                    bounds: rects.flatMap((rect) => [rect.x, rect.y, rect.width, rect.height]),
+                    clipping: Math.max(...rects.map((rect) =>
+                      Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right))),
+                    scrollTop: viewport.scrollTop,
+                  });
+                  if (readings.length < 16) frame = requestAnimationFrame(sample);
+                };
+                sample();
+                return { readings, stop: () => cancelAnimationFrame(frame) };
+              });
+              try {
+                await expect.poll(() => stability.evaluate(({ readings }) => readings.length)).toBe(16);
+                const frames = await stability.evaluate(({ readings }) => readings);
+                expect(new Set(frames.map(({ zoom }) => zoom)).size, "fitting settles without zoom feedback").toBe(1);
+                expect(Math.max(...frames.flatMap(({ bounds }) => bounds.map((value, axis) => Math.abs(value - frames[0].bounds[axis])))),
+                  "the same mounted Forest, every Wild Growth and their controls stay stable").toBeLessThan(0.1);
+                expect(Math.max(...frames.map(({ clipping }) => clipping)), "the entire settled group stays painted").toBeLessThan(0.6);
+                expect(frames.every(({ scrollTop }) => scrollTop === 0)).toBe(true);
+              } finally {
+                await stability.evaluate(({ stop }) => stop());
+                await stability.dispose();
+              }
+            }
+            await expectDefault4KBands(page);
+            // A zoom-dependent denominator oscillates or ratchets down even
+            // after returning to the same viewport. Require stable recovery.
+            let stableReadings = 0;
+            await expect.poll(async () => {
+              stableReadings = await readZoom() === String(initialZoom) ? stableReadings + 1 : 0;
+              return stableReadings;
+            }).toBeGreaterThanOrEqual(4);
+            const recoveredPaintBounds = await land.evaluate((element) =>
+              [element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))]
+                .flatMap((face) => {
+                  const rect = face.getBoundingClientRect();
+                  return [rect.x, rect.y, rect.width, rect.height];
+                }));
+            expect(recoveredPaintBounds).toHaveLength(initialPaintBounds.length);
+            expect(Math.max(...recoveredPaintBounds.map((value, axis) => Math.abs(value - initialPaintBounds[axis]))),
+              "returning to 4K restores the entire group's original painted position and size").toBeLessThan(0.1);
+          } finally {
+            await mounted.dispose();
+          }
+        }
+      }
 
       // Restore the constrained support/Battle scene through the same shipped
       // UI and WASM, not injected DOM geometry. Compact tapping uses 12°.
       await page.setViewportSize({ width: 844, height: 330 });
-      await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation, withBattle: true, auraCount });
+      await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation, withBattle: true, auraCount: settledAuraCount });
       await expect(land).toHaveAttribute("data-tap-angle", "12");
       await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(1);
       await rows.evaluate((element) => { element.scrollTop = 0; });

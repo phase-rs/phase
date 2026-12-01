@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -143,9 +143,21 @@ function MiddleRowCell({
   );
 }
 
+/** Resolve the footprint OUTSIDE the fitted row, in the same CSS variable context.
+ * A descendant's used height can round differently under zoom and feed back into
+ * the fit. Copy only variables; padding/zoom must not reach the measuring box. */
+function OpponentPaintProbe({ row, style }: { row: Exclude<MiddleCell, "command"> | "other"; style?: CSSProperties }) {
+  const variables = Object.fromEntries(Object.entries(style ?? {}).filter(([key]) => key.startsWith("--"))) as CSSProperties;
+  return (
+    <div aria-hidden className="pointer-events-none invisible absolute h-0 w-0 overflow-hidden" style={variables}>
+      <div data-opponent-paint-probe={row} style={{ height: "var(--opponent-paint-height, 0px)" }} />
+    </div>
+  );
+}
+
 /** Observe both the viewport and its intrinsic content: either can change
  * overflow without a window resize (cards, Card Size, or the row cap). */
-function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: string }) {
+function OpponentRowsScroller({ children, gap, heightFraction }: { children: ReactNode; gap: string; heightFraction: number }) {
   const { t } = useTranslation("game");
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -155,13 +167,59 @@ function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: str
     const viewport = viewportRef.current;
     const content = contentRef.current;
     if (!viewport || !content) return;
-    const measure = () => setOverflows(viewport.scrollHeight > viewport.clientHeight);
+    // The cap comes from the containing area's content box, NOT this scroller's
+    // current height. Fitting a short row must not feed back into its own cap.
+    const area = viewport.parentElement?.parentElement;
+    const probes = content.querySelectorAll<HTMLElement>("[data-opponent-paint-probe]");
+    const measurements = Array.from(probes, (probe) => ({
+      probe,
+      row: content.querySelector<HTMLElement>(`[data-opponent-paint-row="${probe.dataset.opponentPaintProbe}"]`),
+      zoom: null as number | null,
+    }));
+    const measure = () => {
+      if (!area) return;
+      const css = getComputedStyle(area);
+      const height = area.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+      const cap = Math.max(1, height * heightFraction - 2);
+      for (const measurement of measurements) {
+        const { probe, row } = measurement;
+        if (!row) continue;
+        // The probe is a sibling of the fitted row, never its descendant:
+        // applied zoom cannot affect this denominator's used-height rounding.
+        const reservedHeight = parseFloat(getComputedStyle(probe).height);
+        const zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
+        // CSSOM can serialize fewer digits than String(zoom). Compare numbers
+        // so an unchanged fit never rewrites layout on observer deliveries.
+        if (measurement.zoom !== zoom) {
+          row.style.zoom = zoom === null ? "" : String(zoom);
+          measurement.zoom = zoom;
+        }
+      }
+      setOverflows(viewport.scrollHeight > viewport.clientHeight);
+    };
     measure();
-    const observer = new ResizeObserver(measure);
+    // Zoom can resize the observed content. Defer/coalesce observer deliveries
+    // so fitting never writes layout during ResizeObserver's delivery loop.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    });
     observer.observe(viewport);
     observer.observe(content);
-    return () => observer.disconnect();
-  }, []);
+    if (area) observer.observe(area);
+    for (const probe of probes) observer.observe(probe);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      for (const { row } of measurements) {
+        if (row) row.style.zoom = "";
+      }
+    };
+  }, [children, heightFraction]);
 
   return (
     <div
@@ -266,29 +324,54 @@ export function PlayerArea({
   // the resting pose. Resolve dimensions inside each row's own CSS context.
   const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
   const faceVar = battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card";
+  const opponentRowsHeightFraction = isCompactHeight ? 0.4 : 0.5;
   const tapPadding = (groups: GroupedPermanent[]): CSSProperties => {
     const scale = groups.reduce((largest, group) => Math.max(largest, groupCardScale(group)), 1);
-    const outsets = ["0px"];
+    const starts = ["0px"];
+    const ends = ["0px"];
+    const inlines = ["0px"];
     let rotations = 1;
+    let hasAttachments = false;
+    let layoutBlock = 0;
     for (const group of groups) {
       // Staggered/expanded copies already reserve their offsets in layout.
       // Inspect every member, not just the collapsed representative.
-      if (group.count >= GROUP_COLLAPSE_THRESHOLD) outsets.push(`${PERMANENT_BADGE_OUTSET_PX}px`);
+      if (group.count >= GROUP_COLLAPSE_THRESHOLD) {
+        const badge = `${PERMANENT_BADGE_OUTSET_PX}px`;
+        starts.push(badge);
+        ends.push(badge);
+        inlines.push(badge);
+      }
       for (const id of group.ids) {
-        const paint = permanentPaintEnvelope(id, gameState.objects, gameState.derived, battlefieldCardDisplay, showKeywordStrip, groupCardScale(group));
-        outsets.push(paint.outset);
+        const paint = permanentPaintEnvelope(id, gameState.objects, gameState.derived, battlefieldCardDisplay, showKeywordStrip, groupCardScale(group), tapAngle);
+        starts.push(paint.blockStart);
+        ends.push(paint.blockEnd);
+        inlines.push(paint.inline);
         rotations = Math.max(rotations, paint.rotations);
+        hasAttachments ||= paint.hasAttachments;
+        layoutBlock = Math.max(layoutBlock, paint.layoutBlock);
       }
     }
     const tapClearance = tapSweepClearance(faceVar, tapAngle * rotations);
-    const outset = `max(${outsets.join(", ")})`;
+    const blockStart = `calc(${tapClearance.block} * ${scale} + max(${starts.join(", ")}))`;
+    const blockEnd = `calc(${tapClearance.block} * ${scale} + max(${ends.join(", ")}))`;
+    // BattlefieldRow's one-line footprint includes 8px of layout slack. Fit a
+    // whole swept attachment group, not the combined height of all rows: other
+    // rows and wrapped lines must still overflow and remain scrollable.
+    const paintHeight = `calc(var(${faceVar}-h) * ${scale} + ${layoutBlock + 8}px + ${blockStart} + ${blockEnd})`;
     return {
-      paddingBlock: `calc(${tapClearance.block} * ${scale} + ${outset})`,
+      paddingBlockStart: blockStart,
+      paddingBlockEnd: blockEnd,
+      // The scroller resolves this length in an unzoomed probe, then applies
+      // numeric zoom to fit the entire footprint (fixed peeks/controls too).
+      // No length/length CSS arithmetic: Firefox/WebKit cannot resolve it.
+      "--opponent-paint-height": hasAttachments ? paintHeight : undefined,
       // The scroller clips horizontally too. Keep the old lands gutter as a
       // floor. Fixed-pixel attachment/badge offsets must not shrink with cards.
-      paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale} + ${outset}))`,
-    };
+      paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale} + max(${inlines.join(", ")})))`,
+    } as CSSProperties;
   };
+  const otherPaintStyle = constrainOpponentRows ? tapPadding(battlefieldView?.other ?? []) : undefined;
   // The viewer's own area (mode "full"). Only this area exposes the lands↔support
   // boundary markers so the editor grabs a single, predictable divider — the
   // ratio it sets is global, so every area reflows in step.
@@ -454,15 +537,18 @@ export function PlayerArea({
         {middleOrder.map((key) => {
           const cell = middleCells[key];
           return (
-            <div
-              key={key}
-              className={cell.className}
-              style={cell.style}
-              data-debug-label={cell.debugLabel}
-              data-flex-zone={cell.flexZone}
-            >
-              {cell.content}
-            </div>
+            <Fragment key={key}>
+              <div
+                className={cell.className}
+                style={cell.style}
+                data-debug-label={cell.debugLabel}
+                data-flex-zone={cell.flexZone}
+                data-opponent-paint-row={constrainOpponentRows && key !== "command" ? key : undefined}
+              >
+                {cell.content}
+              </div>
+              {constrainOpponentRows && key !== "command" && <OpponentPaintProbe row={key} style={cell.style} />}
+            </Fragment>
           );
         })}
       </div>
@@ -524,13 +610,19 @@ export function PlayerArea({
         {isMirrored ? (
           <>
             {!constrainOpponentRows && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />}
-            <div className={`relative ${constrainOpponentRows ? `flex min-h-0 flex-col ${isCompactHeight ? "max-h-[40%]" : "max-h-[50%]"}` : isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
+            <div
+              className={`relative ${constrainOpponentRows ? "flex min-h-0 flex-col" : isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}
+              style={constrainOpponentRows ? { maxHeight: `${opponentRowsHeightFraction * 100}%` } : undefined}
+            >
               {constrainOpponentRows ? (
-                <OpponentRowsScroller gap={areaGap}>
+                <OpponentRowsScroller gap={areaGap} heightFraction={opponentRowsHeightFraction}>
                   {(partitioned?.other.length ?? 0) > 0 && (
-                    <div style={tapPadding(partitioned?.other ?? [])}>
-                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
-                    </div>
+                    <>
+                      <div data-opponent-paint-row="other" style={otherPaintStyle}>
+                        <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+                      </div>
+                      <OpponentPaintProbe row="other" style={otherPaintStyle} />
+                    </>
                   )}
                   {middleRow}
                 </OpponentRowsScroller>

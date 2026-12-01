@@ -57,9 +57,10 @@ export function permanentKeywordStrip(
   };
 }
 
-/** Conservative paint envelope, including the fully expanded attachment tree.
- * Reserve it while collapsed too: selection must not move the clipping edge
- * during a tap/untap. Offsets are distances, so remain bounds under rotation.
+/** Conservative swept paint bounds, including the fully expanded attachment tree.
+ * Reserve them while collapsed too: selection must not move the clipping edge.
+ * Decorations use a radial bound; attachment translations retain their direction
+ * through every ancestor's tap/untap sweep instead of padding every side equally.
  * This reads public display membership, not attachment legality or card rules.
  */
 export function permanentPaintEnvelope(
@@ -69,18 +70,29 @@ export function permanentPaintEnvelope(
   display: BattlefieldCardDisplay,
   showKeywordStrip: boolean,
   faceScale: number,
+  tapAngle: number,
   path = new Set<ObjectId>(),
-): { outset: string; rotations: number } {
+): { blockStart: string; blockEnd: string; inline: string; rotations: number; hasAttachments: boolean; layoutBlock: number } {
   const object = objects[objectId];
-  if (!object || path.has(objectId)) return { outset: "0px", rotations: 0 };
+  if (!object || path.has(objectId)) {
+    return { blockStart: "0px", blockEnd: "0px", inline: "0px", rotations: 0, hasAttachments: false, layoutBlock: 0 };
+  }
   path.add(objectId);
   const outsets = [object.class_level != null ? "5px" : "0px"];
   let rotations = 1;
   if (object.attachments.length > 0) outsets.push(`${PERMANENT_BADGE_OUTSET_PX}px`);
+  const starts: string[] = [];
+  const ends: string[] = [];
+  const inlines: string[] = [];
   object.attachments.forEach((id, index) => {
     if (!objects[id] || path.has(id)) return;
-    const child = permanentPaintEnvelope(id, objects, derived, display, showKeywordStrip, faceScale, path);
-    outsets.push(`calc(${attachmentPeekPx(index)}px + ${child.outset})`);
+    const child = permanentPaintEnvelope(id, objects, derived, display, showKeywordStrip, faceScale, tapAngle, path);
+    const peek = attachmentPeekPx(index);
+    // This center offset rotates with its ancestors, not with the child itself.
+    const offset = tapOffsetSweep(peek, tapAngle * path.size);
+    starts.push(`calc(${offset.blockStart}px + ${child.blockStart})`);
+    ends.push(`calc(${offset.blockEnd}px + ${child.blockEnd})`);
+    inlines.push(`calc(${peek}px + ${child.inline})`);
     // A nested permanent can rotate independently inside its rotating host.
     rotations = Math.max(rotations, child.rotations + 1);
   });
@@ -94,7 +106,16 @@ export function permanentPaintEnvelope(
   );
   if (strip) outsets.push(strip.outset);
   path.delete(objectId);
-  return { outset: `max(${outsets.join(", ")})`, rotations };
+  const ownOutset = `max(${outsets.join(", ")})`;
+  return {
+    blockStart: `max(${[ownOutset, ...starts].join(", ")})`,
+    blockEnd: `max(${[ownOutset, ...ends].join(", ")})`,
+    inline: `max(${[ownOutset, ...inlines].join(", ")})`,
+    rotations,
+    hasAttachments: object.attachments.length > 0,
+    // PermanentCard reserves this below the root in normal flow as well.
+    layoutBlock: exileCount * EXILE_GHOST_OFFSET_PX,
+  };
 }
 
 // The first peak of an underdamped spring starting at rest. Untapping has the
@@ -103,6 +124,20 @@ const SWEEP_MULTIPLIER = 1 + Math.exp(
   -Math.PI * PERMANENT_SPRING.damping
   / Math.sqrt(4 * PERMANENT_SPRING.stiffness * PERMANENT_SPRING.mass - PERMANENT_SPRING.damping ** 2),
 );
+
+/** Extremal vertical projection of a rightward attachment-center offset.
+ * Untap overshoots past zero; deep trees can also sweep past 180 degrees.
+ */
+function tapOffsetSweep(offset: number, angle: number) {
+  const positive = angle * Math.PI / 180 * SWEEP_MULTIPLIER;
+  const negative = angle * Math.PI / 180 * (SWEEP_MULTIPLIER - 1);
+  const maxSin = (limit: number) => Math.sin(Math.min(Math.PI / 2, limit));
+  const minSin = (limit: number) => Math.min(0, Math.sin(Math.min(3 * Math.PI / 2, limit)));
+  return {
+    blockStart: offset * Math.max(maxSin(negative), -minSin(positive)),
+    blockEnd: offset * Math.max(maxSin(positive), -minSin(negative)),
+  };
+}
 
 /** Maximum centered-rotation overhang, resolved in each row's CSS size context.
  * `angle` includes any independently rotating attachment descendants; the
