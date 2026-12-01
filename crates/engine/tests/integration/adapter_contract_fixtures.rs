@@ -161,7 +161,7 @@ fn combat_damage_submissions_cover_all_modes_on_live_offers() {
         bind_interaction_authority(&mut state, InteractionSessionId("i-combat".into())).unwrap();
         let filtered = filter_state_for_viewer(&state, actor);
         let interaction = derive_viewer_interaction(&state, &filtered, actor);
-        assert_eq!(interaction.authorized_submitters, [actor]);
+        assert_eq!(interaction.authorized_submitters, [actor.0]);
         assert!(interaction.can_submit);
         let [offer] = interaction.opportunities.as_slice() else {
             panic!("expected one damage offer for {board:?}");
@@ -339,10 +339,13 @@ fn combat_assignment_board(board: CombatBoard) -> (GameState, ObjectId, Vec<Obje
             .map(|_| scenario.add_creature(P1, "Horned Turtle", 1, 4).id())
             .collect(),
         CombatBoard::LastBlockerGone => vec![scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db)],
-        CombatBoard::BandingBlocker => vec![scenario.add_creature_from_oracle(
-            P1, "Benalish Hero", 1, 1,
-            "Banding (Any creatures with banding, and up to one without, can attack in a band. Bands are blocked as a group. If any creatures with banding you control are blocking or being blocked by a creature, you divide that creature's combat damage, not its controller, among any of the creatures it's being blocked by or is blocking.)",
-        ).id()],
+        CombatBoard::BandingBlocker => vec![scenario
+            .add_creature(P1, "Benalish Hero", 1, 1)
+            .from_oracle_text_with_keywords(
+                &["Banding"],
+                "Banding (Any creatures with banding, and up to one without, can attack in a band. Bands are blocked as a group. If any creatures with banding you control are blocking or being blocked by a creature, you divide that creature's combat damage, not its controller, among any of the creatures it's being blocked by or is blocking.)",
+            )
+            .id()],
     };
     let bolt = (board == CombatBoard::LastBlockerGone).then(|| {
         scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
@@ -354,7 +357,12 @@ fn combat_assignment_board(board: CombatBoard) -> (GameState, ObjectId, Vec<Obje
     runner
         .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .unwrap();
-    runner.advance_to_phase(Phase::DeclareBlockers);
+    for _ in 0..8 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
     let blocks: Vec<_> = blockers
         .iter()
         .map(|&blocker| (blocker, attacker))
@@ -365,7 +373,14 @@ fn combat_assignment_board(board: CombatBoard) -> (GameState, ObjectId, Vec<Obje
         assert_eq!(outcome.zone_of(blockers[0]), Zone::Graveyard);
         assert!(outcome.state().stack.is_empty());
     }
-    runner.advance_to_phase(Phase::CombatDamage);
+    for _ in 0..8 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            || runner.state().phase == Phase::CombatDamage
+        {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
     let state = runner.state();
     // CR 509.1h: The attacker remains blocked even after its last blocker leaves combat.
     assert!(state

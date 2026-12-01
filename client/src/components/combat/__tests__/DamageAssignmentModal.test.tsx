@@ -196,17 +196,26 @@ describe("DamageAssignmentModal", () => {
           expect(screen.getByRole("radio", { name: modeLabels[expected] })).toBeEnabled();
         }
         expect(screen.getByRole("radio", { name: modeLabels.Normal })).toBeChecked();
+        if (board === "lastBlockerGone") {
+          expect(screen.getByRole("heading", { name: "No Combat Damage to Assign" })).toBeInTheDocument();
+        }
         if (blockers.length > 0) {
           expect(button(lethalFirstTitle)).toBeEnabled();
           fireEvent.click(screen.getAllByRole("button", { name: "+" })[0]);
           expect(screen.getByText(/Remaining: 1/)).toBeInTheDocument();
         }
         fireEvent.click(screen.getByRole("radio", { name: modeLabels.AsThoughUnblocked }));
+        if (board === "lastBlockerGone") {
+          expect(screen.getByRole("heading", { name: "Assign 2 Combat Damage" })).toBeInTheDocument();
+        }
         expect(screen.queryByRole("button", { name: "+" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: lethalFirstTitle })).not.toBeInTheDocument();
         expect(screen.queryByText(/Remaining:/)).not.toBeInTheDocument();
         if (mode === "Normal") {
           fireEvent.click(screen.getByRole("radio", { name: modeLabels.Normal }));
+          if (board === "lastBlockerGone") {
+            expect(screen.getByRole("heading", { name: "No Combat Damage to Assign" })).toBeInTheDocument();
+          }
           if (blockers.length > 0) expect(screen.getByText(/Remaining: 1/)).toBeInTheDocument();
         }
         expect(screen.getByRole("radio", { name: modeLabels[mode] })).toBeChecked();

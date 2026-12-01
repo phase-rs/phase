@@ -869,6 +869,7 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Assign {{amount}} Combat Damage",
+    "noDamageToAssignTitle": "No Combat Damage to Assign",
     "assignDamageSubtitle": "{{name}} — Remaining: {{remaining}}",
     "assignDamageButton": "Assign Damage",
     "damageAssignmentMode": "Damage assignment mode",

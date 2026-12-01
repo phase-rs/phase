@@ -162,7 +162,9 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
 
   return (
     <ChoiceOverlay
-      title={t("combat.assignDamageTitle", { amount: data.total_damage })}
+      title={mode === "Normal" && !showSplit
+        ? t("combat.noDamageToAssignTitle")
+        : t("combat.assignDamageTitle", { amount: data.total_damage })}
       subtitle={showSplit
         ? t("combat.assignDamageSubtitle", { name: getName(data.attacker_id), remaining })
         : getName(data.attacker_id)}
