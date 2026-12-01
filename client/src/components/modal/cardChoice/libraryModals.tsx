@@ -70,6 +70,7 @@ function ReorderCardItem({
     rememberFocus();
     move(index, to);
   };
+  const canDrag = canMove(index, index - 1) || canMove(index, index + 1);
   return (
     <Reorder.Item
       as="div"
@@ -87,10 +88,10 @@ function ReorderCardItem({
         // Like PlayerArea's MiddleRowCell, start drag through React rather
         // than Framer's native listener. Buttons never start a drag session.
         if (event.target instanceof Element && event.target.closest("button")) return;
-        if (!canMove(index, index - 1) && !canMove(index, index + 1)) return;
+        if (!canDrag) return;
         dragControls.start(event);
       }}
-      style={{ touchAction: "pan-y" }}
+      style={{ touchAction: canDrag ? "pan-y" : "auto" }}
       className="relative flex shrink-0 cursor-grab flex-col items-center gap-2 active:cursor-grabbing"
       whileDrag={{ scale: 1.05, zIndex: 20 }}
       onKeyDown={(event) => {

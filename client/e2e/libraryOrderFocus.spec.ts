@@ -18,6 +18,12 @@ const cards = ["Island", "Mountain", "Forest"].map((name, index) =>
   gameObjectFactory.land().inLibrary().ownedBy(0).named(name).withId(10 + index).params({
     card_id: index + 1, card_types: { supertypes: ["Basic"], subtypes: [name] },
   }).build());
+const scryCards = [
+  ...cards,
+  gameObjectFactory.land().inLibrary().ownedBy(0).named("Plains").withId(13).params({
+    card_id: 4, card_types: { supertypes: ["Basic"], subtypes: ["Plains"] },
+  }).build(),
+];
 const state = {
   ...envelope.data.state,
   ...gameStateFactory.withPlayers({ id: 0, library: cards.map((card) => card.id) }, 1)
@@ -26,31 +32,47 @@ const state = {
     .build(),
 };
 // Minimal card definitions suffice: this is a focus scenario, not spell casting.
-const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase(), {
+const database = Object.fromEntries(scryCards.map((card) => [card.name.toLowerCase(), {
   name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
   power: null, toughness: null, loyalty: null, defense: null, oracle_text: null,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-async function loadChoice(page: Page, promptState = state, title = "Scry") {
+async function loadChoice(
+  page: Page, promptState = state, title = "Scry", cardSize: "medium" | "large" = "medium",
+) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(() => {
+  await page.addInitScript((size) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0,
-        cardPreviewMode: "side", boardBackground: "none",
+        cardPreviewMode: "side", boardBackground: "none", cardSize: size,
       },
     }));
-  });
+  }, cardSize);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(promptState));
+  // Bootstrap a saved game first; the requested prompt is imported below
+  // through DebugPanel's production restore-and-save path.
+  await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeVisible();
+  await restoreChoice(page, promptState, title);
+}
+
+async function restoreChoice(page: Page, promptState = state, title = "Scry") {
+  await page.keyboard.press("Backquote");
+  await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(promptState));
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  // Rendering precedes the authoritative save. This status is published only
+  // after restoreGameState has awaited both the game and checkpoint writes.
+  await expect(page.getByText("State restored from import", { exact: true })).toBeVisible();
+  await page.keyboard.press("Backquote");
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   for (const card of cards) {
     await expect(page.getByRole("group", { name: card.name, exact: true })).toBeVisible();
@@ -162,7 +184,7 @@ async function readSavedState(page: Page): Promise<SavedView> {
   });
 }
 
-test("Otherworldly Gaze drag reverses into a kept-card swap after a rejected graveyard-boundary swap", async ({ page }) => {
+test("Otherworldly Gaze drag reverses after a delayed import save and a rejected graveyard-boundary swap", async ({ page }) => {
   // Otherworldly Gaze: "Surveil 3. (Look at the top three cards of your
   // library, then put any number of them into your graveyard and the rest
   // on top of your library in any order.)" Restore at that paused choice;
@@ -174,8 +196,57 @@ test("Otherworldly Gaze drag reverses into a kept-card swap after a rejected gra
       .waitingFor({ type: "SurveilChoice", data: { player: 0, cards: cards.map((card) => card.id) } })
       .build(),
   };
-  await loadChoice(page, surveilState, "Surveil");
-  const initial = await readSavedState(page);
+  await loadChoice(page);
+  // Hold every authority export until release: concurrent exports must not
+  // bypass the delay and persist the imported state. Keep real requests and
+  // their FIFO order; neither WASM responses nor IndexedDB are replaced.
+  const held = Promise.withResolvers<void>();
+  await page.exposeFunction("libraryOrderSaveHeld", () => held.resolve());
+  await page.evaluate(() => {
+    const original = Worker.prototype.postMessage;
+    const pending: (() => void)[] = [];
+    const gate = window as typeof window & {
+      libraryOrderSaveHeld(): Promise<void>;
+      releaseLibraryOrderSave(): void;
+    };
+    gate.releaseLibraryOrderSave = () => {
+      Worker.prototype.postMessage = original;
+      for (const send of pending) send();
+    };
+    Worker.prototype.postMessage = function (
+      this: Worker, message: unknown, options?: Transferable[] | StructuredSerializeOptions,
+    ) {
+      if (message && typeof message === "object" && "type" in message && message.type === "exportState") {
+        pending.push(() => Reflect.apply(original, this, [message, options]));
+        void gate.libraryOrderSaveHeld();
+        return;
+      }
+      Reflect.apply(original, this, [message, options]);
+    };
+  });
+  // Capture at the helper's return, not after release: removing its success
+  // wait must read the stale snapshot and fail the initial Surveil assertion.
+  const imported = restoreChoice(page, surveilState, "Surveil").then(() => readSavedState(page));
+  try {
+    await held.promise;
+    await expect(page.getByRole("heading", { name: "Surveil", exact: true })).toBeVisible();
+    await expect(page.getByText("State restored from import", { exact: true })).toBeHidden();
+    expect((await readSavedState(page)).waiting_for.type).toBe("ScryChoice");
+    // Give a prematurely returned helper time to perform its initial read
+    // while the write is held. This is deliberate latency, not a readiness sleep.
+    const observationWindow = Promise.withResolvers<void>();
+    const timer = setTimeout(observationWindow.resolve, 1_000);
+    try {
+      await Promise.race([imported, observationWindow.promise]);
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    await page.evaluate(() => {
+      (window as typeof window & { releaseLibraryOrderSave(): void }).releaseLibraryOrderSave();
+    });
+  }
+  const initial = await imported;
   expect(initial.players.map((player) => player.id)).toEqual([0, 1]);
   expect(initial.players[0].library).toEqual([10, 11, 12]);
   expect(initial.waiting_for.type).toBe("SurveilChoice");
@@ -238,5 +309,125 @@ test("Otherworldly Gaze drag reverses into a kept-card swap after a rejected gra
     players: [{ id: 0, library: [11, 10], graveyard: [12] }, { id: 1 }],
     objects: { "12": { zone: "Graveyard" } },
     waiting_for: { type: "Priority" },
+  });
+});
+
+test.describe("immovable library cards on touch screens", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 844 } });
+
+  test("Foresee Scry 4 swipes expose offscreen cards without changing the kept/rest arrangement", async ({ page }) => {
+    // Foresee: "Scry 4, then draw two cards." Restore at the Scry 4
+    // choice; this test exercises that prompt, not Foresee's later draws.
+    const foreseeState = {
+      ...state,
+      ...gameStateFactory.withPlayers({ id: 0, library: scryCards.map((card) => card.id) }, 1)
+        .withObjects(...scryCards)
+        .waitingFor({ type: "ScryChoice", data: { player: 0, cards: scryCards.map((card) => card.id) } })
+        .build(),
+    };
+    await loadChoice(page, foreseeState, "Scry", "large");
+    for (const name of ["Island", "Mountain", "Plains"]) {
+      await page.getByRole("group", { name, exact: true })
+        .getByRole("button", { name: "Top", exact: true }).tap();
+    }
+    const forest = page.getByRole("group", { name: "Forest", exact: true });
+    const plains = page.getByRole("group", { name: "Plains", exact: true });
+    const strip = forest.locator("..").locator("..");
+    const arrangement = ["Forest", "Island", "Mountain", "Plains"];
+    const assertArrangement = async () => {
+      expect(await strip.getByRole("group").evaluateAll((rows) =>
+        rows.map((row) => row.getAttribute("aria-label")))).toEqual(arrangement);
+      for (const [index, name] of arrangement.entries()) {
+        const row = strip.getByRole("group", { name, exact: true });
+        await expect(row.getByRole("button", {
+          name: name === "Forest" ? "Top" : "Bottom", exact: true,
+        })).toBeVisible();
+        for (const direction of ["earlier", "later"]) {
+          await expect(row.getByRole("button", {
+            name: `Move ${name} at position ${index + 1} ${direction}`, exact: true,
+          })).toBeDisabled();
+        }
+      }
+    };
+    // Assert the review's premise: one kept card, three Bottom cards, no
+    // legal adjacent move anywhere, and real horizontal overflow at Large.
+    await assertArrangement();
+    expect(await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state.cardSize)).toBe("large");
+    expect(await page.evaluate(() => navigator.maxTouchPoints)).toBeGreaterThan(0);
+    const overflow = await strip.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBeGreaterThan(40);
+
+    // CDP sends native touch input; dispatchEvent(new TouchEvent(...)) cannot
+    // exercise the browser's touch-action arbitration or native panning.
+    const touch = await page.context().newCDPSession(page);
+    const swipe = async (row: Locator, direction: "left" | "right") => {
+      const [rowBox, stripBox] = await Promise.all([row.boundingBox(), strip.boundingBox()]);
+      if (!rowBox || !stripBox) throw new Error("Scry rows have no touch geometry");
+      const left = Math.max(rowBox.x, stripBox.x);
+      const right = Math.min(rowBox.x + rowBox.width, stripBox.x + stripBox.width);
+      expect(right - left).toBeGreaterThan(40);
+      const x = direction === "left" ? right - 8 : left + 8;
+      const endX = direction === "left" ? stripBox.x + 8 : stripBox.x + stripBox.width - 8;
+      const y = rowBox.y + Math.min(rowBox.height / 3, 40);
+      expect(await page.evaluate(({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest('[role="group"]')?.getAttribute("aria-label"),
+      { x, y })).toBe(await row.getAttribute("aria-label"));
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      try {
+        for (let step = 1; step <= 10; step++) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove", touchPoints: [{ x: x + (endX - x) * step / 10, y }],
+          });
+          await page.evaluate(() => {
+            const frame = Promise.withResolvers<void>();
+            requestAnimationFrame(() => frame.resolve());
+            return frame.promise;
+          });
+        }
+      } finally {
+        await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      }
+    };
+    try {
+      await forest.scrollIntoViewIfNeeded();
+      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeLessThan(5);
+      const stripBox = await strip.boundingBox();
+      const hiddenPlains = await plains.boundingBox();
+      if (!stripBox || !hiddenPlains) throw new Error("Scry strip has no overflow geometry");
+      expect(hiddenPlains.x + hiddenPlains.width).toBeGreaterThan(stripBox.x + stripBox.width + 30);
+      await swipe(forest, "left");
+      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeGreaterThan(20);
+      await expect.poll(async () => (await plains.boundingBox())?.x ?? Infinity)
+        .toBeLessThan(stripBox.x + stripBox.width - 10);
+      await assertArrangement();
+
+      // The omitted cards are immovable too. Pan back from a Bottom card,
+      // rather than testing only the single kept card's gesture policy.
+      await plains.scrollIntoViewIfNeeded();
+      const atEnd = await strip.evaluate((element) => element.scrollLeft);
+      const clippedForest = await forest.boundingBox();
+      if (!clippedForest) throw new Error("Kept card has no geometry");
+      expect(clippedForest.x).toBeLessThan(stripBox.x - 20);
+      await swipe(plains, "right");
+      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeLessThan(atEnd - 20);
+      await expect.poll(async () => {
+        const box = await forest.boundingBox();
+        return box ? box.x + box.width : -Infinity;
+      }).toBeGreaterThan(stripBox.x + 10);
+      await assertArrangement();
+    } finally {
+      await touch.detach();
+    }
+    await page.keyboard.press("f");
+    await expect(page.getByRole("button", {
+      name: "Full Control On", exact: true, includeHidden: true,
+    }).first()).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeHidden();
+    await expect.poll(() => readSavedState(page)).toMatchObject({
+      players: [{ id: 0, library: [12, 10, 11, 13], graveyard: [] }, { id: 1 }],
+      waiting_for: { type: "Priority" },
+    });
   });
 });
