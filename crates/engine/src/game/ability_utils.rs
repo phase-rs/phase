@@ -2165,7 +2165,7 @@ pub fn simple_legal_target_assignment_exists_for_ability(
         || relative_controller_kind(&spec.filter).is_some()
         || caster_scoped_selection(&spec.filter)
         || target_filter_has_another_target_marker(&spec.filter)
-        || is_per_opponent_target_fanout(ability)
+        || per_player_target_fanout_population(ability).is_some()
         || matches!(ability.effect, Effect::PairWith { .. })
         || damage_any_target_legal_targets(
             state,
@@ -2575,7 +2575,7 @@ pub fn assign_targets_in_chain(
     ability: &mut ResolvedAbility,
     targets: &[TargetRef],
 ) -> Result<(), EngineError> {
-    if is_per_opponent_target_fanout(ability) || !chain_has_target_sink(ability) {
+    if per_player_target_fanout_population(ability).is_some() || !chain_has_target_sink(ability) {
         ability.set_unpinned_targets(targets.to_vec());
         record_root_target_slots(ability);
         ability.capture_target_incarnations_recursive(state);
@@ -2690,7 +2690,7 @@ pub fn assign_selected_slots_in_chain(
     selected_slots: &[Option<TargetRef>],
 ) -> Result<(), EngineError> {
     let chosen: Vec<TargetRef> = selected_slots.iter().flatten().cloned().collect();
-    if is_per_opponent_target_fanout(ability) || !chain_has_target_sink(ability) {
+    if per_player_target_fanout_population(ability).is_some() || !chain_has_target_sink(ability) {
         ability.set_unpinned_targets(chosen);
         record_root_target_slots(ability);
         ability.capture_target_incarnations_recursive(state);
@@ -2832,7 +2832,7 @@ fn stamp_other_batch_source_targets(ability: &mut ResolvedAbility) {
 /// The positions of one chain node's target occurrences, except a
 /// per-opponent fanout's player headers.
 pub(crate) fn chain_node_positions(ability: &ResolvedAbility) -> Vec<usize> {
-    let fanout = is_per_opponent_target_fanout(ability);
+    let fanout = per_player_target_fanout_population(ability).is_some();
     ability
         .targets
         .iter()
@@ -3425,7 +3425,7 @@ pub(crate) fn clear_illegal_local_target_slots(ability: &mut ResolvedAbility) {
 pub(crate) fn flatten_specified_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
     fn visit(ability: &ResolvedAbility, targets_are_inherited: bool, out: &mut Vec<TargetRef>) {
         if !targets_are_inherited {
-            if is_per_opponent_target_fanout(ability) {
+            if per_player_target_fanout_population(ability).is_some() {
                 out.extend(object_targets_only(&ability.targets));
             } else {
                 out.extend(ability.targets.iter().cloned());
@@ -3489,7 +3489,7 @@ pub fn distribution_targets(ability: &ResolvedAbility) -> Vec<TargetRef> {
     let Some(node) = distributing_node(ability) else {
         return Vec::new();
     };
-    if is_per_opponent_target_fanout(node) {
+    if per_player_target_fanout_population(node).is_some() {
         object_targets_only(&node.targets)
     } else {
         node.targets.clone()
@@ -4057,10 +4057,8 @@ fn validate_targets_in_chain_inner(
         // reader as a Fight/Attach/etc. declaration would stamp inherited
         // occurrences illegal and suppress the reader's resolution effect.
         NodeValidation::Verdicts(vec![OccurrenceVerdict::PassThrough; occurrence_count])
-    } else if is_per_opponent_target_fanout(&validated) {
-        NodeValidation::Verdicts(validate_per_opponent_target_fanout_targets(
-            state, &validated,
-        ))
+    } else if per_player_target_fanout_population(&validated).is_some() {
+        NodeValidation::Verdicts(validate_per_player_target_fanout_targets(state, &validated))
     } else if let Effect::MoveCounters {
         source,
         target,
@@ -5133,7 +5131,7 @@ pub(crate) fn node_has_stack_target_declaration_matching(
     effect_stack_target_declaration_matching(
         &ability.effect,
         || ability_needs_companion_target_player_slot(ability),
-        || is_per_opponent_target_fanout(ability),
+        || per_player_target_fanout_population(ability).is_some(),
         predicate,
     )
 }
@@ -5690,8 +5688,8 @@ fn collect_target_slots_inner(
             );
         }
     } else {
-        if is_per_opponent_target_fanout(ability) {
-            collect_per_opponent_target_fanout_slots(state, ability, acc)?;
+        if per_player_target_fanout_population(ability).is_some() {
+            collect_per_player_target_fanout_slots(state, ability, acc)?;
             return collect_sub_chain_slots(state, ability, acc);
         }
         // CR 109.4 + CR 115.1: If the effect contains a filter referencing
@@ -7882,8 +7880,8 @@ fn collect_target_slot_specs(
             });
         }
     } else {
-        if is_per_opponent_target_fanout(ability) {
-            collect_per_opponent_target_fanout_specs(state, ability, specs, next_instance);
+        if per_player_target_fanout_population(ability).is_some() {
+            collect_per_player_target_fanout_specs(state, ability, specs, next_instance);
             collect_sub_chain_slot_specs(state, ability, specs, next_instance, pools);
             return;
         }
@@ -8463,13 +8461,13 @@ fn attach_host_enchant_filter(
     Some((filter, attachment_id, controller))
 }
 
-/// CR 115.1 + CR 601.2c: one declared target PER OPPONENT, with the iterated
-/// opponent supplying the object filter's controller. Two printed shapes
+/// CR 115.1 + CR 601.2c: one declared target per player in the population, with that
+/// player supplying the object filter's controller. Two printed shapes
 /// declare it, so this is the single authority for both:
 ///
 /// * `"target creature that player controls"` — the filter names the relative
 ///   controller (`TargetPlayer`/`TargetOpponent`), and `multi_target.max`
-///   carries the per-opponent population (`PlayerCount { Opponent }`).
+///   carries the population (`PlayerCount { All | Opponent }`).
 /// * `"for each opponent, choose up to one target permanent that opponent
 ///   controls"` — the parser keeps `multi_target.max = 1` and puts the
 ///   per-opponent population in `repeat_for`; the filter's controller is
@@ -8478,79 +8476,76 @@ fn attach_host_enchant_filter(
 /// The fanout is gated on STACK-time target choice so a resolution-time
 /// "for each opponent, tap up to one untapped creature YOU control"
 /// (Nihiloor, CR 115.10a) keeps its single caster-scoped slot.
-pub(crate) fn is_per_opponent_target_fanout(ability: &ResolvedAbility) -> bool {
+pub(crate) fn per_player_target_fanout_population(
+    ability: &ResolvedAbility,
+) -> Option<&PlayerFilter> {
     if ability.target_choice_timing != TargetChoiceTiming::Stack {
-        return false;
+        return None;
     }
-    let Some(filter) = ability.effect.target_filter() else {
-        return false;
-    };
-    // CR 608.2c: a context reference names an earlier instruction's referent;
-    // it is not a fresh per-opponent population ("then return that creature to
-    // its owner's hand" after the choose — Decoy Gambit).
+    let filter = ability.effect.target_filter()?;
+    // CR 608.2c: a context reference names the earlier instruction's referent.
     if filter.is_context_ref() {
-        return false;
+        return None;
     }
-    let per_opponent_population = matches!(
-        ability
-            .multi_target
-            .as_ref()
-            .and_then(|spec| spec.max.as_ref()),
-        Some(QuantityExpr::Ref {
-            qty: QuantityRef::PlayerCount {
-                filter: PlayerFilter::Opponent
-            }
-        })
-    );
-    let per_opponent_repeat = matches!(
-        ability.repeat_for.as_ref(),
-        Some(QuantityExpr::Ref {
-            qty: QuantityRef::PlayerCount {
-                filter: PlayerFilter::Opponent
-            }
-        })
-    );
-    let one_object_per_opponent = matches!(
-        ability
-            .multi_target
-            .as_ref()
-            .and_then(|spec| spec.max.as_ref()),
-        Some(QuantityExpr::Fixed { value: 1 })
-    );
+    let maximum = ability
+        .multi_target
+        .as_ref()
+        .and_then(|spec| spec.max.as_ref());
     let controller = relative_controller_kind(filter);
-    // Shape A: the filter itself names the iterated opponent.
-    let relative_controller_declared =
-        controller == Some(ControllerRef::TargetPlayer) && per_opponent_population;
-    // Shape B: the anaphor lowers unbound or as `You`; the iterated opponent is
-    // that controller, so the filter must not stay table-wide or caster-scoped.
-    let repeated_object_choice = per_opponent_repeat
-        && one_object_per_opponent
-        && matches!(controller, None | Some(ControllerRef::You));
-    relative_controller_declared || repeated_object_choice
+    if let (
+        Some(ControllerRef::TargetPlayer),
+        Some(QuantityExpr::Ref {
+            qty:
+                QuantityRef::PlayerCount {
+                    filter: population @ (PlayerFilter::All | PlayerFilter::Opponent),
+                },
+        }),
+    ) = (&controller, maximum)
+    {
+        return Some(population);
+    }
+
+    // Shape B preserves the legacy opponent-only repeat with an implicit controller.
+    match (controller, maximum, ability.repeat_for.as_ref()) {
+        (
+            None | Some(ControllerRef::You),
+            Some(QuantityExpr::Fixed { value: 1 }),
+            Some(QuantityExpr::Ref {
+                qty:
+                    QuantityRef::PlayerCount {
+                        filter: population @ PlayerFilter::Opponent,
+                    },
+            }),
+        ) => Some(population),
+        _ => None,
+    }
 }
 
-fn per_opponent_fanout_players(state: &GameState, controller: PlayerId) -> Vec<PlayerId> {
-    players::apnap_order_from(state, None, controller)
+/// CR 101.4 + CR 115.1: Order the available seats for presentation. The
+/// ability's controller makes the object choices for every seat.
+fn per_player_fanout_players(state: &GameState, ability: &ResolvedAbility) -> Vec<PlayerId> {
+    let Some(population) = per_player_target_fanout_population(ability) else {
+        return Vec::new();
+    };
+    players::apnap_order_from(state, None, ability.controller)
         .into_iter()
-        // Hygiene routing, behaviour-neutral BY CONSTRUCTION: the inline pair
-        // `!is_eliminated && !is_phased_out()` under a membership `any` is exactly what
-        // `players::player_exists_for_choice` spells (`is_alive` is itself membership ∧
-        // ¬eliminated). Routed so an existence fix propagates here rather than leaving a
-        // fifth hand-inlined copy of the predicate.
-        .filter(|&id| id != controller && players::player_exists_for_choice(state, id))
+        .filter(|&id| {
+            (*population == PlayerFilter::All || id != ability.controller)
+                && players::player_exists_for_choice(state, id)
+        })
         .collect()
 }
 
-fn per_opponent_fanout_constraint_targets(
+fn per_player_fanout_constraint_targets(
     state: &GameState,
-    controller: PlayerId,
-    opponent: PlayerId,
+    ability: &ResolvedAbility,
+    player: PlayerId,
 ) -> Vec<TargetRef> {
-    if per_opponent_fanout_players(state, controller).contains(&opponent) {
-        vec![TargetRef::Player(opponent)]
-    } else {
-        Vec::new()
-    }
+    per_player_fanout_players(state, ability)
+        .into_iter()
+        .filter(|&id| id == player)
+        .map(TargetRef::Player)
+        .collect()
 }
 
 /// CR 109.4: bind an unconstrained filter's controller to `controller`. The
@@ -8587,15 +8582,15 @@ fn scope_unbound_filter_controller(
     }
 }
 
-fn per_opponent_fanout_object_filter(ability: &ResolvedAbility) -> Option<TargetFilter> {
-    per_opponent_fanout_object_filter_as(ability, ControllerRef::You)
+fn per_player_fanout_object_filter(ability: &ResolvedAbility) -> Option<TargetFilter> {
+    per_player_fanout_object_filter_as(ability, ControllerRef::You)
 }
 
 /// The fanout's object filter with its "that player" controller read as
 /// `player`: `You` where the filter is evaluated with the paired opponent as
 /// its controller, or `SpecificPlayer` where it is evaluated for the
 /// ability's controller (a retarget's slot pool).
-fn per_opponent_fanout_object_filter_as(
+fn per_player_fanout_object_filter_as(
     ability: &ResolvedAbility,
     player: ControllerRef,
 ) -> Option<TargetFilter> {
@@ -8634,12 +8629,12 @@ fn per_opponent_fanout_object_filter_as(
     })
 }
 
-fn per_opponent_fanout_legal_object_targets(
+fn per_player_fanout_legal_object_targets(
     state: &GameState,
     ability: &ResolvedAbility,
     bound_player: PlayerId,
 ) -> Vec<TargetRef> {
-    let Some(object_filter) = per_opponent_fanout_object_filter(ability) else {
+    let Some(object_filter) = per_player_fanout_object_filter(ability) else {
         return Vec::new();
     };
     targeting::find_legal_object_targets_for_ability_with_filter_controller(
@@ -8650,42 +8645,42 @@ fn per_opponent_fanout_legal_object_targets(
     )
 }
 
-/// CR 115.1 + CR 115.7d: the flat retarget pool for a per-opponent fanout —
-/// the union of each opponent's OWN legal object set.
+/// CR 115.1 + CR 115.7d: the flat retarget pool for a per-player fanout —
+/// the union of each included seat's legal object set.
 ///
-/// A fanout slot is legal only for the opponent its header names, so the
+/// A fanout slot is legal only for the player its header names, so the
 /// `You`/unbound controller in the printed filter must not be read against the
 /// retargeting spell's `pool_controller` (that offers the caster's own
 /// permanents). The pool is necessarily flat — the addressing layer marks every
 /// fanout position non-exact (`declared_position_addresses`) — so this is a
 /// UI/AI superset whose per-position legality the assignment seam still owns.
-pub(crate) fn per_opponent_fanout_retarget_options(
+pub(crate) fn per_player_fanout_retarget_options(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Vec<TargetRef> {
-    per_opponent_fanout_players(state, ability.controller)
+    per_player_fanout_players(state, ability)
         .into_iter()
-        .flat_map(|opponent| per_opponent_fanout_legal_object_targets(state, ability, opponent))
+        .flat_map(|player| per_player_fanout_legal_object_targets(state, ability, player))
         .collect()
 }
 
-fn collect_per_opponent_target_fanout_slots(
+fn collect_per_player_target_fanout_slots(
     state: &GameState,
     ability: &ResolvedAbility,
     acc: &mut SlotAccumulator,
 ) -> Result<(), EngineError> {
-    if per_opponent_fanout_object_filter(ability).is_none() {
+    if per_player_fanout_object_filter(ability).is_none() {
         return Err(EngineError::ActionNotAllowed(
             "No legal targets available".to_string(),
         ));
     }
 
-    for opponent in per_opponent_fanout_players(state, ability.controller) {
-        let legal_targets = per_opponent_fanout_legal_object_targets(state, ability, opponent);
+    for player in per_player_fanout_players(state, ability) {
+        let legal_targets = per_player_fanout_legal_object_targets(state, ability, player);
         if legal_targets.is_empty() {
             if ability.targeting_is_optional() {
-                // CR 115.1 + CR 603.3d: "Up to one" per-opponent fanout — an
-                // opponent with no legal targets contributes no slots. Omitting
+                // CR 115.1 + CR 603.3d: "Up to one" per-player fanout — a
+                // player with no legal targets contributes no slots. Omitting
                 // both the player slot and the creature slot avoids presenting
                 // the player with an empty selection step they cannot act on.
                 continue;
@@ -8694,8 +8689,7 @@ fn collect_per_opponent_target_fanout_slots(
                 "No legal targets available".to_string(),
             ));
         }
-        let player_targets =
-            per_opponent_fanout_constraint_targets(state, ability.controller, opponent);
+        let player_targets = vec![TargetRef::Player(player)];
         acc.push(
             &TargetFilter::Player,
             TargetSelectionSlot {
@@ -8707,7 +8701,7 @@ fn collect_per_opponent_target_fanout_slots(
             },
         );
         acc.push(
-            &per_opponent_fanout_object_filter(ability).expect("object filter checked above"),
+            &per_player_fanout_object_filter(ability).expect("object filter checked above"),
             TargetSelectionSlot {
                 legal_targets,
                 optional: ability.targeting_is_optional(),
@@ -8721,35 +8715,34 @@ fn collect_per_opponent_target_fanout_slots(
     Ok(())
 }
 
-fn collect_per_opponent_target_fanout_specs(
+fn collect_per_player_target_fanout_specs(
     state: &GameState,
     ability: &ResolvedAbility,
     specs: &mut Vec<TargetSlotSpec>,
     next_instance: &mut usize,
 ) {
-    let Some(object_filter) = per_opponent_fanout_object_filter(ability) else {
+    let Some(object_filter) = per_player_fanout_object_filter(ability) else {
         return;
     };
 
-    for opponent in per_opponent_fanout_players(state, ability.controller) {
-        // CR 115.1 + CR 603.3d: Mirror the slot-builder: skip opponents whose
-        // creature pool is empty when targeting is optional so specs and slots
+    for player in per_player_fanout_players(state, ability) {
+        // CR 115.1 + CR 603.3d: Mirror the slot-builder: skip seats whose
+        // object pool is empty when targeting is optional so specs and slots
         // stay in lockstep.
         if ability.targeting_is_optional()
-            && per_opponent_fanout_legal_object_targets(state, ability, opponent).is_empty()
+            && per_player_fanout_legal_object_targets(state, ability, player).is_empty()
         {
             continue;
         }
-        // CR 601.2c + CR 115.3: per-opponent fanout slots are SEPARATE instances
-        // of "target" — the Player slot and the object slot each get their own
-        // fresh TargetInstanceId so they never cross-constrain each other.
+        // CR 601.2c + CR 115.10a: give the binder and object slot independent
+        // selection identities. Only the object slot announces a target.
         let player_id = TargetInstanceId(*next_instance);
         *next_instance += 1;
         let object_id = TargetInstanceId(*next_instance);
         *next_instance += 1;
         specs.push(TargetSlotSpec {
             shared_qualities: Vec::new(),
-            filter: TargetFilter::SpecificPlayer { id: opponent },
+            filter: TargetFilter::SpecificPlayer { id: player },
             optional: false,
             instance: player_id,
             group: None,
@@ -8766,17 +8759,22 @@ fn collect_per_opponent_target_fanout_specs(
     }
 }
 
-fn validate_per_opponent_target_fanout_targets(
+fn validate_per_player_target_fanout_targets(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Vec<OccurrenceVerdict> {
-    if per_opponent_fanout_object_filter(ability).is_none() {
+    if per_player_fanout_object_filter(ability).is_none() {
         return vec![OccurrenceVerdict::Dropped; ability.targets.len()];
     }
 
     // CR 608.2b: a player header is a grouping marker, not a declared slot
     // (`chain_node_positions` skips it); it is dropped from storage exactly as
     // before and never published or stamped.
+    // Limit the live population check to the new all-player shape. The
+    // opponent path historically revalidates just the announced object.
+    let live_population = (per_player_target_fanout_population(ability)
+        == Some(&PlayerFilter::All))
+    .then(|| per_player_fanout_players(state, ability));
     let mut current_player = None;
     ability
         .targets
@@ -8784,7 +8782,10 @@ fn validate_per_opponent_target_fanout_targets(
         .enumerate()
         .map(|(position, target)| match target {
             TargetRef::Player(player_id) => {
-                current_player = Some(*player_id);
+                current_player = live_population
+                    .as_ref()
+                    .is_none_or(|players| players.contains(player_id))
+                    .then_some(*player_id);
                 OccurrenceVerdict::Dropped
             }
             // CR 400.7 + CR 608.2b: the occurrence must still be the object that
@@ -8797,7 +8798,7 @@ fn validate_per_opponent_target_fanout_targets(
             // already consults; this arm is its fanout counterpart.
             TargetRef::Object(_) => legal_or_dropped(
                 current_player.is_some_and(|player_id| {
-                    per_opponent_fanout_legal_object_targets(state, ability, player_id)
+                    per_player_fanout_legal_object_targets(state, ability, player_id)
                         .contains(target)
                 }) && target_is_current_at(ability, position, state),
             ),
@@ -9019,49 +9020,51 @@ fn legal_targets_for_selected_slot(
     // distinctness filter (CR 601.2c + CR 115.3) is then applied ONCE at the
     // single tail return. For single-target / separate-instance / early-return
     // cases `already_in_instance` is empty, so the tail filter is a no-op.
-    let per_opponent_fanout_targets = if is_per_opponent_target_fanout(declaring_node) {
-        if let TargetFilter::SpecificPlayer { id } = spec.filter {
-            Some(per_opponent_fanout_constraint_targets(
-                state,
-                declaring_node.controller,
-                id,
-            ))
+    let per_opponent_fanout_targets =
+        if per_player_target_fanout_population(declaring_node).is_some() {
+            if let TargetFilter::SpecificPlayer { id } = spec.filter {
+                Some(per_player_fanout_constraint_targets(
+                    state,
+                    declaring_node,
+                    id,
+                ))
+            } else {
+                None
+            }
         } else {
             None
-        }
-    } else {
-        None
-    };
-    let per_opponent_fanout_object_targets = if is_per_opponent_target_fanout(declaring_node) {
-        match per_opponent_fanout_object_filter(declaring_node) {
-            Some(object_filter) if spec.filter == object_filter => {
-                if let Some(TargetSlotSpec {
-                    filter: TargetFilter::SpecificPlayer { id },
-                    ..
-                }) = prior_specs.last()
-                {
-                    if let Some(Some(TargetRef::Player(selected_id))) = selected_slots.last() {
-                        if id == selected_id {
-                            Some(per_opponent_fanout_legal_object_targets(
-                                state,
-                                declaring_node,
-                                *selected_id,
-                            ))
+        };
+    let per_opponent_fanout_object_targets =
+        if per_player_target_fanout_population(declaring_node).is_some() {
+            match per_player_fanout_object_filter(declaring_node) {
+                Some(object_filter) if spec.filter == object_filter => {
+                    if let Some(TargetSlotSpec {
+                        filter: TargetFilter::SpecificPlayer { id },
+                        ..
+                    }) = prior_specs.last()
+                    {
+                        if let Some(Some(TargetRef::Player(selected_id))) = selected_slots.last() {
+                            if id == selected_id {
+                                Some(per_player_fanout_legal_object_targets(
+                                    state,
+                                    declaring_node,
+                                    *selected_id,
+                                ))
+                            } else {
+                                Some(Vec::new())
+                            }
                         } else {
                             Some(Vec::new())
                         }
                     } else {
-                        Some(Vec::new())
+                        None
                     }
-                } else {
-                    None
                 }
+                _ => None,
             }
-            _ => None,
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     let mut legal: Vec<TargetRef> = if matches!(declaring_node.effect, Effect::PairWith { .. }) {
         pair_with_legal_choices(state, declaring_node, &spec.filter)
     } else if let Some(targets) = damage_any_target_legal_targets(
@@ -9895,7 +9898,7 @@ pub(crate) fn build_target_selection_progress_for_ability(
     // CR 115.10a: "Just because an object or player is being affected by a spell or
     // ability doesn't make that object or player a target … Unless that object or
     // player is identified by the word 'target'…". The `SpecificPlayer` half of a
-    // per-opponent target fanout (`collect_per_opponent_target_fanout_specs`) is a
+    // per-opponent target fanout (`collect_per_player_target_fanout_specs`) is a
     // BINDER: it is pinned to one player by construction so the following object
     // slot's `ControllerRef::TargetPlayer` scope resolves ("that player's
     // graveyard"). The opponent is affected but never identified by "target" —
@@ -9913,7 +9916,10 @@ pub(crate) fn build_target_selection_progress_for_ability(
     // is never a non-choice even with a singleton legal set.
     // CR 601.2c + CR 115.1: `chooser.is_none()` — a slot announced by another player
     // is not the controller's to auto-resolve.
-    if is_per_opponent_target_fanout(ability) && !slot.optional && slot.chooser.is_none() {
+    if per_player_target_fanout_population(ability).is_some()
+        && !slot.optional
+        && slot.chooser.is_none()
+    {
         if let Some(TargetSlotSpec {
             filter: TargetFilter::SpecificPlayer { id },
             ..
@@ -10010,7 +10016,7 @@ fn homogeneous_required_target_walk_spec<'a>(
                 || target_filter_binds_prior_target(&spec.filter)
         })
         || ability_needs_companion_target_player_slot(ability)
-        || is_per_opponent_target_fanout(ability)
+        || per_player_target_fanout_population(ability).is_some()
         || matches!(
             ability.effect,
             Effect::Attach { .. } | Effect::PairWith { .. }
@@ -12276,7 +12282,7 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
     }
 
     // Arm 5 — per-opponent target fanout: fail-closed.
-    if is_per_opponent_target_fanout(ability) {
+    if per_player_target_fanout_population(ability).is_some() {
         return NodeSlotFilters::NotDerivable;
     }
 
@@ -12528,7 +12534,7 @@ fn emit_node(
     if positions.is_empty() {
         return;
     }
-    if is_per_opponent_target_fanout(node) {
+    if per_player_target_fanout_population(node).is_some() {
         emit_fanout_objects(node, path, &positions, bindings);
         return;
     }
@@ -12598,10 +12604,9 @@ fn emit_fanout_objects(
         else {
             continue;
         };
-        let Some(filter) = per_opponent_fanout_object_filter_as(
-            node,
-            ControllerRef::SpecificPlayer { id: *bound },
-        ) else {
+        let Some(filter) =
+            per_player_fanout_object_filter_as(node, ControllerRef::SpecificPlayer { id: *bound })
+        else {
             continue;
         };
         bindings.push(RetargetSlotBinding {
@@ -12633,7 +12638,7 @@ impl DeclaredPositions {
                 if let Some(declared) = declared {
                     // A fanout's numbering compacts its slots; its object
                     // targets are the positions it holds past its binders.
-                    let positions = if is_per_opponent_target_fanout(node) {
+                    let positions = if per_player_target_fanout_population(node).is_some() {
                         chain_node_positions(node)
                     } else {
                         declared.positions.clone()
@@ -12764,7 +12769,8 @@ pub fn chain_retarget_slots(ability: &ResolvedAbility) -> Vec<RetargetSlotBindin
     // Step 3: blanket early-outs — the faithful mirror of
     // `assign_targets_in_chain`'s own early-outs, which assign the node's
     // targets and stop without gating on derivability.
-    if !is_per_opponent_target_fanout(base_node) && chain_has_target_sink(base_node) {
+    if per_player_target_fanout_population(base_node).is_none() && chain_has_target_sink(base_node)
+    {
         // Step 4: descend.
         descend_retarget_slots(
             base_node,
@@ -13248,7 +13254,7 @@ pub(crate) fn declared_position_addresses(
         DeclaredNumbering::of(ability),
         &mut |node, path, declared| {
             if let Some(declared) = declared {
-                let fanout = is_per_opponent_target_fanout(node);
+                let fanout = per_player_target_fanout_population(node).is_some();
                 out.extend(declared.positions.iter().map(|&slot| {
                     (!fanout).then(|| RetargetSlotAddress {
                         path: path.to_vec(),
@@ -19782,7 +19788,7 @@ mod tests {
     /// `collect_target_slots`. Deleting that restore leaves this test green,
     /// because no reachable path in `collect_target_slots_inner` pushes a slot
     /// after recursing into a sub-ability — the one mid-frame recursion
-    /// (`is_per_opponent_target_fanout`) returns immediately after. The restore
+    /// (`per_player_target_fanout_population`) returns immediately after. The restore
     /// is defensive symmetry with `current_chooser`, which has the identical
     /// set/restore structure, and would become load-bearing the moment a frame
     /// pushes after recursing. A whole-chain stamp is the bug that
@@ -23464,7 +23470,7 @@ mod tests {
             ));
             let before = ability.clone();
             assert!(
-                is_per_opponent_target_fanout(&ability),
+                per_player_target_fanout_population(&ability).is_some(),
                 "mandatory and optional reach fanout dispatch"
             );
             let mut transactional = filter.clone();
@@ -23473,14 +23479,12 @@ mod tests {
                 P0
             ));
             assert_eq!(transactional, filter);
-            assert!(per_opponent_fanout_object_filter(&ability).is_none());
+            assert!(per_player_fanout_object_filter(&ability).is_none());
             assert!(
-                per_opponent_fanout_legal_object_targets(runner.state(), &ability, P1).is_empty()
+                per_player_fanout_legal_object_targets(runner.state(), &ability, P1).is_empty()
             );
             assert!(target_slot_specs(runner.state(), &ability).is_empty());
-            assert!(
-                validate_per_opponent_target_fanout_targets(runner.state(), &ability).is_empty()
-            );
+            assert!(validate_per_player_target_fanout_targets(runner.state(), &ability).is_empty());
             assert!(
                 matches!(build_target_slots(runner.state(), &ability), Err(EngineError::ActionNotAllowed(ref message)) if message == "No legal targets available")
             );
@@ -23994,7 +23998,7 @@ mod tests {
     #[test]
     fn binder_slot_with_a_foreign_chooser_is_not_autofilled() {
         let (state, ability, mut slots, _) = per_opponent_binder_chooser_fixture();
-        assert!(is_per_opponent_target_fanout(&ability));
+        assert!(per_player_target_fanout_population(&ability).is_some());
         assert_eq!(slots.len(), 2);
         assert_eq!(slots[0].legal_targets, vec![TargetRef::Player(PlayerId(1))]);
         assert!(
@@ -24095,7 +24099,7 @@ mod tests {
             ObjectId(900),
             PlayerId(0),
         );
-        assert!(!is_per_opponent_target_fanout(&ability));
+        assert!(per_player_target_fanout_population(&ability).is_none());
 
         let slots = build_target_slots(&state, &ability).expect("target slots should build");
         assert_eq!(slots.len(), 1);
@@ -24591,7 +24595,7 @@ mod tests {
             TargetFilter::Typed(TypedFilter::permanent()),
             TargetChoiceTiming::Stack,
         );
-        assert!(is_per_opponent_target_fanout(&ability));
+        assert!(per_player_target_fanout_population(&ability).is_some());
 
         let slots = build_target_slots(&state, &ability).expect("target slots should build");
         assert_eq!(
@@ -24639,7 +24643,7 @@ mod tests {
             TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
             TargetChoiceTiming::Stack,
         );
-        assert!(is_per_opponent_target_fanout(&ability));
+        assert!(per_player_target_fanout_population(&ability).is_some());
 
         let slots = build_target_slots(&state, &ability).expect("target slots should build");
         let object_pools: Vec<Vec<TargetRef>> = slots
@@ -24685,7 +24689,7 @@ mod tests {
         let at_resolution =
             repeated_per_opponent_object_choice(filter.clone(), TargetChoiceTiming::Resolution);
         assert!(
-            !is_per_opponent_target_fanout(&at_resolution),
+            per_player_target_fanout_population(&at_resolution).is_none(),
             "resolution-timed choice is not a declared fanout"
         );
         // Positive reach-guard: the identical declaration IS a fanout at Stack
@@ -24693,7 +24697,7 @@ mod tests {
         // because the fixture never matched the predicate.
         let at_stack = repeated_per_opponent_object_choice(filter, TargetChoiceTiming::Stack);
         assert!(
-            is_per_opponent_target_fanout(&at_stack),
+            per_player_target_fanout_population(&at_stack).is_some(),
             "the same declaration must fan out when its targets are announced"
         );
 
@@ -24748,7 +24752,7 @@ mod tests {
             TargetRef::Object(opp_two_creature),
         ];
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &ability),
+            validate_per_player_target_fanout_targets(&state, &ability),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Legal,
@@ -24765,7 +24769,7 @@ mod tests {
             TargetRef::Object(opp_one_creature),
         ];
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &ability),
+            validate_per_player_target_fanout_targets(&state, &ability),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24807,7 +24811,7 @@ mod tests {
             &mut Vec::new(),
         );
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &declined_by_removal),
+            validate_per_player_target_fanout_targets(&state, &declined_by_removal),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24832,7 +24836,7 @@ mod tests {
             TargetRef::Object(opp_two_creature),
         ];
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &declined_optional),
+            validate_per_player_target_fanout_targets(&state, &declined_optional),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24859,7 +24863,7 @@ mod tests {
         ] {
             let ability = repeated_per_opponent_object_choice(filter, TargetChoiceTiming::Stack);
             assert_eq!(
-                per_opponent_fanout_retarget_options(&state, &ability),
+                per_player_fanout_retarget_options(&state, &ability),
                 vec![
                     TargetRef::Object(opp_one_creature),
                     TargetRef::Object(opp_two_creature),
@@ -24867,7 +24871,7 @@ mod tests {
                 "the pool is each opponent's own set, in APNAP order"
             );
             assert!(
-                !per_opponent_fanout_retarget_options(&state, &ability)
+                !per_player_fanout_retarget_options(&state, &ability)
                     .contains(&TargetRef::Object(controller_creature)),
                 "the caster's creature is never a legal new target for any fanout slot"
             );
@@ -24910,7 +24914,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &ability),
+            validate_per_player_target_fanout_targets(&state, &ability),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Legal,
@@ -24935,7 +24939,7 @@ mod tests {
             "reach guard: the returned object is still in the header opponent's pool"
         );
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &ability),
+            validate_per_player_target_fanout_targets(&state, &ability),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -24968,11 +24972,11 @@ mod tests {
         ));
         shape_a.target_pins = ability.target_pins.clone();
         assert!(
-            is_per_opponent_target_fanout(&shape_a),
+            per_player_target_fanout_population(&shape_a).is_some(),
             "reach guard: the shape-A declaration is a fanout"
         );
         assert_eq!(
-            validate_per_opponent_target_fanout_targets(&state, &shape_a),
+            validate_per_player_target_fanout_targets(&state, &shape_a),
             vec![
                 OccurrenceVerdict::Dropped,
                 OccurrenceVerdict::Dropped,
@@ -25010,7 +25014,7 @@ mod tests {
                 (PlayerId(1), opp_one_creature),
                 (PlayerId(2), opp_two_creature),
             ] {
-                let filter = per_opponent_fanout_object_filter_as(
+                let filter = per_player_fanout_object_filter_as(
                     &ability,
                     ControllerRef::SpecificPlayer { id: bound },
                 )
@@ -25139,7 +25143,7 @@ mod tests {
                 },
             },
         ));
-        assert!(is_per_opponent_target_fanout(&fanout));
+        assert!(per_player_target_fanout_population(&fanout).is_some());
         assert_eq!(
             distribution_targets(&fanout),
             vec![

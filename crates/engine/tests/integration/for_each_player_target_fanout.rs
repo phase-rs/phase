@@ -1,0 +1,763 @@
+use engine::database::card_db::CardDatabase;
+use engine::game::ability_utils::{declared_targets_in_chain, validate_targets_in_chain};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::targeting::check_fizzle;
+use engine::parser::parse_oracle_text;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastPaymentMode, TargetSelectionSlot, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+const P2: PlayerId = PlayerId(2);
+const NILS: &str = "Nils, Discipline Enforcer";
+const HELVAULT: &str = "Battle at the Helvault";
+const VAULT_13: &str = "Vault 13: Dweller's Journey";
+const FENRIC: &str = "The Curse of Fenric";
+const JUNKER: &str = "Demonic Junker";
+const ABSENCE: &str = "Unexplained Absence";
+const DESECRATE: &str = "Desecrate Reality";
+
+fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    let db = shared_card_db().expect("printed card fixture");
+    if ![NILS, HELVAULT, VAULT_13, FENRIC, JUNKER, ABSENCE, DESECRATE].contains(&name) {
+        return scenario.add_real_card(player, name, zone, db);
+    }
+    // Keep costs, types, keywords, and physical characteristics from the
+    // printed face. Parse its Oracle text with the engine under test so the
+    // same fixture can also exercise the baseline implementation.
+    let mut face = db.get_face_by_name(name).expect(name).clone();
+    let types = face
+        .card_type
+        .core_types
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let keywords = face
+        .keywords
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let parsed = parse_oracle_text(
+        face.oracle_text.as_deref().expect("printed Oracle text"),
+        name,
+        &keywords,
+        &types,
+        &face.card_type.subtypes,
+    );
+    face.abilities = parsed.abilities;
+    face.triggers = parsed.triggers;
+    face.static_abilities = parsed.statics;
+    face.replacements = parsed.replacements;
+    let db = CardDatabase::from_json_str(
+        &serde_json::to_string(
+            &[(name.to_ascii_lowercase(), face)]
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        )
+        .expect("serialize printed face"),
+    )
+    .expect("load printed face");
+    scenario.add_real_card(player, name, zone, &db)
+}
+
+fn table(players: u8, phase: Phase) -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(players, 42);
+    scenario.at_phase(phase);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::White,
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Green,
+        ]
+        .into_iter()
+        .flat_map(|kind| std::iter::repeat_n(kind, 8))
+        .map(|kind| ManaUnit::new(kind, ObjectId(9900), false, vec![]))
+        .collect(),
+    );
+    scenario
+}
+
+fn bear(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    printed(scenario, player, "Grizzly Bears", Zone::Battlefield)
+}
+
+fn cast(runner: &mut GameRunner, spell: ObjectId) {
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: runner.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast printed spell");
+}
+
+fn pass(runner: &mut GameRunner) -> Vec<GameEvent> {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pass priority")
+        .events
+}
+
+fn complete(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..32 {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        if runner.state().stack.is_empty() {
+            return events;
+        }
+        events.extend(pass(runner));
+    }
+    panic!("stack did not clear");
+}
+
+fn slots(runner: &GameRunner) -> &[TargetSelectionSlot] {
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            ..
+        }
+        | WaitingFor::TargetSelection {
+            player,
+            target_slots,
+            ..
+        } => {
+            assert_eq!(*player, P0, "the ability controller chooses every slot");
+            target_slots
+        }
+        other => panic!("expected per-player target selection, got {other:?}"),
+    }
+}
+
+fn assert_slots(runner: &GameRunner, expected: &[(PlayerId, &[ObjectId])]) {
+    let offered = slots(runner);
+    assert_eq!(
+        offered.len(),
+        expected.len() * 2,
+        "one optional object slot per eligible seat"
+    );
+    for (pair, (seat, objects)) in offered.as_chunks::<2>().0.iter().zip(expected) {
+        assert!(!pair[0].optional);
+        assert_eq!(pair[0].legal_targets, [TargetRef::Player(*seat)]);
+        assert!(pair[1].optional);
+        assert_eq!(pair[1].legal_targets.len(), objects.len());
+        assert!(objects
+            .iter()
+            .all(|id| pair[1].legal_targets.contains(&TargetRef::Object(*id))));
+    }
+}
+
+fn choose(runner: &mut GameRunner, target: Option<TargetRef>) {
+    runner
+        .act(GameAction::ChooseTarget { target })
+        .expect("choose target");
+}
+
+fn choose_seats(runner: &mut GameRunner, picks: &[(PlayerId, Option<ObjectId>)]) {
+    for (seat, target) in picks {
+        let (offered, selection) = match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection {
+                target_slots,
+                selection,
+                ..
+            }
+            | WaitingFor::TargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => (target_slots, selection),
+            other => panic!("expected an object choice for {seat:?}, got {other:?}"),
+        };
+        assert!(
+            selection.current_slot % 2 == 1,
+            "player headers are automatic"
+        );
+        assert_eq!(
+            offered[selection.current_slot - 1].legal_targets,
+            [TargetRef::Player(*seat)]
+        );
+        choose(runner, target.map(TargetRef::Object));
+    }
+}
+
+fn announce_trigger(runner: &mut GameRunner) {
+    for _ in 0..16 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            return;
+        }
+        assert!(
+            !runner.state().stack.is_empty(),
+            "expected an ETB or chapter trigger"
+        );
+        pass(runner);
+    }
+    panic!("trigger did not announce targets");
+}
+
+fn targets(runner: &GameRunner, source: ObjectId) -> (ObjectId, Vec<TargetRef>) {
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == source)
+        .expect("ability on stack");
+    (
+        entry.id,
+        declared_targets_in_chain(entry.ability().expect("resolved ability payload")),
+    )
+}
+
+fn nils_scenario(empty_middle: bool) -> (GameScenario, ObjectId, [Option<ObjectId>; 3]) {
+    let mut scenario = table(3, Phase::PostCombatMain);
+    // Response mana must survive the transition to the end step.
+    for color in [
+        ManaColor::Blue,
+        ManaColor::Blue,
+        ManaColor::Red,
+        ManaColor::Red,
+    ] {
+        scenario.add_basic_land(P0, color);
+    }
+    let nils = printed(&mut scenario, P0, NILS, Zone::Battlefield);
+    let creatures = [
+        Some(bear(&mut scenario, P0)),
+        (!empty_middle).then(|| bear(&mut scenario, P1)),
+        Some(bear(&mut scenario, P2)),
+    ];
+    (scenario, nils, creatures)
+}
+
+fn enter_nils_end_step(scenario: GameScenario) -> GameRunner {
+    let mut runner = scenario.build();
+    runner.advance_to_end_step();
+    assert_eq!(runner.state().phase, Phase::End);
+    runner
+}
+
+fn setup_nils(
+    empty_middle: bool,
+    response: Option<&str>,
+) -> (
+    GameRunner,
+    ObjectId,
+    [Option<ObjectId>; 3],
+    Option<ObjectId>,
+) {
+    let (mut scenario, nils, creatures) = nils_scenario(empty_middle);
+    let response = response.map(|name| printed(&mut scenario, P0, name, Zone::Hand));
+    (enter_nils_end_step(scenario), nils, creatures, response)
+}
+
+fn counters(runner: &GameRunner, object: ObjectId) -> u32 {
+    runner.state().objects[&object]
+        .counters
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or_default()
+}
+
+fn all_nils_slots(runner: &GameRunner, nils: ObjectId, ids: [ObjectId; 3]) {
+    assert_slots(
+        runner,
+        &[(P0, &[nils, ids[0]]), (P1, &[ids[1]]), (P2, &[ids[2]])],
+    );
+}
+
+/// CR 101.4 + CR 603.3d: present seats in APNAP order to the trigger controller.
+#[test]
+fn nils_announces_apnap_slots_including_his_controller() {
+    let (mut runner, nils, ids, _) = setup_nils(false, None);
+    let ids = ids.map(Option::unwrap);
+    all_nils_slots(&runner, nils, ids);
+    choose_seats(
+        &mut runner,
+        &[(P0, Some(ids[0])), (P1, Some(ids[1])), (P2, Some(ids[2]))],
+    );
+    assert_eq!(targets(&runner, nils).1, ids.map(TargetRef::Object));
+    complete(&mut runner);
+    assert_eq!(ids.map(|id| counters(&runner, id)), [1, 1, 1]);
+}
+
+#[test]
+fn nils_can_decline_his_own_slot_and_skips_a_player_without_creatures() {
+    let (mut runner, nils, [own, _, other], _) = setup_nils(true, None);
+    let (own, other) = (own.unwrap(), other.unwrap());
+    assert_slots(&runner, &[(P0, &[own, nils]), (P2, &[other])]);
+    choose_seats(&mut runner, &[(P0, None), (P2, Some(other))]);
+    assert_eq!(targets(&runner, nils).1, [TargetRef::Object(other)]);
+    complete(&mut runner);
+    assert_eq!([counters(&runner, own), counters(&runner, other)], [0, 1]);
+}
+
+/// CR 115.1d: only object targets belong to the announced triggered ability.
+#[test]
+fn nils_rejects_a_cross_seat_choice() {
+    let (mut scenario, nils, ids) = nils_scenario(false);
+    let ids = ids.map(Option::unwrap);
+    let extras =
+        [P1, P2].map(|seat| printed(&mut scenario, seat, "Walking Corpse", Zone::Battlefield));
+    let mut runner = enter_nils_end_step(scenario);
+    assert_slots(
+        &runner,
+        &[
+            (P0, &[nils, ids[0]]),
+            (P1, &[ids[1], extras[0]]),
+            (P2, &[ids[2], extras[1]]),
+        ],
+    );
+    assert!(runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(ids[1]))
+        })
+        .is_err());
+    choose(&mut runner, Some(TargetRef::Object(nils)));
+    choose_seats(&mut runner, &[(P1, Some(ids[1])), (P2, Some(ids[2]))]);
+    assert_eq!(
+        targets(&runner, nils).1,
+        [nils, ids[1], ids[2]].map(TargetRef::Object)
+    );
+    complete(&mut runner);
+    assert_eq!(counters(&runner, ids[0]), 0);
+    assert_eq!(counters(&runner, nils), 1);
+}
+
+#[test]
+fn nils_loses_a_target_that_changes_controller() {
+    let (mut runner, nils, ids, ray) = setup_nils(false, Some("Ray of Command"));
+    let ids = ids.map(Option::unwrap);
+    all_nils_slots(&runner, nils, ids);
+    choose_seats(
+        &mut runner,
+        &[(P0, Some(ids[0])), (P1, Some(ids[1])), (P2, Some(ids[2]))],
+    );
+    runner.cast(ray.unwrap()).target_object(ids[2]).commit();
+    complete(&mut runner);
+    assert_eq!(runner.state().objects[&ids[2]].controller, P0);
+    assert_eq!(ids.map(|id| counters(&runner, id)), [1, 1, 0]);
+}
+
+#[test]
+fn nils_keeps_other_targets_after_a_player_concedes() {
+    let (mut runner, nils, ids, _) = setup_nils(false, None);
+    let ids = ids.map(Option::unwrap);
+    all_nils_slots(&runner, nils, ids);
+    choose_seats(
+        &mut runner,
+        &[(P0, Some(ids[0])), (P1, Some(ids[1])), (P2, Some(ids[2]))],
+    );
+    let departure = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes");
+    assert!(departure
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::PlayerEliminated { player_id: P1, .. })));
+    // CR 800.4a: this engine represents the departed owner's cards in exile.
+    assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Exile);
+    complete(&mut runner);
+    assert_eq!(
+        [counters(&runner, ids[0]), counters(&runner, ids[2])],
+        [1, 1]
+    );
+}
+
+#[test]
+fn nils_all_declined_resolves_but_all_illegal_does_not() {
+    for decline in [true, false] {
+        let (mut runner, nils, ids, bolt) = setup_nils(false, Some("Lightning Bolt"));
+        let ids = ids.map(Option::unwrap);
+        all_nils_slots(&runner, nils, ids);
+        choose_seats(
+            &mut runner,
+            &[(P0, (!decline).then_some(ids[0])), (P1, None), (P2, None)],
+        );
+        let (trigger, announced) = targets(&runner, nils);
+        assert_eq!(announced.is_empty(), decline);
+        if !decline {
+            runner.cast(bolt.unwrap()).target_object(ids[0]).commit();
+            for _ in 0..16 {
+                if runner.state().objects[&ids[0]].zone == Zone::Graveyard {
+                    break;
+                }
+                pass(&mut runner);
+            }
+            assert_eq!(runner.state().objects[&ids[0]].zone, Zone::Graveyard);
+        }
+        // CR 608.2b: these two terminal paths both emit StackResolved, and
+        // declining every target skips the counter instruction. Read the
+        // same revalidation/fizzle authorities the stack uses before passing.
+        let state = runner.state();
+        let ability = state
+            .stack
+            .iter()
+            .find(|entry| entry.id == trigger)
+            .and_then(|entry| entry.ability())
+            .expect("Nils is still on the stack");
+        let validated = validate_targets_in_chain(state, ability);
+        let legal = declared_targets_in_chain(&validated);
+        assert!(legal.is_empty());
+        assert_eq!(check_fizzle(&announced, &legal), !decline);
+
+        let events = complete(&mut runner);
+        assert!(events.iter().any(
+            |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == trigger)
+        ));
+        assert_eq!(ids.map(|id| counters(&runner, id)), [0, 0, 0]);
+    }
+}
+
+/// CR 115.7d: existing targets may stay unchanged, but a replacement must be legal.
+#[test]
+fn nils_deflecting_swat_keeps_the_announced_seat_binding() {
+    let (mut scenario, nils, ids) = nils_scenario(false);
+    let ids = ids.map(Option::unwrap);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let replacement = printed(&mut scenario, P2, "Walking Corpse", Zone::Battlefield);
+    let ray = printed(&mut scenario, P0, "Ray of Command", Zone::Hand);
+    let swat = printed(&mut scenario, P0, "Deflecting Swat", Zone::Hand);
+    let mut runner = enter_nils_end_step(scenario);
+    assert_slots(
+        &runner,
+        &[
+            (P0, &[nils, ids[0]]),
+            (P1, &[ids[1]]),
+            (P2, &[ids[2], replacement]),
+        ],
+    );
+    choose_seats(
+        &mut runner,
+        &[(P0, Some(ids[0])), (P1, Some(ids[1])), (P2, Some(ids[2]))],
+    );
+    let trigger = targets(&runner, nils).0;
+    runner.cast(ray).target_object(ids[2]).commit();
+    for _ in 0..16 {
+        if runner.state().objects[&ids[2]].controller == P0 {
+            break;
+        }
+        pass(&mut runner);
+    }
+    assert_eq!(runner.state().objects[&ids[2]].controller, P0);
+    assert_eq!(targets(&runner, nils).0, trigger);
+    runner.cast(swat).target_object(trigger).commit();
+    for _ in 0..16 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                pass(&mut runner);
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept Swat");
+            }
+            WaitingFor::RetargetChoice { .. } => break,
+            ref other => panic!("unexpected Swat state {other:?}"),
+        }
+    }
+    let WaitingFor::RetargetChoice {
+        current_targets,
+        slot_pools,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("Swat must ask for new targets");
+    };
+    assert_eq!(current_targets, &ids.map(TargetRef::Object));
+    assert!(slot_pools[2].contains(&TargetRef::Object(replacement)));
+    assert!(!slot_pools[2].contains(&TargetRef::Object(nils)));
+    assert!(!slot_pools[2].contains(&TargetRef::Object(ids[2])));
+    assert!(runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![None, None, Some(TargetRef::Object(nils))],
+        })
+        .is_err());
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![None, None, Some(TargetRef::Object(replacement))],
+        })
+        .expect("retarget to a creature controlled by the same seat");
+    complete(&mut runner);
+    assert_eq!(counters(&runner, replacement), 1);
+    assert_eq!(counters(&runner, nils), 0);
+    assert_eq!(ids.map(|id| counters(&runner, id)), [1, 1, 0]);
+}
+
+fn saga_table(name: &str, response_name: &str) -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]) {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let saga = printed(&mut scenario, P0, name, Zone::Hand);
+    let response = printed(&mut scenario, P0, response_name, Zone::Hand);
+    let creatures = [bear(&mut scenario, P0), bear(&mut scenario, P1)];
+    if name == VAULT_13 {
+        for player in [P0, P1] {
+            printed(
+                &mut scenario,
+                player,
+                "Seal of Cleansing",
+                Zone::Battlefield,
+            );
+        }
+    }
+    let mut runner = scenario.build();
+    cast(&mut runner, saga);
+    announce_trigger(&mut runner);
+    (runner, saga, response, creatures)
+}
+
+fn announce_two_targets(
+    runner: &mut GameRunner,
+    saga: ObjectId,
+    creatures: [ObjectId; 2],
+) -> ObjectId {
+    choose_seats(
+        runner,
+        &[(P0, Some(creatures[0])), (P1, Some(creatures[1]))],
+    );
+    let (id, targets) = targets(runner, saga);
+    assert_eq!(targets, creatures.map(TargetRef::Object));
+    id
+}
+
+fn zones(runner: &GameRunner, ids: [ObjectId; 2]) -> [Zone; 2] {
+    ids.map(|id| runner.state().objects[&id].zone)
+}
+
+fn assert_no_exile(runner: &GameRunner, ids: [ObjectId; 2], events: &[GameEvent]) {
+    assert_eq!(zones(runner, ids), [Zone::Battlefield; 2]);
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, to: Zone::Exile, .. } if ids.contains(object_id)
+    )));
+}
+
+/// CR 610.3c + CR 400.7: cards return as new objects controlled by their owners.
+#[test]
+fn helvault_returns_both_targets_under_their_owners_control() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let saga = printed(&mut scenario, P0, HELVAULT, Zone::Hand);
+    let remove = printed(&mut scenario, P0, "Disenchant", Zone::Hand);
+    let steal = printed(&mut scenario, P0, "Act of Treason", Zone::Hand);
+    let creatures = [bear(&mut scenario, P1), bear(&mut scenario, P1)];
+    let mut runner = scenario.build();
+    runner.cast(steal).target_object(creatures[0]).commit();
+    complete(&mut runner);
+    assert_eq!(runner.state().objects[&creatures[0]].controller, P0);
+    cast(&mut runner, saga);
+    announce_trigger(&mut runner);
+    assert_slots(&runner, &[(P0, &[creatures[0]]), (P1, &[creatures[1]])]);
+    announce_two_targets(&mut runner, saga, creatures);
+    complete(&mut runner);
+    assert_eq!(zones(&runner, creatures), [Zone::Exile; 2]);
+    let exile_incarnations = creatures.map(|id| runner.state().objects[&id].incarnation);
+    runner.cast(remove).target_object(saga).commit();
+    complete(&mut runner);
+    assert_eq!(zones(&runner, creatures), [Zone::Battlefield; 2]);
+    for (id, old_incarnation) in creatures.into_iter().zip(exile_incarnations) {
+        assert_eq!(runner.state().objects[&id].controller, P1);
+        assert_ne!(runner.state().objects[&id].incarnation, old_incarnation);
+    }
+}
+
+/// CR 610.3b: a leave event that already occurred prevents the initial exile.
+#[test]
+fn helvault_exiles_nothing_if_removed_before_chapter_resolution() {
+    let (mut runner, saga, remove, creatures) = saga_table(HELVAULT, "Disenchant");
+    assert_slots(&runner, &[(P0, &[creatures[0]]), (P1, &[creatures[1]])]);
+    let chapter = announce_two_targets(&mut runner, saga, creatures);
+    runner.cast(remove).target_object(saga).commit();
+    for _ in 0..16 {
+        if runner.state().objects[&saga].zone == Zone::Graveyard {
+            break;
+        }
+        pass(&mut runner);
+    }
+    assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
+    assert!(runner.state().stack.iter().any(|entry| entry.id == chapter));
+    let events = complete(&mut runner);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::SagaChapterAbilityResolved { saga: context, chapter: 1, .. }
+            if context.identity.reference.object_id == saga
+    )));
+    assert_no_exile(&runner, creatures, &events);
+}
+
+#[test]
+fn helvault_returning_as_a_new_saga_does_not_rearm_the_old_chapter() {
+    let (mut runner, saga, flicker, creatures) = saga_table(HELVAULT, "Flicker of Fate");
+    assert_slots(&runner, &[(P0, &[creatures[0]]), (P1, &[creatures[1]])]);
+    let chapter = announce_two_targets(&mut runner, saga, creatures);
+    let incarnation = runner.state().objects[&saga].incarnation;
+    runner.cast(flicker).target_object(saga).commit();
+    announce_trigger(&mut runner);
+    assert_eq!(runner.state().objects[&saga].zone, Zone::Battlefield);
+    assert_ne!(runner.state().objects[&saga].incarnation, incarnation);
+    assert!(runner.state().stack.iter().any(|entry| entry.id == chapter));
+    choose_seats(&mut runner, &[(P0, None), (P1, None)]);
+    let events = complete(&mut runner);
+    assert!(events.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == chapter)
+    ));
+    assert_no_exile(&runner, creatures, &events);
+}
+
+/// CR 704.5d: a token that left the battlefield ceases to exist.
+#[test]
+fn helvault_cannot_return_an_exiled_token() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let saga = printed(&mut scenario, P0, HELVAULT, Zone::Hand);
+    let remove = printed(&mut scenario, P0, "Disenchant", Zone::Hand);
+    let raise = printed(&mut scenario, P0, "Raise the Alarm", Zone::Hand);
+    let opponent = bear(&mut scenario, P1);
+    let mut runner = scenario.build();
+    cast(&mut runner, raise);
+    complete(&mut runner);
+    let tokens: Vec<_> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.controller == P0 && obj.is_token)
+        .map(|obj| obj.id)
+        .collect();
+    assert_eq!(tokens.len(), 2);
+
+    cast(&mut runner, saga);
+    announce_trigger(&mut runner);
+    assert_slots(&runner, &[(P0, &tokens), (P1, &[opponent])]);
+    announce_two_targets(&mut runner, saga, [tokens[0], opponent]);
+    complete(&mut runner);
+    assert!(!runner.state().objects.contains_key(&tokens[0]));
+    assert_eq!(runner.state().objects[&opponent].zone, Zone::Exile);
+    runner.cast(remove).target_object(saga).commit();
+    complete(&mut runner);
+    assert!(!runner.state().objects.contains_key(&tokens[0]));
+    assert_eq!(runner.state().objects[&tokens[1]].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&opponent].zone, Zone::Battlefield);
+}
+
+fn vault_13_announce(
+    runner: &mut GameRunner,
+    saga: ObjectId,
+    creatures: [ObjectId; 2],
+) -> [ObjectId; 2] {
+    let seals = [P0, P1].map(|player| {
+        runner
+            .state()
+            .objects
+            .values()
+            .find(|obj| obj.controller == player && obj.name == "Seal of Cleansing")
+            .expect("enchantment for target choice")
+            .id
+    });
+    assert_slots(
+        runner,
+        &[
+            (P0, &[creatures[0], seals[0]]),
+            (P1, &[creatures[1], seals[1]]),
+        ],
+    );
+    let choices = [seals[0], creatures[1]];
+    announce_two_targets(runner, saga, choices);
+    choices
+}
+
+#[test]
+fn vault_13_exiles_either_type_per_player_and_excludes_itself() {
+    let (mut runner, saga, remove, creatures) = saga_table(VAULT_13, "Disenchant");
+    let choices = vault_13_announce(&mut runner, saga, creatures);
+    complete(&mut runner);
+    assert_eq!(zones(&runner, choices), [Zone::Exile; 2]);
+    runner.cast(remove).target_object(saga).commit();
+    complete(&mut runner);
+    assert_eq!(zones(&runner, choices), [Zone::Battlefield; 2]);
+}
+
+#[test]
+fn vault_13_exiles_nothing_if_removed_in_response() {
+    let (mut runner, saga, remove, creatures) = saga_table(VAULT_13, "Disenchant");
+    let choices = vault_13_announce(&mut runner, saga, creatures);
+    let chapter = targets(&runner, saga).0;
+    runner.cast(remove).target_object(saga).commit();
+    for _ in 0..16 {
+        if runner.state().objects[&saga].zone == Zone::Graveyard {
+            break;
+        }
+        pass(&mut runner);
+    }
+    assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
+    assert!(runner.state().stack.iter().any(|entry| entry.id == chapter));
+    let events = complete(&mut runner);
+    assert_no_exile(&runner, choices, &events);
+}
+
+fn assert_targets_then_move(name: &str, trigger: bool, destination: Zone) {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let spell = printed(&mut scenario, P0, name, Zone::Hand);
+    let creatures = [bear(&mut scenario, P0), bear(&mut scenario, P1)];
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    if trigger {
+        announce_trigger(&mut runner);
+    }
+    assert_slots(&runner, &[(P0, &[creatures[0]]), (P1, &[creatures[1]])]);
+    announce_two_targets(&mut runner, spell, creatures);
+    complete(&mut runner);
+    assert_eq!(zones(&runner, creatures), [destination; 2]);
+}
+
+#[test]
+fn junker_announces_each_players_creature_to_destroy() {
+    assert_targets_then_move(JUNKER, true, Zone::Graveyard);
+}
+
+#[test]
+fn absence_announces_each_players_permanent_to_exile() {
+    assert_targets_then_move(ABSENCE, false, Zone::Exile);
+}
+
+#[test]
+fn fenric_chapter_one_announces_each_players_creature_to_destroy() {
+    assert_targets_then_move(FENRIC, true, Zone::Graveyard);
+}
+
+#[test]
+fn desecrate_reality_still_announces_only_opponent_slots() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let spell = printed(&mut scenario, P0, DESECRATE, Zone::Hand);
+    let creatures = [
+        bear(&mut scenario, P0),
+        bear(&mut scenario, P1),
+        bear(&mut scenario, P2),
+    ];
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    assert_slots(&runner, &[(P1, &[creatures[1]]), (P2, &[creatures[2]])]);
+    choose_seats(
+        &mut runner,
+        &[(P1, Some(creatures[1])), (P2, Some(creatures[2]))],
+    );
+    complete(&mut runner);
+    assert_eq!(
+        creatures.map(|id| runner.state().objects[&id].zone),
+        [Zone::Battlefield, Zone::Exile, Zone::Exile]
+    );
+}

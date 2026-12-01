@@ -6584,13 +6584,43 @@ pub(super) fn parse_for_each_multiplier_prefix(text: &str) -> Option<QuantityExp
     parse_for_each_clause_expr(clause_lower.trim_end_matches('.').trim())
 }
 
-pub(super) fn parse_for_each_opponent_target_fanout_clause(
+/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice before the
+/// player-subject peel. The normal fanout branch commits the clause later.
+pub(super) fn probe_each_player_target_fanout<'a>(
+    text: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, MultiTargetSpec)> {
+    let ((), body) = nom_on_lower(text, &text.to_lowercase(), |input| {
+        value((), tag("for each player, ")).parse(input)
+    })?;
+    // The verb-level strip also accepts counts on untargeted objects.
+    // Require the target article in the original body before peeling it.
+    let optional_target = scan_fanout_target_spec(body, is_optional_single_target)?;
+    let (stripped, spec) = strip_any_number_quantifier(body);
+    let spec = spec.unwrap_or(optional_target);
+    if !is_optional_single_target(&spec) {
+        return None;
+    }
+    let mut scratch = ctx.clone();
+    scratch.relative_player_scope = Some(ControllerRef::TargetPlayer);
+    let clause = parse_effect_clause(&stripped, &mut scratch);
+    is_per_player_target_fanout_clause(&clause, &PlayerFilter::All).then_some((body, spec))
+}
+
+fn is_optional_single_target(spec: &MultiTargetSpec) -> bool {
+    spec.min_is_fixed_zero() && spec.max == Some(QuantityExpr::Fixed { value: 1 })
+}
+
+pub(super) fn parse_for_each_player_target_fanout_clause(
     text: &str,
     repeat_for: Option<&QuantityExpr>,
     stripped_multi_target: Option<&MultiTargetSpec>,
+    each_player_admission: Option<&MultiTargetSpec>,
     ctx: &ParseContext,
 ) -> Option<(ParsedEffectClause, MultiTargetSpec, ParseContext)> {
-    if !matches!(
+    let population = if each_player_admission.is_some() {
+        PlayerFilter::All
+    } else if matches!(
         repeat_for,
         Some(QuantityExpr::Ref {
             qty: QuantityRef::PlayerCount {
@@ -6598,35 +6628,39 @@ pub(super) fn parse_for_each_opponent_target_fanout_clause(
             }
         })
     ) {
+        PlayerFilter::Opponent
+    } else {
         return None;
-    }
+    };
 
     let mut scoped_ctx = ctx.clone();
     scoped_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
     let clause = parse_effect_clause(text, &mut scoped_ctx);
-    if !is_per_opponent_target_fanout_clause(&clause) {
+    if !is_per_player_target_fanout_clause(&clause, &population) {
         return None;
     }
 
     Some((
         clause,
         MultiTargetSpec::bounded_expr(
-            stripped_multi_target
+            each_player_admission
+                .or(stripped_multi_target)
                 .map(|spec| spec.min.clone())
                 .unwrap_or_else(|| QuantityExpr::Fixed {
                     value: per_opponent_target_fanout_min(text) as i32,
                 }),
             QuantityExpr::Ref {
-                qty: QuantityRef::PlayerCount {
-                    filter: PlayerFilter::Opponent,
-                },
+                qty: QuantityRef::PlayerCount { filter: population },
             },
         ),
         scoped_ctx,
     ))
 }
 
-fn is_per_opponent_target_fanout_clause(clause: &ParsedEffectClause) -> bool {
+fn is_per_player_target_fanout_clause(
+    clause: &ParsedEffectClause,
+    population: &PlayerFilter,
+) -> bool {
     if matches!(
         clause.effect,
         Effect::Choose { .. } | Effect::ChooseCard { .. } | Effect::TargetOnly { .. }
@@ -6636,7 +6670,8 @@ fn is_per_opponent_target_fanout_clause(clause: &ParsedEffectClause) -> bool {
     clause.effect.target_filter().is_some_and(|filter| {
         target_filter_controller_ref(filter) == Some(ControllerRef::TargetPlayer)
             && (target_filter_is_single_object_target(filter)
-                || target_filter_is_explicit_target_player_graveyard_card(filter))
+                || (*population == PlayerFilter::Opponent
+                    && target_filter_is_explicit_target_player_graveyard_card(filter)))
     })
 }
 
@@ -6708,23 +6743,23 @@ pub(crate) fn target_filter_is_single_object_target(filter: &TargetFilter) -> bo
 /// "we don't recognize any number of" — is what keeps resource-count phrases
 /// from becoming optional target slots.
 fn per_opponent_target_fanout_min(text: &str) -> usize {
+    usize::from(scan_fanout_target_spec(text, MultiTargetSpec::min_is_fixed_zero).is_none())
+}
+
+fn scan_fanout_target_spec(
+    text: &str,
+    accepts: impl Fn(&MultiTargetSpec) -> bool,
+) -> Option<MultiTargetSpec> {
     let lower = text.to_ascii_lowercase();
-    let found_optional_target_slot =
-        nom_primitives::scan_at_word_boundaries(lower.as_str(), |input| {
-            match strip_optional_target_prefix(input) {
-                (rest, Some(spec)) if spec.min_is_fixed_zero() => Ok((rest, ())),
-                _ => Err(nom::Err::Error(OracleError::new(
-                    input,
-                    nom::error::ErrorKind::Fail,
-                ))),
-            }
-        })
-        .is_some();
-    if found_optional_target_slot {
-        0
-    } else {
-        1
-    }
+    nom_primitives::scan_at_word_boundaries(lower.as_str(), |input| {
+        match strip_optional_target_prefix(input) {
+            (rest, Some(spec)) if accepts(&spec) => Ok((rest, spec)),
+            _ => Err(nom::Err::Error(OracleError::new(
+                input,
+                nom::error::ErrorKind::Fail,
+            ))),
+        }
+    })
 }
 
 /// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base

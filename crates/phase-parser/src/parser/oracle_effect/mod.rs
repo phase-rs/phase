@@ -53,7 +53,7 @@ use lower::{
     extract_put_counter_multi_target, extract_remove_counter_multi_target,
     extract_switch_pt_multi_target, instruction_spine_is_continuation, is_token_creating_effect,
     parse_contextual_bare_card_aggregate, parse_damage_player_scope,
-    parse_for_each_opponent_target_fanout_clause, rebind_clause_recipients_with,
+    parse_for_each_player_target_fanout_clause, rebind_clause_recipients_with,
     rebind_decline_body_recipient, rebind_subject_only_body_recipient,
     rewrite_else_parent_target_to_self_ref, scan_until_next_same_source_exile_invalidation,
     split_difference_repeat_suffix, strip_any_number_quantifier, strip_each_player_subject,
@@ -55261,25 +55261,36 @@ fn parse_effect_chain_ir_body(
             // conditional strip ("a number of times equal to the difference").
             .or(difference_repeat.map(RepeatCount::sequential))
             .or_else(|| pending_repeat_for.take().map(RepeatCount::sequential));
+        let (each_player_fanout_body, each_player_fanout_spec) = match early_player_scope {
+            None => lower::probe_each_player_target_fanout(&text, ctx)
+                .map_or((None, None), |(body, spec)| {
+                    (Some(body.to_string()), Some(spec))
+                }),
+            Some(_) => (None, None),
+        };
         let owner_relative_player_scope = chain_parent_target_owner_scope_for_chunk
             .zip(strip_owner_relative_each_other_player_subject(&text));
-        let (player_scope, text, subject_worded_exile) =
-            match (early_player_scope, owner_relative_player_scope) {
-                (Some(scope), _) => (Some(scope), text, false),
-                (None, Some((scope, stripped))) => (Some(scope), stripped.to_string(), true),
-                (None, None) => {
-                    let subject_worded = nom_on_lower(&text, &text.to_lowercase(), |i| {
-                        value((), tag("each ")).parse(i)
-                    })
-                    .is_some();
-                    let (scope, stripped) = super::clause_shell::peel_player_scope_subject(
-                        &text,
-                        chain_prior_targeted_player(builder.clauses()),
-                    );
-                    let subject_worded_exile = subject_worded && scope.is_some();
-                    (scope, stripped, subject_worded_exile)
-                }
-            };
+        let (player_scope, text, subject_worded_exile) = match (
+            early_player_scope,
+            owner_relative_player_scope,
+            each_player_fanout_body,
+        ) {
+            (Some(scope), _, _) => (Some(scope), text, false),
+            (None, Some((scope, stripped)), _) => (Some(scope), stripped.to_string(), true),
+            (None, None, Some(body)) => (None, body, false),
+            (None, None, None) => {
+                let subject_worded = nom_on_lower(&text, &text.to_lowercase(), |i| {
+                    value((), tag("each ")).parse(i)
+                })
+                .is_some();
+                let (scope, stripped) = super::clause_shell::peel_player_scope_subject(
+                    &text,
+                    chain_prior_targeted_player(builder.clauses()),
+                );
+                let subject_worded_exile = subject_worded && scope.is_some();
+                (scope, stripped, subject_worded_exile)
+            }
+        };
         let pending_player_scope_for_clause = pending_player_scope.take();
         let carried_player_scope = if player_scope.is_none()
             && !sequence::starts_clause_text(&text)
@@ -56884,10 +56895,11 @@ fn parse_effect_chain_ir_body(
                     repeat_for.or(suffix_repeat_for.map(RepeatCount::sequential)),
                 )
             } else if let Some((fanout_clause, fanout_spec, fanout_ctx)) =
-                parse_for_each_opponent_target_fanout_clause(
+                parse_for_each_player_target_fanout_clause(
                     &text_no_qty,
                     repeat_for.as_ref().map(RepeatCount::count),
                     multi_target.as_ref(),
+                    each_player_fanout_spec.as_ref(),
                     ctx,
                 )
             {
