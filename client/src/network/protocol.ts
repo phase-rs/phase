@@ -1002,9 +1002,32 @@ export function validateMessage(raw: unknown): P2PMessage {
   if (typeof raw !== "object" || raw === null || !("type" in raw)) {
     throw new Error("Invalid message: missing type field");
   }
-  const msg = raw as { type: string };
+  const msg = raw as { type: string; requestId?: unknown; completedRequestId?: unknown };
   if (!VALID_TYPES.has(msg.type)) {
     throw new Error(`Invalid message type: ${msg.type}`);
+  }
+  switch (msg.type) {
+    case "action":
+    case "interaction":
+    case "state_update":
+    case "state_withheld":
+    case "state_ack":
+    case "action_rejected":
+    case "action_failed":
+    case "action_noop":
+    case "preview_mana_payment":
+    case "mana_payment_preview":
+    case "mana_payment_preview_rejected":
+    case "mana_payment_preview_failed":
+      // Completion receipts must survive JSON round trips with value identity.
+      // Interaction previews have a separate, string-valued request ID contract.
+      for (const field of ["requestId", "completedRequestId"] as const) {
+        const id = msg[field];
+        if (id !== undefined && (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)) {
+          throw new Error(`Invalid message: ${field} must be a positive safe integer`);
+        }
+      }
+      break;
   }
   return raw as P2PMessage;
 }

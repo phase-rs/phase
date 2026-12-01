@@ -23,6 +23,7 @@ import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { PEER_CONNECT_OPTIONS } from "../../network/connection";
 import { WIRE_PROTOCOL_VERSION, encodeWireMessage, type P2PMessage } from "../../network/protocol";
+import type * as Protocol from "../../network/protocol";
 import { buildGameObject } from "../../test/factories/gameObjectFactory";
 import { p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
@@ -59,7 +60,7 @@ vi.mock("../../network/protocol", async (orig) => {
       return out;
     }),
     decodeWireMessage: async (bytes: Uint8Array) => {
-      if (bytes[0] !== SENTINEL) throw new Error(`unexpected wire format: 0x${bytes[0].toString(16)}`);
+      if (bytes[0] !== SENTINEL) return real.decodeWireMessage(bytes);
       return real.validateMessage(JSON.parse(new TextDecoder().decode(bytes.subarray(1))));
     },
   };
@@ -4779,6 +4780,58 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     }
   });
+
+  it.each(["action", "interaction"] as const)(
+    "drops malformed %s request IDs through the real wire decoder without retaining redelivery",
+    async (type) => {
+      const { adapter, emitConnection } = makeHost(2);
+      const wire = await vi.importActual<typeof Protocol>("../../network/protocol");
+      try {
+        await adapter.initialize();
+        const peer = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } } });
+        await adapter.initializeGame();
+        peer.sent.length = 0;
+        mockSubmitAction.mockClear();
+        mocks.submitInteraction.mockClear();
+        const payload = type === "action"
+          ? { type, senderPlayerId: 1, action: { type: "PassPriority" } }
+          : {
+              type, senderPlayerId: 1,
+              submission: {
+                interactionId: "decision",
+                response: { type: "choose", data: { choiceId: "pass" } },
+              },
+            };
+        for (const requestId of [{ id: 41 }, [41], null, "41", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+          const bytes = await wire.encodeWireMessage({ ...payload, requestId } as unknown as P2PMessage);
+          expect(bytes[0]).toBe(0); // Real raw envelope, not the suite's sentinel codec.
+          await peer.simulateData(bytes);
+        }
+        expect(mockSubmitAction).not.toHaveBeenCalled();
+        expect(mocks.submitInteraction).not.toHaveBeenCalled();
+        expect(await peer.getSentMessages()).toEqual([]);
+
+        // Positive reach guard: the same seated peer and payload are admitted
+        // with a scalar ID, answered, and ACKed by the production host handler.
+        await peer.simulateData(await wire.encodeWireMessage({
+          ...payload, requestId: Number.MAX_SAFE_INTEGER,
+        } as unknown as P2PMessage));
+        expect(type === "action" ? mockSubmitAction : mocks.submitInteraction).toHaveBeenCalledOnce();
+        expect(await peer.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update", requestId: Number.MAX_SAFE_INTEGER,
+        }));
+        expect(peer.acksSent).toContainEqual(expect.objectContaining({
+          type: "state_ack", completedRequestId: Number.MAX_SAFE_INTEGER,
+        }));
+        peer.sent.length = 0;
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(((await peer.getSentMessages()) as P2PMessage[])
+          .filter((frame) => frame.type === "state_update" || frame.type === "state_withheld")).toEqual([]);
+      } finally {
+        adapter.dispose();
+      }
+    },
+  );
 
   it("recovers a WASM command after losing its reply and first recovery, ACKing only the later state", async () => {
     const { adapter, emitConnection } = makeHost(3);
@@ -10554,8 +10607,8 @@ describe("P2PHostAdapter — per-guest eventual state delivery", () => {
       type: "guest_deck",
       deckData: { player: { main_deck: [], sideboard: [] } },
     });
-    // `validateMessage` checks type membership only — no frame's fields are
-    // validated anywhere on the decode path — so this arrives verbatim.
+    // `validateMessage` validates identity fields but not `revision`, so this
+    // malformed revision arrives verbatim.
     await guest.simulateData({ type: "state_ack", revision: "not-a-number" });
 
     await adapter.initializeGame();

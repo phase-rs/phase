@@ -2308,6 +2308,18 @@ export class P2PHostAdapter implements EngineAdapter {
     return result;
   }
 
+  /** Engine validation still runs for no-ops, but an action with no publication
+   * must not supersede the transition that owes the final board and terminal. */
+  private async applyBrowserAction(action: GameAction, actor: PlayerId): Promise<BrowserTransition> {
+    const operation = () => this.nativeBridge
+      ? this.nativeBridge.submitAction(action, actor)
+      : this.wasm.submitAction(action, actor);
+    if (isZeroCountDebugCreate(action)) {
+      return { result: await operation(), generation: this.browserMutationGeneration };
+    }
+    return this.applyBrowserMutation(operation);
+  }
+
   /**
    * Single authority for stamping ordinary browser-host gameplay mutations.
    * The operation is awaited first, so rejected/stale/error calls never move
@@ -3516,9 +3528,7 @@ export class P2PHostAdapter implements EngineAdapter {
         true,
       );
     }
-    const transition = await this.applyBrowserMutation(() => this.nativeBridge
-      ? this.nativeBridge.submitAction(action, actor)
-      : this.wasm.submitAction(action, actor));
+    const transition = await this.applyBrowserAction(action, actor);
     if (isZeroCountDebugCreate(action)) return transition.result;
     await this.broadcastStateUpdate(transition);
     await this.runAiLoop();
@@ -4155,7 +4165,13 @@ export class P2PHostAdapter implements EngineAdapter {
       this.restoreRewoundSeats(closingSnapshot);
       this.announceTakeback(resolvedTakebackEvent(takeback));
     }
-    await this.commitTerminalIfComplete(closingSnapshot, revision, terminalReason);
+    // An overtaken publication may have projected the current final board,
+    // but it does not own the finishing transition's completion. Only that
+    // transition's queued publication may commit the terminal revision, after
+    // claiming and sending its answer. Re-check AFTER the async snapshot read.
+    if (transition.generation === this.browserMutationGeneration) {
+      await this.commitTerminalIfComplete(closingSnapshot, revision, terminalReason);
+    }
   }
 
   /**
@@ -4201,8 +4217,7 @@ export class P2PHostAdapter implements EngineAdapter {
    * seed always lands first.
    *
    * `revision` arrives from a remote peer, so it is validated HERE, at the
-   * trust boundary: `validateMessage` checks only type membership, and no
-   * field on any frame is validated anywhere on the decode path. An
+   * trust boundary. The decoder validates completion IDs, not revisions. An
    * unvalidated `1e9` would make the lag clause false forever and strand the
    * seat permanently — this bug's own symptom from a single frame.
    *
@@ -5076,9 +5091,7 @@ export class P2PHostAdapter implements EngineAdapter {
           // tag with the authenticated session identity — the wire payload
           // is untrusted. This is the defense-in-depth that makes the engine
           // guard meaningful for P2P.
-          transition = await this.applyBrowserMutation(() => this.nativeBridge
-            ? this.nativeBridge.submitAction(msg.action, pid)
-            : this.wasm.submitAction(msg.action, pid));
+          transition = await this.applyBrowserAction(msg.action, pid);
         } catch (err) {
           this.abandonSettlementEcho(ingress);
           // The engine refused the action: nothing applied, so this — and only
