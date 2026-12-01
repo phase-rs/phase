@@ -2489,8 +2489,10 @@ pub fn all_preventing_player_protection_qualities(
 /// records an exit snapshot for every departure from Battlefield, Exile, and
 /// Graveyard, and for a Stack departure unless the incarnation already has
 /// one, so `NameOnly` with a live storage object of a different incarnation
-/// means the pinned incarnation left a hidden zone (hand or library) and never
-/// had a controller. The storage object under the same
+/// means no exit snapshot exists for the pinned incarnation: it left a zone
+/// `capture_exit_lki` does not record (the witnessed case is a Channel card
+/// discarded from hand), so its controller cannot be read. The storage object
+/// under the same
 /// `ObjectId` is the same card, whose owner never changes, so a pinned hand
 /// incarnation reanimated by Shallow Grave in response to its Channel ability
 /// still answers with its owner.
