@@ -1771,7 +1771,6 @@ face = [
   { key = "rangers of ithilien", class = "dropped_qualifier", clauses = ["When this creature enters, gain control of up to one target creature with lesser power for as long as you control this creature."] },
   { key = "rankle and torbran", class = "dropped_qualifier", clauses = ["Whenever Rankle and Torbran deals combat damage to a player or battle, choose any number —", "If a source would deal damage to a player or battle this turn, it deals that much damage plus 2 instead."] },
   { key = "rankle, master of pranks", class = "wrong_count", clauses = ["Whenever Rankle deals combat damage to a player, choose any number —"] },
-  { key = "ransack", class = "missing_effect", clauses = ["Put any number of them on the bottom of that library in any order and the rest on top of the library in any order."] },
   { key = "rare-b-gone", class = "dropped_qualifier", clauses = ["Each player sacrifices all permanents that are rare or mythic rare", "and discards all cards that are rare or mythic rare."] },
   { key = "rasaad, radiant monk", class = "wrong_duration", clauses = ["When this creature specializes, target creature card exiled with this creature perpetually loses all abilities and has base power and toughness 1/1."] },
   { key = "rashmi, eternities crafter", class = "condition_wrong", clauses = ["You may cast it without paying its mana cost if it's a spell with lesser mana value."] },

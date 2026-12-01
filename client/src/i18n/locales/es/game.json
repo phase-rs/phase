@@ -1978,6 +1978,14 @@
       "moveLeft": "Mover a la izquierda",
       "moveRight": "Mover a la derecha"
     },
+    "libraryArrangement": {
+      "title": "Ordenar cartas de la biblioteca",
+      "subtitle": "Mueve cartas entre las pilas y ordena cada pila de la primera a la última.",
+      "library": "Biblioteca de {{player}}",
+      "moveEarlier": "Mover antes",
+      "moveToTop": "Mover arriba",
+      "moveToBottom": "Mover abajo"
+    },
     "heroEvent": {
       "chromeOverload": {
         "title": "Chrome Dome's Overload",
