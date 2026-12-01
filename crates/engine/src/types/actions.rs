@@ -148,6 +148,13 @@ pub enum OutsideGameSelection {
     Companion,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LibraryTopArrangement {
+    pub holder: PlayerId,
+    pub top: Vec<ObjectId>,
+    pub bottom: Vec<ObjectId>,
+}
+
 #[derive(
     Debug, Clone, PartialEq, Serialize, Deserialize, strum::IntoStaticStr, strum::EnumDiscriminants,
 )]
@@ -316,6 +323,9 @@ pub enum GameAction {
     /// pin is absent).
     UnspendPoolMana {
         pip_id: ManaPipId,
+    },
+    ArrangeLibraryTop {
+        arrangements: Vec<LibraryTopArrangement>,
     },
     SelectCards {
         cards: Vec<ObjectId>,
@@ -2318,6 +2328,14 @@ impl GameAction {
                     push_related_object_id(&mut ids, *object_id);
                 }
             }
+            Self::ArrangeLibraryTop { arrangements } => {
+                for id in arrangements
+                    .iter()
+                    .flat_map(|entry| entry.top.iter().chain(&entry.bottom))
+                {
+                    push_related_object_id(&mut ids, *id);
+                }
+            }
             Self::ReorderHand { order }
             | Self::SelectCards { cards: order }
             | Self::SubmitPilePartition { pile_a: order }
@@ -2522,6 +2540,7 @@ impl GameAction {
             | GameAction::DeclareBlockers { .. }
             | GameAction::MulliganDecision { .. }
             | GameAction::ReorderHand { .. }
+            | GameAction::ArrangeLibraryTop { .. }
             | GameAction::SelectCards { .. }
             | GameAction::ChooseRemoveCounterCostDistribution { .. }
             | GameAction::SelectCoinFlips { .. }

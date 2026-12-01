@@ -647,6 +647,7 @@ fn resolve_choice(
                 | GameAction::SubmitVoteCandidate { .. }
                 | GameAction::SubmitSpellbookDraft { .. }
                 | GameAction::SubmitPilePartition { .. }
+                | GameAction::ArrangeLibraryTop { .. }
                 | GameAction::ChoosePile { .. }
                 | GameAction::ChooseBranch { .. }
                 | GameAction::SubmitLifeRedistribution { .. }

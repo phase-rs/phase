@@ -274,6 +274,15 @@ fn parse_library_owner_phrase<'a>(
         // CR 401.1: each player's deck becomes their library, so "each player's
         // library" names ONE library per player — the per-player scope sentinel.
         ("each player's library", TargetFilter::ScopedPlayer),
+        (
+            "each other player's library",
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: crate::types::ability::PlayerRelation::All,
+                }),
+            },
+        ),
     ] {
         if let Ok((tail, _)) = tag::<_, _, OracleError<'_>>(pattern).parse(input) {
             return Some((tail, player));
@@ -294,7 +303,11 @@ fn parse_library_owner_or_opponent_scope<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> Option<(&'a str, TargetFilter)> {
-    if let Some(found) = parse_library_owner_phrase(input, ctx) {
+    // These legacy per-player consumers lower their own scope sentinels.
+    // A joint library population belongs to the arrangement composition.
+    if let Some(found) = parse_library_owner_phrase(input, ctx)
+        .filter(|(_, player)| !matches!(player, TargetFilter::PlayerMatching { .. }))
+    {
         return Some(found);
     }
     tag::<_, _, OracleError<'_>>("each opponent's library")
@@ -1323,6 +1336,7 @@ pub(super) fn lower_delayed_player_instruction(
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -13345,6 +13359,47 @@ fn parse_dynamic_exile_from_top<'a>(
     }
 
     None
+}
+
+/// CR 701.20e + CR 401.4: Claim the look and its two ordered placements together.
+pub(super) fn parse_arrange_library_top<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, Effect> {
+    fn library(input: &str) -> OracleResult<'_, &str> {
+        preceded(alt((tag("that "), tag("the "))), tag("library")).parse(input)
+    }
+    let (input, _) = tag::<_, _, OracleError<'_>>("look at the top ").parse(input)?;
+    let (input, count) = parse_exile_top_count(input)?;
+    let (input, _) = (
+        tag::<_, _, OracleError<'_>>("card"),
+        opt(tag("s")),
+        tag(" of "),
+    )
+        .parse(input)?;
+    let (input, holder) =
+        parse_library_owner_phrase(input, ctx).ok_or_else(|| oracle_err(input))?;
+    // The legacy each-player sentinel requires a per-player lowering owned by
+    // its original callers. This joint look accepts only concrete populations.
+    if holder == TargetFilter::ScopedPlayer {
+        return Err(oracle_err(input));
+    }
+    let (input, _) = (
+        alt((tag(","), tag("."))),
+        space1,
+        opt(tag("then ")),
+        tag("put any number of "),
+        alt((tag("them"), tag("those cards"))),
+        tag(" on the bottom of "),
+        library,
+        opt(tag(" in any order")),
+        tag(" and the rest on top"),
+        opt(preceded(tag(" of "), library)),
+        tag(" in any order"),
+        alt((tag("."), nom::combinator::eof)),
+    )
+        .parse(input)?;
+    Ok((input, Effect::ArrangeLibraryTop { count, holder }))
 }
 
 /// CR 107.3 + CR 701.13a: the count head of "the top N|X card(s) of …" — a
