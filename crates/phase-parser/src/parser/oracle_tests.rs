@@ -483,7 +483,6 @@ fn ravens_warning_ii_look_and_draw_stay_in_the_watcher() {
 /// Saga itself. Previously the haste split out as a self-affecting sibling.
 #[test]
 fn naked_time_ii_counter_and_haste_stay_in_the_watcher() {
-    use crate::types::ability::Duration;
     use crate::types::ability::TargetFilter;
     let parsed = parse(
         "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Search your library for a basic Mountain card, put it onto the battlefield tapped, then shuffle.\nII — Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.\nIII — Sacrifice a land.",
