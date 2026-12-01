@@ -1,5 +1,5 @@
 import type { DerivedViews, GameObject, ObjectId } from "../../adapter/types.ts";
-import type { TapRotation } from "../../stores/preferencesStore.ts";
+import type { BattlefieldCardDisplay, TapRotation } from "../../stores/preferencesStore.ts";
 
 // Keep the renderer and its scrollport's swept bounds on the same spring.
 export const PERMANENT_SPRING = { type: "spring", stiffness: 300, damping: 20, mass: 1 } as const;
@@ -20,6 +20,43 @@ export function attachmentPeekPx(index: number): number {
   return ATTACHMENT_PEEK_PX + index * ATTACHMENT_STACK_STEP_PX;
 }
 
+// KeywordStrip's local geometry. Its column starts INSIDE the face; only the
+// protruding part needs clearance, not the column's entire height.
+export const KEYWORD_STRIP_GEOMETRY = {
+  top: 0.26,
+  leftOverlap: 0.15,
+  gap: 0.18,
+  detailFontScale: 0.4,
+  detailOffset: 0.12,
+} as const;
+
+export function permanentKeywordStrip(
+  display: BattlefieldCardDisplay,
+  showKeywordStrip: boolean,
+  keywordCount: number,
+  faceScale = 1,
+) {
+  if (!showKeywordStrip || keywordCount === 0) return null;
+  const artCrop = display === "art_crop";
+  const face = artCrop ? "--art-crop" : "--card";
+  const width = `calc(var(${face}-w) * ${faceScale})`;
+  const height = `calc(var(${face}-h) * ${faceScale})`;
+  const badgeSize = artCrop
+    ? `clamp(11px, calc(${width} * 0.22), 22px)`
+    : `clamp(13px, calc(${width} * 0.2), 26px)`;
+  const maxVisible = artCrop ? 4 : 5;
+  const cells = Math.min(keywordCount, maxVisible);
+  const { top, leftOverlap, gap, detailFontScale, detailOffset } = KEYWORD_STRIP_GEOMETRY;
+  // Include the 1px badge rings and the detail's bottom protrusion. Sum the
+  // orthogonal overhangs: their sum bounds their distance at every tap angle.
+  const bottom = `max(0px, calc(${height} * ${top} + ${badgeSize} * ${cells + (cells - 1) * gap + detailFontScale * detailOffset} + 1px - ${height}))`;
+  return {
+    badgeSize,
+    maxVisible,
+    outset: `calc(${badgeSize} * ${leftOverlap} + 1px + ${bottom})`,
+  };
+}
+
 /** Conservative paint envelope, including the fully expanded attachment tree.
  * Reserve it while collapsed too: selection must not move the clipping edge
  * during a tap/untap. Offsets are distances, so remain bounds under rotation.
@@ -29,34 +66,35 @@ export function permanentPaintEnvelope(
   objectId: ObjectId,
   objects: Record<string, GameObject>,
   derived: DerivedViews | undefined,
+  display: BattlefieldCardDisplay,
+  showKeywordStrip: boolean,
+  faceScale: number,
   path = new Set<ObjectId>(),
-): { outset: number; rotations: number } {
+): { outset: string; rotations: number } {
   const object = objects[objectId];
-  if (!object || path.has(objectId)) return { outset: 0, rotations: 0 };
+  if (!object || path.has(objectId)) return { outset: "0px", rotations: 0 };
   path.add(objectId);
-  let outset = object.class_level != null ? 5 : 0;
+  const outsets = [object.class_level != null ? "5px" : "0px"];
   let rotations = 1;
-  if (object.attachments.length > 0) outset = PERMANENT_BADGE_OUTSET_PX;
+  if (object.attachments.length > 0) outsets.push(`${PERMANENT_BADGE_OUTSET_PX}px`);
   object.attachments.forEach((id, index) => {
     if (!objects[id] || path.has(id)) return;
-    const child = permanentPaintEnvelope(id, objects, derived, path);
-    outset = Math.max(outset, attachmentPeekPx(index) + child.outset);
+    const child = permanentPaintEnvelope(id, objects, derived, display, showKeywordStrip, faceScale, path);
+    outsets.push(`calc(${attachmentPeekPx(index)}px + ${child.outset})`);
     // A nested permanent can rotate independently inside its rotating host.
     rotations = Math.max(rotations, child.rotations + 1);
   });
   const exileCount = derived?.linked_exile_ids?.[objectId]?.length ?? 0;
   if (exileCount > 0) {
     // Ghosts offset in BOTH axes. Include the collapsed +N badge as well.
-    outset = Math.max(outset, Math.SQRT2 * exileCount * EXILE_GHOST_OFFSET_PX + PERMANENT_BADGE_OUTSET_PX);
+    outsets.push(`${Math.SQRT2 * exileCount * EXILE_GHOST_OFFSET_PX + PERMANENT_BADGE_OUTSET_PX}px`);
   }
-  const keywordCount = derived?.battlefield_keyword_badges?.[objectId]?.length ?? 0;
-  if (keywordCount > 0) {
-    // KeywordStrip caps at five cells, 26px each, with .18em gaps. Bounding
-    // the entire column also covers its left overhang and detail sub-badges.
-    outset = Math.max(outset, Math.min(keywordCount, 5) * 26 * 1.18 + PERMANENT_BADGE_OUTSET_PX);
-  }
+  const strip = permanentKeywordStrip(
+    display, showKeywordStrip, derived?.battlefield_keyword_badges?.[objectId]?.length ?? 0, faceScale,
+  );
+  if (strip) outsets.push(strip.outset);
   path.delete(objectId);
-  return { outset, rotations };
+  return { outset: `max(${outsets.join(", ")})`, rotations };
 }
 
 // The first peak of an underdamped spring starting at rest. Untapping has the

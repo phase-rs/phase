@@ -211,6 +211,7 @@ export function PlayerArea({
   const isCompactHeight = useIsCompactHeight();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
+  const showKeywordStrip = usePreferencesStore((s) => s.showKeywordStrip) ?? true;
   // Lands↔support split (lands' share of the middle row). One global ratio,
   // applied symmetrically to every player area; absent ⇒ even halves.
   const landSupportRatio =
@@ -267,24 +268,25 @@ export function PlayerArea({
   const faceVar = battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card";
   const tapPadding = (groups: GroupedPermanent[]): CSSProperties => {
     const scale = groups.reduce((largest, group) => Math.max(largest, groupCardScale(group)), 1);
-    let outset = 0;
+    const outsets = ["0px"];
     let rotations = 1;
     for (const group of groups) {
       // Staggered/expanded copies already reserve their offsets in layout.
       // Inspect every member, not just the collapsed representative.
-      if (group.count >= GROUP_COLLAPSE_THRESHOLD) outset = Math.max(outset, PERMANENT_BADGE_OUTSET_PX);
+      if (group.count >= GROUP_COLLAPSE_THRESHOLD) outsets.push(`${PERMANENT_BADGE_OUTSET_PX}px`);
       for (const id of group.ids) {
-        const paint = permanentPaintEnvelope(id, gameState.objects, gameState.derived);
-        outset = Math.max(outset, paint.outset);
+        const paint = permanentPaintEnvelope(id, gameState.objects, gameState.derived, battlefieldCardDisplay, showKeywordStrip, groupCardScale(group));
+        outsets.push(paint.outset);
         rotations = Math.max(rotations, paint.rotations);
       }
     }
     const tapClearance = tapSweepClearance(faceVar, tapAngle * rotations);
+    const outset = `max(${outsets.join(", ")})`;
     return {
-      paddingBlock: `calc(${tapClearance.block} * ${scale} + ${outset}px)`,
+      paddingBlock: `calc(${tapClearance.block} * ${scale} + ${outset})`,
       // The scroller clips horizontally too. Keep the old lands gutter as a
       // floor. Fixed-pixel attachment/badge offsets must not shrink with cards.
-      paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale} + ${outset}px))`,
+      paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale} + ${outset}))`,
     };
   };
   // The viewer's own area (mode "full"). Only this area exposes the lands↔support

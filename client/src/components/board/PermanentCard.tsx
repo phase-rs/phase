@@ -57,7 +57,7 @@ import {
   collectObjectActions,
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentTapAngle } from "./tapGeometry.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle } from "./tapGeometry.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -971,6 +971,7 @@ export const PermanentCard = memo(function PermanentCard({
   };
 
   const useArtCrop = battlefieldCardDisplay === "art_crop";
+  const keywordStrip = permanentKeywordStrip(battlefieldCardDisplay, showKeywordStrip, battlefieldKeywordBadges.length);
   const highlightRadiusClass = useArtCrop ? "rounded-[6px]" : "rounded-lg";
 
   // ⧉ badge scales with the active card width var (same idiom as the keyword
@@ -1249,17 +1250,13 @@ export const PermanentCard = memo(function PermanentCard({
           documents the contract on `battlefield_keyword_badges` itself and pins
           both halves (`face_down_keyword_badges_carry_only_granted_keywords`,
           `a_face_down_profile_ward_is_badged_like_any_public_keyword`). */}
-      {showKeywordStrip && battlefieldKeywordBadges.length > 0 && (
+      {keywordStrip && (
         <KeywordStrip
           keywords={battlefieldKeywordBadges}
           baseKeywords={obj.base_keywords}
           sourceByKeyword={keywordSourceMap}
-          badgeSize={
-            useArtCrop
-              ? "clamp(11px, calc(var(--art-crop-w) * 0.22), 22px)"
-              : "clamp(13px, calc(var(--card-w) * 0.2), 26px)"
-          }
-          maxVisible={useArtCrop ? 4 : 5}
+          badgeSize={keywordStrip.badgeSize}
+          maxVisible={keywordStrip.maxVisible}
         />
       )}
 

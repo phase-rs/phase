@@ -4,9 +4,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
-import { gameStateFactory, stackEntryFactory } from "../src/test/factories/gameStateFactory.ts";
-
 // The saved-preference shapes this spec writes. Importing them from the store
 // would pull the whole app graph into the Node project's type check.
 type CardSizePreference = "small" | "medium" | "large";
@@ -23,23 +20,10 @@ if (!envelope || typeof envelope !== "object" || !("data" in envelope)
   throw new Error("StateUpdate contract fixture has no state");
 }
 const nativeDefaults = envelope.data.state;
-const forest = gameObjectFactory.land().named("Forest").params({
-  card_id: 1, card_types: { supertypes: ["Basic"], subtypes: ["Forest"] },
-});
-const bear = gameObjectFactory.creature(2, 2).named("Grizzly Bears").onBattlefield().params({
-  card_id: 2, mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
-  color: ["Green"], base_color: ["Green"], card_types: { subtypes: ["Bear"] },
-});
-const needle = gameObjectFactory.artifact().named("Pithing Needle").onBattlefield().withCost([], 1).params({ card_id: 3 });
-const battle = gameObjectFactory.named("Invasion of Kamigawa").onBattlefield().withCost(["Blue"], 3).colored("Blue").params({
-  card_id: 4, card_types: { core_types: ["Battle"], subtypes: ["Siege"] }, counters: { Defense: 4 },
-});
-const wildGrowth = gameObjectFactory.enchantment().named("Wild Growth").onBattlefield().withCost(["Green"]).colored("Green").params({
-  card_id: 5, card_types: { subtypes: ["Aura"] },
-});
-const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, index) =>
-  forest.inLibrary().ownedBy(seat).withId(200 + seat * 20 + index).params({ card_id: 1 }).build()));
-type ReviewScene = "stack" | "combat" | "access" | "tapped" | "tap-animation" | "empty";
+// Both the restored object and database carry the printed keyword. The real
+// WASM projection, not an injected derived map, must publish the Enchant badge.
+const enchantLand = { Enchant: { type: "Typed", type_filters: ["Land"], controller: null, properties: [] } };
+type ReviewScene = "stack" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -63,65 +47,63 @@ const invasionTrigger = {
 
 function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0) {
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
-  const state = {
-    ...nativeDefaults,
-    ...gameStateFactory.withPlayers(...libraries.slice(0, seats).map((library, id) => ({
-      id, library: library.map((object) => object.id), hand: id === 0 ? [1] : [],
-    }))).withObjects(
-      forest.inHand().ownedBy(0).withId(1).build(),
-      ...Array.from({ length: scene === "empty" ? 1 : seats }, (_, seat) => bear.ownedBy(seat).withId(101 + seat).params({
-        card_id: 2,
+  const objects = [
+    boardObject("forest", 1, 0, "Hand"),
+    ...Array.from({ length: scene === "empty" ? 1 : seats }, (_, seat) =>
+      boardObject("grizzly bears", 101 + seat, seat, "Battlefield", {
         ...(scene ? { entered_battlefield_turn: 0 } : {}),
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
         ...(scene === "combat" && seat === 1 ? { tapped: true } : {}),
-      }).build()),
-      ...opponents.map((seat) => forest.onBattlefield().ownedBy(seat).withId(110 + seat).params({
-        card_id: 1, ...(scene === "tapped" ? { tapped: true } : {}),
-        attachments: Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index),
-      }).build()),
-      ...opponents.flatMap((seat) => Array.from({ length: auraCount }, (_, index) =>
-        wildGrowth.ownedBy(seat).withId(150 + seat * 10 + index).params({
-          card_id: 5, attached_to: { type: "Object", data: 110 + seat },
-        }).build())),
-      ...((scene === "tapped" || scene === "tap-animation") && !withBattle ? [] : opponents.map((seat) => needle.ownedBy(seat).withId(120 + seat).params({
-        card_id: 3, ...(scene ? { chosen_attributes: [{ type: "CardName" as const, value: "Forest" }] } : {}),
-      }).build())),
-      ...(withBattle ? opponents.map((seat) => battle.ownedBy(seat).withId(130 + seat).params({
-        card_id: 4, ...(scene ? { chosen_attributes: [{ type: "Player" as const, value: 0 }] } : {}),
-      }).build()) : []),
-      ...(scene === "stack" ? [battle.ownedBy(0).withId(140).params({
-        card_id: 4, chosen_attributes: [{ type: "Player", value: 1 }],
-      }).build()] : []),
-      ...libraries.slice(0, seats).flat(),
-    ).withStack(...(scene === "stack" ? [stackEntryFactory.build({
+      })),
+    ...opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
+      ...(scene === "tapped" ? { tapped: true } : {}),
+      attachments: Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index),
+    })),
+    ...opponents.flatMap((seat) => Array.from({ length: auraCount }, (_, index) =>
+      boardObject("wild growth", 150 + seat * 10 + index, seat, "Battlefield", {
+        attached_to: { type: "Object", data: 110 + seat },
+      }))),
+    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel") && !withBattle ? [] :
+      opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
+        ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
+      }))),
+    ...(withBattle ? opponents.map((seat) => boardObject("invasion of kamigawa", 130 + seat, seat, "Battlefield", {
+      ...(scene ? { chosen_attributes: [{ type: "Player", value: 0 }] } : {}),
+    })) : []),
+    ...(scene === "stack" ? [boardObject("invasion of kamigawa", 140, 0, "Battlefield", {
+      chosen_attributes: [{ type: "Player", value: 1 }],
+    })] : []),
+    ...libraries.slice(0, seats).flat(),
+  ];
+  return {
+    ...nativeDefaults,
+    rng_seed: 1,
+    players: libraries.slice(0, seats).map((library, id) => ({
+      ...nativePlayerDefaults, id, library: library.map((object) => object.id), hand: id === 0 ? [1] : [],
+    })),
+    seat_order: Array.from({ length: seats }, (_, id) => id),
+    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
+    battlefield: objects.filter((object) => object.zone === "Battlefield").map((object) => object.id),
+    next_object_id: scene === "stack" ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
+    stack: scene === "stack" ? [{
       id: 400, source_id: 140, controller: 0,
       kind: { type: "TriggeredAbility", data: { source_id: 140, ability: invasionTrigger, source_name: "Invasion of Kamigawa" } },
-    })] : [])).params({
-      // Hold the restored review snapshot even when only PassPriority is legal.
-      ...(scene ? { turn_number: 2, priority_passing_modes: { 0: "FullControl" as const } } : {}),
-      ...(scene === "stack" ? { next_object_id: 401 } : {}),
-      ...(scene === "combat" ? {
-        active_player: 1, phase: "DeclareBlockers" as const,
-        combat: {
-          attackers: [{ object_id: 102, defending_player: 0, attack_target: { type: "Battle" as const, data: 131 } }],
-          blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [0],
-          pending_blocker_declaration_events: [], damage_assignments: {},
-          first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
-        },
-      } : {}),
-    }).priority(0).build(),
-  };
-  return {
-    ...state,
-    // These native restore identity fields are not part of the display-facing
-    // CombatState accepted by Fishery. Add them only to the serialized snapshot,
-    // after building the typed state; keep both pins for the real WASM restore.
-    combat: state.combat ? {
-      ...state.combat,
-      // Omitted GameObject.incarnation decodes as zero.
-      attacked_permanents: { 102: { object_id: 131, incarnation: 0 } },
-      attacked_permanent_kinds: { 102: "Battle" },
-    } : null,
+    }] : [],
+    waiting_for: { type: "Priority", data: { player: 0 } },
+    // Hold the restored review snapshot even when only PassPriority is legal.
+    ...(scene ? { turn_number: 2, priority_passing_modes: { 0: "FullControl" } } : {}),
+    ...(scene === "combat" ? {
+      active_player: 1, phase: "DeclareBlockers",
+      combat: {
+        attackers: [{ object_id: 102, defending_player: 0, attack_target: { type: "Battle", data: 131 } }],
+        blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [0],
+        pending_blocker_declaration_events: [], damage_assignments: {},
+        first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+        // Native restore pins; omitted GameObject.incarnation decodes as zero.
+        attacked_permanents: { 102: { object_id: 131, incarnation: 0 } },
+        attacked_permanent_kinds: { 102: "Battle" },
+      },
+    } : {}),
   };
 }
 const database = {
@@ -136,7 +118,14 @@ const database = {
     card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
     power: null, toughness: null, loyalty: null, defense: null,
     oracle_text: "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.",
-    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [enchantLand],
+  },
+  "darksteel citadel": {
+    name: "Darksteel Citadel", mana_cost: { type: "NoCost" },
+    card_type: { supertypes: [], core_types: ["Artifact", "Land"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "Indestructible\n{T}: Add {C}.",
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: ["Indestructible"],
   },
   "grizzly bears": {
     name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
@@ -159,6 +148,62 @@ const database = {
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   },
 };
+
+// Use the serialized adapter contracts, not app imports, for native defaults.
+// Card characteristics below come from the same printed-card database served
+// to WASM. In particular, no fixture can silently drop a keyword projection.
+const objectContract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/game_object.json", import.meta.url), "utf8"));
+if (!objectContract || typeof objectContract !== "object" || Array.isArray(objectContract)) {
+  throw new Error("GameObject contract fixture is not an object");
+}
+const nativeObjectDefaults = objectContract;
+if (!("players" in nativeDefaults) || !Array.isArray(nativeDefaults.players)) {
+  throw new Error("StateUpdate contract fixture has no players");
+}
+const playerContract: unknown = nativeDefaults.players[0];
+if (!playerContract || typeof playerContract !== "object" || Array.isArray(playerContract)) {
+  throw new Error("StateUpdate contract fixture has no player defaults");
+}
+const nativePlayerDefaults = playerContract;
+const cardIdentities: Record<keyof typeof database, { cardId: number; color: string[] }> = {
+  forest: { cardId: 1, color: [] },
+  "grizzly bears": { cardId: 2, color: ["Green"] },
+  "pithing needle": { cardId: 3, color: [] },
+  "invasion of kamigawa": { cardId: 4, color: ["Blue"] },
+  "wild growth": { cardId: 5, color: ["Green"] },
+  "darksteel citadel": { cardId: 6, color: [] },
+};
+
+function boardObject(
+  key: keyof typeof database, id: number, owner: number,
+  zone: "Battlefield" | "Hand" | "Library" = "Battlefield",
+  overrides: Record<string, unknown> = {},
+) {
+  const card = database[key];
+  const identity = cardIdentities[key];
+  const power = card.power === null ? null : Number(card.power);
+  const toughness = card.toughness === null ? null : Number(card.toughness);
+  return {
+    ...nativeObjectDefaults,
+    id, card_id: identity.cardId, owner, controller: owner, zone,
+    name: card.name, base_name: card.name,
+    card_types: card.card_type, base_card_types: card.card_type,
+    mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
+    power, base_power: power, toughness, base_toughness: toughness,
+    loyalty: card.loyalty, base_loyalty: card.loyalty,
+    color: identity.color, base_color: identity.color,
+    keywords: card.keywords, base_keywords: card.keywords,
+    abilities: card.abilities, base_abilities: card.abilities,
+    trigger_definitions: card.triggers, base_trigger_definitions: card.triggers,
+    static_definitions: card.static_abilities, base_static_definitions: card.static_abilities,
+    replacement_definitions: card.replacements, base_replacement_definitions: card.replacements,
+    counters: key === "invasion of kamigawa" ? { Defense: 4 } : {},
+    timestamp: 1,
+    ...overrides,
+  };
+}
+const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, index) =>
+  boardObject("forest", 200 + seat * 20 + index, seat, "Library")));
 
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
@@ -421,6 +466,50 @@ test("2 seats, compact height: focused opponent bounds Battle/support and preser
   await expect.poll(() => rows.evaluate((element) => element.scrollTop)).toBeGreaterThan(battleScrollTop);
 });
 
+test("compact default bands: hiding keywords leaves the opponent's only Darksteel Citadel painted and hit-testable", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 360 });
+  await loadBoard(page, { seats: 2, scene: "citadel", display: "full_card" });
+  const area = page.getByTestId("player-area-1");
+  const rows = area.locator("[data-opponent-rows-scroller]");
+  const land = rows.locator('[data-permanent-card="111"]');
+  await expect(rows.locator("[data-permanent-card]")).toHaveCount(1);
+  // First prove the engine published the real keyword; an empty projection
+  // would make the reviewed head pass for the wrong reason.
+  await expect(land.locator("[data-keyword-badge]")).toHaveCount(1);
+  await expect(land.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Indestructible/);
+  const mountedLand = await land.elementHandle();
+  if (!mountedLand) throw new Error("No mounted Darksteel Citadel");
+  try {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Visual", exact: true }).click();
+    const keywords = settings.getByRole("checkbox", { name: "Show keywords on battlefield cards", exact: true });
+    await expect(keywords).toBeChecked();
+    await keywords.uncheck();
+    await expect(keywords).not.toBeChecked();
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+    await expect(land.locator("[data-keyword-badge]")).toHaveCount(0);
+    await expect(land).not.toHaveAttribute("data-tap-angle");
+    // Let the settings/layout springs settle without scrolling the card into
+    // view; actionability helpers would conceal the missing-land regression.
+    await page.waitForTimeout(1200);
+    expect(await land.evaluate((element, original) => element === original && original.isConnected, mountedLand)).toBe(true);
+    const band = (await rows.boundingBox())!;
+    expect(band.height).toBeGreaterThan(20);
+    expect(band.height).toBeLessThan(61);
+    await rows.evaluate((element) => { element.scrollTop = 0; });
+    const geometry = await targetGeometry(land);
+    expect(geometry.height).toBeGreaterThan(20);
+    expect(geometry.visibleHeight, "the upright face is painted at scroll origin").toBeGreaterThan(10);
+    expect(await supportIsPainted(land), "the painted land receives pointer hits").toBe(true);
+    expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
+  } finally {
+    await mountedLand.dispose();
+  }
+});
+
 for (const display of ["art_crop", "full_card"] as const) {
   for (const { tapRotation, auraCount } of (["mtga", "classic"] as const).flatMap((tapRotation) =>
     [0, 1, 2].map((auraCount) => ({ tapRotation, auraCount })))) {
@@ -448,6 +537,7 @@ for (const display of ["art_crop", "full_card"] as const) {
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
       if (auraCount > 1) await land.click(); // Shipped selection expands the peek stack.
+      await page.clock.runFor(1200); // Settle mount/selection layout before measuring.
       await expect(rows.locator("[data-permanent-card]")).toHaveCount(1 + auraCount);
       await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
       if (auraCount > 0) {
@@ -457,6 +547,10 @@ for (const display of ["art_crop", "full_card"] as const) {
           const aura = land.locator(`[data-permanent-card="${160 + index}"]`);
           await expect(aura).toBeVisible();
           await expect(aura).not.toHaveAttribute("data-tap-angle");
+          await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
+          await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+          expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width))
+            .toBeCloseTo(display === "art_crop" ? 22 : 26, 0);
           const hostBox = (await land.boundingBox())!;
           const auraBox = (await aura.boundingBox())!;
           expect(auraBox.width).toBeCloseTo(hostBox.width, 0);
@@ -475,7 +569,6 @@ for (const display of ["art_crop", "full_card"] as const) {
       expect(face.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
       expect(face.height).toBeGreaterThan(180);
       expect(face.angle).toBeCloseTo(0, 1);
-      await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
       await rows.evaluate((element) => { element.scrollTop = 0; });
 
       // Shipped Sandbox Click Mode -> Debug/SetTapped -> real WASM snapshot ->
@@ -566,7 +659,14 @@ for (const display of ["art_crop", "full_card"] as const) {
             `${label}: overhanging attachment controls and type badges stay painted`).toBeLessThan(0.6);
         }
       }
+      // Do not let the reviewed head's oversized padding stop the test before
+      // its discriminating face-clipping assertion during the live sweep.
+      await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
     });
+
+    // Replace this weaker settled zero-Aura duplicate with the compact Citadel
+    // witness above; retain its live sweep and every attachment/support case.
+    if (display === "full_card" && tapRotation === "mtga" && auraCount === 0) continue;
 
     test(`4K ${display}, ${tapRotation}, ${auraCount} Wild Growth: the first tapped Forest fits at scroll origin and support stays reachable`, async ({ page }) => {
       await page.setViewportSize({ width: 3840, height: 2160 });
@@ -579,6 +679,7 @@ for (const display of ["art_crop", "full_card"] as const) {
       const land = area.locator('[data-permanent-card="111"]');
       if (auraCount > 1) await land.click();
       await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
+      await expect(land.locator("[data-keyword-badge]")).toHaveCount(auraCount);
       const support = area.locator('[data-permanent-card="121"]');
       // No support or Battle above/beside the first land. Forest's printed
       // mana ability has left it tapped; local priority holds the snapshot.
@@ -599,7 +700,7 @@ for (const display of ["art_crop", "full_card"] as const) {
       await expect.poll(() => land.evaluate((element) => {
         const band = element.closest("[data-opponent-rows-scroller]")?.getBoundingClientRect();
         if (!band) throw new Error("No opponent scrollport");
-        return Math.max(...[element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], button"))].map((face) => {
+        return Math.max(...[element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))].map((face) => {
           const rect = face.getBoundingClientRect();
           return Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right);
         }));
