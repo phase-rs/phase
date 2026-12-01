@@ -45146,6 +45146,156 @@ fn conduit_of_worlds_full_card_is_supported_no_unimplemented() {
     }
 }
 
+/// CR 605.1a + CR 111.4 + CR 111.1 + CR 110.5b: the WHOLE Great Mound card
+/// (verbatim Oracle text) parses to an honest, fully-supported AST — "{T}: Add
+/// {C}" to a mana ability, "{3}, {T}" to a tapped Vibranium token creation via
+/// the registry-named-token path (Vibranium resolves from the predefined-token
+/// registry with Indestructible; its "{T}: Add {C}" ability materializes from
+/// the token catalog at creation time), and "{6}, {T}" to a draw. No
+/// Effect::Unimplemented anywhere and no parse warnings.
+#[test]
+fn the_great_mound_full_card_is_supported_no_unimplemented() {
+    let parsed = parse_oracle_text(
+        "{T}: Add {C}.\n{3}, {T}: Create a tapped Vibranium token. (It's an artifact with indestructible and \"{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.\")\n{6}, {T}: Draw a card.",
+        "The Great Mound",
+        &[],
+        &["Land".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        3,
+        "three activated abilities, got {:?}",
+        parsed.abilities.len()
+    );
+    assert!(
+        matches!(&*parsed.abilities[0].effect, Effect::Mana { .. }),
+        "line 1 must parse to a mana ability, got {:?}",
+        parsed.abilities[0].effect
+    );
+    match &*parsed.abilities[1].effect {
+        Effect::Token {
+            name,
+            tapped,
+            keywords,
+            count,
+            ..
+        } => {
+            assert_eq!(name, "Vibranium");
+            assert!(*tapped, "the Vibranium token must enter tapped");
+            assert!(
+                keywords.contains(&Keyword::Indestructible),
+                "the Vibranium token must carry Indestructible from the registry body, got {keywords:?}"
+            );
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 1 }),
+                "one token, got {count:?}"
+            );
+        }
+        other => panic!("line 2 must parse to a Token effect, got {other:?}"),
+    }
+    assert!(
+        matches!(&*parsed.abilities[2].effect, Effect::Draw { .. }),
+        "line 3 must parse to a draw, got {:?}",
+        parsed.abilities[2].effect
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
+/// CR 603.6a + CR 508.3a + CR 111.4 + CR 111.1 + CR 702.122: the WHOLE Vibranium
+/// Mining Mech card (verbatim Oracle text) parses to an honest,
+/// fully-supported AST — Trample + Crew 2 keywords, an EntersOrAttacks trigger
+/// creating a tapped Vibranium token (registry-named, Indestructible; mana
+/// ability from the token catalog at creation time), and the "{2}" pump. No
+/// Effect::Unimplemented anywhere and no parse warnings.
+#[test]
+fn vibranium_mining_mech_full_card_is_supported_no_unimplemented() {
+    let parsed = parse_oracle_text(
+        "Trample\nWhenever this Vehicle enters or attacks, create a tapped Vibranium token. (It's an artifact with indestructible and \"{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.\")\n{2}: This Vehicle gets +1/+0 until end of turn.\nCrew 2",
+        "Vibranium Mining Mech",
+        &["Trample".to_string(), "Crew".to_string()],
+        &["Artifact".to_string()],
+        &["Vehicle".to_string()],
+    );
+    assert!(
+        parsed.extracted_keywords.contains(&Keyword::Trample),
+        "Trample must be extracted, got {:?}",
+        parsed.extracted_keywords
+    );
+    assert!(
+        parsed.extracted_keywords.iter().any(|k| matches!(
+            k,
+            Keyword::Crew {
+                power: 2,
+                once_per_turn: None
+            }
+        )),
+        "Crew 2 must be extracted, got {:?}",
+        parsed.extracted_keywords
+    );
+    assert_eq!(
+        parsed.triggers.len(),
+        1,
+        "one trigger, got {:?}",
+        parsed.triggers.len()
+    );
+    let trigger = &parsed.triggers[0];
+    assert!(
+        matches!(
+            trigger.mode,
+            crate::types::triggers::TriggerMode::EntersOrAttacks
+        ),
+        "must parse to EntersOrAttacks, got {:?}",
+        trigger.mode
+    );
+    let execute = trigger
+        .execute
+        .as_deref()
+        .expect("the trigger must carry its token-creation body");
+    match &*execute.effect {
+        Effect::Token {
+            name,
+            tapped,
+            keywords,
+            ..
+        } => {
+            assert_eq!(name, "Vibranium");
+            assert!(*tapped, "the Vibranium token must enter tapped");
+            assert!(
+                keywords.contains(&Keyword::Indestructible),
+                "the Vibranium token must carry Indestructible from the registry body, got {keywords:?}"
+            );
+        }
+        other => panic!("trigger body must be a Token effect, got {other:?}"),
+    }
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one activated ability (the pump), got {:?}",
+        parsed.abilities.len()
+    );
+    assert!(
+        matches!(&*parsed.abilities[0].effect, Effect::Pump { .. }),
+        "the activated ability must be a Pump, got {:?}",
+        parsed.abilities[0].effect
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
 /// CR 608.2c + CR 611.2a: Emry, Lurker in the Loch — "Choose target artifact card
 /// in your graveyard. You may cast that card this turn." — is a graveyard-scoped
 /// chosen target too, but its "this turn" duration keeps it a
