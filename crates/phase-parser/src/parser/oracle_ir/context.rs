@@ -562,9 +562,11 @@ pub enum ObjectPronounRole {
     #[default]
     SubjectAndObject,
     /// Antecedent is strictly the trigger's grammatical object recipient
-    /// (active-voice "Whenever ~ deals combat damage to a planeswalker/creature",
-    /// e.g. Questing Beast, Phage): object-position pronouns bind to it, while
-    /// subject-position "it" falls through to `ctx.subject` (the dealer).
+    /// (active-voice "Whenever ~ deals combat damage to a creature", e.g. Phage;
+    /// the planeswalker-recipient form is a synthetic parser control whose
+    /// nearest printed clause is Questing Beast's "deals combat damage to an
+    /// opponent"): object-position pronouns bind to it, while subject-position
+    /// "it" falls through to `ctx.subject` (the dealer).
     ObjectOnly,
 }
 

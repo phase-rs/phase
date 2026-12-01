@@ -664,8 +664,11 @@ pub(crate) fn resolve_it_pronoun(ctx: &ParseContext) -> TargetFilter {
 
 /// CR 608.2k: resolve bare subject-position "it" strictly from `ctx.subject`
 /// (bypassing `ObjectPronounRole::ObjectOnly` recipient pins from active-voice
-/// damage triggers like Questing Beast's "Whenever ~ deals combat damage to a
-/// planeswalker, it deals that much damage...").
+/// damage triggers). The `snapshot_questing_beast` parser control uses the
+/// synthetic wording "Whenever ~ deals combat damage to a planeswalker, it
+/// deals that much damage..."; the nearest printed clause is Questing Beast's
+/// "Whenever Questing Beast deals combat damage to an opponent, it deals that
+/// much damage to target planeswalker that player controls.").
 pub(crate) fn resolve_subject_only_it_pronoun(ctx: &ParseContext) -> TargetFilter {
     match &ctx.subject {
         // CR 608.2c + CR 701.21a: `CostPaidObject` is the gated "If you do,"

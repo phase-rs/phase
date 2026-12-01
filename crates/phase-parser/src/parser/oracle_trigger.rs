@@ -15315,9 +15315,11 @@ fn trigger_damage_recipient_ref_for_condition(
     //
     // Marked `ObjectPronounRole::ObjectOnly` because the grammatical subject is
     // still the DEALER: object-position pronouns ("destroy it") bind to the
-    // recipient (`EventTarget`), while subject-position "it" ("Whenever Questing
-    // Beast deals combat damage to a planeswalker, it deals that much damage...")
-    // falls through to `ctx.subject` (the dealer).
+    // recipient (`EventTarget`), while subject-position "it" falls through to
+    // `ctx.subject` (the dealer). The parser control for that case uses the
+    // synthetic wording "Whenever ~ deals combat damage to a planeswalker, it
+    // deals that much damage..."; printed Questing Beast deals combat damage
+    // "to an opponent" instead.
     if scan_at_word_boundaries(after_keyword, parse_active_deals_damage_to_object).is_some() {
         return Some((TargetFilter::EventTarget, ObjectPronounRole::ObjectOnly));
     }
