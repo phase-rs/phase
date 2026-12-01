@@ -22301,6 +22301,15 @@ impl GameState {
             };
             return Err(PersistedRestoreError::UnsupportedStackObject(reason));
         }
+
+        // CR 405.2 + CR 107.3a: a persisted state with a resolving stack entry
+        // must have its resolution metadata (stack index, paid facts) to be
+        // restorable at the terminal boundary. Saves from v0.137.0 and earlier
+        // lack this field and cannot be resumed correctly.
+        if self.resolving_stack_entry.is_some() && self.resolving_stack_metadata.is_none() {
+            return Err(PersistedRestoreError::MissingResolutionMetadata);
+        }
+
         Ok(())
     }
 
@@ -22490,6 +22499,11 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
+    /// CR 405.2 + CR 107.3a: a persisted state has a resolving stack entry but
+    /// lacks the metadata (stack index, paid facts) needed to restore it at the
+    /// terminal boundary. This occurs in saves from v0.137.0 and earlier.
+    #[error("persisted state has a resolving stack entry without resolution metadata and cannot be restored")]
+    MissingResolutionMetadata,
 }
 
 /// CR 118.12 + CR 400.7: the object-naming prompts a staged payment parks

@@ -3335,10 +3335,10 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
         crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
     );
     // CR 104.1 + CR 405.2 + CR 608.2g + CR 107.3a + CR 800.4: Restore the
-    // resolving spell entry to its pre-resolution position on `state.stack`
-    // (below any spells cast during its resolution) together with its
-    // `StackPaidSnapshot` so the terminal board view matches the stack at the
-    // moment the duel ended.
+    // resolving entry (spell or ability) to its pre-resolution position on
+    // `state.stack` (below any spells cast during its resolution) together
+    // with its `StackPaidSnapshot` (for spells) so the terminal board view
+    // matches the stack at the moment the duel ended.
     if let Some(entry) = resolving_entry {
         let is_spell_on_stack = matches!(
             entry.kind,
@@ -3347,7 +3347,13 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
             .objects
             .get(&entry.id)
             .is_some_and(|obj| obj.zone == Zone::Stack);
-        if is_spell_on_stack
+        let is_ability_on_stack = matches!(
+            entry.kind,
+            crate::types::game_state::StackEntryKind::ActivatedAbility { .. }
+                | crate::types::game_state::StackEntryKind::TriggeredAbility { .. }
+                | crate::types::game_state::StackEntryKind::KeywordAction { .. }
+        );
+        if (is_spell_on_stack || is_ability_on_stack)
             && !state.eliminated_players.is_empty()
             && state.players.len() <= 2
             && !state.stack.iter().any(|e| e.id == entry.id)
