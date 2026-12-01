@@ -21,9 +21,11 @@ Re-run after adding a test that references a new card:
 
 A coverage-only check verifies the scan-set axis against a sets-less export,
 such as the one the card-data-gate CI job builds. It is available for manual
-use; wiring it into CI is proposed on issue #11545. Value comparison is skipped
-in that mode because a sets-less export lacks sets-derived fields (rarities,
-metadata) that a full local export stamps:
+use; wiring it into CI is proposed on issue #11545. It refuses partial
+(filtered) exports: the export must cover the committed fixture and the corpus
+decklists before coverage is reported. Value comparison is skipped in that mode
+because a sets-less export lacks sets-derived fields (rarities, metadata) that
+a full local export stamps:
 
     python3 scripts/gen-test-fixture.py --check --coverage-only --export-path data/card-data.json
 
@@ -116,6 +118,22 @@ def referenced_card_keys(export: dict[str, object]) -> set[str]:
     return keys
 
 
+def corpus_declared_names() -> set[str]:
+    """Every card name declared by the bracket-corpus decklists."""
+    names: set[str] = set()
+    if not CORPUS_FIXTURE_DIR.is_dir():
+        return names
+    for path in sorted(CORPUS_FIXTURE_DIR.glob("*.json")):
+        if path.name == "expectations.json":
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        deck = data.get("decklist", {})
+        for section in ("commander", "main_deck"):
+            for name in deck.get(section, []):
+                names.add(name.lower())
+    return names
+
+
 def corpus_card_keys(export: dict[str, object]) -> set[str]:
     """Card names declared by the bracket-corpus fixtures.
 
@@ -124,20 +142,7 @@ def corpus_card_keys(export: dict[str, object]) -> set[str]:
     BracketSignals::default() (card_db.rs:522) -- indistinguishable from a clean
     card -- so the corpus test would pass while measuring nothing.
     """
-    keys: set[str] = set()
-    if not CORPUS_FIXTURE_DIR.is_dir():
-        return keys
-    for path in sorted(CORPUS_FIXTURE_DIR.glob("*.json")):
-        if path.name == "expectations.json":
-            continue
-        data = json.loads(path.read_text(encoding="utf-8"))
-        deck = data.get("decklist", {})
-        for section in ("commander", "main_deck"):
-            for name in deck.get(section, []):
-                key = name.lower()
-                if key in export:
-                    keys.add(key)
-    return keys
+    return corpus_declared_names() & set(export)
 
 
 # Fields every card-export record carries, in full and sets-less exports
@@ -197,6 +202,40 @@ def load_export(export_path: Path) -> dict[str, object]:
     return export
 
 
+def check_coverage_export_completeness(
+    export: dict[str, object], current_keys: set[str]
+) -> None:
+    """Refuse a coverage-only success against a partial export.
+
+    The scanner resolves test literals against the export, so a filtered
+    export (oracle-gen --filter) silently shrinks the checked set: literals
+    absent from it are never selected and never reported missing. A green
+    result must certify the complete catalog, so the export has to cover the
+    committed fixture and the corpus-declared names (unambiguous card
+    references the string-literal scan cannot see) before coverage is
+    reported.
+    """
+    export_keys = set(export)
+    outside_fixture = sorted((current_keys - export_keys) - PARSER_BACKED_FIXTURE_CARDS)
+    if outside_fixture:
+        listed = "\n  ".join(outside_fixture)
+        sys.exit(
+            f"error: export is not the complete catalog — "
+            f"{len(outside_fixture)} fixture card(s) absent from it:\n  "
+            f"{listed}\nrebuild the export with the card-data pipeline "
+            f"(unfiltered oracle-gen output)"
+        )
+    outside_corpus = sorted(corpus_declared_names() - export_keys)
+    if outside_corpus:
+        listed = "\n  ".join(outside_corpus)
+        sys.exit(
+            f"error: export is not the complete catalog — "
+            f"{len(outside_corpus)} corpus-declared card(s) absent from it:\n  "
+            f"{listed}\nrebuild the export with the card-data pipeline "
+            f"(unfiltered oracle-gen output)"
+        )
+
+
 def main() -> int:
     args = parse_args(sys.argv[1:])
     check = args.check or args.coverage_only
@@ -243,6 +282,8 @@ def main() -> int:
         except (ValueError, KeyError, TypeError) as err:
             sys.exit(f"error: fixture shards do not parse as JSON Lines records: {err}")
         current_keys = set(current)
+        if coverage_only:
+            check_coverage_export_completeness(export, current_keys)
         missing = selected - current_keys
         if missing:
             listed = "\n  ".join(sorted(missing))
