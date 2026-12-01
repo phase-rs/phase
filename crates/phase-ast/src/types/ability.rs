@@ -47355,8 +47355,6 @@ pub enum EffectError {
     Unregistered(String),
     #[error("a library search session is already active")]
     SearchAlreadyActive,
-    #[error("scoped library search produced incompatible dispositions for one object")]
-    ConflictingScopedSearchDisposition,
 }
 
 pub fn is_false(value: &bool) -> bool {

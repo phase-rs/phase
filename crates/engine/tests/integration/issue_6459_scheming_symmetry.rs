@@ -373,10 +373,36 @@ fn scheming_symmetry_shuffles_one_shared_pile_excluding_both_finds() {
 
 #[test]
 fn scheming_symmetry_shared_find_is_exiled_once_by_opposition_agent() {
+    assert_shared_find_with_opposition_agents(&[P0], P1, P0);
+}
+
+#[test]
+fn scheming_symmetry_shared_find_uses_first_searchers_replacement() {
+    // CR 608.2f + CR 614.6: P0 searches first, then exiles the Island due to
+    // P1's Agent. P1 gets the permission, and P1's later move is impossible.
+    assert_shared_find_with_opposition_agents(&[P0, P1], P0, P1);
+}
+
+fn assert_shared_find_with_opposition_agents(
+    agent_controllers: &[PlayerId],
+    exiler: PlayerId,
+    grantee: PlayerId,
+) {
     let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let (spell, swamp) = add_spell(&mut scenario);
-    add_card(&mut scenario, P0, "Opposition Agent", Zone::Battlefield);
+    let winning_agent = agent_controllers
+        .iter()
+        .map(|&controller| {
+            let agent = add_card(
+                &mut scenario,
+                controller,
+                "Opposition Agent",
+                Zone::Battlefield,
+            );
+            (controller, agent)
+        })
+        .collect::<std::collections::BTreeMap<_, _>>()[&grantee];
     let pick = add_card(&mut scenario, P0, "Island", Zone::Library);
     let mut runner = scenario.build();
     assert_eq!(runner.state().library_of(P0).len(), 1);
@@ -392,6 +418,10 @@ fn scheming_symmetry_shared_find_is_exiled_once_by_opposition_agent() {
         .to_vec();
     // CR 701.23d + CR 701.23i: both searchers must find the sole shared card.
     assert_search(&runner, P0);
+    assert_eq!(
+        engine::game::turn_control::authorized_submitter_for_player(runner.state(), P0),
+        grantee
+    );
     events.extend(answer(&mut runner, pick));
     assert_search(&runner, P1);
     assert_eq!(
@@ -414,10 +444,21 @@ fn scheming_symmetry_shared_find_is_exiled_once_by_opposition_agent() {
     );
     let exiled = &runner.state().objects[&pick];
     assert_eq!(exiled.zone, Zone::Exile);
-    assert!(exiled.casting_permissions.iter().any(|permission| matches!(
-        permission,
-        engine::types::ability::CastingPermission::PlayFromExile { granted_to: P0, .. }
-    )));
+    // CR 608.2c: the searcher performs the move and the Agent supplies the grant.
+    assert_eq!(exiled.exiled_by, Some(exiler));
+    let grants: Vec<_> = exiled
+        .casting_permissions
+        .iter()
+        .filter_map(|permission| match permission {
+            engine::types::ability::CastingPermission::PlayFromExile {
+                granted_to,
+                source_id,
+                ..
+            } => Some((*granted_to, *source_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(grants, [(grantee, Some(winning_agent))]);
     assert_eq!(shuffled_seats(&events), [P0]);
     let receipts = receipts(&runner);
     assert_eq!(receipts.len(), 1);

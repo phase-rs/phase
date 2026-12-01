@@ -822,23 +822,28 @@ fn deliver_collected_cards(
             "scoped delivery requires CollectSelections".to_string(),
         ));
     };
+    let apnap = crate::game::players::apnap_order(state);
+    let mut ordered: Vec<_> = frozen_dispositions.iter().collect();
+    ordered.sort_by_key(|entry| {
+        apnap
+            .iter()
+            .position(|&player| player == entry.searcher)
+            .unwrap_or(apnap.len())
+    });
     let mut normalized = Vec::<crate::types::game_state::FrozenScopedSearchFoundDisposition>::new();
-    for frozen in frozen_dispositions {
+    for frozen in ordered {
         if let Some(existing) = normalized
             .iter_mut()
             .find(|existing| existing.identity == frozen.identity)
         {
-            // CR 608.2e + CR 614.6: simultaneous finds can name the same shared
-            // card. The modified find moves it once before the original delivery.
+            // CR 608.2e + CR 614.6: a modified find moves the shared card
+            // before its original delivery.
+            // CR 608.2f + CR 614.6: two modified finds cannot move the same
+            // incarnation simultaneously. Keep the APNAP-first searcher's
+            // move, since it makes the later move impossible.
             match (&existing.disposition, &frozen.disposition) {
                 (SearchFoundDisposition::Original, SearchFoundDisposition::Modified(_)) => {
                     *existing = frozen.clone();
-                }
-                (
-                    SearchFoundDisposition::Modified(first),
-                    SearchFoundDisposition::Modified(second),
-                ) if first != second => {
-                    return Err(EffectError::ConflictingScopedSearchDisposition);
                 }
                 (
                     SearchFoundDisposition::Original | SearchFoundDisposition::Modified(_),
@@ -2223,7 +2228,7 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_shared_object_dispositions_fail_without_mutation() {
+    fn shared_object_dispositions_use_apnap_over_storage_order() {
         use crate::types::game_state::FrozenScopedSearchFoundDisposition;
         use crate::types::identifiers::ObjectIncarnationRef;
         use crate::types::proposed_event::{BoundSearchFoundDisposition, SearchFoundDisposition};
@@ -2292,18 +2297,6 @@ mod tests {
                 selections: vec![(PlayerId(0), vec![identity]), (PlayerId(1), vec![identity])],
                 frozen_dispositions: vec![
                     FrozenScopedSearchFoundDisposition {
-                        searcher: PlayerId(0),
-                        identity,
-                        disposition: SearchFoundDisposition::Modified(
-                            BoundSearchFoundDisposition {
-                                destination: Zone::Exile,
-                                source: replacement_source,
-                                grant: None,
-                                actor: Default::default(),
-                            },
-                        ),
-                    },
-                    FrozenScopedSearchFoundDisposition {
                         searcher: PlayerId(1),
                         identity,
                         disposition: SearchFoundDisposition::Modified(
@@ -2315,21 +2308,28 @@ mod tests {
                             },
                         ),
                     },
+                    FrozenScopedSearchFoundDisposition {
+                        searcher: PlayerId(0),
+                        identity,
+                        disposition: SearchFoundDisposition::Modified(
+                            BoundSearchFoundDisposition {
+                                destination: Zone::Exile,
+                                source: replacement_source,
+                                grant: None,
+                                actor: Default::default(),
+                            },
+                        ),
+                    },
                 ],
                 pending_reveals: Vec::new(),
             },
             after_scope: None,
         });
-        let before = state.clone();
         let mut events = Vec::new();
 
-        assert_eq!(
-            deliver_collected_cards(&mut state, &mut events),
-            Err(EffectError::ConflictingScopedSearchDisposition)
-        );
-        assert_eq!(state, before);
-        assert!(events.is_empty());
-        assert_eq!(state.objects[&shared].zone, Zone::Library);
+        deliver_collected_cards(&mut state, &mut events).unwrap();
+        // CR 608.2f + CR 614.6: the active player's move consumes the incarnation.
+        assert_eq!(state.objects[&shared].zone, Zone::Exile);
     }
 
     #[test]
