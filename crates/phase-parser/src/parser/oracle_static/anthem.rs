@@ -1524,7 +1524,7 @@ pub(crate) fn parse_dynamic_pt_in_text(
     // clause is split on " and y is " and each half is parsed independently.
     // CR 107.1b: X is clamped at 0 before the sign applies, so -X never adds.
     let resolve_quantity = |wx: &str| {
-        // CR 303.4m + CR 613.4c: The attachment's host supplies the
+        // CR 301.5f + CR 303.4m + CR 613.4c: The attachment's host supplies the
         // recipient when its controller is named in the P/T binding.
         let attachment_quantity = affected
             .and_then(|filter| match filter {

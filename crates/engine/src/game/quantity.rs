@@ -17182,6 +17182,67 @@ mod tests {
     }
 
     #[test]
+    fn zone_journal_threshold_reads_chosen_target_controller() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Source".into(),
+            Zone::Battlefield,
+        );
+        let target = create_object(
+            &mut state,
+            CardId(101),
+            PlayerId(1),
+            "Chosen target".into(),
+            Zone::Battlefield,
+        );
+        create_object(
+            &mut state,
+            CardId(102),
+            PlayerId(1),
+            "Hand card".into(),
+            Zone::Hand,
+        );
+        state
+            .zone_changes_this_turn
+            .extend([1, 2].map(|mana_value| ZoneChangeRecord {
+                mana_value,
+                ..ZoneChangeRecord::test_minimal(
+                    ObjectId(10 + u64::from(mana_value)),
+                    Some(Zone::Battlefield),
+                    Zone::Graveyard,
+                )
+            }));
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::ZoneChangeCountThisTurn {
+                from: Some(Zone::Battlefield),
+                to: Some(Zone::Graveyard),
+                filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::Cmc {
+                        comparator: Comparator::LE,
+                        value: QuantityExpr::Ref {
+                            qty: QuantityRef::HandSize {
+                                player: PlayerScope::RecipientController,
+                            },
+                        },
+                    },
+                ])),
+            },
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Object(target)],
+            source,
+            PlayerId(0),
+        );
+        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 1);
+        ability.targets = vec![TargetRef::Object(source)];
+        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 0);
+    }
+
+    #[test]
     fn resolve_zone_change_count_this_turn_filters_dies_subtype() {
         let mut state = GameState::new_two_player(42);
         let source = create_object(

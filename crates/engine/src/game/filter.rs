@@ -7045,6 +7045,23 @@ pub fn matches_target_filter_on_battlefield_entry(
     }
 }
 
+/// Candidate binding resolves "its controller" through the live object of the
+/// candidate's id. A record or detached copy can't supply that player as of
+/// its own moment, so under candidate binding a filter whose threshold reads
+/// the candidate directly does not match there.
+fn record_threshold_binding_is_supported(filter: &TargetFilter, ctx: &FilterContext<'_>) -> bool {
+    threshold_binding_is_supported(filter, ctx.threshold_binding)
+}
+
+fn threshold_binding_is_supported(filter: &TargetFilter, binding: ThresholdBinding) -> bool {
+    match binding {
+        // CR 608.2c: a population scan resolves its threshold through the
+        // ability's referents, as before candidate binding existed.
+        ThresholdBinding::Ability => true,
+        ThresholdBinding::Candidate => !record_threshold_reads_candidate(filter),
+    }
+}
+
 /// Record evaluators have no live candidate for a recipient-relative threshold.
 /// Check the whole filter before evaluating its boolean operators.
 fn record_threshold_reads_candidate(filter: &TargetFilter) -> bool {
@@ -7120,14 +7137,12 @@ fn record_threshold_reads_candidate(filter: &TargetFilter) -> bool {
 }
 
 fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
-    use crate::types::ability::{quantity_expr_recipient_read, RecipientRead};
+    use crate::types::ability::quantity_expr_reads_direct_recipient;
 
     match prop {
         FilterProp::Cmc { value, .. }
         | FilterProp::PtComparison { value, .. }
-        | FilterProp::Counters { count: value, .. } => {
-            quantity_expr_recipient_read(value) == RecipientRead::Characteristics
-        }
+        | FilterProp::Counters { count: value, .. } => quantity_expr_reads_direct_recipient(value),
         FilterProp::AnyOf { props } => props.iter().any(record_property_threshold_reads_candidate),
         FilterProp::Not { prop } => record_property_threshold_reads_candidate(prop),
         FilterProp::Token
@@ -7266,7 +7281,7 @@ pub(crate) fn matches_target_filter_on_zone_change_record_licensed(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
-    !record_threshold_reads_candidate(filter)
+    record_threshold_binding_is_supported(filter, ctx)
         && zone_change_filter_inner(state, record, licensed, filter, ctx)
 }
 
@@ -7630,6 +7645,9 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
     entered_incarnation: Option<u64>,
     departed_from: Option<Zone>,
 ) -> bool {
+    if !record_threshold_binding_is_supported(filter, ctx) {
+        return false;
+    }
     let record = ZoneChangeRecord {
         object_id,
         name: lki.name.clone(),
@@ -7726,6 +7744,9 @@ pub fn matches_target_filter_on_cost_paid_reference(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
+    if !record_threshold_binding_is_supported(filter, ctx) {
+        return false;
+    }
     let object_id = snapshot.object_id;
     let lki = &snapshot.lki;
     let refreshed = filter
@@ -8043,6 +8064,11 @@ fn filter_inner_for_object(
     threshold_binding: ThresholdBinding,
     held: HeldObject,
 ) -> bool {
+    if matches!(held, HeldObject::Detached)
+        && !threshold_binding_is_supported(filter, threshold_binding)
+    {
+        return false;
+    }
     match filter {
         TargetFilter::None => false,
         // CR 601.2f: the spell whose cost is being determined is a reference a
@@ -26199,6 +26225,127 @@ mod tests {
     }
 
     #[test]
+    fn candidate_record_threshold_allows_nested_can_enchant_population() {
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let aura = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Aura".into(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&aura)
+            .unwrap()
+            .keywords
+            .push(Keyword::Enchant(TargetFilter::Typed(
+                TypedFilter::creature(),
+            )));
+        let filter = cmc_cap(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::CanEnchant {
+                        target: Box::new(TargetFilter::ParentTarget),
+                    },
+                ])),
+            },
+        });
+        let mut record = ZoneChangeRecord {
+            mana_value: 1,
+            ..ZoneChangeRecord::test_minimal(ObjectId(90), Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        let ability = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Object(source)],
+            source,
+            PlayerId(0),
+        );
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_ability(&ability)
+        };
+        assert!(matches_target_filter_on_zone_change_record(
+            &state, &record, &filter, &ctx
+        ));
+        record.mana_value = 2;
+        assert!(!matches_target_filter_on_zone_change_record(
+            &state, &record, &filter, &ctx
+        ));
+    }
+
+    #[test]
+    fn detached_attack_record_threshold_cannot_read_current_controller() {
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let attacker = add_creature(&mut state, PlayerId(0), "Attacker");
+        state.objects.get_mut(&attacker).unwrap().mana_cost = ManaCost::generic(1);
+        let record = state.objects[&attacker].snapshot_for_attack_declaration(attacker);
+        state.objects.get_mut(&attacker).unwrap().controller = PlayerId(1);
+        create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(1),
+            "Graveyard card".into(),
+            Zone::Graveyard,
+        );
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_source_with_controller(source, PlayerId(0))
+        };
+        let candidate = cmc_cap(recipient_graveyard_size());
+        let independent = cmc_cap(QuantityExpr::Fixed { value: 1 });
+        assert!(super::matches_target_filter(
+            &state, attacker, &candidate, &ctx
+        ));
+        assert!(matches_target_filter_on_attack_declaration_record(
+            &state,
+            &record,
+            &independent,
+            &ctx,
+        ));
+        assert!(!matches_target_filter_on_attack_declaration_record(
+            &state, &record, &candidate, &ctx,
+        ));
+    }
+
+    #[test]
+    fn live_departure_lookup_keeps_the_candidate_threshold() {
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let entrant = add_creature(&mut state, PlayerId(0), "Entrant");
+        state.objects.get_mut(&entrant).unwrap().mana_cost = ManaCost::generic(1);
+        state.objects.get_mut(&entrant).unwrap().controller = PlayerId(1);
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_source_with_controller(source, PlayerId(0))
+        };
+        let candidate = cmc_cap(recipient_graveyard_size());
+        assert!(!matches_target_filter_on_departure(
+            &state,
+            entrant,
+            Zone::Graveyard,
+            &candidate,
+            &ctx,
+        ));
+        create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(1),
+            "Graveyard card".into(),
+            Zone::Graveyard,
+        );
+        assert!(matches_target_filter_on_departure(
+            &state,
+            entrant,
+            Zone::Graveyard,
+            &candidate,
+            &ctx,
+        ));
+    }
+
+    #[test]
     fn record_threshold_guard_rejects_direct_and_negated_reads() {
         use crate::types::ability::PlayerScope;
         let mut state = setup();
@@ -26217,7 +26364,10 @@ mod tests {
             mana_value: 1,
             ..ZoneChangeRecord::test_minimal(id, Some(Zone::Battlefield), Zone::Graveyard)
         };
-        let ctx = FilterContext::from_source_with_controller(source, PlayerId(0));
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_source_with_controller(source, PlayerId(0))
+        };
         let zone_matches = |filter: &TargetFilter| {
             matches_target_filter_on_zone_change_record(&state, &zone_record, filter, &ctx)
         };
@@ -26280,7 +26430,10 @@ mod tests {
             mana_value: 1,
             ..ZoneChangeRecord::test_minimal(member, Some(Zone::Battlefield), Zone::Graveyard)
         };
-        let ctx = FilterContext::from_source_with_controller(source, PlayerId(0));
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_source_with_controller(source, PlayerId(0))
+        };
         let tracked = |filter: TargetFilter| TargetFilter::TrackedSetFiltered {
             id: set,
             filter: Box::new(filter),

@@ -7013,7 +7013,7 @@ fn parse_unless_counted_target_filter(rest: &str) -> Option<(u32, TargetFilter)>
     }
 
     let target_phrase = format!("target {filter_text}");
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }
@@ -7239,7 +7239,7 @@ fn parse_unless_they_sacrifice_filter(input: &str) -> Option<(AbilityCost, &str)
         .map(|(rest, _)| rest)
         .unwrap_or(branch_text);
     let target_phrase = format!("target {stripped}");
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) || !remainder.trim().is_empty() {
         return None;
     }
@@ -7373,7 +7373,8 @@ fn parse_unless_sacrifice_filter(rest: &str) -> Option<AbilityCost> {
         {
             if !filter_text.is_empty() {
                 let target_phrase = format!("target {}", filter_text.trim());
-                let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+                let (filter, remainder) =
+                    super::oracle_target::parse_synthetic_target(&target_phrase);
                 if !matches!(filter, TargetFilter::Any) && remainder.trim().is_empty() {
                     return Some(AbilityCost::Sacrifice(SacrificeCost::new(
                         filter,
@@ -7415,7 +7416,7 @@ fn parse_unless_sacrifice_filter(rest: &str) -> Option<AbilityCost> {
     // Delegate filter parsing to the shared building block. The `target {...}`
     // wrapper triggers the article-stripping + type-phrase path.
     let target_phrase = format!("target {}", filter_text);
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }
@@ -7459,7 +7460,7 @@ fn parse_unless_return_to_hand(rest: &str) -> Option<AbilityCost> {
     // Delegate to parse_target which handles "another", articles, type phrases,
     // "you control" (controller suffix), and "from your graveyard" (zone suffix).
     let target_phrase = format!("target {}", filter_text);
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }

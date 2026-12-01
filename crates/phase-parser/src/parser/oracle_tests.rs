@@ -23878,6 +23878,53 @@ fn glamdring_foe_hammer_equipped_power_cost_reduction_and_equip_parse() {
 }
 
 #[test]
+fn unless_sacrifice_does_not_license_candidate_graveyard_threshold() {
+    use crate::types::ability::{
+        filter_grammar_any, AbilityCost, Comparator, FilterGrammarNode, FilterProp, QuantityExpr,
+    };
+
+    let parse_sacrifice = |threshold| {
+        let text = format!(
+            "Draw X cards. For each card drawn this way, discard a card unless you sacrifice a creature with mana value {threshold}."
+        );
+        parse(&text, "Sacrifice Test", &[], &["Instant"], &[])
+    };
+    let control = parse_sacrifice("2 or less");
+    let cost = &control.abilities[0]
+        .sub_ability
+        .as_ref()
+        .expect("the draw has a discard rider")
+        .unless_pay
+        .as_ref()
+        .expect("the discard rider has a sacrifice alternative")
+        .cost;
+    let AbilityCost::Sacrifice(cost) = cost else {
+        panic!("expected a sacrifice cost, got {cost:?}");
+    };
+    assert!(filter_grammar_any(&cost.target, &|node| matches!(
+        node,
+        FilterGrammarNode::Prop(FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Fixed { value: 2 },
+        })
+    )));
+
+    let unsupported =
+        parse_sacrifice("less than or equal to the number of cards in its controller's graveyard");
+    for root in &unsupported.abilities {
+        let mut ability = Some(root);
+        while let Some(current) = ability {
+            assert!(
+                current.unless_pay.is_none(),
+                "synthetic targeting must not license the threshold: {:?}",
+                current.unless_pay
+            );
+            ability = current.sub_ability.as_deref();
+        }
+    }
+}
+
+#[test]
 fn read_the_runes_draw_discard_unless_sacrifice_permanent_parse() {
     let r = parse(
             "Draw X cards. For each card drawn this way, discard a card unless you sacrifice a permanent.",
