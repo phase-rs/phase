@@ -429,11 +429,6 @@ export async function getCardPrintings(oracleId: string): Promise<PrintingEntry[
 let singletonPrintingsPromise: Promise<Record<string, unknown> | null> | undefined;
 let singletonPrintingsResolved: Record<string, unknown> | null = null;
 
-function singletonPrintingsUrl(): string {
-  const artCatalog = new URL(__SCRYFALL_PRINTINGS_URL__, document.baseURI);
-  return new URL("scryfall-printings-singletons.json", artCatalog).href;
-}
-
 function singletonPrinting(catalog: Record<string, unknown> | null, oracleId: string) {
   const entry = catalog?.[oracleId.toLowerCase()];
   return isPrintingEntry(entry) && isStringArray(entry.games) && isStringArray(entry.finishes)
@@ -443,7 +438,7 @@ function singletonPrinting(catalog: Record<string, unknown> | null, oracleId: st
 async function loadSingletonPrintings() {
   if (!singletonPrintingsPromise) {
     singletonPrintingsPromise = (async () => {
-      const response = await fetch(singletonPrintingsUrl());
+      const response = await fetch(__SCRYFALL_PRINTINGS_SINGLETONS_URL__);
       if (!response.ok) return null;
       const data: unknown = await response.json();
       return isNonEmptyRecord(data) ? data : null;
@@ -1752,7 +1747,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
       )) return;
       if (!leases.has(ownerMain)) return;
       retain(ownerSingletons, () => {});
-      await prepareOwnerResource(ownerSingletons, singletonPrintingsUrl(), input.offline,
+      await prepareOwnerResource(ownerSingletons, __SCRYFALL_PRINTINGS_SINGLETONS_URL__, input.offline,
         () => singletonPrintingsResolved, (value) => isNonEmptyRecord(value) ? value : null);
     },
     async prepareLocale(language, effectiveOffline) {

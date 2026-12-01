@@ -144,6 +144,7 @@ vi.mock("../../adapter/wasm-adapter", async (importOriginal) => ({
 vi.mock("../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: art.printings,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
 
 const transport = vi.hoisted(() => ({ send: vi.fn(), apply: vi.fn(), register: vi.fn() }));

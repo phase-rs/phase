@@ -15,6 +15,7 @@ const artIo = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn(), bounds: vi.
 vi.mock("../../services/scryfall", async (original) => ({
   ...await original<typeof Scryfall>(),
   getCardPrintings: artIo.printings,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
 
 type NativeAdapterEvent =
@@ -160,11 +161,7 @@ const {
     checkDeckPrintingsBounds = artIo.bounds;
   }
   const wasmAdapters: InstanceType<typeof WasmAdapter>[] = [];
-  const getSharedAdapter = vi.fn(() => {
-    const adapter = new WasmAdapter();
-    wasmAdapters.push(adapter);
-    return adapter;
-  });
+  const getSharedAdapter = vi.fn(() => (wasmAdapters[0] ??= new WasmAdapter()));
 
   const gameStoreState = {
     adapter: null as unknown,
@@ -1629,6 +1626,7 @@ describe("GameProvider native AI routing", () => {
       expect.objectContaining({ id: "native-parity", mode: "ai" }),
     );
     expect(wasmAdapters).toHaveLength(1);
+    expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
     // The fallback is otherwise silent, and a version mismatch is a different
     // user problem than an engine that could not start at all.
     expect(multiplayerState.showToast).toHaveBeenCalledWith(
@@ -2510,6 +2508,7 @@ describe("GameProvider native AI routing", () => {
       expect(gameStoreState.setEngineMode).toHaveBeenCalledWith("wasm", expect.anything());
     });
     expect(wasmAdapters).toHaveLength(1);
+    expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
     expect(onWsEvent).not.toHaveBeenCalled();
     // Silent to the banner, but not silent to the player.
     expect(multiplayerState.showToast).toHaveBeenCalledWith(
