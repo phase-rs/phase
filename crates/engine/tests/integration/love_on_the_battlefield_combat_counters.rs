@@ -20,6 +20,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     Comparator, DelayedTriggerCondition, Effect, TargetFilter, TriggerCondition,
+    WheneverEventExpiry,
 };
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -352,11 +353,16 @@ fn parse_shape_exactly_two_and_delayed_damage_rider() {
     let (condition, inner) = delayed;
     let DelayedTriggerCondition::WheneverEvent {
         trigger: inner_trigger,
-        ..
+        expiry,
     } = condition
     else {
         panic!("delayed condition must be WheneverEvent, got {condition:?}");
     };
+    assert_eq!(
+        *expiry,
+        WheneverEventExpiry::EndOfCombat,
+        "CR 511.2: 'this combat' expires at end of combat, not cleanup"
+    );
     assert_eq!(
         inner_trigger.mode,
         TriggerMode::DamageDone,
@@ -419,4 +425,159 @@ fn parse_shape_alluring_suitor_exactly_two_attack_constraint() {
         }
         other => panic!("expected AttackersDeclaredCount, got {other:?}"),
     }
+}
+
+/// Scope-evidence class guard: the "this combat" expiry is a CLASS fix, not a
+/// one-off for Love on the Battlefield. Stensian Sanguinist's trailing
+/// "Whenever that creature deals combat damage to a player this combat, this
+/// creature becomes prepared." folds into the same delayed trigger and must
+/// carry the same `EndOfCombat` expiry.
+#[test]
+fn parse_shape_stensian_sanguinist_this_combat_expiry() {
+    // Verified Oracle text (Scryfall, front face).
+    let parsed = parse_oracle_text(
+        "Whenever you attack, target creature gains deathtouch until end of turn. Whenever that creature deals combat damage to a player this combat, this creature becomes prepared. (While it's prepared, you may cast a copy of its spell. Doing so unprepares it.)",
+        "Stensian Sanguinist",
+        &[],
+        &["Creature".to_string()],
+        &["Vampire".to_string(), "Cleric".to_string()],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::YouAttack)
+        .expect("YouAttack trigger");
+
+    let execute = trigger.execute.as_ref().expect("execute present");
+    let mut ability = execute.as_ref();
+    let delayed = loop {
+        if let Effect::CreateDelayedTrigger {
+            condition, effect, ..
+        } = &*ability.effect
+        {
+            break (condition, effect);
+        }
+        ability = ability
+            .sub_ability
+            .as_deref()
+            .expect("CreateDelayedTrigger must appear in the effect chain");
+    };
+    let (condition, _) = delayed;
+    let DelayedTriggerCondition::WheneverEvent { trigger, expiry } = condition else {
+        panic!("delayed condition must be WheneverEvent, got {condition:?}");
+    };
+    assert_eq!(trigger.mode, TriggerMode::DamageDone, "rider is DamageDone");
+    assert_eq!(
+        *expiry,
+        WheneverEventExpiry::EndOfCombat,
+        "CR 511.2: 'this combat' expires at end of combat, not cleanup"
+    );
+}
+
+/// CR 603.7b + CR 511.2 + CR 500.8: the combat-1 rider must not fire in a
+/// later same-turn extra combat. Combat 1 attacks A+B (both countered);
+/// Relentless Assault grants an extra combat attacking A+C. Bear A — the only
+/// creature attacking in both — must end on exactly 2 counters: one per
+/// combat, each from that combat's own rider. With the old end-of-turn expiry
+/// the combat-1 rider survives and fires for A again in combat 2 (3 total).
+#[test]
+fn this_combat_rider_does_not_fire_in_extra_combat() {
+    const RELENTLESS_ASSAULT: &str = "Untap all creatures that attacked this turn. After this main phase, there is an additional combat phase followed by an additional main phase.";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Love on the Battlefield", LOVE_ORACLE);
+    let bear_a = scenario.add_creature(P0, "Bear A", 2, 2).id();
+    let bear_b = scenario.add_creature(P0, "Bear B", 2, 2).id();
+    let bear_c = scenario.add_creature(P0, "Bear C", 2, 2).id();
+    let relentless = scenario
+        .add_spell_to_hand_from_oracle(P0, "Relentless Assault", false, RELENTLESS_ASSAULT)
+        .id();
+    stock_library(&mut scenario);
+    let mut runner = scenario.build();
+
+    let hand_before = hand_count(&runner, P0);
+
+    // Combat 1 attacks A+B; the extra combat attacks A+C. Count declare-attackers
+    // steps to tell them apart; P1 never blocks.
+    let mut combats = 0;
+    let mut cast_relentless = false;
+    for _ in 0..300 {
+        if cast_relentless
+            && combats == 2
+            && matches!(
+                runner.state().phase,
+                Phase::PostCombatMain | Phase::End | Phase::Cleanup
+            )
+            && runner.state().stack.is_empty()
+        {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order: Vec<usize> = (0..triggers.len()).collect();
+                let _ = runner.act(GameAction::OrderTriggers { order });
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                combats += 1;
+                let pair = if combats == 1 {
+                    vec![bear_a, bear_b]
+                } else {
+                    vec![bear_a, bear_c]
+                };
+                let attacks: Vec<(ObjectId, AttackTarget)> = pair
+                    .into_iter()
+                    .map(|id| (id, AttackTarget::Player(P1)))
+                    .collect();
+                runner
+                    .declare_attackers(&attacks)
+                    .expect("declare two attackers");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                let _ = runner.act(GameAction::DeclareBlockers {
+                    assignments: vec![],
+                });
+            }
+            _ => {
+                // Cast Relentless Assault from the first postcombat main phase:
+                // stack empty, P0 priority, combat 1 done, extra combat ahead.
+                if !cast_relentless
+                    && combats == 1
+                    && matches!(runner.state().phase, Phase::PostCombatMain)
+                    && runner.state().stack.is_empty()
+                    && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+                {
+                    // White-box reach-guard: combat 1's rider is already gone —
+                    // end-of-combat teardown purged it. Pre-fix it survives here.
+                    assert!(
+                        runner.state().delayed_triggers.is_empty(),
+                        "combat-1 rider must be purged at end of combat"
+                    );
+                    assert_eq!(counters(&runner, bear_a), 1, "A countered in combat 1");
+                    assert_eq!(counters(&runner, bear_b), 1, "B countered in combat 1");
+                    runner.cast(relentless).resolve();
+                    cast_relentless = true;
+                    continue;
+                }
+                if runner.act(GameAction::PassPriority).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    runner.advance_until_stack_empty();
+
+    assert!(cast_relentless, "Relentless Assault was cast");
+    assert_eq!(combats, 2, "both combats happened");
+    // Each combat drew a card (both YouAttack triggers fired).
+    assert_eq!(
+        hand_count(&runner, P0),
+        hand_before + 1,
+        "two draws minus the cast Relentless"
+    );
+    // The discriminating totals: A attacked (and hit) twice but must NOT triple
+    // up from a surviving combat-1 rider.
+    assert_eq!(counters(&runner, bear_a), 2, "A: one counter per combat");
+    assert_eq!(counters(&runner, bear_b), 1, "B: combat 1 only");
+    assert_eq!(counters(&runner, bear_c), 1, "C: combat 2 only");
 }

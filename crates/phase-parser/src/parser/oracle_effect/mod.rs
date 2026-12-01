@@ -3587,7 +3587,7 @@ fn try_parse_whenever_this_turn_from<'a>(
     // (inert for the delayed trigger — it would keep the default `EndOfTurn` expiry
     // and be purged at the creating turn's cleanup, so Kang would never fire).
     let leading = strip_leading_duration(tp.original);
-    let expiry = match &leading {
+    let mut expiry = match &leading {
         Some((duration, _)) => whenever_event_expiry_from_duration(duration)?,
         None => WheneverEventExpiry::EndOfTurn,
     };
@@ -3616,13 +3616,11 @@ fn try_parse_whenever_this_turn_from<'a>(
     // condition itself contains an earlier occurrence of the window phrase.
     //
     // CR 603.7b + CR 510: An inline delayed trigger scoped to "this turn"
-    // (most cards) or "this combat" (prepare-mechanic combat-damage triggers, e.g.
-    // Stensian Sanguinist) lowers to a multi-fire WheneverEvent delayed trigger
-    // purged at end-of-turn cleanup (CR 603.7b). "this combat" is modeled as the
-    // "this turn" multi-fire window: the only observable divergence is re-preparing
-    // in a later same-turn extra combat (CR 500.8) after the prepared copy was cast
-    // and the creature unprepared (CR 722.3c) — rare, and not separately gated
-    // because the engine has no per-combat delayed-trigger purge primitive.
+    // (most cards) or "this combat" (Love on the Battlefield, Stensian
+    // Sanguinist) lowers to a multi-fire WheneverEvent delayed trigger. The
+    // matched window decides the expiry: "this turn" is purged at end-of-turn
+    // cleanup (CR 514.2), "this combat" at end-of-combat teardown (CR 511.2),
+    // so a later same-turn extra combat (CR 500.8) cannot refire it.
     // CR 603.7b: the window terminates the trigger CONDITION, which lies in the
     // first sentence. The clause can carry later sentences of the same delayed
     // body (`split_clause_sequence` keeps them with the head), and one of those
@@ -3634,19 +3632,20 @@ fn try_parse_whenever_this_turn_from<'a>(
     let (first_sentence, _) = tp.split_at(first_sentence_len);
     let window_split = DELAYED_TRIGGER_WINDOWS
         .iter()
-        .fold(None::<(usize, usize)>, |best, window| {
+        .fold(None::<(usize, usize, bool)>, |best, window| {
+            let is_combat = *window == DELAYED_TRIGGER_WINDOWS[1];
             match (best, first_sentence.rsplit_around(window)) {
-                (Some((b, _)), Some((nb, _))) if nb.lower.len() > b => {
-                    Some((nb.lower.len(), window.len()))
+                (Some((b, _, _)), Some((nb, _))) if nb.lower.len() > b => {
+                    Some((nb.lower.len(), window.len(), is_combat))
                 }
-                (None, Some((nb, _))) => Some((nb.lower.len(), window.len())),
+                (None, Some((nb, _))) => Some((nb.lower.len(), window.len(), is_combat)),
                 (best, _) => best,
             }
         })
-        .map(|(before_len, window_len)| {
+        .map(|(before_len, window_len, is_combat)| {
             let (before, _) = tp.split_at(before_len);
             let (_, after) = tp.split_at(before_len + window_len);
-            (before, after)
+            (before, after, is_combat)
         });
 
     // CR 603.7b: When no "this turn" / "this combat" infix window is
@@ -3659,7 +3658,15 @@ fn try_parse_whenever_this_turn_from<'a>(
     // so a comma inside the condition ("whenever a Kraken, Leviathan, Merfolk,
     // Octopus, or Serpent attacks" — Summon: Leviathan) is not the boundary.
     let (before, after) = match window_split {
-        Some(split) => split,
+        Some((before, after, is_combat)) => {
+            // A leading stated duration already set its own expiry (or bailed);
+            // otherwise the matched window decides: "this combat" ends at
+            // end-of-combat teardown, "this turn" at cleanup.
+            if is_combat && leading.is_none() {
+                expiry = WheneverEventExpiry::EndOfCombat;
+            }
+            (before, after)
+        }
         // CR 603.7b: The phase form is a delayed trigger ONLY when scoped by an
         // explicit "this turn"/"this combat" window. Without it, "at the beginning
         // of [phase]" is a printed trigger and must not be intercepted here.
