@@ -190,6 +190,13 @@ echo 'invalid JSON' > "$dir/unreadable-bulk.json"
 generate "$dir/unreadable-bulk.json" "$index"
 cmp "$index" "$dir/original-index.json"
 
+# Setup must refresh a valid base-era index even when the singleton file exists.
+jq -c 'map_values(map(del(.finishes, .promo_types, .games)))' "$index" > "$dir/legacy-index.json"
+"$validator" renderer "$catalog" "$dir/legacy-index.json"
+cp "$dir/legacy-index.json" "$index"
+generate "$dir/bulk.json" "$index"
+cmp "$index" "$dir/original-index.json"
+
 mkdir "$dir/bin"
 export CURL_MARKER="$dir/curl-invoked"
 cat > "$dir/bin/curl" <<'CURL'
@@ -225,7 +232,9 @@ done
 cmp "$catalog" "$dir/original-catalog.json"
 
 if [[ $# -eq 2 ]]; then
-  # Compare the pinned real Scryfall snapshot to an index generated at the base SHA.
+  # Upgrade an index generated at the base SHA using the pinned real snapshot.
+  jq -c . "$2" > "$dir/base-index.json"
+  cp "$dir/base-index.json" "$dir/finish-index.json"
   generate "$1" "$dir/finish-index.json"
   singleton=003d9c17-5d5c-469f-ad87-d78faf55e025 # Seedship Agrarian, EOE 204
   jq -e --arg id "$singleton" '
@@ -240,7 +249,6 @@ if [[ $# -eq 2 ]]; then
       and .finishes == ["nonfoil", "foil"] and (.games | index("paper")) != null
   ' "$dir/finish-index-singletons.json" >/dev/null
   jq -c 'map_values(map(del(.finishes, .promo_types, .games)))' "$dir/finish-index.json" > "$dir/art-only-index.json"
-  jq -c . "$2" > "$dir/base-index.json"
   cmp "$dir/base-index.json" "$dir/art-only-index.json"
   jq -e '
     [ .[][] ] as $rows

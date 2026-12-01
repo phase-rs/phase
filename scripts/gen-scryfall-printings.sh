@@ -15,11 +15,17 @@ VALIDATOR="$SCRIPT_DIR/validate-basic-land-art.sh"
 
 echo "=== Scryfall Printings Generation ==="
 
+refresh_printings=1
 if [ -f "$OUTPUT" ]; then
   "$VALIDATOR" renderer "$CATALOG" "$OUTPUT"
-  if [ -f "$SINGLETONS" ]; then
-    echo "Skipping generation — $OUTPUT and $SINGLETONS already exist (delete to regenerate)."
-    exit 0
+  if jq -e 'all(.[][]; (.games | type == "array") and (.finishes | type == "array") and (.promo_types | type == "array"))' "$OUTPUT" >/dev/null; then
+    refresh_printings=0
+    if [ -f "$SINGLETONS" ]; then
+      echo "Skipping generation — $OUTPUT and $SINGLETONS already exist (delete to regenerate)."
+      exit 0
+    fi
+  else
+    echo "Refreshing $OUTPUT to include finish metadata..."
   fi
 fi
 
@@ -82,7 +88,7 @@ PRINTING_ENTRY_JQ='def printing_entry:
     end)
   };'
 
-if [ ! -f "$OUTPUT" ]; then
+if [ "$refresh_printings" = 1 ]; then
   echo "Generating $OUTPUT..."
   jq -c --argjson exclude "$NON_PLAYABLE" "$PRINTING_ENTRY_JQ"'
   [.[] | . as $card |
@@ -128,7 +134,7 @@ chmod a+r "$singleton_candidate"
 mv -f -- "$singleton_candidate" "$SINGLETONS"
 echo "Generated $SINGLETONS"
 
-if [ ! -f "$OUTPUT" ]; then
+if [ "$refresh_printings" = 1 ]; then
   chmod a+r "$candidate"
   mv -f -- "$candidate" "$OUTPUT"
   ENTRY_COUNT=$(jq 'length' "$OUTPUT")

@@ -530,12 +530,19 @@ export function useDeckBuilder({
       };
       const key = deckEntryKey(entry);
       if (key === deckEntryKey(replacement) || !deck[section].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
+      const samePrinting = deckEntryPrintingKey(entry) === deckEntryPrintingKey(replacement);
 
       markDirty();
       setDeck((prev) => {
-        const rows = removeOneCopy(prev[section], entry);
-        if (rows === prev[section]) return prev;
-        return { ...prev, [section]: deduplicateEntries([...rows, replacement]) };
+        const entries = prev[section];
+        const index = entries.findIndex((row) => row.count > 0 && deckEntryKey(row) === key);
+        if (index === -1) return prev;
+        const rows = removeOneCopy(entries, entry);
+        // A finish-only edit keeps the printing group's first occurrence in place.
+        const insertAt = samePrinting ? index + Number(entries[index].count > 1) : rows.length;
+        return { ...prev, [section]: deduplicateEntries([
+          ...rows.slice(0, insertAt), replacement, ...rows.slice(insertAt),
+        ]) };
       });
     },
     [deck, markDirty],

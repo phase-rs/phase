@@ -13,7 +13,7 @@ import { DeckCardContextMenu } from "../../components/deck-builder/DeckCardConte
 import { PrintingPickerModal } from "../../components/deck-builder/PrintingPickerModal";
 import { CardImage } from "../../components/card/CardImage";
 import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
-import { parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
+import { addOneCopy, parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
 import { fetchCardImageByOracleId, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
 import type { VisualPackBackend } from "../../services/visualPacks/backend";
@@ -106,6 +106,15 @@ const singletonId = "2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2";
 const palinchronName = "Palinchron";
 const palinchronOracle = "0023888e-7bec-43e0-8dee-d1a4eb94b372";
 const palinchronDigitalId = "ef772879-44aa-428d-8c12-50d38f8bac80";
+const huatliName = "Huatli, Dinosaur Knight";
+const huatliOracle = "04aa210a-235f-4e07-87d1-0d28cdf6888b";
+const huatliId = "6a5a6f7b-149d-46d3-9814-d38a302db17c";
+const huatliPrinting: PrintingEntry = {
+  id: huatliId, set: "xln", set_name: "Ixalan", collector_number: "285",
+  released_at: "2017-09-29", border_color: "black", frame_effects: [], full_art: false,
+  games: ["arena", "paper", "mtgo"], finishes: ["foil"], promo_types: ["planeswalkerdeck"],
+  faces: [{ normal: imageUrl(huatliId) }],
+};
 
 function imageUrl(id: string) {
   return `https://cards.scryfall.io/normal/front/${id[0]}/${id[1]}/${id}.jpg`;
@@ -122,6 +131,7 @@ function response(input: string) {
   if (new URL(input, document.baseURI).pathname.endsWith("/scryfall-printings-singletons.json")) {
     return Response.json({
       [singletonOracle]: singletonPrinting, [palinchronOracle]: palinchronPaper,
+      [huatliOracle]: huatliPrinting,
     });
   }
   if (input.includes("scryfall-printings")) {
@@ -136,6 +146,7 @@ function response(input: string) {
     [singletonOracle]: canonicalEntry(singletonName, singletonOracle, singletonId),
     [palinchronOracle]: canonicalEntry(palinchronName, palinchronOracle, palinchronDigitalId),
     [witnessOracle]: canonicalEntry(witnessName, witnessOracle, witnessPrinting.id),
+    [huatliOracle]: canonicalEntry(huatliName, huatliOracle, huatliId),
   });
   if (input.includes("card-data.json")) return Response.json({ forest });
   return new Response(null, { status: 404 });
@@ -434,6 +445,42 @@ it("renders the foil on the loaded opening-hand image of a real paper singleton"
       }
       expect(image.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
     });
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it("carries the fixed foil for name-added Huatli XLN 285 into the opening hand with the same art", async () => {
+  await getSharedAdapter().warmCardDatabase();
+  expect(load_card_database(JSON.stringify(await realFinishCards(huatliName)))).toBe(3);
+  try {
+    const parsed = parseMtgaDeck("Deck\n6 Forest");
+    parsed.main = addOneCopy(parsed.main, huatliName);
+    const entry = parsed.main[1];
+    expect(entry).toEqual({ name: huatliName, count: 1 });
+
+    useConnectivityStore.setState({ forcedOffline: false });
+    const baselineArt = await fetchCardImageByOracleId(huatliOracle, huatliName);
+    expect(baselineArt).toBe(imageUrl(huatliId));
+    const menu = render(<DeckCardContextMenu x={20} y={20} cardName={huatliName} entry={entry}
+      oracleId={huatliOracle} hasAlternates={false} hasOverride={false}
+      onChooseArt={vi.fn()} onClearOverride={vi.fn()} onClose={vi.fn()} onFinish={vi.fn()} />);
+    const fixedFinish = await screen.findByRole("menuitemradio", { name: "Foil" });
+    expect(fixedFinish).toBeChecked();
+    expect(fixedFinish).toBeDisabled();
+    menu.unmount();
+
+    const deck = await submitParsedDeck(parsed, plain);
+    const initial = initialize_game({
+      player: deck,
+      opponent: { main_deck: Array<string>(7).fill("Forest"), sideboard: [] },
+    }, 42, FORMAT_DEFAULTS.Freeform, null, 2, 0);
+    expect(initial.error).toBeUndefined();
+    const state = get_game_state().state as GameState;
+    const card = state.players[0].hand.map((id) => state.objects[id]).find(({ name }) => name === huatliName);
+    expect(card?.printing).toEqual({ set_code: "xln", collector_number: "285", finish: { foil: "standard" } });
+    render(<CardImage cardName={huatliName} {...imageProps(card!)} />);
+    await waitFor(() => expect(screen.getByRole("img", { name: huatliName })).toHaveAttribute("src", baselineArt));
   } finally {
     load_card_database(JSON.stringify({ forest }));
   }

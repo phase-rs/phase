@@ -153,8 +153,9 @@ async function annotate<T extends SubmissionDeck>(
   snapshot: SubmissionArtSnapshot,
   printingPolicy: PrintingPolicy,
 ): Promise<SubmittedDeck<T>> {
-  if (snapshot.artChain.length === 0 && Object.keys(snapshot.artOverrides).length === 0
-      && !contexts.some(({ source, finishIntent }) => source !== undefined || finishIntent !== undefined)) return deck;
+  if (printingPolicy === "art-only" && snapshot.artChain.length === 0
+      && Object.keys(snapshot.artOverrides).length === 0
+      && !contexts.some(({ source }) => source !== undefined)) return deck;
 
   const deadline = Date.now() + PREPARATION_MS;
   let timer: number | undefined;
@@ -211,9 +212,9 @@ async function annotate<T extends SubmissionDeck>(
 
     // Preserve validated art on timeout. Concurrent lookups share one catalog request.
     const matches = await Promise.all(selected.map(async ({ context, oracleId, printings, art }) => {
-      const { section, source, finishIntent } = context;
+      const { section } = context;
       const canResolveFinish = section === "main_deck" || section === "sideboard" || section === "commander";
-      const match = art ?? (canResolveFinish && (source || finishIntent)
+      const match = art ?? (canResolveFinish
         ? await getCanonicalFinishPrinting(oracleId, printings)
         : undefined);
       return { context, art, match, canResolveFinish };

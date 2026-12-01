@@ -4,7 +4,7 @@ import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../../constants/storage";
 import {
   installFifoWebLocks, resetSavedDeckLibraryForTests, uninstallWebLocks,
 } from "../../../test/helpers/webLocks";
-import { exportMtgaDeck, parseMtgaDeck } from "../../../services/deckParser";
+import { exportMtgaDeck, parseMtgaDeck, representativeDeckVisual } from "../../../services/deckParser";
 import { submitParsedDeck } from "../../../services/deckSubmission";
 import type { PrintingEntry, ScryfallCard } from "../../../services/scryfall";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -92,6 +92,34 @@ it("submits a name-based addition as an unmarked copy of the imported art", asyn
   expect(submitted.printings).toEqual([
     { section: "main_deck", name, count: 1, printing: { ...art, finish: { foil: "standard" } } },
     { section: "main_deck", name, count: 1, printing: art },
+  ]);
+});
+
+it.each([
+  { copies: 1, existingFoil: 0, path: "replace" },
+  { copies: 2, existingFoil: 0, path: "split" },
+  { copies: 1, existingFoil: 1, path: "merge" },
+])("keeps the first printing after a finish $path", ({ copies, existingFoil }) => {
+  const name = "Eternal Witness";
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  const lines = ["Deck", `${copies} ${name} (CMM) 286`, `1 ${name} (5DN) 86`];
+  if (existingFoil) lines.push(`${existingFoil} ${name} (CMM) 286 *F*`);
+  act(() => result.current.handleImport(parseMtgaDeck(lines.join("\n"))));
+  const [entry] = result.current.deck.main;
+  const representative = { name, sourcePrinting: { setCode: "cmm", collectorNumber: "286" } };
+  expect(representativeDeckVisual(result.current.deck)).toEqual(representative);
+
+  act(() => result.current.handleChangePrinting({ entry, section: "main" }, "foil"));
+  expect(result.current.deck.main.filter(({ finishIntent }) => finishIntent === "foil"))
+    .toEqual([{ ...entry, count: existingFoil + 1, finishIntent: "foil" }]);
+  expect.soft(representativeDeckVisual(result.current.deck)).toEqual(representative);
+
+  act(() => result.current.handleAddCard({ name } as ScryfallCard));
+  expect(result.current.deck.main.filter(({ finishIntent }) => finishIntent === undefined)).toEqual([
+    { ...entry, count: copies },
+    { name, count: 1, sourcePrinting: { setCode: "5dn", collectorNumber: "86" } },
   ]);
 });
 
