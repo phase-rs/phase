@@ -1,7 +1,7 @@
 //! Thorin's printed Attach operation creates a single, independently targeted
 //! reflexive ability and pins its damage source to the chosen host.
 
-use engine::game::effects::attach::attach_to;
+use engine::game::effects::attach::attach_to_with_events;
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -82,6 +82,20 @@ fn equipment(scenario: &mut GameScenario, (name, oracle): (&str, &str)) -> Objec
         .id()
 }
 
+fn seed_attachment(runner: &mut GameRunner, equipment: ObjectId, host: ObjectId) {
+    // Set up an existing attachment without resolving an Equipment ability.
+    assert!(attach_to_with_events(
+        runner.state_mut(),
+        equipment,
+        host,
+        &mut Vec::new(),
+    ));
+    assert_eq!(
+        runner.state().objects[&equipment].attached_to,
+        Some(AttachTarget::Object(host)),
+    );
+}
+
 fn announce_attach(
     runner: &mut GameRunner,
     thorin: ObjectId,
@@ -90,22 +104,60 @@ fn announce_attach(
 ) {
     runner.cast(thorin).commit();
     runner.resolve_top();
-    let WaitingFor::TriggerTargetSelection { .. } = runner.state().waiting_for else {
+    for &equipment in selected {
+        let WaitingFor::TriggerTargetSelection {
+            target_slots,
+            selection,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected Thorin's Equipment target prompt, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert!(target_slots[selection.current_slot].optional);
+        let target = TargetRef::Object(equipment);
+        assert!(selection.current_legal_targets.contains(&target));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(target),
+            })
+            .expect("announce an Equipment target");
+    }
+    // Finish the optional Equipment group before choosing the required host.
+    // One decline skips the rest of the slots in that target group.
+    if let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    {
+        if target_slots[selection.current_slot].optional {
+            runner
+                .act(GameAction::ChooseTarget { target: None })
+                .expect("finish the Equipment target group");
+        }
+    }
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
         panic!(
-            "expected Thorin's ETB target prompt, got {:?}",
+            "expected Thorin's host target prompt, got {:?}",
             runner.state().waiting_for
         );
     };
+    assert!(!target_slots[selection.current_slot].optional);
+    let target = TargetRef::Object(host);
+    assert!(selection.current_legal_targets.contains(&target));
     runner
-        .act(GameAction::SelectTargets {
-            targets: selected
-                .iter()
-                .copied()
-                .chain([host])
-                .map(TargetRef::Object)
-                .collect(),
+        .act(GameAction::ChooseTarget {
+            target: Some(target),
         })
-        .expect("announce the Equipment group and separate host");
+        .expect("announce the separate host");
     assert_eq!(runner.state().stack.len(), 1);
     assert!(matches!(
         runner.state().waiting_for,
@@ -194,7 +246,7 @@ fn choosing_no_equipment_or_only_a_same_host_attachment_creates_no_reflexive() {
         let blade = equipment(&mut scenario, BONESPLITTER);
         let mut runner = scenario.build();
         if select_same_host {
-            assert!(attach_to(runner.state_mut(), blade, host).is_some());
+            seed_attachment(&mut runner, blade, host);
         }
         let selected = if select_same_host { &[blade][..] } else { &[] };
         announce_attach(&mut runner, thorin, host, selected);
@@ -219,7 +271,7 @@ fn sanctuary_blade_pause_preserves_delivery_with_or_without_a_remaining_no_op() 
         let sanctuary = equipment(&mut scenario, SANCTUARY_BLADE);
         let same_host = equipment(&mut scenario, BONESPLITTER);
         let mut runner = scenario.build();
-        assert!(attach_to(runner.state_mut(), same_host, host).is_some());
+        seed_attachment(&mut runner, same_host, host);
         let selected = if pause_on_final_member {
             [same_host, sanctuary]
         } else {
@@ -287,7 +339,7 @@ fn replacement_ordering_collects_success_from_replay_or_a_later_member() {
         let later = equipment(&mut scenario, SHORT_SWORD);
         let mut runner = scenario.build();
         let same_host = if success_on_replay { later } else { first };
-        assert!(attach_to(runner.state_mut(), same_host, host).is_some());
+        seed_attachment(&mut runner, same_host, host);
         announce_attach(&mut runner, thorin, host, &[first, later]);
         assert!(matches!(
             runner.state().waiting_for,
@@ -385,7 +437,7 @@ fn an_unrelated_attach_of_the_same_selected_incarnation_cannot_create_the_reflex
         )
         .id();
     let mut runner = scenario.build();
-    assert!(attach_to(runner.state_mut(), equipment, host).is_some());
+    seed_attachment(&mut runner, equipment, host);
     let incarnation = runner.state().objects[&equipment].incarnation;
     announce_attach(&mut runner, thorin, host, &[equipment]);
     let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
