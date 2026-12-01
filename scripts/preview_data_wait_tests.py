@@ -454,6 +454,20 @@ class PublishWiringTests(unittest.TestCase):
         self.assertEqual(sign["if"], "${{ !inputs.already_published }}")
         self.assertEqual(sign["concurrency"]["group"], "preview-server-manifest")
 
+    def test_cache_hit_requires_the_fingerprint_after_data_publication(self) -> None:
+        step, = self.publication["jobs"]["already-published"]["steps"]
+        self.assertEqual(step["env"]["FINGERPRINT"], "${{ inputs.fingerprint }}")
+        script = 'curl() { echo "$MANIFEST"; }\n' + step["run"]
+        for fingerprint, success in (("retained", True), ("evicted", False)):
+            with self.subTest(fingerprint=fingerprint):
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    env={**os.environ, "FINGERPRINT": fingerprint, "MANIFEST": '{"fingerprints":{"retained":{}}}'},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

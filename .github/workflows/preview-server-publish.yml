@@ -49,7 +49,15 @@ jobs:
     if: inputs.already_published
     runs-on: ubuntu-latest
     steps:
-      - run: echo "The build found the preview fingerprint in the published manifest."
+      - name: Verify the fingerprint is still published
+        env:
+          FINGERPRINT: ${{ inputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          # Manual publication can rotate the fingerprint out while staging uploads R2 data.
+          curl -fsS --retry 3 --connect-timeout 5 --max-time 30 -H 'Cache-Control: no-cache' \
+            https://data.phase-rs.dev/desktop/preview-server.json |
+            jq -e --arg fingerprint "$FINGERPRINT" '.fingerprints | objects | has($fingerprint)'
 
   publish:
     if: ${{ !inputs.already_published }}
