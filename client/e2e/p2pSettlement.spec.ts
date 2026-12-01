@@ -25,6 +25,16 @@ const cardDatabase = {
     oracle_text: BOLT_TEXT,
     abilities: [{ kind: "Spell", effect: { type: "DealDamage", amount: { type: "Fixed", value: 3 }, target: { type: "Any" } } }],
   },
+  "flame rift": {
+    ...commonFace,
+    name: "Flame Rift",
+    mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+    card_type: { supertypes: [], core_types: ["Sorcery"], subtypes: [] },
+    oracle_text: "Flame Rift deals 4 damage to each player.",
+    abilities: [{ kind: "Spell", effect: {
+      type: "DamageEachPlayer", amount: { type: "Fixed", value: 4 }, player_filter: { type: "All" },
+    } }],
+  },
 };
 
 type SettlementReport = {
@@ -113,6 +123,13 @@ type SettlementReport = {
     roomClosures: string[];
     reconnectAttempts: number[];
     guestTerminated: boolean;
+    farewellRace: null | {
+      farewellBytesReceived: boolean;
+      decodePendingAtClose: boolean;
+      transportClosedBeforeRelease: boolean;
+      closuresBeforeRelease: string[];
+      reconnectsBeforeRelease: number[];
+    };
     localResume: null | {
       sharedWorker: boolean;
       status: string;
@@ -196,13 +213,13 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
         }, point);
         // Keep an early setup failure observed while the other page readies.
         void proof.catch(() => {});
-        await page.waitForFunction(() => Reflect.get(globalThis, "settlementHostReady") === true);
+        await Promise.race([proof, page.waitForFunction(() => Reflect.get(globalThis, "settlementHostReady") === true)]);
         await guestPage.evaluate(async () => {
           const initialize = Reflect.get(globalThis, "initializeSettlementGuest") as () => Promise<void>;
           await initialize();
         });
         if (hostExit) {
-          await page.waitForFunction(() => Reflect.get(globalThis, "settlementHostExitReady") === true);
+          await Promise.race([proof, page.waitForFunction(() => Reflect.get(globalThis, "settlementHostExitReady") === true)]);
           await page.getByRole("button", { name: "Return to Menu" }).click();
           if (point === "completion-ack-host-exit-local-restore") {
             await expect(page.getByText("Saved local game", { exact: true })).toBeVisible();
@@ -338,6 +355,13 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
       if (point === "completion-ack-host-exit-timeout" || explicitTimeout) {
         expect(exit.teardownMs, "the grace deadline, not immediate cancellation, ends an unresponsive delivery").toBeGreaterThanOrEqual(2_500);
         if (explicitTimeout) {
+          expect(exit.farewellRace).toEqual({
+            farewellBytesReceived: true,
+            decodePendingAtClose: true,
+            transportClosedBeforeRelease: true,
+            closuresBeforeRelease: [],
+            reconnectsBeforeRelease: [],
+          });
           expect(exit.roomClosures, "an open guest receives the permanent room-close signal at the explicit-release deadline").toEqual(["Host left the game"]);
           expect(exit.guestTerminated).toBe(true);
           expect(exit.reconnectAttempts, "closing the channel after host_left must not start reconnecting").toEqual([]);
@@ -435,6 +459,128 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
         { type: "disconnect", envelope: 0 },
       ]);
       expect(recovery.hostAcknowledged).toBe(true);
+    }
+  });
+}
+
+type TerminalRecoveryReport = {
+  oracleText: string;
+  projectionFailures: number;
+  handoffFailures: number;
+  pendingAtExit: string;
+  droppedTerminals: number;
+  drainOpenAtRestore: boolean;
+  firstReceiptBeforeSecondRecovery: boolean;
+  capturePostedBeforeRelease: boolean;
+  readsAfterRelease: number;
+  revision: number;
+  passEvents: Array<{ type: string; data?: unknown }>;
+  before: { life: number[]; stack: number; waiting: unknown };
+  finished: { life: number[]; stack: number; waiting: unknown };
+  recipients: Array<{
+    seat: number;
+    outcome: { status: string; error: string };
+    issued?: { recipient: number; revision: number; finalStateCommitment: string };
+    accepted: unknown[];
+    receipts: unknown[];
+    retained: unknown;
+    commitment: string;
+    hostAcknowledged: boolean;
+  }>;
+  localResume: NonNullable<SettlementReport["hostExit"]>["localResume"];
+};
+
+for (const worker of ["shared", "private"] as const) {
+  test(`queued terminal recovery retains every recipient across ${worker} worker release`, async ({ page, browser }) => {
+    const contexts = await Promise.all([browser.newContext({ serviceWorkers: "block" }), browser.newContext({ serviceWorkers: "block" })]);
+    const guests = await Promise.all(contexts.map((context) => context.newPage()));
+    try {
+      if (worker === "shared") {
+        await page.addInitScript(() => {
+          Object.defineProperty(Reflect.get(globalThis, "navigator"), "userAgent", { value: "Android Mobile" });
+        });
+      }
+      for (const endpoint of [page, ...guests]) {
+        await endpoint.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+      }
+      for (const [index, guest] of guests.entries()) {
+        const suffix = index === 0 ? "" : "2";
+        await page.exposeFunction(`relaySettlementBytes${suffix}`, (bytes: number[]) => guest.evaluate(async (payload) => {
+          const receive = Reflect.get(globalThis, "receiveSettlementBytes") as (bytes: number[]) => Promise<void>;
+          await receive(payload);
+        }, bytes));
+        await guest.exposeFunction("relaySettlementBytes", (bytes: number[]) => page.evaluate(async ({ bytes, suffix }) => {
+          const receive = Reflect.get(globalThis, `receiveSettlementBytes${suffix}`) as (bytes: number[]) => Promise<void>;
+          await receive(bytes);
+        }, { bytes, suffix }));
+        await page.exposeFunction(`callSettlementGuest${suffix}`, (method: string, args: unknown[]) => guest.evaluate(async ({ method, args }) => {
+          const api = Reflect.get(globalThis, "settlementGuest") as Record<string, (...args: unknown[]) => unknown>;
+          return api[method](...args);
+        }, { method, args }));
+      }
+      await page.goto("http://127.0.0.1:4174/p2p-settlement-proof.html");
+      await Promise.all(guests.map((guest) => guest.goto(page.url())));
+      await page.waitForFunction(() => typeof Reflect.get(globalThis, "runTerminalRecoveryProof") === "function");
+      const proof = page.evaluate(async (shared) => {
+        const run = Reflect.get(globalThis, "runTerminalRecoveryProof") as (shared: boolean) => Promise<TerminalRecoveryReport>;
+        return run(shared);
+      }, worker === "shared");
+      void proof.catch(() => {});
+      for (const [index, guest] of guests.entries()) {
+        const ready = index === 0 ? "settlementHostReady" : "settlementSecondHostReady";
+        await Promise.race([proof, page.waitForFunction((name) => Reflect.get(globalThis, name) === true, ready)]);
+        await guest.waitForFunction(() => typeof Reflect.get(globalThis, "initializeSettlementGuest") === "function");
+        await guest.evaluate(async (seat) => {
+          const initialize = Reflect.get(globalThis, "initializeSettlementGuest") as (seat: number, deckSize: number) => Promise<void>;
+          await initialize(seat, 60);
+        }, index + 1);
+      }
+      await Promise.race([proof, page.waitForFunction(() => Reflect.get(globalThis, "settlementHostExitReady") === true)]);
+      await page.getByRole("button", { name: "Return to Menu" }).click();
+      if (worker === "shared") {
+        await expect(page.getByText("Saved local game", { exact: true })).toBeVisible();
+        await expect(page).toHaveURL(/\/game\/settlement-local-save\?mode=local$/);
+      } else {
+        await expect(page.getByText("Menu", { exact: true })).toBeVisible();
+      }
+      const report = await proof;
+      expect(report.oracleText).toBe("Flame Rift deals 4 damage to each player.");
+      expect(report.before).toEqual({ life: [20, 4, 4], stack: 1, waiting: { type: "Priority", data: { player: 2 } } });
+      expect(report.finished).toEqual({ life: [16, 0, 0], stack: 0, waiting: { type: "GameOver", data: { winner: 0 } } });
+      expect(report.passEvents.filter((event) => event.type === "DamageDealt")).toEqual(
+        [0, 1, 2].map((seat) => expect.objectContaining({ data: expect.objectContaining({ target: { Player: seat }, amount: 4 }) })),
+      );
+      expect(report.passEvents.filter((event) => event.type === "GameOver")).toEqual([{ type: "GameOver", data: { winner: 0 } }]);
+      expect(report.projectionFailures).toBe(1);
+      expect(report.handoffFailures).toBe(1);
+      expect(report.droppedTerminals).toBe(1);
+      expect(report.pendingAtExit).toBe("pending");
+      expect(report.drainOpenAtRestore).toBe(true);
+      expect(report.recipients.map((recipient) => recipient.seat)).toEqual([1, 2]);
+      for (const recipient of report.recipients) {
+        expect(recipient.issued, `seat ${recipient.seat} receives a bound terminal despite queued recovery at exit`).toBeDefined();
+        expect(recipient.accepted).toEqual([recipient.issued]);
+        expect(recipient.retained, "the production guest persists its exact result in IndexedDB").toEqual(recipient.issued);
+        expect(recipient.receipts).toEqual([recipient.issued]);
+        expect(recipient.hostAcknowledged, `seat ${recipient.seat}'s receipt is validated before either local or remote session end`).toBe(true);
+        expect(recipient.issued).toEqual(expect.objectContaining({
+          recipient: recipient.seat, revision: report.revision, finalStateCommitment: recipient.commitment,
+        }));
+      }
+      expect(report.recipients[1].outcome.status, report.recipients[1].outcome.error).toBe("resolved");
+      expect(report.firstReceiptBeforeSecondRecovery, "the first guest leaves the active map before the last recipient is recovered").toBe(true);
+      expect(report.capturePostedBeforeRelease).toBe(true);
+      expect(report.readsAfterRelease).toBe(0);
+      if (worker === "shared") {
+        expect(report.localResume).toEqual(expect.objectContaining({
+          sharedWorker: true, status: "resumed", resetNotified: false,
+          drainOpenAtRestore: true, completionAckHeldAtRestore: true,
+          resumedLife: 17, savedLife: 17, checkpointsPreserved: true,
+          workerSurvived: true, localLifeAfterDrain: 17,
+        }));
+      } else expect(report.localResume).toBeNull();
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
     }
   });
 }

@@ -15,7 +15,12 @@ import { loadCheckpoints, loadGame, saveCheckpoints, saveResumableGameStrict } f
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
 
-function gate() {
+interface Gate {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+
+function gate(): Gate {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
@@ -44,7 +49,7 @@ async function until(predicate: () => boolean): Promise<void> {
  * real WASM worker. Closing an endpoint does not notify its partner, allowing
  * inspection of bytes published after the old guest's terminal teardown. */
 class BinaryConnection extends FakeDataConnection {
-  readonly peer = "settlement-proof";
+  get peer() { return this.remotePeer; }
   dropNextTerminal = false;
   droppedTerminals = 0;
   dropNextCompletion = false;
@@ -54,10 +59,18 @@ class BinaryConnection extends FakeDataConnection {
   readonly heldCompletionAcks: Array<{ bytes: number[]; revision: number; completedRequestId: number }> = [];
   private forwardQueue: Promise<void> = Promise.resolve();
 
+  constructor(readonly remotePeer = "settlement-proof", private readonly relayName = "relaySettlementBytes") {
+    super();
+  }
+
+  async forwarded(): Promise<void> {
+    await this.forwardQueue;
+  }
+
   override send(data: unknown): void {
     requirePremise(data instanceof Uint8Array, "the production peer sends binary envelopes");
     super.send(data);
-    const relay = Reflect.get(globalThis, "relaySettlementBytes") as (bytes: number[]) => Promise<void>;
+    const relay = Reflect.get(globalThis, this.relayName) as (bytes: number[]) => Promise<void>;
     // Inspect in wire order: a raw farewell must not overtake a gzipped receipt.
     // Await only decode/relay invocation here, not the remote game handler;
     // production state ACKs must remain free to bypass pending game work.
@@ -96,7 +109,13 @@ class BinaryConnection extends FakeDataConnection {
 const channel = new BinaryConnection();
 const peer = { id: "settlement-proof", destroy() {} } as unknown as TransportPeer;
 const deck = { player: { main_deck: Array<string>(40).fill("Mountain"), sideboard: [] } };
-Reflect.set(globalThis, "receiveSettlementBytes", (bytes: number[]) => channel.simulateData(new Uint8Array(bytes)));
+let farewellBytesReceived = false;
+Reflect.set(globalThis, "receiveSettlementBytes", async (bytes: number[]) => {
+  const payload = new Uint8Array(bytes);
+  const delivery = channel.simulateData(payload);
+  if (payload[0] === 0 && (await decodeWireMessage(payload)).type === "host_left") farewellBytesReceived = true;
+  await delivery;
+});
 
 type GuestReport = {
   outcome: { status: string; error: string; events: GameEvent[] };
@@ -246,8 +265,9 @@ async function holdTerminalPersistence() {
   };
 }
 
-Reflect.set(globalThis, "initializeSettlementGuest", async () => {
-  const guest = new P2PGuestAdapter(deck, peer, "settlement-proof", channel as unknown as TransportConnection);
+Reflect.set(globalThis, "initializeSettlementGuest", async (seat = 1, deckSize = 40) => {
+  const guestDeck = { player: { ...deck.player, main_deck: Array<string>(deckSize).fill("Mountain") } };
+  const guest = new P2PGuestAdapter(guestDeck, peer, "settlement-proof", channel as unknown as TransportConnection);
   const terminal = gate();
   const terminalAttempt = gate();
   const acceptedTerminals: P2PTerminalResult[] = [];
@@ -257,6 +277,10 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
   let completions = 0;
   const roomClosures: string[] = [];
   const reconnectAttempts: number[] = [];
+  let heldDecode: Gate | null = null;
+  let decodeEntered: Gate | null = null;
+  let decodePending = false;
+  let restoreInflater = () => {};
   const startSubmission = (action: GameAction, actor: number) => {
     channel.sent.length = 0;
     submission = guest.submitAction(action, actor).then((result) => {
@@ -284,8 +308,8 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
   Reflect.set(globalThis, "settlementGuest", {
     initializeGame: () => guest.initializeGame(),
     submitAction: (action: GameAction, actor: number) => guest.submitAction(action, actor),
-    startPass: () => startSubmission({ type: "PassPriority" }, 1),
-    startPreference: (stops: PhaseStop[]) => startSubmission({ type: "SetPhaseStops", data: { stops } }, 1),
+    startPass: () => startSubmission({ type: "PassPriority" }, seat),
+    startPreference: (stops: PhaseStop[]) => startSubmission({ type: "SetPhaseStops", data: { stops } }, seat),
     waitSubmission: async () => {
       await submission;
       await channel.getSentMessages();
@@ -293,6 +317,45 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
     waitTerminal: () => terminal.promise,
     waitTerminalAttempt: () => terminalAttempt.promise,
     holdCompletionAcks: () => { channel.holdCompletionAcks = true; },
+    holdNextDecode: () => {
+      const NativeInflater = globalThis.DecompressionStream;
+      heldDecode = gate();
+      decodeEntered = gate();
+      restoreInflater = () => { Reflect.set(globalThis, "DecompressionStream", NativeInflater); };
+      Reflect.set(globalThis, "DecompressionStream", class {
+        readonly writable: WritableStream<BufferSource>;
+        readonly readable: ReadableStream<Uint8Array>;
+        constructor(format: CompressionFormat) {
+          restoreInflater();
+          const inflater = new NativeInflater(format);
+          this.writable = inflater.writable;
+          this.readable = inflater.readable.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+            async transform(chunk, controller) {
+              decodePending = true;
+              decodeEntered!.resolve();
+              await heldDecode!.promise;
+              controller.enqueue(chunk);
+            },
+            flush() { decodePending = false; },
+          }));
+        }
+      });
+    },
+    waitHeldDecode: () => decodeEntered!.promise,
+    closeBeforeDecode: async () => {
+      await until(() => farewellBytesReceived);
+      requirePremise(decodePending && roomClosures.length === 0, "farewell bytes reached the receive FIFO behind a pending real gzip decode");
+      channel.simulateClose();
+      await nextTurn();
+      const report = {
+        farewellBytesReceived, decodePendingAtClose: decodePending,
+        transportClosedBeforeRelease: !channel.open,
+        closuresBeforeRelease: [...roomClosures],
+        reconnectsBeforeRelease: [...reconnectAttempts],
+      };
+      heldDecode!.resolve();
+      return report;
+    },
     heldCompletionAcks: () => channel.heldCompletionAcks.map(({ revision, completedRequestId }) => ({ revision, completedRequestId })),
     releaseCompletionAcks: async () => {
       channel.holdCompletionAcks = false;
@@ -326,7 +389,11 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
         requestId: request?.type === "action" ? request.requestId : undefined,
       };
     },
-    dispose: () => guest.dispose(),
+    dispose: () => {
+      restoreInflater();
+      heldDecode?.resolve();
+      guest.dispose();
+    },
   });
   await guest.initialize();
 });
@@ -946,7 +1013,6 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       const session = delivery.guestSessions.get(1);
       requirePremise(session, "the finishing guest still owns its production session");
       const send = session.send.bind(session);
-      const close = session.close.bind(session);
       const stateSendEntered = gate();
       const releaseStateSend = gate();
       let holdStateSend = !unresponsive;
@@ -972,10 +1038,9 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
         }
         return sent;
       };
-      session.close = (reason) => {
+      const stopObservingDisconnect = session.onDisconnect(() => {
         receiptBeforeSessionClose = delivery.terminalResultReceipts.has(1);
-        close(reason);
-      };
+      });
       if (point === "completion-ack-host-exit-local-busy") {
         // Exercise the occupied restore separately from disposal. The engine
         // must refuse it without the provider deleting this unrelated save.
@@ -998,6 +1063,15 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
         requirePremise(echoRetiredAtExit === (!beforeAck && !unresponsive), "exit is scheduled on the requested side of the completion ACK");
         requirePremise(stateSendPendingAtExit === (!beforeAck && !unresponsive), "post-ACK exit races the pending production state send, not an already delivered terminal");
         requirePremise(terminalFramesAtExit === 0 && receiptsAtExit === 0 && sessionOpenAtExit, "menu exit precedes every terminal frame/receipt on a healthy session");
+        let farewellRace: unknown = null;
+        if (explicitTimeout) {
+          await callGuest("holdNextDecode");
+          const earlier = initialFrames.find((frame) => frame.type === "state_update");
+          requirePremise(earlier?.type === "state_update", "the earlier decode uses the real final state reply");
+          requirePremise(await session.send(earlier), "the earlier state bytes reach the guest transport");
+          await hostChannel.forwarded();
+          await callGuest("waitHeldDecode");
+        }
         const exit = gate();
         const button = document.createElement("button");
         button.textContent = "Return to Menu";
@@ -1039,13 +1113,14 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
         // Also prove bounded teardown when the guest never releases its ACK.
         await until(() => !hostChannel.open);
         const teardownMs = performance.now() - exitAt;
+        if (explicitTimeout) {
+          // Wait for byte delivery only, not remote decode/dispatch. The close
+          // is signalled with the earlier inflater and farewell still pending.
+          await hostChannel.forwarded();
+          farewellRace = await callGuest("closeBeforeDecode");
+        }
         await hostChannel.getSentMessages();
         if (localRestore && localSave!.report.status === "resumed") await localSave!.afterDrain();
-        if (explicitTimeout) {
-          // The fake transport does not propagate close automatically. Deliver
-          // the actual loss now and observe the production reconnect decision.
-          await callGuest("closeChannel");
-        }
         const afterAck = await callGuest<GuestReport>("report");
         const retainedTerminal = await callGuest<P2PTerminalResult | null>("retainedTerminal", [issued.key]);
         return {
@@ -1073,12 +1148,13 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
           roomClosures: afterAck.roomClosures,
           reconnectAttempts: afterAck.reconnectAttempts,
           guestTerminated: afterAck.terminated,
+          farewellRace,
           localResume: localSave?.report ?? null,
         };
       } finally {
         releaseStateSend.resolve();
         session.send = send;
-        session.close = close;
+        stopObservingDisconnect();
       }
     })() : null;
     // waitSubmission drains the submitting peer's handler and publication.
@@ -1123,3 +1199,245 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
 }
 
 Reflect.set(globalThis, "runP2PSettlementProof", runP2PSettlementProof);
+
+/** Two real guests lose to one Flame Rift. The interval nominates both lost
+ * deliveries; seat 1 holds the FIFO while disposal captures seat 2's missing
+ * handoff ahead of engine release. No test call supplies sweep progress. */
+Reflect.set(globalThis, "runTerminalRecoveryProof", async (shared: boolean) => {
+  const channels = [channel, new BinaryConnection("settlement-proof-2", "relaySettlementBytes2")];
+  Reflect.set(globalThis, "receiveSettlementBytes2", (bytes: number[]) => channels[1].simulateData(new Uint8Array(bytes)));
+  const callSeat = <T = void>(seat: number, method: string, args: unknown[] = []): Promise<T> => {
+    const call = Reflect.get(globalThis, seat === 1 ? "callSettlementGuest" : "callSettlementGuest2") as
+      (method: string, args: unknown[]) => Promise<T>;
+    return call(method, args);
+  };
+  let connect!: (connection: TransportConnection) => void;
+  // Limited is capped at two players. Use an actual multiplayer format and
+  // its legal deck minimum for all three independently connected players.
+  const format = formatMetadata("FreeForAll")!.default_config;
+  const multiplayerDeck = { player: { ...deck.player, main_deck: Array<string>(60).fill("Mountain") } };
+  requirePremise(format.min_players <= 3 && format.max_players >= 3
+    && format.deck_size.type === "Minimum" && multiplayerDeck.player.main_deck.length >= format.deck_size.data,
+  "the three-player proof uses a supported format and a legal-size deck");
+  const host = new P2PHostAdapter(multiplayerDeck, peer, (handler) => {
+    connect = handler;
+    return () => {};
+  }, 3, { ...format, allow_debug_actions: true });
+  const { wasm } = host as unknown as { wasm: WasmAdapter };
+  const localSave = shared ? await prepareLocalSave(wasm) : null;
+  const delivery = host as unknown as {
+    deliveryQueue: Promise<void>;
+    redeliveryTimer: number | null;
+    pendingRedeliveries: Set<number>;
+    guestSessions: Map<number, PeerSession>;
+    browserPublishedViews: Map<number, { revision: number }>;
+    terminalResult: P2PTerminalResult | null;
+    terminalResultReceipts: Set<number>;
+    settlementEchoes: Map<number, unknown>;
+    terminalDisposal: unknown;
+  };
+  const originalProjection = wasm.getViewerTransitionSnapshot.bind(wasm);
+  const originalViewer = wasm.getViewerSnapshot.bind(wasm);
+  const originalRelease = wasm.releaseHostSession.bind(wasm);
+  const firstSendEntered = gate();
+  const releaseFirstSend = gate();
+  const firstSessionEnded = gate();
+  const issued = new Map<number, P2PTerminalResult>();
+  const acknowledged = new Set<number>();
+  const passEvents: GameEvent[] = [];
+  let terminalEmitted = false;
+  let projectionFailures = 0;
+  let handoffFailures = 0;
+  let failFinalReads = false;
+  let engineReleased = false;
+  let readsAfterRelease = 0;
+  let capturePostedBeforeRelease = false;
+  let firstReceiptBeforeSecondRecovery = false;
+  try {
+    await host.initialize();
+    requirePremise(wasm.getEngineClient(), "terminal recovery uses the real worker, not main-thread fallback");
+    requirePremise((wasm === getSharedAdapter()) === shared, "the requested shared/private worker branch is active");
+    connect(channels[0] as unknown as TransportConnection);
+    Reflect.set(globalThis, "settlementHostReady", true);
+    await until(() => host.getPlayerSlots()[1]?.kind.type === "JoinedHuman");
+    connect(channels[1] as unknown as TransportConnection);
+    Reflect.set(globalThis, "settlementSecondHostReady", true);
+    await until(() => host.getPlayerSlots()[2]?.kind.type === "JoinedHuman");
+    requirePremise(delivery.guestSessions.has(1) && delivery.guestSessions.has(2)
+      && channels.every((connection) => connection.open), "both distinct guest sessions remain connected");
+    await host.initializeGame();
+    await Promise.all([callSeat(1, "initializeGame"), callSeat(2, "initializeGame")]);
+    const submit = (action: GameAction, actor: number) => actor === 0
+      ? host.submitAction(action, actor) : callSeat<SubmitResult>(actor, "submitAction", [action, actor]);
+    for (let step = 0; step < 12; step++) {
+      const waiting = (await host.getState()).waiting_for;
+      if (waiting.type === "Priority") break;
+      if (waiting.type === "MulliganDecision") {
+        const pending = waiting.data.pending.find((candidate) =>
+          !waiting.data.declared?.some((declared) => declared.player === candidate.player));
+        requirePremise(pending, "a three-player mulligan remains undeclared");
+        await submit({ type: "MulliganDecision", data: { choice: { type: "Keep" } } }, pending.player);
+      } else if (waiting.type === "ChooseStartingPlayer") {
+        await submit({ type: "ChooseStartingPlayer", data: { player: 0 } }, waiting.data.player);
+      } else throw new Error(`Unexpected three-player opening: ${waiting.type}`);
+    }
+    await host.submitAction({ type: "Debug", data: { type: "SetPhase", data: { phase: "PreCombatMain", active_player: 0 } } }, 0);
+    for (const seat of [1, 2]) {
+      await host.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: seat, life: 4 } } }, 0);
+    }
+    await host.submitAction({ type: "Debug", data: { type: "CreateCard", data: {
+      card_name: "Flame Rift", owner: 0, zone: "Hand", run_etb: false,
+      nonlegendary: false, creation_kind: "Card", count: 1,
+    } } }, 0);
+    await host.submitAction({ type: "Debug", data: { type: "AddMana", data: { player_id: 0, mana: ["Red", "Red"] } } }, 0);
+    const face = await wasm.getCardFaceData("Flame Rift") as { oracle_text: string };
+    requirePremise(face.oracle_text === "Flame Rift deals 4 damage to each player.", "Flame Rift has its printed text");
+    const rift = Object.values((await host.getState()).objects).find((object) => object.name === "Flame Rift" && object.zone === "Hand");
+    requirePremise(rift, "the host holds the real Flame Rift");
+    await host.submitAction({ type: "CastSpell", data: {
+      object_id: rift.id, card_id: rift.card_id, targets: [], payment_mode: { type: "Auto" },
+    } }, 0);
+    if ((await host.getState()).waiting_for.type === "ManaPayment") await host.submitAction({ type: "PassPriority" }, 0);
+    await submit({ type: "PassPriority" }, 0);
+    await submit({ type: "PassPriority" }, 1);
+    const before = await host.getState();
+    requirePremise(before.players.length === 3 && before.players[0].life === 20
+      && before.players[1].life === 4 && before.players[2].life === 4
+      && before.stack.length === 1 && before.stack[0].source_id === rift.id
+      && before.waiting_for.type === "Priority" && before.waiting_for.data.player === 2,
+    "both connected guests face one unresolved Flame Rift with seat 2 holding the last pass");
+    await Promise.all(channels.map((connection) => connection.getSentMessages()));
+    await Promise.all([callSeat(1, "drain"), callSeat(2, "drain")]);
+    await until(() => !delivery.settlementEchoes.has(1) && !delivery.settlementEchoes.has(2));
+    channels[0].dropNextTerminal = true;
+    host.onEvent((event) => {
+      if (event.type === "stateChanged") passEvents.push(...event.events);
+      if (event.type === "terminalResult") terminalEmitted = true;
+    });
+    wasm.getViewerTransitionSnapshot = async (...args) => {
+      if (engineReleased) readsAfterRelease += 1;
+      if (failFinalReads && args[0] === 2 && projectionFailures === 0) {
+        projectionFailures += 1;
+        throw new Error("Transient final viewer projection failure");
+      }
+      return originalProjection(...args);
+    };
+    wasm.getViewerSnapshot = async (seat) => {
+      if (engineReleased) readsAfterRelease += 1;
+      if (failFinalReads && seat === 2 && handoffFailures === 0) {
+        handoffFailures += 1;
+        throw new Error("Transient first terminal handoff failure");
+      }
+      if (failFinalReads && seat === 2 && !engineReleased) capturePostedBeforeRelease = true;
+      return originalViewer(seat);
+    };
+    wasm.releaseHostSession = (...args) => {
+      engineReleased = true;
+      return originalRelease(...args);
+    };
+    for (const [seat, session] of delivery.guestSessions) {
+      const send = session.send.bind(session);
+      let held = false;
+      session.send = async (message) => {
+        if (seat === 2 && terminalEmitted && message.type === "state_update" && !firstReceiptBeforeSecondRecovery) {
+          // A guest ends its own session after its durable receipt. Observe
+          // that path before the last receipt triggers host resource cleanup.
+          await firstSessionEnded.promise;
+          firstReceiptBeforeSecondRecovery = acknowledged.has(1)
+            && !delivery.guestSessions.has(1)
+            && delivery.terminalResultReceipts.has(1)
+            && !delivery.terminalResultReceipts.has(2);
+          requirePremise(firstReceiptBeforeSecondRecovery,
+            "the first guest receipts and disconnects while the second recovery is still owed");
+        }
+        if (message.type === "terminal_result") issued.set(seat, message.result);
+        const accepted = await send(message);
+        if (seat === 1 && terminalEmitted && message.type === "state_update" && !held) {
+          held = true;
+          requirePremise(accepted, "the earlier seat's recovery send was accepted by its real channel");
+          firstSendEntered.resolve();
+          await releaseFirstSend.promise;
+        }
+        return accepted;
+      };
+      session.onDisconnect(() => {
+        // Runs before onSessionEnd removes a remotely closed guest, and
+        // before disposeResources clears receipts on a host-initiated close.
+        if (delivery.terminalResultReceipts.has(seat)) acknowledged.add(seat);
+        if (seat === 1) firstSessionEnded.resolve();
+      });
+    }
+    failFinalReads = true;
+    await callSeat(2, "startPass");
+    await until(() => terminalEmitted);
+    const finished = await host.getState();
+    requirePremise(finished.waiting_for.type === "GameOver" && finished.waiting_for.data.winner === 0
+      && finished.players[0].life === 16 && finished.players[1].life === 0 && finished.players[2].life === 0
+      && finished.stack.length === 0, "the real last pass resolves four damage to all three players and ends the game");
+    requirePremise(projectionFailures === 1 && handoffFailures === 1
+      && channels[0].droppedTerminals === 1, "both final reads failed and the earlier seat missed its initial terminal");
+    const revision = delivery.terminalResult!.revision;
+    requirePremise(delivery.browserPublishedViews.get(2)?.revision !== revision,
+      "the second guest has no retained view at the committed revision");
+    await firstSendEntered.promise;
+    requirePremise(delivery.pendingRedeliveries.has(1) && delivery.pendingRedeliveries.has(2),
+      "the real interval queued both recipients, with seat 2 behind seat 1's pending send");
+    window.clearInterval(delivery.redeliveryTimer ?? undefined);
+    delivery.redeliveryTimer = null;
+    const pendingAtExit = (await callSeat<GuestReport>(2, "report")).outcome.status;
+    const button = document.createElement("button");
+    button.textContent = "Return to Menu";
+    const exit = gate();
+    button.onclick = () => {
+      host.dispose();
+      host.dispose();
+      history.replaceState(null, "", "/?view=menu");
+      document.body.textContent = "Menu";
+      exit.resolve();
+    };
+    document.body.append(button);
+    Reflect.set(globalThis, "settlementHostExitReady", true);
+    await exit.promise;
+    const drainOpenAtRestore = channels.every((connection) => connection.open) && delivery.terminalDisposal !== null;
+    requirePremise(drainOpenAtRestore && engineReleased, "navigation releases the engine while both deliveries still own the transport drain");
+    if (localSave) {
+      localSave.report.drainOpenAtRestore = drainOpenAtRestore;
+      localSave.report.completionAckHeldAtRestore = delivery.settlementEchoes.has(2);
+      await localSave.mount();
+    }
+    releaseFirstSend.resolve();
+    await delivery.deliveryQueue;
+    await Promise.all(channels.map((connection) => connection.getSentMessages()));
+    await Promise.all([callSeat(1, "drain"), callSeat(2, "drain")]);
+    await until(() => channels.every((connection) => !connection.open));
+    if (localSave?.report.status === "resumed") await localSave.afterDrain();
+    const recipients = [];
+    for (const seat of [1, 2]) {
+      const report = await callSeat<GuestReport>(seat, "report");
+      const result = issued.get(seat);
+      recipients.push({
+        seat, outcome: report.outcome, issued: result,
+        accepted: report.acceptedTerminals, receipts: report.receipts,
+        retained: result ? await callSeat<P2PTerminalResult | null>(seat, "retainedTerminal", [result.key]) : null,
+        commitment: await callSeat<string>(seat, "finalBoardCommitment"),
+        hostAcknowledged: acknowledged.has(seat),
+      });
+    }
+    return {
+      oracleText: face.oracle_text, projectionFailures, handoffFailures, pendingAtExit,
+      droppedTerminals: channels[0].droppedTerminals, drainOpenAtRestore, firstReceiptBeforeSecondRecovery,
+      capturePostedBeforeRelease, readsAfterRelease, revision, passEvents,
+      before: { life: before.players.map((player) => player.life), stack: before.stack.length, waiting: before.waiting_for },
+      finished: { life: finished.players.map((player) => player.life), stack: finished.stack.length, waiting: finished.waiting_for },
+      recipients, localResume: localSave?.report ?? null,
+    };
+  } finally {
+    releaseFirstSend.resolve();
+    wasm.getViewerTransitionSnapshot = originalProjection;
+    wasm.getViewerSnapshot = originalViewer;
+    wasm.releaseHostSession = originalRelease;
+    localSave?.unmount();
+    await Promise.all([callSeat(1, "dispose").catch(() => {}), callSeat(2, "dispose").catch(() => {})]);
+    host.dispose();
+  }
+});

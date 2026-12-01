@@ -63,6 +63,8 @@ export function createPeerSession(
   const messageHandlers = new Set<(msg: P2PMessage) => void | Promise<void>>();
   const disconnectHandlers = new Set<(reason: string) => void>();
   let closed = false;
+  let transportEnding = false;
+  let inboundDeliveries = 0;
   let disconnectReason: string | null = null;
 
   const pendingMessages: P2PMessage[] = [];
@@ -168,7 +170,7 @@ export function createPeerSession(
   // could not reach the channel. Channel-level send failures still trigger
   // `handleDisconnect` from inside the queue.
   const trySend = (msg: P2PMessage): Promise<boolean> => {
-    if (closed || !conn.open) return Promise.resolve(false);
+    if (closed || transportEnding || !conn.open) return Promise.resolve(false);
     pendingSends += 1;
     sampleTransport();
     const entry = sendQueue.then(async () => {
@@ -199,7 +201,7 @@ export function createPeerSession(
         return true;
       } catch (err) {
         console.warn("[PeerSession] send failed:", err);
-        handleDisconnect("Channel send failed", "send-error");
+        disconnectAfterReceived("Channel send failed", "send-error");
         return false;
       }
     });
@@ -306,10 +308,26 @@ export function createPeerSession(
   let recvQueue: Promise<void> = Promise.resolve();
   let dispatchQueue: Promise<void> = Promise.resolve();
 
+  // Transport loss fences new work immediately, but bytes already accepted by
+  // onData still own their decode/dispatch slots. In particular, host_left must
+  // terminate the guest before onDisconnect can decide to reconnect.
+  const disconnectAfterReceived = (reason: string, cause: DisconnectCause) => {
+    if (closed || transportEnding) return;
+    transportEnding = true;
+    clearKeepAlive();
+    if (inboundDeliveries === 0) {
+      handleDisconnect(reason, cause);
+      return;
+    }
+    void recvQueue.then(() => dispatchQueue).finally(() => handleDisconnect(reason, cause));
+  };
+
   // Returns this message's delivery promise. Production callers (PeerJS event
   // emitter) ignore it; the test fake uses it to deterministically await the
   // full inbound chain.
   const onData = (data: unknown): Promise<void> => {
+    if (closed || transportEnding) return Promise.resolve();
+    inboundDeliveries += 1;
     let delivery: Promise<void> | undefined;
     pendingDecodes += 1;
     recvQueue = recvQueue.then(async () => {
@@ -392,14 +410,14 @@ export function createPeerSession(
     }).finally(() => { pendingDecodes -= 1; });
     // Tests can await this message's full delivery without making the decode
     // queue itself wait for game work.
-    return recvQueue.then(() => delivery);
+    return recvQueue.then(() => delivery).finally(() => { inboundDeliveries -= 1; });
   };
 
   conn.on("data", onData);
-  conn.on("close", () => handleDisconnect("Connection closed", "connection-close"));
+  conn.on("close", () => disconnectAfterReceived("Connection closed", "connection-close"));
   conn.on("error", (err) => {
     connectionError = safeConnectionError(err);
-    handleDisconnect(`Connection error: ${err.message}`, "connection-error");
+    disconnectAfterReceived(`Connection error: ${err.message}`, "connection-error");
   });
 
   startKeepAlive();

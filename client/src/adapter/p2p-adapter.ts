@@ -1741,6 +1741,9 @@ export class P2PHostAdapter implements EngineAdapter {
   /** Latest browser views bound to their published revision. Terminal delivery
    * and recovery must not reread preferences accepted during persistence. */
   private browserPublishedViews = new Map<PlayerId, { revision: number; snapshot: EngineSnapshot }>();
+  /** Missing final handoffs posted before worker release, independent of the
+   * delivery FIFO. Drain paths may await these reads, never start engine work. */
+  private browserTerminalHandoffs = new Map<PlayerId, Promise<{ revision: number; snapshot: EngineSnapshot }>>();
   /**
    * How far along each guest seat is, on two different signals — because the
    * two failure directions are not symmetric:
@@ -4951,6 +4954,25 @@ export class P2PHostAdapter implements EngineAdapter {
     this.unsubscribeHostConnections();
     this.listeners = [];
     this.disarmHostPublicationRetry();
+    if (!this.nativeBridge && this.terminalResult !== null && this.ownsAuthority()) {
+      const revision = this.terminalResult.revision;
+      // Cover attached, disconnected and pending-reconnect recipients, not just
+      // the seat currently holding the delivery FIFO. Each call posts its read
+      // synchronously, ahead of releaseHostSession's flag-clear/reset posts.
+      for (const pid of new Set([
+        ...this.playerTokens.keys(), ...this.guestSessions.keys(), ...this.pendingReconnectSessions.keys(),
+      ])) {
+        if (pid === 0 || this.browserPublishedViews.get(pid)?.revision === revision) continue;
+        const handoff = this.wasm.getViewerSnapshot(pid).then((viewer) => ({
+          revision,
+          snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() },
+        }));
+        this.browserTerminalHandoffs.set(pid, handoff);
+        void handoff.catch((error: unknown) => {
+          console.warn(`[P2PHost] final handoff capture for seat ${pid} failed:`, error);
+        });
+      }
+    }
     // Delivery below uses frozen views/results only. Release the worker and
     // engine claim now, before another page can restore a local game.
     const owner = this.wasmHostOwner;
@@ -4964,7 +4986,7 @@ export class P2PHostAdapter implements EngineAdapter {
     }
     if (!this.nativeBridge && this.terminalResult !== null && this.ownsAuthority()) {
       const recipients = new Set(
-        [...this.guestSessions.keys(), ...this.pendingTerminalReconnectAcks.keys()]
+        [...this.guestSessions.keys(), ...this.pendingReconnectSessions.keys(), ...this.pendingTerminalReconnectAcks.keys()]
           .filter((pid) => !this.terminalResultReceipts.has(pid)),
       );
       if (recipients.size > 0) {
@@ -5028,6 +5050,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.settlementEchoes.clear();
     this.pendingBrowserTerminalTransition = null;
     this.browserPublishedViews.clear();
+    this.browserTerminalHandoffs.clear();
     this.pendingRedeliveries.clear();
     this.issuedTerminalResults.clear();
     this.terminalResultReceipts.clear();
@@ -5794,6 +5817,8 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.terminalResult !== null) {
       const retained = this.browserPublishedViews.get(pid);
       if (retained?.revision === this.terminalResult.revision) return retained;
+      const captured = this.browserTerminalHandoffs.get(pid);
+      if (captured) return captured;
       if (this.disposed) {
         throw hostDisposedError();
       }
