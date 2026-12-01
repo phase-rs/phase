@@ -9798,59 +9798,80 @@ fn parse_fixed_damage_threshold_replacement(
     Some(definition.description(original_text.to_string()))
 }
 
-/// CR 614.1a: Extract the damage modification recipient from the antecedent clause:
-/// either a player or combined recipient (`Option<DamageTargetFilter>`) or an object
-/// recipient (`Option<TargetFilter>` attached to `valid_card`). An unscoped antecedent
-/// (e.g. Neriv) returns `(None, None)`.
-/// CR 614.1a: Extract a typed object recipient (e.g. "a creature you control" on Lashknife
-/// Barrier, "this creature" / `~` on Goldnight Castigator, "a planeswalker") from the
-/// damage modification antecedent clause.
-fn parse_damage_modification_object_recipient(working_lower: &str) -> Option<TargetFilter> {
-    [
-        "would deal noncombat damage this turn to ",
-        "would deal combat damage this turn to ",
-        "would deal damage this turn to ",
-        "would deal noncombat damage to ",
-        "would deal combat damage to ",
-        "would deal damage to ",
-        "would deal to ",
-        "dealt to ",
-    ]
-    .into_iter()
-    .find_map(|prefix| {
-        nom_primitives::scan_at_word_boundaries(working_lower, |input| {
-            let (after_to, _) = tag::<_, _, OracleError<'_>>(prefix).parse(input)?;
-            let (rest, filter) = parse_damage_recipient_object(after_to)?;
-            let (rest, _) = parse_damage_modification_recipient_terminator(rest)?;
-            Ok((rest, filter))
-        })
+/// CR 614.1a: Extract a typed object recipient from a damage-modification
+/// antecedent, "would deal [noncombat |combat ]damage [this turn ]to <recipient>":
+/// "a creature you control" (Lashknife Barrier), `~` (Goldnight Castigator),
+/// "equipped creature" (Inquisitor's Flail).
+///
+/// The typed phrase must reach the end of the antecedent
+/// (`parse_damage_modification_antecedent_end`). A recipient list that continues
+/// past the typed phrase ("a creature, battle, or opponent" — Disciples of the
+/// Inferno) is refused here, so no mixed object/player recipient is ever recorded
+/// as an object-only `valid_card`; it stays on the player/permanent grammar.
+fn parse_damage_modification_object_recipient(norm_lower: &str) -> Option<TargetFilter> {
+    nom_primitives::scan_at_word_boundaries(norm_lower, |input| {
+        let (input, _) = parse_damage_modification_recipient_anchor(input)?;
+        let (input, filter) = parse_damage_recipient_object(input)?;
+        let (input, _) = parse_damage_modification_antecedent_end(input)?;
+        Ok((input, filter))
     })
 }
 
-/// CR 614.1a: Extract the damage modification recipient from the antecedent clause:
-/// either a player or combined recipient (`Option<DamageTargetFilter>`) or an object
-/// recipient (`Option<TargetFilter>` attached to `valid_card`). An unscoped antecedent
+/// CR 120.2a + CR 614.1a: the recipient anchor of a damage-modification
+/// antecedent — "would deal", an optional combat scope, "damage", an optional
+/// "this turn" window printed before the recipient (Isengard Unleashed), "to".
+fn parse_damage_modification_recipient_anchor(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag::<_, _, OracleError<'_>>("would deal "),
+            opt(alt((tag("noncombat "), tag("combat ")))),
+            tag("damage "),
+            opt(tag("this turn ")),
+            tag("to "),
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 614.1a: the end of a damage-modification antecedent. After an optional
+/// duration window ("this turn" — Blind Fury), the antecedent ends at the comma
+/// that opens the replacement clause, whose subject is the damage source:
+/// "[instead ]it deals" / "[instead ]that source deals" (not consumed). A comma
+/// that continues a recipient list (", battle, or opponent") is not an
+/// antecedent end, and any other continuation (a "while" gate, "or player")
+/// leaves the recipient to the player/permanent grammar.
+fn parse_damage_modification_antecedent_end(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = parse_damage_recipient_duration(input)?;
+    value(
+        (),
+        peek(preceded(
+            tag::<_, _, OracleError<'_>>(", "),
+            preceded(
+                opt(tag("instead ")),
+                alt((tag("it deals "), tag("that source deals "))),
+            ),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 614.1a: Extract the damage modification recipient from the antecedent
+/// clause: an object recipient (`TargetFilter`, attached to `valid_card`) or a
+/// player or combined recipient (`DamageTargetFilter`). An unscoped antecedent
 /// (e.g. Neriv, Furnace of Rath) returns `(None, None)`.
 fn parse_damage_modification_recipient(
     norm_lower: &str,
 ) -> (Option<DamageTargetFilter>, Option<TargetFilter>) {
-    if let Some(object_filter) = parse_damage_modification_object_recipient(norm_lower) {
-        match object_filter {
-            TargetFilter::SelfRef => return (None, Some(TargetFilter::SelfRef)),
-            TargetFilter::Typed(ref typed) => {
-                // If the object filter is a bare unqualified creature with no controller qualification,
-                // keep the existing DamageTargetFilter::CreatureOnly representation.
-                if typed == &TypedFilter::creature() {
-                    return (Some(DamageTargetFilter::CreatureOnly), None);
-                }
-                return (None, Some(object_filter));
-            }
-            _ => return (None, Some(object_filter)),
+    match parse_damage_modification_object_recipient(norm_lower) {
+        // A bare "a creature" keeps the established `CreatureOnly` representation
+        // (Blind Fury); every qualified object recipient goes to `valid_card`.
+        Some(TargetFilter::Typed(typed)) if typed == TypedFilter::creature() => {
+            (Some(DamageTargetFilter::CreatureOnly), None)
         }
+        Some(object_filter) => (None, Some(object_filter)),
+        None => (parse_damage_target_filter(norm_lower), None),
     }
-
-    let target_filter = parse_damage_target_filter(norm_lower);
-    (target_filter, None)
 }
 
 /// CR 614.1a: Parse damage boost/reduction replacement effects.
@@ -16810,6 +16831,20 @@ fn parse_damage_recipient_valid_card_filter(working_lower: &str) -> Option<Targe
         .or_else(|| parse_damage_recipient_after_prefix(working_lower, "would deal to "))
 }
 
+/// Optional duration window ("this combat", "this turn", "until end
+/// of turn") trailing a damage recipient, with its surrounding whitespace.
+fn parse_damage_recipient_duration(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = multispace0.parse(input)?;
+    let (input, _) = opt(alt((
+        tag::<_, _, OracleError<'_>>("this combat"),
+        tag::<_, _, OracleError<'_>>("this turn"),
+        tag::<_, _, OracleError<'_>>("until end of turn"),
+    )))
+    .parse(input)?;
+    let (input, _) = multispace0.parse(input)?;
+    Ok((input, ()))
+}
+
 /// CR 615.1a / CR 615.5: Extract the typed damage-recipient SCOPE from a
 /// prevention shield's recipient clause, anchored at the
 /// "would deal [combat] damage to "/"would deal to "/"dealt to " recipient prefix. Mirrors
@@ -16840,42 +16875,6 @@ fn parse_damage_recipient_valid_card_filter(working_lower: &str) -> Option<Targe
 /// preserving ownership for downstream replacement parsing. A trailing "by <source>" clause
 /// (Light of Sanction's "...by sources you control") also ends the recipient: the source
 /// extractor reads it and fails closed when it cannot.
-/// CR 514.2 / CR 615.1a: Optional duration window trailing a damage recipient.
-fn parse_damage_recipient_duration(input: &str) -> OracleResult<'_, ()> {
-    let (input, _) = multispace0.parse(input)?;
-    let (input, _) = opt(alt((
-        tag::<_, _, OracleError<'_>>("this combat"),
-        tag::<_, _, OracleError<'_>>("this turn"),
-        tag::<_, _, OracleError<'_>>("until end of turn"),
-    )))
-    .parse(input)?;
-    let (input, _) = multispace0.parse(input)?;
-    Ok((input, ()))
-}
-
-/// CR 614.1a: Terminates a damage modification recipient clause.
-/// Followed by optional duration window, then comma or `while` condition.
-fn parse_damage_modification_recipient_terminator(input: &str) -> OracleResult<'_, ()> {
-    let (input, _) = parse_damage_recipient_duration(input)?;
-    alt((
-        value(
-            (),
-            all_consuming(terminated(
-                opt(tag::<_, _, OracleError<'_>>(".")),
-                multispace0,
-            )),
-        ),
-        value(
-            (),
-            peek(alt((
-                tag::<_, _, OracleError<'_>>(" while "),
-                tag::<_, _, OracleError<'_>>(","),
-            ))),
-        ),
-    ))
-    .parse(input)
-}
-
 fn parse_damage_recipient_terminator(input: &str) -> OracleResult<'_, ()> {
     let (input, _) = parse_damage_recipient_duration(input)?;
     alt((
@@ -31128,19 +31127,24 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         }
     }
 
+    /// CR 301.5f + CR 614.1a: printed object recipients of damage-modification
+    /// replacements share the typed `valid_card` grammar; player and combined
+    /// recipients stay on `damage_target_filter`.
     #[test]
     fn damage_modification_object_recipient_uses_typed_filter() {
-        let text = "If a source would deal damage to a planeswalker, it deals that much damage minus 1 to that planeswalker instead.";
-        let lower = text.to_lowercase();
-        let definition = parse_damage_modification_replacement(&lower, text)
-            .expect("planeswalker damage replacement must parse");
-
+        // Inquisitor's Flail: "equipped creature" is the attachment-relative recipient.
+        let flail = "If another creature would deal combat damage to equipped creature, it deals double that damage to equipped creature instead.";
+        let lower = flail.to_lowercase();
+        let definition = parse_damage_modification_replacement(&lower, flail)
+            .expect("Inquisitor's Flail replacement must parse");
+        assert_eq!(
+            definition.damage_modification,
+            Some(DamageModification::Double)
+        );
+        assert_eq!(definition.combat_scope, Some(CombatDamageScope::CombatOnly));
         assert!(definition.damage_target_filter.is_none());
-        assert!(matches!(
-            definition.valid_card,
-            Some(TargetFilter::Typed(ref filter))
-                if filter.type_filters.contains(&TypeFilter::Planeswalker)
-        ));
+        let (equipped_creature, _) = parse_type_phrase_folding("equipped creature");
+        assert_eq!(definition.valid_card, Some(equipped_creature));
 
         // Goldnight Castigator: self recipient "to this creature" normalized to "to ~"
         let goldnight =
@@ -31195,11 +31199,60 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             definition.damage_modification,
             Some(DamageModification::Double)
         );
+        assert!(
+            definition.valid_card.is_none(),
+            "a player recipient is never an object-only valid_card"
+        );
+    }
+
+    /// CR 614.1a: a recipient list that continues past its first typed leg
+    /// (Disciples of the Inferno: "a creature, battle, or opponent") is not a
+    /// complete object recipient, so the typed object path refuses it and no
+    /// partial object-only `valid_card` is recorded.
+    #[test]
+    fn damage_modification_mixed_recipient_list_is_not_an_object_recipient() {
+        let disciples = "If a noncreature source you control would deal damage to a creature, battle, or opponent, it deals that much damage plus 2 instead.";
+        let lower = disciples.to_lowercase();
+        assert_eq!(parse_damage_modification_object_recipient(&lower), None);
+        let definition = parse_damage_modification_replacement(&lower, disciples)
+            .expect("Disciples of the Inferno replacement must parse");
         assert_eq!(
-            definition.damage_target_filter,
-            Some(damage_target_any_player())
+            definition.damage_modification,
+            Some(DamageModification::Plus {
+                value: QuantityExpr::Fixed { value: 2 }
+            })
         );
         assert!(definition.valid_card.is_none());
+    }
+
+    /// CR 614.1a: the antecedent ends only at the replacement clause's
+    /// source subject, after an optional duration window.
+    #[test]
+    fn damage_modification_antecedent_end_boundaries() {
+        for accepted in [
+            ", it deals double that damage instead.",
+            ", that source deals double that damage instead.",
+            ", instead it deals that much damage plus 1.",
+            " this turn, it deals double that damage instead.",
+        ] {
+            assert!(
+                parse_damage_modification_antecedent_end(accepted).is_ok(),
+                "antecedent end must accept {accepted:?}"
+            );
+        }
+        for refused in [
+            ", battle, or opponent, it deals that much damage plus 2 instead.",
+            ", or opponent, it deals that much damage plus 2 instead.",
+            " or player, it deals double that damage instead.",
+            " you control, it deals double that damage instead.",
+            " while you control a mountain, it deals double that damage instead.",
+            "",
+        ] {
+            assert!(
+                parse_damage_modification_antecedent_end(refused).is_err(),
+                "antecedent end must refuse {refused:?}"
+            );
+        }
     }
 
     #[test]
