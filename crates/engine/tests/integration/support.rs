@@ -16,15 +16,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use engine::analysis::decision_template::IterationCount;
+use engine::analysis::loop_check::ShortcutResponse;
 use engine::database::card_db::CardDatabase;
 use engine::database::integration_fixture;
-use engine::game::scenario::GameRunner;
+use engine::game::scenario::{GameRunner, P0, P1};
 use engine::game::triggers::trigger_source_context_for_latch;
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    GameState, NamedChoiceSource, NamedChoiceSourceBinding, WaitingFor,
+    CastPaymentMode, GameState, NamedChoiceSource, NamedChoiceSourceBinding, PendingTriggerSummary,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::TargetRef;
@@ -231,4 +234,165 @@ impl ParkedBatchViews for engine::types::game_state::GameState {
             })
             .collect()
     }
+}
+
+/// How a loop-shortcut test driver answers the prompts one repetition raises.
+pub struct LoopPromptAnswers<F> {
+    /// The creature targeted by an untap/tap trigger (e.g. Retreat to Coralhelm).
+    pub untap: Option<ObjectId>,
+    /// The land returned to hand by a bounce trigger (e.g. Azorius Chancery).
+    pub bounce: Option<ObjectId>,
+    /// Orders a simultaneous trigger-ordering prompt given its [`PendingTriggerSummary`] slice.
+    pub order: F,
+}
+
+/// Answers prompts until the stack settles at a priority window or a loop shortcut is offered;
+/// returns whether a shortcut was offered. Panics immediately on any unexpected prompt.
+pub fn settle_loop_repetition<F: FnMut(&[PendingTriggerSummary]) -> Vec<usize>>(
+    runner: &mut GameRunner,
+    answers: &mut LoopPromptAnswers<F>,
+) -> bool {
+    for _ in 0..2_000 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::LoopShortcut { .. } => return true,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return false,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the optional effect");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (answers.order)(&triggers);
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("order the triggers");
+            }
+            // Retreat to Coralhelm: "You may tap or untap target creature."
+            WaitingFor::AbilityModeChoice { .. } => {
+                runner
+                    .act(GameAction::SelectModes { indices: vec![0] })
+                    .expect("choose the tap-or-untap mode");
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: answers.untap.map(TargetRef::Object),
+                    })
+                    .expect("target the creature to untap");
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                let land = answers
+                    .bounce
+                    .filter(|land| cards.contains(land))
+                    .unwrap_or(cards[0]);
+                runner
+                    .act(GameAction::SelectCards { cards: vec![land] })
+                    .expect("return the land");
+            }
+            WaitingFor::ChooseOneOfBranch { branches, .. } => {
+                let untap = branches
+                    .iter()
+                    .position(|branch| {
+                        branch
+                            .description
+                            .as_deref()
+                            .is_some_and(|text| text.to_lowercase().contains("untap"))
+                    })
+                    .expect("an untap branch");
+                runner
+                    .act(GameAction::ChooseBranch { index: untap })
+                    .expect("choose untap");
+            }
+            other => panic!("unhandled prompt: {other:?}"),
+        }
+    }
+    panic!("the repetition did not settle");
+}
+
+/// Activates `source`'s ability `ability_index` and settles; returns whether a shortcut was
+/// offered.
+pub fn run_loop_repetition<F: FnMut(&[PendingTriggerSummary]) -> Vec<usize>>(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    ability_index: usize,
+    answers: &mut LoopPromptAnswers<F>,
+) -> bool {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the loop's ability");
+    settle_loop_repetition(runner, answers)
+}
+
+/// Repeats until a shortcut is offered, at most `limit` times; returns the repetitions performed
+/// by hand.
+pub fn repeat_until_shortcut_offered<F: FnMut(&[PendingTriggerSummary]) -> Vec<usize>>(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    ability_index: usize,
+    answers: &mut LoopPromptAnswers<F>,
+    limit: usize,
+) -> usize {
+    for performed in 1..=limit {
+        if run_loop_repetition(runner, source, ability_index, answers) {
+            return performed;
+        }
+    }
+    panic!("no loop shortcut was offered in {limit} repetitions");
+}
+
+/// The fixed iteration count stated by an open `WaitingFor::LoopShortcut` offer.
+pub fn offered_shortcut_count(state: &GameState) -> u32 {
+    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+        panic!(
+            "expected a loop shortcut offer, got {:?}",
+            state.waiting_for
+        );
+    };
+    match schema.iteration_count {
+        IterationCount::Fixed(n) => n,
+        IterationCount::WithoutEnd => panic!("the offer states no count"),
+    }
+}
+
+/// CR 732.2b + CR 732.2c: P0 proposes `n` repetitions and P1 accepts; returns the take's events.
+pub fn accept_shortcut(runner: &mut GameRunner, n: u32) -> Vec<GameEvent> {
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(n),
+            template: None,
+        })
+        .expect("P0 proposes the shortcut");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::RespondToShortcut { player, .. } if player == P1),
+        "P1 responds: {:?}",
+        runner.state().waiting_for
+    );
+    let events = runner
+        .act(GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        })
+        .expect("P1 accepts the shortcut")
+        .events;
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "the take ends with P0's priority: {:?}",
+        runner.state().waiting_for
+    );
+    events
+}
+
+/// Counts battlefield permanents with exact name `name`.
+pub fn named_on_battlefield(state: &GameState, name: &str) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[id].name == name)
+        .count()
 }
