@@ -11234,7 +11234,7 @@ mod tests {
         let state = GameState::new(FormatConfig::archenemy(), 6, 42);
         let teammates = derive_views(&state, None).teammates;
         assert!(
-            teammates.get(&PlayerId(0)).is_none(),
+            !teammates.contains_key(&PlayerId(0)),
             "the archenemy stands alone"
         );
         for hero in 1..6u8 {
