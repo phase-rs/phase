@@ -2663,6 +2663,7 @@ fn player_filter_uses_filter_prop(
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ParentObjectTargetOwner => false,
     }
 }

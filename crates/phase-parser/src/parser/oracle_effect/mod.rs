@@ -18343,6 +18343,7 @@ fn player_filter_reads_chain_local_result(filter: &PlayerFilter) -> bool {
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -32821,6 +32822,34 @@ fn chain_prior_targeted_player(clauses: &[ClauseIr]) -> bool {
     false
 }
 
+/// CR 601.2c + CR 608.2c: Binds a later plural subject ("each of them") to
+/// the player targets announced by the nearest earlier independent clause.
+/// Continuation clauses carry the antecedent forward. The nearest independent
+/// clause must unconditionally declare a player-only target group whose
+/// targeting specification allows multiple players.
+fn chain_plural_player_group(clauses: &[ClauseIr]) -> Option<ChosenGroupId> {
+    let clause = clauses
+        .iter()
+        .rev()
+        .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))?;
+    let Effect::TargetOnly { target } = &clause.parsed.effect else {
+        return None;
+    };
+    if clause.condition.is_none()
+        && filter_names_only_players(target)
+        && !target.is_context_ref()
+        && clause
+            .parsed
+            .multi_target
+            .as_ref()
+            .is_some_and(|spec| !spec_admits_one_player_only(spec))
+    {
+        clause.declared_group()
+    } else {
+        None
+    }
+}
+
 /// CR 601.2c + CR 608.2c: Returns the nearest earlier same-chain clause's
 /// declared OBJECT target filter — the antecedent a later clause's demonstrative
 /// anaphor ("that token", "that artifact") can name (Hazel of the Rootbloom's
@@ -35120,6 +35149,10 @@ fn chain_plural_target_antecedent(
     names_announced_set.then_some(TargetFilter::ParentTarget)
 }
 
+fn spec_admits_one_player_only(spec: &MultiTargetSpec) -> bool {
+    matches!(spec.max, Some(QuantityExpr::Fixed { value: 1 }))
+}
+
 /// CR 608.2c: a bare "they" names one player only when the declaring clause
 /// announces exactly one, as a player and not as "any target" or a plural
 /// ("two target players each ... They each ...").
@@ -35142,7 +35175,7 @@ fn declares_exactly_one_player(clause: &ClauseIr) -> bool {
             .parsed
             .multi_target
             .as_ref()
-            .is_none_or(|spec| matches!(spec.max, Some(QuantityExpr::Fixed { value: 1 })))
+            .is_none_or(spec_admits_one_player_only)
 }
 
 /// CR 601.2c + CR 603.3d: WHO announces this ability's targets, read off the
@@ -36796,6 +36829,13 @@ fn strip_owner_relative_each_other_player_subject(text: &str) -> Option<&str> {
         value((), tag("each other player ")).parse(i)
     })
     .map(|(_, rest)| rest)
+}
+
+fn strip_each_of_them_subject(text: &str) -> Option<String> {
+    let ((), rest) = nom_on_lower(text, &text.to_lowercase(), |i| {
+        value((), tag("each of them ")).parse(i)
+    })?;
+    Some(subject::deconjugate_verb(rest))
 }
 
 /// CR 603.4 + CR 608.2c + CR 108.3: Phase 1 deliberately leaves unsupported
@@ -55268,16 +55308,26 @@ fn parse_effect_chain_ir_body(
                 (Some(scope), _) => (Some(scope), text, false),
                 (None, Some((scope, stripped))) => (Some(scope), stripped.to_string(), true),
                 (None, None) => {
-                    let subject_worded = nom_on_lower(&text, &text.to_lowercase(), |i| {
-                        value((), tag("each ")).parse(i)
-                    })
-                    .is_some();
-                    let (scope, stripped) = super::clause_shell::peel_player_scope_subject(
-                        &text,
-                        chain_prior_targeted_player(builder.clauses()),
-                    );
-                    let subject_worded_exile = subject_worded && scope.is_some();
-                    (scope, stripped, subject_worded_exile)
+                    if let Some((group, stripped)) = chain_plural_player_group(builder.clauses())
+                        .zip(strip_each_of_them_subject(&text))
+                    {
+                        (
+                            Some(PlayerFilter::DeclaredPlayers { group }),
+                            stripped,
+                            true,
+                        )
+                    } else {
+                        let subject_worded = nom_on_lower(&text, &text.to_lowercase(), |i| {
+                            value((), tag("each ")).parse(i)
+                        })
+                        .is_some();
+                        let (scope, stripped) = super::clause_shell::peel_player_scope_subject(
+                            &text,
+                            chain_prior_targeted_player(builder.clauses()),
+                        );
+                        let subject_worded_exile = subject_worded && scope.is_some();
+                        (scope, stripped, subject_worded_exile)
+                    }
                 }
             };
         let pending_player_scope_for_clause = pending_player_scope.take();
