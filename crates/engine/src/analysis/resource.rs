@@ -10411,6 +10411,7 @@ mod tests {
                     trigger_event: Some(GameEvent::DamageDealt {
                         source_id: source,
                         source_incarnation: incarnation,
+                        target_incarnation: None,
                         target,
                         amount: 1,
                         is_combat: false,
@@ -11850,6 +11851,7 @@ mod tests {
             let event = GameEvent::DamageDealt {
                 source_id: dealer,
                 source_incarnation: Some(3),
+                target_incarnation: None,
                 target: TargetRef::Object(doll),
                 amount: 3,
                 is_combat: false,
@@ -12198,6 +12200,7 @@ mod tests {
         let second_event = GameEvent::DamageDealt {
             source_id: ObjectId(20),
             source_incarnation: Some(3),
+            target_incarnation: None,
             target: TargetRef::Object(other),
             amount: 2,
             is_combat: true,
@@ -15519,6 +15522,7 @@ mod tests {
         *trigger_event = Some(GameEvent::DamageDealt {
             source_id: dealer,
             source_incarnation: Some(3),
+            target_incarnation: None,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
             is_combat: true,
@@ -17521,6 +17525,7 @@ mod tests {
         let event = GameEvent::DamageDealt {
             source_id: grown,
             source_incarnation: Some(incarnation),
+            target_incarnation: None,
             target: TargetRef::Object(grown),
             amount: 1,
             is_combat: false,
@@ -17600,6 +17605,7 @@ mod tests {
                     trigger_event: Some(GameEvent::DamageDealt {
                         source_id: target,
                         source_incarnation: Some(stamp),
+                        target_incarnation: None,
                         target: TargetRef::Object(target),
                         amount: 1,
                         is_combat: false,

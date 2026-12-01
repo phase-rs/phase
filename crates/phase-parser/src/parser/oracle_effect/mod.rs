@@ -656,9 +656,17 @@ pub(crate) fn replace_first_object_pronoun(body: &str, replacement: &str) -> Opt
 /// `ctx.object_pronoun_ref` to `EventTarget` for that class and the match below
 /// is never consulted.
 pub(crate) fn resolve_it_pronoun(ctx: &ParseContext) -> TargetFilter {
-    if let Some(target) = ctx.object_pronoun_ref.clone() {
-        return target;
+    if let Some(target) = ctx.object_pronoun_ref.as_ref() {
+        return target.clone();
     }
+    resolve_subject_only_it_pronoun(ctx)
+}
+
+/// CR 608.2k: resolve bare subject-position "it" strictly from `ctx.subject`
+/// (bypassing `ObjectPronounRole::ObjectOnly` recipient pins from active-voice
+/// damage triggers like Questing Beast's "Whenever ~ deals combat damage to a
+/// planeswalker, it deals that much damage...").
+pub(crate) fn resolve_subject_only_it_pronoun(ctx: &ParseContext) -> TargetFilter {
     match &ctx.subject {
         // CR 608.2c + CR 701.21a: `CostPaidObject` is the gated "If you do,"
         // Sacrifice-antecedent anchor (`if_you_do_object_anchor`'s
@@ -3764,6 +3772,7 @@ fn try_parse_whenever_this_turn_from<'a>(
         crate::parser::oracle_trigger::trigger_condition_anaphors(condition_text, &mut inner_ctx);
     inner_ctx.subject = Some(anaphors.subject);
     inner_ctx.object_pronoun_ref = anaphors.object_pronoun_ref;
+    inner_ctx.object_pronoun_role = anaphors.object_pronoun_role;
     inner_ctx.condition_object_antecedent = anaphors.condition_object_antecedent;
     inner_ctx.demonstrative_object_ref = anaphors.demonstrative_object_ref;
     let inner_lowered = if strict_body {
@@ -50659,6 +50668,7 @@ pub(super) fn parse_child_ability_with_parent_target(
         parent_target_available,
         spell_anaphor_binding: parent_ctx.effective_spell_anaphor_binding(),
         object_pronoun_ref: parent_ctx.object_pronoun_ref.clone(),
+        object_pronoun_role: parent_ctx.object_pronoun_role,
         condition_object_antecedent: parent_ctx
             .object_pronoun_ref
             .as_ref()
@@ -55940,6 +55950,12 @@ fn parse_effect_chain_ir_body(
                     .then(|| ctx.object_pronoun_ref.clone())
                     .flatten()
             }),
+            object_pronoun_role: if chunk_object_referent.is_none() && !binds_source_counter_pronoun
+            {
+                ctx.object_pronoun_role
+            } else {
+                crate::parser::oracle_ir::context::ObjectPronounRole::SubjectAndObject
+            },
             // CR 509.3c + CR 608.2k: the antecedent travels only with the
             // trigger-level pin it describes — not with a chain-local typed
             // referent or the iterated member, and not when the pin was withheld.
@@ -56282,6 +56298,8 @@ fn parse_effect_chain_ir_body(
             ctx.declared_player_scope = None;
             ctx.prior_player_declaration = false;
             ctx.object_pronoun_ref = Some(object.clone());
+            ctx.object_pronoun_role =
+                crate::parser::oracle_ir::context::ObjectPronounRole::SubjectAndObject;
             ctx.demonstrative_object_ref = Some(object.clone());
             ctx.condition_object_antecedent = None;
         }
@@ -56431,6 +56449,8 @@ fn parse_effect_chain_ir_body(
             && source_matches_reference()
         {
             ctx.object_pronoun_ref = Some(TargetFilter::SelfRef);
+            ctx.object_pronoun_role =
+                crate::parser::oracle_ir::context::ObjectPronounRole::SubjectAndObject;
         }
         // CR 608.2c + CR 608.2d + CR 115.10a: a conjugated continuation's elided
         // subject is the carried player, who announces this chunk's choices while

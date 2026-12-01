@@ -4734,7 +4734,14 @@ fn parse_subject_application_for(
             });
         }
         return Some(SubjectApplication {
-            affected: resolve_it_pronoun(ctx),
+            affected: if consumer == AnaphorConsumer::Other
+                && ctx.object_pronoun_role
+                    == crate::parser::oracle_ir::context::ObjectPronounRole::ObjectOnly
+            {
+                super::resolve_subject_only_it_pronoun(ctx)
+            } else {
+                resolve_it_pronoun(ctx)
+            },
             target: None,
             multi_target: None,
             inherits_parent: false,

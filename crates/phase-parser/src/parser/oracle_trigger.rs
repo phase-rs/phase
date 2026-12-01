@@ -25,8 +25,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::{parsed_clause, ParsedEffectClause};
 use super::oracle_ir::context::{
-    ConditionObjectAntecedent, DeclaredSlotRegistry, ParseContext, ResolvedChainRoot,
-    TriggerConditionObjects, TriggerConditionScope, TriggerZoneChangeProvenance,
+    ConditionObjectAntecedent, DeclaredSlotRegistry, ObjectPronounRole, ParseContext,
+    ResolvedChainRoot, TriggerConditionObjects, TriggerConditionScope, TriggerZoneChangeProvenance,
 };
 use super::oracle_ir::doc::PrintedTriggerIndex;
 use super::oracle_ir::effect_chain::{
@@ -2181,6 +2181,11 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // is the card that discriminates them — the spell-cast axis would
         // otherwise bind "return it" to the cast spell instead of the Phoenix.
         object_pronoun_ref: if_pronoun_ref.clone().or(anaphors.object_pronoun_ref),
+        object_pronoun_role: if if_pronoun_ref.is_some() {
+            ObjectPronounRole::SubjectAndObject
+        } else {
+            anaphors.object_pronoun_role
+        },
         condition_object_antecedent: if_pronoun_ref
             .is_none()
             .then_some(anaphors.condition_object_antecedent)
@@ -15052,6 +15057,7 @@ fn execute_references_opponent_player(effect: &crate::types::ability::Effect) ->
 pub(crate) struct TriggerConditionAnaphors {
     pub(crate) subject: TargetFilter,
     pub(crate) object_pronoun_ref: Option<TargetFilter>,
+    pub(crate) object_pronoun_role: ObjectPronounRole,
     pub(crate) condition_object_antecedent: Option<ConditionObjectAntecedent>,
     pub(crate) demonstrative_object_ref: Option<TargetFilter>,
 }
@@ -15069,8 +15075,14 @@ pub(crate) fn trigger_condition_anaphors(
     .parse(lower.as_str())
     .map(|(rest, _)| rest)
     .unwrap_or(&lower);
+    let (object_pronoun_ref, object_pronoun_role) =
+        match trigger_object_pronoun_ref_for_condition(condition_text, &subject) {
+            Some((filter, role)) => (Some(filter), role),
+            None => (None, ObjectPronounRole::SubjectAndObject),
+        };
     TriggerConditionAnaphors {
-        object_pronoun_ref: trigger_object_pronoun_ref_for_condition(condition_text, &subject),
+        object_pronoun_ref,
+        object_pronoun_role,
         condition_object_antecedent: condition_object_antecedent(after_keyword, &subject),
         demonstrative_object_ref: trigger_demonstrative_object_ref_for_condition(
             condition_text,
@@ -15265,13 +15277,14 @@ fn parse_active_deals_damage_to_object(input: &str) -> OracleResult<'_, ()> {
 fn trigger_damage_recipient_ref_for_condition(
     after_keyword: &str,
     trigger_subject: &TargetFilter,
-) -> Option<TargetFilter> {
+) -> Option<(TargetFilter, ObjectPronounRole)> {
     use crate::parser::oracle_nom::primitives::scan_at_word_boundaries;
 
     // CR 608.2k + CR 120.1: a PASSIVE-voice damage trigger condition ("whenever
     // <subject> is dealt damage") makes its grammatical subject the damage
     // RECIPIENT, so the effect body's untargeted object anaphor ("destroy it",
-    // "put a +1/+1 counter on it") names the damaged permanent. The
+    // "put a +1/+1 counter on it", "it deals that much damage") names the
+    // damaged permanent in both subject and object positions. The
     // subject-derived `TargetFilter::TriggeringSource` fallback in
     // `resolve_it_pronoun` reads `.source_id`, which on a passive-voice trigger
     // is the damage DEALER — a different object entirely (Termination
@@ -15288,7 +15301,10 @@ fn trigger_damage_recipient_ref_for_condition(
     if !subject_is_self_referential
         && scan_at_word_boundaries(after_keyword, parse_passive_dealt_damage).is_some()
     {
-        return Some(TargetFilter::EventTarget);
+        return Some((
+            TargetFilter::EventTarget,
+            ObjectPronounRole::SubjectAndObject,
+        ));
     }
 
     // CR 608.2k + CR 120.1 + CR 120.3: the ACTIVE-voice sibling. "Destroy that
@@ -15297,17 +15313,13 @@ fn trigger_damage_recipient_ref_for_condition(
     // Untouchable, Toxin Sliver, Stinkweed Imp, Pit Spawn, Sword of Kaldra,
     // Kaldra Compleat, the Kashi-Tribe and basilisk cycles, Obelisk Spider).
     //
-    // Without the pin, the reference fell through to the generic anaphor grammar
-    // and bound `ParentTarget`. An untargeted damage trigger has no chosen
-    // target, and the parentless-`ParentTarget` event fallback in
-    // `game/targeting.rs` carries no `DamageDealt` arm, so the referent resolved
-    // to NOTHING and every effect in the class silently did nothing. The
-    // subject-derived `TriggeringSource` fallback is equally wrong here and worse
-    // for being plausible: on an active-voice condition the event's `source_id`
-    // is the damage DEALER, so "destroy that creature" would destroy the
-    // blocking creature instead of the attacker.
+    // Marked `ObjectPronounRole::ObjectOnly` because the grammatical subject is
+    // still the DEALER: object-position pronouns ("destroy it") bind to the
+    // recipient (`EventTarget`), while subject-position "it" ("Whenever Questing
+    // Beast deals combat damage to a planeswalker, it deals that much damage...")
+    // falls through to `ctx.subject` (the dealer).
     if scan_at_word_boundaries(after_keyword, parse_active_deals_damage_to_object).is_some() {
-        return Some(TargetFilter::EventTarget);
+        return Some((TargetFilter::EventTarget, ObjectPronounRole::ObjectOnly));
     }
 
     None
@@ -15526,11 +15538,11 @@ fn parse_self_set_in_motion_head(input: &str) -> OracleResult<'_, ()> {
 fn trigger_object_pronoun_ref_for_condition(
     condition_text: &str,
     trigger_subject: &TargetFilter,
-) -> Option<TargetFilter> {
+) -> Option<(TargetFilter, ObjectPronounRole)> {
     let lower = condition_text.to_lowercase();
     // CR 608.2k + CR 702.29c: "it" refers to the card named by the cycle trigger.
     if parse_self_cycle_trigger_head(&lower).is_ok() {
-        return Some(TargetFilter::SelfRef);
+        return Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject));
     }
 
     let after_keyword = alt((
@@ -15555,7 +15567,10 @@ fn trigger_object_pronoun_ref_for_condition(
     .parse(after_keyword)
     .is_ok();
     if is_spell_cast_trigger {
-        return Some(TargetFilter::TriggeringSource);
+        return Some((
+            TargetFilter::TriggeringSource,
+            ObjectPronounRole::SubjectAndObject,
+        ));
     }
 
     // CR 608.2k + CR 120.1 + CR 120.3: a damage trigger condition names the
@@ -15578,7 +15593,10 @@ fn trigger_object_pronoun_ref_for_condition(
     if condition_object_antecedent(after_keyword, trigger_subject)
         == Some(ConditionObjectAntecedent::BlockedAttacker)
     {
-        return Some(TargetFilter::ParentTarget);
+        return Some((
+            TargetFilter::ParentTarget,
+            ObjectPronounRole::SubjectAndObject,
+        ));
     }
 
     // CR 608.2k + CR 603.8: a source-counter state-trigger condition ("there
@@ -15592,7 +15610,7 @@ fn trigger_object_pronoun_ref_for_condition(
     // delegated to the same authority the state-trigger arm uses, so the pin
     // and trigger acceptance can never disagree.
     if parse_source_counter_state_condition(after_keyword).is_some() {
-        return Some(TargetFilter::SelfRef);
+        return Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject));
     }
 
     // CR 509.3a + CR 608.2k + CR 603.7e: a self-subject block condition that names
@@ -15606,7 +15624,7 @@ fn trigger_object_pronoun_ref_for_condition(
         && nom_primitives::scan_at_word_boundaries(after_keyword, parse_intransitive_blocks)
             .is_some()
     {
-        return Some(TargetFilter::SelfRef);
+        return Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject));
     }
 
     // CR 608.2c + CR 706.1: a die-roll condition ("you roll a die", "an
@@ -15619,7 +15637,7 @@ fn trigger_object_pronoun_ref_for_condition(
         .parse(after_keyword)
         .is_ok()
     {
-        return Some(TargetFilter::SelfRef);
+        return Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject));
     }
 
     None
@@ -15702,6 +15720,7 @@ fn trigger_demonstrative_object_ref_for_condition(
     .unwrap_or(&lower);
 
     trigger_damage_recipient_ref_for_condition(after_keyword, trigger_subject)
+        .map(|(filter, _)| filter)
 }
 
 /// CR 603.4 + CR 406.6 + CR 607.2a: an intervening-if introduces the

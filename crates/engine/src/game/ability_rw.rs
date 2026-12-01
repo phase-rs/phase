@@ -765,6 +765,16 @@ pub(crate) struct RwProfile {
     /// members' per-player fixed points compose symmetrically, Canopy Gargantuan
     /// RwProfile doc), unioned back into `reads_player` when ungated (byte-identical).
     reads_player_fused: KindSet,
+    /// CR 603.3b + CR 704.5a + CR 120.3f: the ability deals player-directed
+    /// damage attributed to a per-event object (`DamageSource::TriggeringSource`
+    /// or `DamageSource::EventTarget`). Across distinct firing events
+    /// (`!s.same_event`), different dealers can carry different source
+    /// characteristics (lifelink, infect, color, damage replacements), so
+    /// ordering decides whether an opponent drops to 0 before or after a
+    /// lifelink/infect/replacement dealer resolves. Narrower than
+    /// `reads_event_live && player_life`, so event-reading life-gain effects
+    /// like Fruit of the First Tree or Bounty Board stay order-invariant.
+    writes_event_sourced_player_damage: bool,
 }
 
 impl RwProfile {
@@ -797,6 +807,7 @@ impl RwProfile {
             reads_membership_ctrl: PlayerSpan::None,
             writes_membership_external_ctrl: PlayerSpan::None,
             reads_player_fused: KindSet::EMPTY,
+            writes_event_sourced_player_damage: false,
         }
     }
 
@@ -863,6 +874,7 @@ impl RwProfile {
             .writes_membership_external_ctrl
             .merge(o.writes_membership_external_ctrl);
         self.reads_player_fused = self.reads_player_fused.union(o.reads_player_fused);
+        self.writes_event_sourced_player_damage |= o.writes_event_sourced_player_damage;
     }
 
     /// CR 405: whether the resolution reads the stack's shape, or anything it cannot classify.
@@ -944,6 +956,7 @@ impl RwProfile {
         self.writes_pool = false;
         self.writes_player_span = PlayerSpan::None;
         self.writes_membership_external_ctrl = PlayerSpan::None;
+        self.writes_event_sourced_player_damage = false;
     }
 }
 
@@ -1276,15 +1289,15 @@ pub(crate) fn profiles_conflict(p: &RwProfile, s: &GroupStructure) -> bool {
     }
 
     // CR 603.3b + CR 704.5a + CR 120.3f: distinct firing events whose resolution
-    // reads the event object's live characteristics (e.g., an event-bound damage
-    // source with lifelink, infect, color, or damage replacements like Ingris
-    // Stingerquill with Healer's Hawk + Grizzly Bears) AND writes player life do
-    // not commute — ordering decides whether an opponent drops to 0 before or
-    // after a lifelink/infect/replacement dealer resolves. Same-event triggers
-    // (`s.same_event`), self-sourced `DamageEachPlayer` (`!p.reads_event_live`),
-    // and non-life per-attacker buffs like Stonehoof Chieftain (`!player_life`)
-    // are unaffected.
-    if !s.same_event && p.reads_event_live && effective_external.union(p.writes_self).player_life {
+    // deals player-directed damage attributed to an event-bound damage source
+    // (`DamageSource::TriggeringSource | EventTarget`, e.g. Ingris Stingerquill
+    // with Healer's Hawk + Grizzly Bears) do not commute — ordering decides
+    // whether an opponent drops to 0 before or after a lifelink/infect/replacement
+    // dealer resolves. Narrowed specifically to event-sourced player damage so
+    // event-reading life-gain triggers (Fruit of the First Tree, Bounty Board),
+    // same-event triggers (`s.same_event`), self-sourced `DamageEachPlayer`, and
+    // non-player damage effects remain unaffected.
+    if !s.same_event && p.writes_event_sourced_player_damage {
         return true;
     }
 
@@ -5271,6 +5284,12 @@ fn rw_effect(
         } => {
             let mut p = damage_writes(target);
             p.merge(rw_quantity_expr(amount));
+            // CR 120.4a: the excess-redirect rider deals overkill to the damaged
+            // permanent's controller — a player-life write not captured by
+            // object-recipient damage_writes.
+            if excess.is_some() {
+                p.merge(life_writes());
+            }
             // CR 608.2h + CR 603.3b: an event-bound damage source reads the
             // event object's live characteristics (lifelink, infect, color,
             // damage replacements) at resolution.
@@ -5279,12 +5298,9 @@ fn rw_effect(
                 Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
             ) {
                 p.reads_event_live = true;
-            }
-            // CR 120.4a: the excess-redirect rider deals overkill to the damaged
-            // permanent's controller — a player-life write not captured by
-            // object-recipient damage_writes.
-            if excess.is_some() {
-                p.merge(life_writes());
+                if p.writes_external.player_life {
+                    p.writes_event_sourced_player_damage = true;
+                }
             }
             (p, None)
         }
@@ -5305,14 +5321,18 @@ fn rw_effect(
             // (Cathedral Membrane's "each creature it blocked this combat") is
             // per member.
             flag_source_combat_pairing(&mut p, target);
-            if matches!(
+            let event_bound_dealer = matches!(
                 damage_source,
                 Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
-            ) {
+            );
+            if event_bound_dealer {
                 p.reads_event_live = true;
             }
             if player_filter.is_some() {
                 p.merge(life_writes());
+                if event_bound_dealer {
+                    p.writes_event_sourced_player_damage = true;
+                }
             }
             p.merge(rw_quantity_expr(amount));
             (p, None)
@@ -5328,6 +5348,7 @@ fn rw_effect(
                 Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
             ) {
                 p.reads_event_live = true;
+                p.writes_event_sourced_player_damage = true;
             }
             p.merge(rw_quantity_expr(amount));
             (p, None)

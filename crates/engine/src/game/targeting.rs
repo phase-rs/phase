@@ -1470,6 +1470,14 @@ pub(crate) fn event_context_incarnation(
                 .as_ref()
                 .map(|context| context.identity.reference)
                 .filter(|pin| pin.object_id == id),
+            // CR 400.7 + CR 608.2h: the recipient's stamped incarnation on the
+            // firing damage event distinguishes an earlier damaged incarnation
+            // from a later blinked incarnation dealt an identical hit.
+            GameEvent::DamageDealt {
+                target: TargetRef::Object(target_id),
+                target_incarnation: Some(incarnation),
+                ..
+            } if *target_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
             _ => None,
         },
         _ => None,
@@ -1477,10 +1485,10 @@ pub(crate) fn event_context_incarnation(
 }
 
 /// CR 400.7 + CR 120.1 + CR 608.2h: State-aware incarnation pin for
-/// `TargetFilter::EventTarget` / `DamageSource::EventTarget`. `GameEvent::DamageDealt`
-/// does not carry `target_incarnation` directly on the event; the recipient's exact
-/// incarnation is recorded on the matching `DamageRecord` in `damage_dealt_this_turn`
-/// (mirroring `event_recipient_is_live_incarnation`).
+/// `TargetFilter::EventTarget` / `DamageSource::EventTarget`. Prefers the
+/// `target_incarnation` stamped directly on `GameEvent::DamageDealt` via
+/// `event_context_incarnation`, falling back to `damage_dealt_this_turn` only
+/// for legacy events where `target_incarnation` is `None`.
 pub(crate) fn event_target_incarnation_for_state(
     state: &GameState,
     event: &GameEvent,
@@ -1509,14 +1517,14 @@ pub(crate) fn event_target_incarnation_for_state(
 
 /// CR 400.7 + CR 120.1: whether the live permanent `obj` is the very object a
 /// damage event dealt damage to (the recipient role, `EventTarget`), as opposed
-/// to a later incarnation at the same `ObjectId`. The event itself stamps only
-/// the dealer, so the recipient's own incarnation is read from the damage ledger
-/// entry for this very instance (`DamageRecord::target_incarnation`): the
-/// records matching the event's dealer incarnation, recipient, amount and
-/// combat-ness. When no record exists (legacy state, a synthetic event) or none
-/// stamped a recipient, identity cannot be established and the live object is
-/// accepted, exactly as for any event that records no incarnation. A recipient
-/// that left and returned matches no stamped record and is rejected.
+/// to a later incarnation at the same `ObjectId`. Prefers the recipient's
+/// stamped `target_incarnation` on `GameEvent::DamageDealt` directly; when that
+/// stamp is absent (legacy state or synthetic event), falls back to the damage
+/// ledger entry for this instance (`DamageRecord::target_incarnation`). When no
+/// record exists or none stamped a recipient, identity cannot be established
+/// and the live object is accepted, exactly as for any event that records no
+/// incarnation. A recipient that left and returned matches no stamped record
+/// and is rejected.
 fn event_recipient_is_live_incarnation(
     state: &GameState,
     event: &GameEvent,
@@ -1524,6 +1532,7 @@ fn event_recipient_is_live_incarnation(
 ) -> bool {
     let GameEvent::DamageDealt {
         target: TargetRef::Object(target_id),
+        target_incarnation,
         ..
     } = event
     else {
@@ -1531,6 +1540,9 @@ fn event_recipient_is_live_incarnation(
     };
     if *target_id != obj.id {
         return true;
+    }
+    if let Some(incarnation) = *target_incarnation {
+        return incarnation == obj.incarnation;
     }
     let mut stamped = state
         .damage_dealt_this_turn
@@ -5608,6 +5620,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: Some(3),
+                target_incarnation: None,
             },
         ];
         for event in &events {
@@ -8449,6 +8462,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let result = extract_player_from_event(&event, &state);
         // Should return the damaged player (PlayerId(1)), not the source's controller.
@@ -8473,6 +8487,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let result = extract_player_from_event(&event, &state);
         assert_eq!(result, Some(PlayerId(1)));

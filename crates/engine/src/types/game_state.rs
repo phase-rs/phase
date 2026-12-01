@@ -3918,8 +3918,16 @@ impl DamageRecord {
 
     /// The runtime join for a damage event's recipient (CR 400.7 + CR 608.2k).
     /// Excess and characteristic snapshots are not part of this reader's key.
+    /// When the event stamps `target_incarnation`, require it to match too.
     pub(crate) fn matches_damage_event(&self, event: &GameEvent) -> bool {
+        let GameEvent::DamageDealt {
+            target_incarnation, ..
+        } = event
+        else {
+            return false;
+        };
         DamageEventKey::from_event(event).is_some_and(|key| self.event_key() == key)
+            && target_incarnation.is_none_or(|inc| self.target_incarnation == Some(inc))
     }
 }
 
@@ -19804,10 +19812,39 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         (source_name, expected)
     };
 
+    struct LiveIncarnationAuthority<'a> {
+        live_objects: HashMap<ObjectId, (Zone, u64)>,
+        left_battlefield: HashSet<ObjectId>,
+        left_stack: HashSet<ObjectId>,
+        damage_records: &'a im::Vector<DamageRecord>,
+    }
+
+    let authority = LiveIncarnationAuthority {
+        live_objects: state
+            .objects
+            .iter()
+            .map(|(&id, obj)| (id, (obj.zone, obj.incarnation)))
+            .collect(),
+        left_battlefield: state
+            .zone_changes_this_turn
+            .iter()
+            .filter(|rec| rec.from_zone == Some(Zone::Battlefield))
+            .map(|rec| rec.object_id)
+            .collect(),
+        left_stack: state
+            .zone_changes_this_turn
+            .iter()
+            .filter(|rec| rec.from_zone == Some(Zone::Stack))
+            .map(|rec| rec.object_id)
+            .collect(),
+        damage_records: &state.damage_dealt_this_turn,
+    };
+
     fn recover_chain(
         node: &mut ResolvedAbility,
-        trigger_event: Option<&GameEvent>,
+        mut trigger_event: Option<&mut GameEvent>,
         parent_has_object_target: bool,
+        authority: &LiveIncarnationAuthority<'_>,
         lookup_expected: &impl Fn(
             &ResolvedAbility,
             &QuantityExpr,
@@ -19835,12 +19872,136 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
 
         if let Some((source_name, expected)) = expected_update {
             let authorized = match expected {
-                DamageSource::TriggeringSource => trigger_event
-                    .and_then(crate::game::targeting::extract_source_from_event)
-                    .is_some(),
-                DamageSource::EventTarget => trigger_event
-                    .and_then(crate::game::targeting::extract_target_object_from_event)
-                    .is_some(),
+                DamageSource::TriggeringSource => match trigger_event.as_deref_mut() {
+                    Some(GameEvent::TurnedFaceUp {
+                        object_id,
+                        incarnation,
+                        zone,
+                    }) => {
+                        if zone.is_some_and(|z| z != Zone::Battlefield) {
+                            return Err(format!(
+                                "legacy persisted TurnedFaceUp trigger from '{source_name}' \
+                                 originated off the battlefield ({zone:?}) for object {object_id:?}"
+                            ));
+                        }
+                        if incarnation.is_some() {
+                            true
+                        } else {
+                            // CR 400.7 + CR 608.2h + CR 500.2: v0.138.0 saves omitted
+                            // `incarnation` and `zone` on `TurnedFaceUp`. Because a
+                            // stack/pending trigger cannot outlive its turn, the live
+                            // battlefield object is unambiguously the triggered
+                            // incarnation iff it is still on the battlefield and has
+                            // no `Battlefield -> *` departure recorded this turn
+                            // (same-turn `Stack -> Battlefield` cast LKI is allowed).
+                            let unambiguous_live = authority
+                                .live_objects
+                                .get(object_id)
+                                .copied()
+                                .filter(|(z, _)| *z == Zone::Battlefield)
+                                .filter(|_| !authority.left_battlefield.contains(object_id));
+                            if let Some((_, live_inc)) = unambiguous_live {
+                                *incarnation = Some(live_inc);
+                                *zone = Some(Zone::Battlefield);
+                                true
+                            } else {
+                                return Err(format!(
+                                    "legacy persisted TurnedFaceUp trigger from '{source_name}' \
+                                     lacks incarnation authority for departed/moved object {object_id:?}"
+                                ));
+                            }
+                        }
+                    }
+                    Some(GameEvent::SpellCast {
+                        object_id,
+                        cast_incarnation,
+                        ..
+                    }) => {
+                        if cast_incarnation.is_some() {
+                            true
+                        } else {
+                            let unambiguous_live = authority
+                                .live_objects
+                                .get(object_id)
+                                .copied()
+                                .filter(|(z, _)| *z == Zone::Stack)
+                                .filter(|_| !authority.left_stack.contains(object_id));
+                            if let Some((_, live_inc)) = unambiguous_live {
+                                *cast_incarnation = Some(live_inc);
+                                true
+                            } else {
+                                return Err(format!(
+                                    "legacy persisted SpellCast trigger from '{source_name}' \
+                                     lacks cast_incarnation authority for departed/moved object {object_id:?}"
+                                ));
+                            }
+                        }
+                    }
+                    Some(event) => {
+                        crate::game::targeting::extract_source_from_event(event).is_some()
+                    }
+                    None => false,
+                },
+                DamageSource::EventTarget => match trigger_event.as_deref_mut() {
+                    Some(
+                        ev @ GameEvent::DamageDealt {
+                            target: TargetRef::Object(_),
+                            ..
+                        },
+                    ) => {
+                        let (target_id, already_stamped) = match &*ev {
+                            GameEvent::DamageDealt {
+                                target: TargetRef::Object(id),
+                                target_incarnation,
+                                ..
+                            } => (*id, target_incarnation.is_some()),
+                            _ => unreachable!(),
+                        };
+                        if already_stamped {
+                            true
+                        } else {
+                            let mut distinct_incs = Vec::new();
+                            for rec in authority.damage_records {
+                                if rec.matches_damage_event(ev) {
+                                    if let Some(inc) = rec.target_incarnation {
+                                        if !distinct_incs.contains(&inc) {
+                                            distinct_incs.push(inc);
+                                        }
+                                    }
+                                }
+                            }
+                            let resolved_inc = match distinct_incs.as_slice() {
+                                [only_inc] => Some(*only_inc),
+                                [] => authority
+                                    .live_objects
+                                    .get(&target_id)
+                                    .copied()
+                                    .filter(|(z, _)| *z == Zone::Battlefield)
+                                    .filter(|_| !authority.left_battlefield.contains(&target_id))
+                                    .map(|(_, live_inc)| live_inc),
+                                _ => None,
+                            };
+                            if let Some(inc) = resolved_inc {
+                                if let GameEvent::DamageDealt {
+                                    target_incarnation, ..
+                                } = ev
+                                {
+                                    *target_incarnation = Some(inc);
+                                }
+                                true
+                            } else {
+                                return Err(format!(
+                                    "legacy persisted DamageDealt trigger from '{source_name}' \
+                                     lacks unambiguous target_incarnation authority for object {target_id:?}"
+                                ));
+                            }
+                        }
+                    }
+                    Some(event) => {
+                        crate::game::targeting::extract_target_object_from_event(event).is_some()
+                    }
+                    None => false,
+                },
                 DamageSource::Target => has_object_target,
                 DamageSource::EachTarget => {
                     return Err(
@@ -19885,13 +20046,20 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         }
 
         for (_, child) in node.child_links_mut() {
-            recover_chain(child, trigger_event, has_object_target, lookup_expected)?;
+            recover_chain(
+                child,
+                trigger_event.as_deref_mut(),
+                has_object_target,
+                authority,
+                lookup_expected,
+            )?;
         }
         Ok(())
     }
 
     fn recover_stack_entry(
         entry: &mut StackEntry,
+        authority: &LiveIncarnationAuthority<'_>,
         lookup_expected: &impl Fn(
             &ResolvedAbility,
             &QuantityExpr,
@@ -19903,13 +20071,19 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                 ability,
                 trigger_event,
                 ..
-            } => recover_chain(ability, trigger_event.as_ref(), false, lookup_expected),
+            } => recover_chain(
+                ability,
+                trigger_event.as_mut(),
+                false,
+                authority,
+                lookup_expected,
+            ),
             StackEntryKind::Spell {
                 ability: Some(ability),
                 ..
-            } => recover_chain(ability, None, false, lookup_expected),
+            } => recover_chain(ability, None, false, authority, lookup_expected),
             StackEntryKind::ActivatedAbility { ability, .. } => {
-                recover_chain(ability, None, false, lookup_expected)
+                recover_chain(ability, None, false, authority, lookup_expected)
             }
             StackEntryKind::Spell { ability: None, .. }
             | StackEntryKind::KeywordAction { .. }
@@ -19922,32 +20096,34 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         .iter_mut()
         .chain(state.resolving_stack_entry.iter_mut())
     {
-        recover_stack_entry(entry, &lookup_expected)?;
+        recover_stack_entry(entry, &authority, &lookup_expected)?;
     }
     for (_, entry) in state.departed_triggered_abilities.iter_mut() {
-        recover_stack_entry(entry, &lookup_expected)?;
+        recover_stack_entry(entry, &authority, &lookup_expected)?;
     }
     for (_, entry) in state.departed_activated_abilities.iter_mut() {
-        recover_stack_entry(entry, &lookup_expected)?;
+        recover_stack_entry(entry, &authority, &lookup_expected)?;
     }
     for (_, records) in state.departed_stack_spells.iter_mut() {
         for (_, record) in records.iter_mut() {
-            recover_stack_entry(&mut record.entry, &lookup_expected)?;
+            recover_stack_entry(&mut record.entry, &authority, &lookup_expected)?;
         }
     }
     if let Some(pending) = state.pending_trigger.as_deref_mut() {
         recover_chain(
             &mut pending.ability,
-            pending.trigger_event.as_ref(),
+            pending.trigger_event.as_mut(),
             false,
+            &authority,
             &lookup_expected,
         )?;
     }
     for context in &mut state.deferred_triggers {
         recover_chain(
             &mut context.pending.ability,
-            context.pending.trigger_event.as_ref(),
+            context.pending.trigger_event.as_mut(),
             false,
+            &authority,
             &lookup_expected,
         )?;
     }
@@ -19956,31 +20132,40 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
             for context in &mut group.triggers {
                 recover_chain(
                     &mut context.pending.ability,
-                    context.pending.trigger_event.as_ref(),
+                    context.pending.trigger_event.as_mut(),
                     false,
+                    &authority,
                     &lookup_expected,
                 )?;
             }
         }
     }
-    let ambient_event = state.current_trigger_event.clone();
+    let ambient_event = &mut state.current_trigger_event;
     for frame in state.resolution_stack.ability_continuations_mut() {
         recover_chain(
             &mut frame.pending.chain,
-            ambient_event.as_ref(),
+            ambient_event.as_mut(),
             false,
+            &authority,
             &lookup_expected,
         )?;
     }
     if let Some(search) = state.pending_scoped_library_search.as_mut() {
         recover_chain(
             &mut search.ability,
-            ambient_event.as_ref(),
+            ambient_event.as_mut(),
             false,
+            &authority,
             &lookup_expected,
         )?;
         if let Some(after_scope) = search.after_scope.as_deref_mut() {
-            recover_chain(after_scope, ambient_event.as_ref(), false, &lookup_expected)?;
+            recover_chain(
+                after_scope,
+                ambient_event.as_mut(),
+                false,
+                &authority,
+                &lookup_expected,
+            )?;
         }
     }
     Ok(())
@@ -44992,6 +45177,14 @@ impl GameState {
             {
                 referenced_lki.insert(ObjectIncarnationRef::of(*source_id, *incarnation));
             }
+            if let GameEvent::DamageDealt {
+                target: TargetRef::Object(target_id),
+                target_incarnation: Some(incarnation),
+                ..
+            } = event
+            {
+                referenced_lki.insert(ObjectIncarnationRef::of(*target_id, *incarnation));
+            }
             if let GameEvent::CombatDamageDealtToPlayer {
                 source_incarnations,
                 ..
@@ -45373,13 +45566,24 @@ impl GameState {
                     cast_incarnation: Some(incarnation),
                     ..
                 } => f(*object_id, incarnation),
-                // CR 400.7 + CR 608.2h (#9754): the source stamp a damage event
-                // carries is the same class of pin as a tap stamp.
+                // CR 400.7 + CR 608.2h (#9754): the source and target stamps a
+                // damage event carries are the same class of pin as a tap stamp.
                 GameEvent::DamageDealt {
                     source_id,
-                    source_incarnation: Some(incarnation),
+                    source_incarnation,
+                    target,
+                    target_incarnation,
                     ..
-                } => f(*source_id, incarnation),
+                } => {
+                    if let Some(incarnation) = source_incarnation.as_mut() {
+                        f(*source_id, incarnation);
+                    }
+                    if let (TargetRef::Object(target_id), Some(incarnation)) =
+                        (target, target_incarnation.as_mut())
+                    {
+                        f(*target_id, incarnation);
+                    }
+                }
                 GameEvent::CombatDamageDealtToPlayer {
                     source_incarnations,
                     ..
@@ -45406,10 +45610,6 @@ impl GameState {
                 // decide here whether loop normalization renumbers it.
                 GameEvent::PermanentTapped {
                     incarnation: None, ..
-                }
-                | GameEvent::DamageDealt {
-                    source_incarnation: None,
-                    ..
                 }
                 | GameEvent::AttackerBecameBlocked {
                     attacker_incarnation: None,
@@ -62329,6 +62529,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             Some(GameEvent::DamageDealt {
                 source_id: dealer,
                 source_incarnation: Some(selected + shift),
+                target_incarnation: None,
                 target: TargetRef::Object(recipient),
                 amount: 1,
                 is_combat: false,
@@ -63799,6 +64000,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ability.context.creation_lookback_event = Some(Box::new(GameEvent::DamageDealt {
                     source_id: x,
                     source_incarnation: Some(named),
+                    target_incarnation: None,
                     target: crate::types::ability::TargetRef::Player(PlayerId(1)),
                     amount: 1,
                     is_combat: false,
@@ -64005,6 +64207,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         is_combat: false,
                         excess: 0,
                         source_incarnation: Some(named),
+                        target_incarnation: None,
                     }),
                 );
             }
@@ -65167,6 +65370,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     is_combat: false,
                     excess: 0,
                     source_incarnation: named,
+                    target_incarnation: None,
                 }),
             );
             state
@@ -65688,6 +65892,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 is_combat: false,
                 excess: 0,
                 source_incarnation: Some(2 + shift),
+                target_incarnation: None,
             }),
         );
         (state, source, remembered, selected)
@@ -78994,12 +79199,29 @@ mod legacy_damage_each_player_source_restore_tests {
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
         }
+        // Simulate casting Glacial Stalker onto the battlefield from the stack
+        // earlier this turn (which records Stack exit LKI in `lki_by_incarnation`
+        // without any battlefield departure): v0.138.0 recovery must still accept
+        // this live permanent and stamp its current battlefield incarnation.
         let stalker = create_object(
             &mut state,
             CardId(21),
             PlayerId(0),
             "Glacial Stalker".to_string(),
-            Zone::Battlefield,
+            Zone::Stack,
+        );
+        {
+            let mut enter_events = Vec::new();
+            crate::game::zones::move_to_zone(
+                &mut state,
+                stalker,
+                Zone::Battlefield,
+                &mut enter_events,
+            );
+        }
+        assert!(
+            state.lki_by_incarnation.contains_key(&stalker),
+            "reach-guard: same-turn Stack->Battlefield cast populated Stack exit LKI"
         );
         let stalker_incarnation = {
             let obj = state.objects.get_mut(&stalker).unwrap();
@@ -79051,12 +79273,28 @@ mod legacy_damage_each_player_source_restore_tests {
             .stack_trigger_firings
             .insert(entry_id, TriggerFiring::Ordinary);
 
-        let raw = serde_json::to_value(&state).expect("v0.138.0 Performer fixture serializes");
+        let mut raw = serde_json::to_value(&state).expect("v0.138.0 Performer fixture serializes");
+        // Simulate exact v0.138.0 wire shape where `TurnedFaceUp` carried neither
+        // `incarnation` nor `zone`.
+        if let Some(data) = raw["stack"][0]["kind"]["data"]["trigger_event"]["data"].as_object_mut()
+        {
+            data.remove("incarnation");
+            data.remove("zone");
+        }
+        assert!(
+            raw["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+                .get("incarnation")
+                .is_none()
+                && raw["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+                    .get("zone")
+                    .is_none(),
+            "reach-guard: v0.138.0 wire fixture omits TurnedFaceUp incarnation and zone"
+        );
         let mut restored = GameStateDecode::decode_persisted_resolution_state(
             raw,
             GameStateDecodeMode::PersistedRaw,
         )
-        .expect("v0.138.0 Pyrotechnic Performer save must recover cleanly");
+        .expect("v0.138.0 Pyrotechnic Performer save with unambiguous live Stalker must recover cleanly");
 
         let StackEntryKind::TriggeredAbility {
             ability,
@@ -79066,6 +79304,15 @@ mod legacy_damage_each_player_source_restore_tests {
         else {
             panic!("expected TriggeredAbility");
         };
+        assert_eq!(
+            *trigger_event,
+            Some(GameEvent::TurnedFaceUp {
+                object_id: stalker,
+                incarnation: Some(stalker_incarnation),
+                zone: Some(Zone::Battlefield),
+            }),
+            "unambiguous live v0.138.0 TurnedFaceUp recovery must stamp live incarnation and Battlefield zone"
+        );
         assert!(
             matches!(
                 ability.effect,
@@ -79106,6 +79353,135 @@ mod legacy_damage_each_player_source_restore_tests {
                 } if *source_id == stalker
             )),
             "CR 120.1: recovered Performer damage must be attributed to stalker, got {events:?}"
+        );
+    }
+
+    /// CR 400.7 + CR 608.2h: A v0.138.0 Pyrotechnic Performer save whose
+    /// `TurnedFaceUp` event omitted `incarnation` and `zone`, and whose turned-up
+    /// Glacial Stalker was subsequently Cloudshifted (leaving departed exit LKI
+    /// with Lifelink and a new live incarnation without Lifelink), lacks
+    /// unambiguous incarnation authority. Restore MUST return `Err` on both
+    /// decode entry points rather than silently reading the returned Stalker.
+    #[test]
+    fn v0138_pyrotechnic_performer_cloudshifted_stalker_save_is_refused() {
+        use crate::types::ability::{ObjectScope, QuantityRef};
+        use crate::types::card_type::CoreType;
+        use crate::types::keywords::Keyword;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 143);
+        let performer = create_object(
+            &mut state,
+            CardId(30),
+            PlayerId(0),
+            "Pyrotechnic Performer".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&performer).unwrap();
+            obj.power = Some(3);
+            obj.toughness = Some(2);
+            obj.base_power = Some(3);
+            obj.base_toughness = Some(2);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        let stalker = create_object(
+            &mut state,
+            CardId(31),
+            PlayerId(0),
+            "Glacial Stalker".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&stalker).unwrap();
+            obj.power = Some(4);
+            obj.toughness = Some(5);
+            obj.base_power = Some(4);
+            obj.base_toughness = Some(5);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+            obj.keywords.push(Keyword::Lifelink);
+        }
+        let old_incarnation = state.objects[&stalker].incarnation;
+
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        let legacy_ability = ResolvedAbility::new(
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Source,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            },
+            vec![],
+            performer,
+            PlayerId(0),
+        );
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: performer,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: performer,
+                ability: Box::new(legacy_ability),
+                condition: None,
+                trigger_event: Some(GameEvent::TurnedFaceUp {
+                    object_id: stalker,
+                    incarnation: Some(old_incarnation),
+                    zone: Some(Zone::Battlefield),
+                }),
+                description: None,
+                source_name: "Pyrotechnic Performer".to_string(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+            .stack_trigger_firings
+            .insert(entry_id, TriggerFiring::Ordinary);
+
+        // Simulate Cloudshift: Stalker leaves the battlefield to Exile (recording
+        // exit LKI with Lifelink) and returns as a new incarnation without Lifelink.
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, stalker, Zone::Exile, &mut events);
+        crate::game::zones::move_to_zone(&mut state, stalker, Zone::Battlefield, &mut events);
+        state.objects.get_mut(&stalker).unwrap().keywords.clear();
+        assert_ne!(
+            state.objects[&stalker].incarnation, old_incarnation,
+            "reach-guard: Cloudshift created a new live incarnation"
+        );
+
+        let mut raw = serde_json::to_value(&state).expect("cloudshifted fixture serializes");
+        if let Some(data) = raw["stack"][0]["kind"]["data"]["trigger_event"]["data"].as_object_mut()
+        {
+            data.remove("incarnation");
+            data.remove("zone");
+        }
+        assert!(
+            raw["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+                .get("incarnation")
+                .is_none(),
+            "reach-guard: v0.138.0 wire fixture omits TurnedFaceUp incarnation"
+        );
+
+        let persisted_err = GameStateDecode::decode_persisted_resolution_state(
+            raw.clone(),
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect_err("persisted decode must refuse unstamped TurnedFaceUp after Cloudshift");
+        assert!(
+            persisted_err.contains("incarnation authority"),
+            "unexpected error: {persisted_err}"
+        );
+        let raw_err = serde_json::from_value::<GameState>(raw)
+            .expect_err("raw GameState decode must refuse unstamped TurnedFaceUp after Cloudshift");
+        assert!(
+            raw_err.to_string().contains("incarnation authority"),
+            "unexpected error: {raw_err}"
         );
     }
 }

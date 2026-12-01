@@ -2329,6 +2329,202 @@ fn pain_for_all_attributes_outgoing_damage_to_damaged_enchanted_creature() {
     );
 }
 
+/// CR 400.7 + CR 608.2h + CR 702.15c (F1 regression):
+/// P0 controls **Grizzly Bears** enchanted with both **Pain for All** and
+/// **Lifelink**, plus **Pyrohemia**.
+/// 1. Pyrohemia deals 1 damage to Bears (incarnation 1, with Lifelink), stacking
+///    Pain for All's trigger.
+/// 2. With Pain for All's trigger still on the stack, P0 casts **Cloudshift** on
+///    Bears — Bears becomes incarnation 2 and both Auras fall off (no Lifelink).
+/// 3. Still before Pain for All's trigger resolves, P0 activates the SAME
+///    Pyrohemia again, dealing 1 noncombat damage to Bears (incarnation 2) — an
+///    identical `(source_incarnation, target_id, amount=1, is_combat=false)`
+///    entry in `damage_dealt_this_turn`.
+/// 4. Resolving Pain for All's pending trigger MUST read `target_incarnation`
+///    stamped directly on its firing `GameEvent::DamageDealt` (incarnation 1),
+///    not reverse-scan `damage_dealt_this_turn` (which would pick incarnation 2),
+///    and therefore grant P0 +1 lifelink life from incarnation 1's exit LKI.
+#[test]
+fn pain_for_all_preserves_first_damaged_incarnation_across_cloudshift_and_identical_repeat_hit() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let pyrohemia = scenario.add_real_card(P0, "Pyrohemia", Zone::Battlefield, db);
+    let lifelink_aura = scenario.add_real_card(P0, "Lifelink", Zone::Hand, db);
+    let pain_for_all = scenario.add_real_card(P0, "Pain for All", Zone::Hand, db);
+    let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    // Neutral target for Pain for All's ETB trigger so P1 life stays clean.
+    let slug = scenario.add_real_card(P1, "Catacomb Slug", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        mana_units(&[
+            ManaType::White,     // Lifelink
+            ManaType::Colorless, // Pain for All
+            ManaType::Colorless,
+            ManaType::Red,
+            ManaType::Red,   // Pyrohemia #1
+            ManaType::White, // Cloudshift
+            ManaType::Red,   // Pyrohemia #2
+        ]),
+    );
+
+    let mut runner = scenario.build();
+
+    // Enchant Grizzly Bears with Lifelink and Pain for All.
+    runner.cast(lifelink_aura).target_object(bears).resolve();
+    runner.cast(pain_for_all).target_object(bears).commit();
+    resolve_top_entry_collecting_events(&mut runner);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(slug)],
+            })
+            .expect("select Catacomb Slug for Pain for All ETB");
+    }
+    resolve_stack_collecting_events(&mut runner);
+    assert_settled(&runner, "Lifelink + Pain for All attached to Bears");
+
+    let first_incarnation = runner.state().objects[&bears].incarnation;
+    assert!(
+        runner.state().objects[&bears]
+            .keywords
+            .contains(&Keyword::Lifelink),
+        "reach-guard: Grizzly Bears incarnation 1 must have Lifelink"
+    );
+
+    // 1. Activate Pyrohemia ({R}: 1 damage to each creature and each player)
+    //    and resolve ONLY Pyrohemia's activation so Pain for All's trigger stays stacked.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyrohemia,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("activate Pyrohemia #1");
+    let pyro1_events = resolve_top_entry_collecting_events(&mut runner);
+    assert!(
+        pyro1_events.iter().any(|e| matches!(
+            e,
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(t),
+                amount: 1,
+                is_combat: false,
+                target_incarnation: Some(inc),
+                ..
+            } if *source_id == pyrohemia && *t == bears && *inc == first_incarnation
+        )),
+        "CR 400.7: first Pyrohemia hit must stamp target_incarnation == first_incarnation, got {pyro1_events:?}"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach-guard: Pain for All's trigger is pending on the stack"
+    );
+    assert_eq!(runner.life(P0), 19);
+    assert_eq!(runner.life(P1), 19);
+
+    // 2. Cloudshift Grizzly Bears while Pain for All's trigger is still on the stack.
+    runner.cast(cloudshift).target_object(bears).commit();
+    resolve_top_entry_collecting_events(&mut runner);
+    let second_incarnation = runner.state().objects[&bears].incarnation;
+    assert_ne!(
+        second_incarnation, first_incarnation,
+        "CR 400.7: Cloudshift must advance Grizzly Bears to a new incarnation"
+    );
+    assert!(
+        !runner.state().objects[&bears]
+            .keywords
+            .contains(&Keyword::Lifelink),
+        "reach-guard: blinked Grizzly Bears (incarnation 2) has NO Lifelink"
+    );
+    assert_eq!(runner.state().objects[&lifelink_aura].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&pain_for_all].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach-guard: original Pain for All trigger is still pending on the stack"
+    );
+
+    // 3. Activate the SAME Pyrohemia again for 1 damage to Bears (incarnation 2),
+    //    producing an identical (source_incarnation, target_id, amount=1, is_combat=false)
+    //    ledger entry that would shadow incarnation 1 under a reverse ledger scan.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyrohemia,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("activate Pyrohemia #2");
+    let pyro2_events = resolve_top_entry_collecting_events(&mut runner);
+    assert!(
+        pyro2_events.iter().any(|e| matches!(
+            e,
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(t),
+                amount: 1,
+                is_combat: false,
+                target_incarnation: Some(inc),
+                ..
+            } if *source_id == pyrohemia && *t == bears && *inc == second_incarnation
+        )),
+        "reach-guard: second Pyrohemia hit stamped target_incarnation == second_incarnation"
+    );
+    let bears_records: Vec<Option<u64>> = runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .filter(|r| {
+            r.source_id == pyrohemia
+                && r.target == TargetRef::Object(bears)
+                && r.amount == 1
+                && !r.is_combat
+        })
+        .map(|r| r.target_incarnation)
+        .collect();
+    assert_eq!(
+        bears_records,
+        vec![Some(first_incarnation), Some(second_incarnation)],
+        "reach-guard: both incarnations share the exact same Pyrohemia damage key in damage_dealt_this_turn"
+    );
+    assert_eq!(runner.life(P0), 18);
+    assert_eq!(runner.life(P1), 18);
+
+    // 4. Resolve the pending Pain for All trigger: MUST attribute to first_incarnation
+    //    (which had Lifelink!), dealing 1 to P1 (18 -> 17) and gaining P0 +1 life (18 -> 19).
+    let trigger_events = resolve_stack_collecting_events(&mut runner);
+    assert_settled(
+        &runner,
+        "Pain for All trigger after Cloudshift + repeat hit",
+    );
+    assert_eq!(runner.life(P1), 17, "P1 takes 1 damage from Bears");
+    assert_eq!(
+        runner.life(P0),
+        19,
+        "CR 400.7 + CR 608.2h + CR 702.15c: Pain for All must read first_incarnation's LKI (Lifelink -> +1 life), not incarnation 2"
+    );
+    assert!(
+        trigger_events.iter().any(|e| matches!(
+            e,
+            GameEvent::DamageDealt {
+                source_id,
+                source_incarnation: Some(src_inc),
+                target: TargetRef::Player(P1),
+                amount: 1,
+                is_combat: false,
+                ..
+            } if *source_id == bears && *src_inc == first_incarnation
+        )),
+        "CR 400.7: outgoing Pain for All damage must carry first_incarnation, got {trigger_events:?}"
+    );
+}
+
 // ============================================================================
 // B-F6 — The Creation of Avacyn Ch II exile reveal vs Pyrotechnic Performer
 // ============================================================================

@@ -1562,6 +1562,15 @@ pub enum GameEvent {
         /// object.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_incarnation: Option<u64>,
+        /// CR 400.7 + CR 608.2h: the incarnation of the object that was dealt
+        /// damage when `target` is `TargetRef::Object(_)`. If the damaged
+        /// creature is blinked and dealt an identical hit by the same source
+        /// before an earlier recipient-sourced trigger (e.g., Pain for All,
+        /// Arcbond) resolves, this distinguishes the original damaged
+        /// incarnation from the later one. `None` for player targets and on
+        /// legacy events.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_incarnation: Option<u64>,
     },
     /// CR 615: Damage was prevented (by a prevention shield or protection).
     /// Enables "when damage is prevented" triggers.
@@ -2829,6 +2838,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let serialized = serde_json::to_string(&event).unwrap();
         let deserialized: GameEvent = serde_json::from_str(&serialized).unwrap();

@@ -1420,6 +1420,17 @@ pub(crate) fn emit_damage_dealt_and_record(
     // record. That includes a permanent whose whole hit an excess redirect sent to its
     // controller instead (CR 120.4a).
     if dealt_amount > 0 {
+        // CR 400.7 + CR 608.2h: Snapshot the target's incarnation at damage time
+        // so subsequent zone-change look-backs and recipient-sourced triggers
+        // (e.g., Pain for All / Arcbond after a blink and repeat hit) identify
+        // the exact damaged incarnation rather than a later object at the same id.
+        let target_incarnation = match target {
+            TargetRef::Object(object_id) => state
+                .objects
+                .get(object_id)
+                .map(|object| object.incarnation),
+            TargetRef::Player(_) => None,
+        };
         events.push(GameEvent::DamageDealt {
             source_id,
             target: target.clone(),
@@ -1429,6 +1440,7 @@ pub(crate) fn emit_damage_dealt_and_record(
             // CR 400.7: the incarnation captured with the damage context, as the
             // damage record below uses.
             source_incarnation,
+            target_incarnation,
         });
 
         // CR 120.1: Record damage for "was dealt damage by" condition queries.
@@ -1439,15 +1451,6 @@ pub(crate) fn emit_damage_dealt_and_record(
                 .get(object_id)
                 .map(|object| object.controller)
                 .unwrap_or(controller),
-        };
-        // CR 400.7: Snapshot the target's incarnation at damage time so
-        // subsequent zone-change look-backs do not match a new incarnation.
-        let target_incarnation = match target {
-            TargetRef::Object(object_id) => state
-                .objects
-                .get(object_id)
-                .map(|object| object.incarnation),
-            TargetRef::Player(_) => None,
         };
         if !is_combat {
             record_damage_delivery(RecordedDamageDealt {
@@ -11561,6 +11564,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
 
         let ability = ResolvedAbility::new(

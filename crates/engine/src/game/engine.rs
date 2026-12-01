@@ -28729,6 +28729,7 @@ mod damage_history_priority_cost_tests {
                 trigger_event: Some(GameEvent::DamageDealt {
                     source_id: source,
                     source_incarnation: Some(incarnation),
+                    target_incarnation: None,
                     target: TargetRef::Object(recipient),
                     amount: 1,
                     is_combat: false,
