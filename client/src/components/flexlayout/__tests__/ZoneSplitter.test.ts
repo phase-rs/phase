@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ratioFromPointerX, resizeBand } from "../gridBandMath.ts";
+import { ZoneSplitter } from "../ZoneSplitter.tsx";
+import { useResolvedGridRows, useResolvedSplitGridRows } from "../../../hooks/useResolvedGridRows.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 
 const VH = 1000; // round viewport height for easy arithmetic
 
@@ -77,5 +82,108 @@ describe("ratioFromPointerX", () => {
   it("falls back to an even split for a degenerate region", () => {
     expect(ratioFromPointerX(500, 600, 600)).toBe(0.5);
     expect(ratioFromPointerX(500, 700, 600)).toBe(0.5);
+  });
+});
+
+describe("saved grid boundary", () => {
+  let preferences = usePreferencesStore.getState();
+  let stored: string | null;
+  let height: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    preferences = usePreferencesStore.getState();
+    stored = localStorage.getItem("phase-preferences");
+    height = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: VH });
+    act(() => usePreferencesStore.getState().resetFlexLayout());
+  });
+
+  afterEach(() => {
+    cleanup();
+    act(() => usePreferencesStore.setState(preferences, true));
+    if (height) Object.defineProperty(window, "innerHeight", height);
+    else Reflect.deleteProperty(window, "innerHeight");
+    if (stored === null) localStorage.removeItem("phase-preferences");
+    else localStorage.setItem("phase-preferences", stored);
+  });
+
+  function Rows() {
+    const normal = useResolvedGridRows();
+    const split = useResolvedSplitGridRows();
+    return createElement("div", null,
+      createElement("output", { "data-testid": "normal" }, normal),
+      createElement("output", { "data-testid": "split" }, split),
+    );
+  }
+
+  it.each([
+    {
+      name: "null top with custom bottom",
+      side: "top",
+      layout: { gridBands: { top: null, bottom: { pct: 30, pxCap: 240 } } },
+      moveY: 550,
+      track: { pct: 15, pxCap: 150 },
+      sibling: { pct: 30, pxCap: 240 },
+      normal: "minmax(0,min(15%,150px)) 1fr minmax(0,min(30%,240px))",
+      split: "0px 1fr minmax(0,min(30%,240px))",
+      homeNormal: "minmax(0,min(12%,100px)) 1fr minmax(0,min(30%,240px))",
+      homeSplit: "0px 1fr minmax(0,min(30%,240px))",
+    },
+    {
+      name: "null bottom with custom top",
+      side: "bottom",
+      layout: { gridBands: { top: { pct: 8, pxCap: 60 }, bottom: null } },
+      moveY: 450,
+      track: { pct: 20, pxCap: 200 },
+      sibling: { pct: 8, pxCap: 60 },
+      normal: "minmax(0,min(8%,60px)) 1fr minmax(0,min(20%,200px))",
+      split: "0px 1fr minmax(0,min(20%,200px))",
+      homeNormal: "minmax(0,min(8%,60px)) 1fr minmax(0,min(18%,150px))",
+      homeSplit: "0px 1fr minmax(0,min(18%,150px))",
+    },
+    {
+      name: "null layout",
+      side: "top",
+      layout: null,
+      moveY: 550,
+      track: { pct: 15, pxCap: 150 },
+      sibling: { pct: 18, pxCap: 150 },
+      normal: "minmax(0,min(15%,150px)) 1fr minmax(0,min(18%,150px))",
+      split: "0px 1fr minmax(0,min(18%,150px))",
+      homeNormal: "minmax(0,min(12%,100px)) 1fr minmax(0,min(18%,150px))",
+      homeSplit: "0px 1fr minmax(0,min(18%,150px))",
+    },
+  ] as const)("resizes $name through the mounted splitter", async (test) => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      state: { flexLayout: test.layout },
+      version: usePreferencesStore.persist.getOptions().version,
+    }));
+    await act(async () => { await usePreferencesStore.persist.rehydrate(); });
+    render(createElement(ZoneSplitter, { side: test.side, top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    // Exercise editing before mounting the hooks: a resolver-only fallback must
+    // still fail the actual move and exact stored-track assertions.
+    fireEvent.pointerDown(separator, { pointerId: 1, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 1, clientY: test.moveY });
+    const { flexLayout } = usePreferencesStore.getState();
+    expect(flexLayout.gridBands[test.side]).toEqual(test.track);
+    expect(flexLayout.gridBands[test.side === "top" ? "bottom" : "top"]).toEqual(test.sibling);
+    expect(flexLayout.activePreset).toBe("custom");
+    render(createElement(Rows));
+    expect(screen.getByTestId("normal").textContent).toBe(test.normal);
+    expect(screen.getByTestId("split").textContent).toBe(test.split);
+    // Return to the starting boundary while both hooks are mounted, proving
+    // that a subsequent real splitter move updates the rendered row strings.
+    fireEvent.pointerMove(separator, { pointerId: 1, clientY: 500 });
+    fireEvent.pointerUp(separator, { pointerId: 1, clientY: 500 });
+    expect(screen.getByTestId("normal").textContent).toBe(test.homeNormal);
+    expect(screen.getByTestId("split").textContent).toBe(test.homeSplit);
+    expect(usePreferencesStore.getState().flexLayout.gridBands[
+      test.side === "top" ? "bottom" : "top"
+    ]).toEqual(test.sibling);
   });
 });

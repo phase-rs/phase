@@ -2042,6 +2042,10 @@ pub fn fallback_action(
             })
         }
 
+        WaitingFor::LibraryTopArrangement { .. } => {
+            issued(|action| matches!(action, GameAction::ArrangeLibraryTop { .. }))
+        }
+
         // CR 901.15: Planar deck arrange requires exactly `keep_on_top` cards
         // on top — pick the highest-valued looked-at planes.
         WaitingFor::ArrangePlanarDeckTopChoice {
@@ -4655,6 +4659,13 @@ pub(crate) fn deterministic_choice(
         return actions
             .iter()
             .find(|action| matches!(action, GameAction::SubmitSideboard { .. }))
+            .cloned();
+    }
+
+    if matches!(state.waiting_for, WaitingFor::LibraryTopArrangement { .. }) {
+        return actions
+            .iter()
+            .find(|action| matches!(action, GameAction::ArrangeLibraryTop { .. }))
             .cloned();
     }
 
@@ -17813,6 +17824,78 @@ mod tests {
 
     fn park_forced_sacrifice(state: &mut GameState, cards: Vec<ObjectId>) {
         park_forced_sacrifice_count(state, cards, 1);
+    }
+
+    #[test]
+    fn library_arrangement_chooser_returns_the_engine_issued_order() {
+        let player = PlayerId(0);
+        let holder = PlayerId(1);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let creature = scenario
+            // Phyrexian Dreadnought: {1}, a 12/12 (its upkeep text is irrelevant in
+            // a library). Overrun: {2}{G}{G}{G}, mana value 5. The AI values the
+            // creature higher; mana value ranks the sorcery higher.
+            .add_creature_to_library_top(holder, "Phyrexian Dreadnought", 12, 12)
+            .with_mana_cost(ManaCost::generic(1))
+            .id();
+        let expensive = scenario
+            .add_spell_to_library_top(holder, "Overrun", false)
+            .with_mana_cost(ManaCost::generic(5))
+            .id();
+        let spell = scenario.add_spell_to_hand_from_oracle(
+            player, "Ransack", false,
+            "Look at the top five cards of target player's library. Put any number of them on the bottom of that library in any order and the rest on top of the library in any order.",
+        ).id();
+        let mut runner = scenario.build();
+        runner.cast(spell).target_player(holder).resolve();
+        let state = runner.state();
+        let WaitingFor::LibraryTopArrangement { chooser, sets } = &state.waiting_for else {
+            panic!("Ransack must reach an arrangement prompt");
+        };
+        assert_eq!(*chooser, player);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].holder, holder);
+        assert_eq!(sets[0].cards.len(), 2);
+
+        let contract = test_contract(state);
+        let [candidate] = contract.candidates.as_slice() else {
+            panic!("expected one issued arrangement candidate");
+        };
+        let GameAction::ArrangeLibraryTop { arrangements } = &candidate.action else {
+            panic!("expected the arrangement action");
+        };
+        assert_eq!(arrangements[0].top, [creature]);
+        assert_eq!(arrangements[0].bottom, [expensive]);
+        let intrinsic_order =
+            engine::ai_support::library_top_arrangement_action(player, sets, |_, id| {
+                intrinsic_value(state, id)
+            });
+        assert!(!contract.contains_action(state, &intrinsic_order));
+
+        assert_eq!(
+            deterministic_choice(
+                state,
+                player,
+                &AiConfig::default(),
+                std::slice::from_ref(&candidate.action),
+                None,
+            ),
+            Some(candidate.action.clone()),
+        );
+        let action = choose_action_with_issued_contract(
+            state,
+            &AiConfig::default(),
+            &mut SmallRng::seed_from_u64(42),
+            &AiSession::arc_from_game(state),
+            &contract,
+        )
+        .expect("the AI must answer with an issued arrangement");
+        assert_eq!(action, candidate.action);
+        assert!(contract.contains_action(state, &action));
+        runner.act(action).expect("issued arrangement must resolve");
+        assert_eq!(runner.state().library_of(holder).front(), Some(&creature));
+        assert_eq!(runner.state().library_of(holder).back(), Some(&expensive));
     }
 
     /// Build a mandatory `EffectZoneChoice { Sacrifice }` over an artifact land

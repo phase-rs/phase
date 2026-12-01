@@ -2694,6 +2694,7 @@ fn list_slot_verb(kind: EffectKind) -> EffectKind {
         | EffectKind::VentureIntoDungeon
         | EffectKind::VentureInto
         | EffectKind::TakeTheInitiative
+        | EffectKind::ArrangeLibraryTop
         | EffectKind::ArrangePlanarDeckTop
         | EffectKind::Planeswalk
         | EffectKind::AbandonScheme

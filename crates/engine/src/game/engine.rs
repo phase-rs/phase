@@ -4138,7 +4138,10 @@ fn bounded_offer_tail(
         Some(measured_bound),
         budget,
     );
-    let own_survived = own.survived_count(proposer, schema.deliverable_capacity);
+    let own_survived = own.survived_count(proposer, schema.deliverable_capacity.min(own_ceiling));
+    if own_survived == 0 {
+        return None;
+    }
     let own_count = IterationCount::Fixed(own_survived);
     // (10) The DECLARATION the engine can already specify for this offer, pinned as step (7b)
     // pinned it and now STAMPED with its own count and VALIDATED at that count against the
@@ -5572,6 +5575,7 @@ fn build_shortcut_schema_within(
         repetition_bound: threshold
             .map_or(RepetitionBound::Unmeasured, |_| RepetitionBound::Measured),
         deliverable_capacity,
+        headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
         points,
         convoke_tappable_count,
     }
@@ -5881,7 +5885,10 @@ fn shortcut_count_is_drivable(
     proposal: &crate::analysis::loop_check::ShortcutProposal,
     count: u32,
 ) -> bool {
-    count <= MAX_SHORTCUT_CYCLES
+    proposal
+        .effective_deliverable_capacity()
+        .is_none_or(|capacity| count <= capacity)
+        && count <= MAX_SHORTCUT_CYCLES
         && match shortcut_consumption_bound(state, proposal, count) {
             // EXHAUSTIVE, no wildcard: the two absences answer ALIKE here, and the arm says so
             // instead of collapsing them by accident. Neither supports a derived ceiling — an
@@ -6378,6 +6385,13 @@ fn take_route(
     // to mark — a drain loop's `life_gained_this_turn` is not a cost input on most boards.
     if frames.as_ref().is_some_and(|(before, after)| {
         crate::analysis::resource::cost_modifier_reads_changed_projected_resource(before, after)
+    }) {
+        return TakeRoute::Replay;
+    }
+    // CR 111.1 + CR 732.2c: the mark mints one class of token, so a period that mints several is
+    // performed, or the classes past the first would never be delivered.
+    if frames.as_ref().is_some_and(|(before, after)| {
+        derived_fodder_classes(before, after).is_some_and(|classes| classes.len() > 1)
     }) {
         return TakeRoute::Replay;
     }
@@ -6966,7 +6980,7 @@ pub(crate) fn certify_object_growth_frames(
         };
         let first = without(&cs_n, &cs_n1, &first_remade);
         let second = without(&cs_n1, &cs_n2, &second_remade);
-        let Some((mut fodder, _k)) = derived_fodder_class(&first.0, &first.1) else {
+        let Some(mut classes) = derived_fodder_classes(&first.0, &first.1) else {
             let covers = |(prior, current): &(GameState, GameState), floors| {
                 crate::analysis::resource::resource_recurrence_covers(
                     prior, current, caster, floors, executed,
@@ -6977,9 +6991,17 @@ pub(crate) fn certify_object_growth_frames(
             return (rises_held(verdict), CoveredGrowth::PerformedOnly);
         };
         // CR 111.1: what the period minted beside its remade tokens is judged on the same frames.
-        crate::analysis::resource::project_object_for_loop(&mut fodder);
+        for (fodder, _) in &mut classes {
+            crate::analysis::resource::project_object_for_loop(fodder);
+        }
+        let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
         let refusals = |(prior, current): &(GameState, GameState)| {
-            crate::analysis::resource::fodder_growth_cover_refusals(prior, current, &fodder, caster)
+            crate::analysis::resource::fodder_classes_growth_cover_refusals(
+                prior,
+                current,
+                &fodder_classes,
+                caster,
+            )
         };
         let ((first, first_growth), (second, second_growth)) =
             (refusals(&first), refusals(&second));
@@ -6991,21 +7013,32 @@ pub(crate) fn certify_object_growth_frames(
         );
     }
     // CR 732.2a board recurrence on BOTH pairs — two disjoint recurrence shapes:
-    //  - fodder-growth (one HOMOGENEOUS class of k >= 1 members was reproduced each period,
-    //    `derived_fodder_class` is `Some`): cover modulo the inert reproduced fodder class (the
-    //    cover consumes only the class, never k).
+    //  - fodder-growth (one or more classes of members was reproduced each period,
+    //    `derived_fodder_classes` is `Some`): cover modulo the inert reproduced fodder classes (the
+    //    cover consumes only the classes, never k).
     //  - nothing minted: `resource_recurrence_covers` on each pair. A PARTIAL period never
     //    reaches here covered (the drive re-taps a tapped source and aborts first), so the
     //    drive+cover IS the period-boundary check.
-    match derived_fodder_class(s_n, s_n1) {
-        Some((mut fodder, _k)) => {
-            crate::analysis::resource::project_object_for_loop(&mut fodder);
-            let (first, first_growth) = crate::analysis::resource::fodder_growth_cover_refusals(
-                &cs_n, &cs_n1, &fodder, caster,
-            );
-            let (second, second_growth) = crate::analysis::resource::fodder_growth_cover_refusals(
-                &cs_n1, &cs_n2, &fodder, caster,
-            );
+    match derived_fodder_classes(s_n, s_n1) {
+        Some(mut classes) => {
+            for (fodder, _) in &mut classes {
+                crate::analysis::resource::project_object_for_loop(fodder);
+            }
+            let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
+            let (first, first_growth) =
+                crate::analysis::resource::fodder_classes_growth_cover_refusals(
+                    &cs_n,
+                    &cs_n1,
+                    &fodder_classes,
+                    caster,
+                );
+            let (second, second_growth) =
+                crate::analysis::resource::fodder_classes_growth_cover_refusals(
+                    &cs_n1,
+                    &cs_n2,
+                    &fodder_classes,
+                    caster,
+                );
             (
                 ObjectGrowthVerdict::FodderGrowth([first, second]),
                 first_growth.max(second_growth),
@@ -7122,10 +7155,10 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
     pairs
 }
 
-/// CR 111.3 / CR 707.2: the content class of the reproduced fodder, and the per-cycle count `k` of
-/// members the period reproduces — the battlefield objects `after` MINTED. `None`
-/// unless EVERY new battlefield object belongs to ONE class; `Some((class, k))` with `k >= 1`
-/// otherwise, and `None` for zero new objects. CR 111.3 is the authority for a created token's
+/// CR 111.3 / CR 707.2: the content classes of the reproduced fodder, each with the per-cycle count
+/// `k >= 1` of members the period reproduces — the battlefield objects `after` MINTED, grouped by
+/// class. `None` for zero new objects, or when a member refuses every class (below); a period that
+/// mints several classes yields one entry per class. CR 111.3 is the authority for a created token's
 /// copiable values, with a Saproling as its own example (CR 111.10 scopes PREDEFINED tokens).
 ///
 /// HOMOGENEITY IS A CONJUNCTION, and the second conjunct is not optional:
@@ -7154,30 +7187,46 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
 /// class that mint can reproduce, and publishing it as one is a promise the collapse cannot keep
 /// (CR 732.2a). What such an object is instead is the board cover's question, answered by
 /// `analysis::resource::certify_instructed_library_departure`.
+fn derived_fodder_classes(
+    before: &GameState,
+    after: &GameState,
+) -> Option<Vec<(crate::game::game_object::GameObject, u32)>> {
+    let new_ids = minted_battlefield_ids(before, after);
+    if new_ids.is_empty() {
+        return None;
+    }
+    let mut classes: Vec<(crate::game::game_object::GameObject, u32)> = Vec::new();
+    for id in &new_ids {
+        // Fail-closed on a partial resolve: an id in `after.battlefield` with no `after.objects`
+        // entry refuses every class rather than being skipped.
+        let obj = after.objects.get(id)?;
+        if crate::game::transform::stored_double_face(obj).is_some() {
+            return None;
+        }
+        let obj_values = crate::game::printed_cards::intrinsic_copiable_values(obj);
+        if let Some((_, k)) = classes.iter_mut().find(|(class, _)| {
+            crate::analysis::resource::fodder_content_eq(class, obj)
+                && crate::game::printed_cards::intrinsic_copiable_values(class) == obj_values
+        }) {
+            *k += 1;
+        } else {
+            classes.push((obj.clone(), 1));
+        }
+    }
+    Some(classes)
+}
+
+/// [`derived_fodder_classes`] when the period minted exactly ONE class.
 pub(crate) fn derived_fodder_class(
     before: &GameState,
     after: &GameState,
 ) -> Option<(crate::game::game_object::GameObject, u32)> {
-    let new_ids = minted_battlefield_ids(before, after);
-    let mut members = new_ids.iter().filter_map(|id| after.objects.get(id));
-    let class = members.next()?.clone();
-    if crate::game::transform::stored_double_face(&class).is_some() {
-        return None;
+    let classes = derived_fodder_classes(before, after)?;
+    if classes.len() == 1 {
+        classes.into_iter().next()
+    } else {
+        None
     }
-    let class_values = crate::game::printed_cards::intrinsic_copiable_values(&class);
-    let mut k: u32 = 1;
-    for other in members {
-        if crate::game::transform::stored_double_face(other).is_some()
-            || !crate::analysis::resource::fodder_content_eq(&class, other)
-            || crate::game::printed_cards::intrinsic_copiable_values(other) != class_values
-        {
-            return None;
-        }
-        k += 1;
-    }
-    // Fail-closed on a partial resolve: an id in `after.battlefield` with no `after.objects` entry
-    // was silently skipped by the `filter_map` above and must not be counted as homogeneous.
-    (k as usize == new_ids.len()).then_some((class, k))
 }
 
 /// The reproduced fodder class of one accepted object-growth period, plus whether that
@@ -7354,6 +7403,11 @@ fn try_offer_object_growth_shortcut(
     //
     use crate::analysis::decision_template::IterationCount;
     let iteration_count = IterationCount::Fixed(MAX_SHORTCUT_CYCLES);
+    let budget = repetition_budget(state, &confirmation.delta);
+    let budget = match confirmation.representable {
+        Some(rep) => budget.min(rep),
+        None => budget,
+    };
     let schema = build_shortcut_schema_within(
         // CR 732.2a: the points are the game choices the replay answered; an unresolvable one
         // WITHDRAWS the offer rather than publishing an undeclarable point — see
@@ -8258,7 +8312,7 @@ pub(crate) fn shortcut_step(
             let offer = LoopShortcutOffer::of(waiting_for)?;
             Some(
                 declare_step(state, &offer, count, template.as_ref(), evidence)
-                    .map(|(step, _)| step),
+                    .map(|(step, _, _)| step),
             )
         }
         (
@@ -8283,6 +8337,36 @@ pub(crate) fn shortcut_step(
     }
 }
 
+fn representable_on_replay(
+    state: &GameState,
+    proposer: PlayerId,
+    period: &super::period_confirm::ConfirmedPeriod,
+    budget: u32,
+) -> Option<u32> {
+    let _probe = SimulationProbeGuard::enter();
+    let mut work = state.clone();
+    priority::reset_priority(&mut work);
+    work.waiting_for = WaitingFor::Priority { player: proposer };
+    let mut cycles: [Vec<GameEvent>; 2] = Default::default();
+    let run = super::period_confirm::TakeRun::of(&work, period, proposer);
+    for (performed, events) in cycles.iter_mut().enumerate() {
+        match super::period_confirm::perform_cycle(&mut work, period, &run, None, events) {
+            super::period_confirm::CycleEnd::CameRound => {}
+            super::period_confirm::CycleEnd::Refused(
+                super::period_confirm::OfferRefusal::LifeChangeUnrepresentable { .. },
+            ) => {
+                return Some((performed as u32).min(budget));
+            }
+            _ => return None,
+        }
+    }
+    crate::analysis::headroom::PeriodExcursions::representable_repetitions(
+        &cycles.map(|events| crate::analysis::headroom::PeriodExcursions::of_events(&events)),
+        state,
+        budget,
+    )
+}
+
 /// CR 732.2a: the step the proposer's declaration takes when committed: handed back when it does
 /// not conform, refused when its count is one the take cannot perform, else the APNAP
 /// accept-or-shorten window over the proposer's living opponents (turn order), or the take itself
@@ -8297,9 +8381,40 @@ fn declare_step<'t>(
     (
         ShortcutStep,
         Option<&'t crate::analysis::decision_template::DecisionTemplate>,
+        u32,
     ),
     EngineError,
 > {
+    let deliverable_capacity =
+        if let Some(crate::analysis::resource::PeriodSignature::EveryRepetition(periodic)) =
+            &offer.certificate.per_cycle
+        {
+            let rep = crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
+                periodic,
+                state,
+                offer.schema.deliverable_capacity,
+            );
+            rep.map_or(offer.schema.deliverable_capacity, |r| {
+                offer.schema.deliverable_capacity.min(r)
+            })
+        } else if !offer.period.is_empty() {
+            representable_on_replay(
+                state,
+                offer.proposer,
+                offer.period,
+                offer.schema.deliverable_capacity,
+            )
+            .map_or(offer.schema.deliverable_capacity, |r| {
+                offer.schema.deliverable_capacity.min(r)
+            })
+        } else {
+            match offer.schema.headroom {
+                crate::analysis::decision_template::RepresentableHeadroom::Measured => {
+                    offer.schema.deliverable_capacity
+                }
+                crate::analysis::decision_template::RepresentableHeadroom::Unmeasured => 0,
+            }
+        };
     // CR 732.2a fail-closed firewall: validate the declared pins against the offered schema
     // BEFORE `template` is moved into `proposal` and BEFORE APNAP opens. Coverage
     // (`predictability_gate`) and value-legality (`validate_pins`) both consult the SAME
@@ -8344,7 +8459,7 @@ fn declare_step<'t>(
         crate::analysis::decision_template::IterationCount::Fixed(n)
             if *n > MAX_SHORTCUT_CYCLES =>
         {
-            return Ok((ShortcutStep::HandsBack, template));
+            return Ok((ShortcutStep::HandsBack, template, deliverable_capacity));
         }
         // CR 732.2a: the per-offer ceiling, enforced at the same single authority as the
         // global cap. A `Fixed(n)` above the capacity this offer published would contain a
@@ -8352,16 +8467,16 @@ fn declare_step<'t>(
         // loss threshold inside the proposal, and what happens next depends on that — so it is
         // not a legal shortcut.
         crate::analysis::decision_template::IterationCount::Fixed(n)
-            if *n > offer.schema.deliverable_capacity =>
+            if *n > deliverable_capacity =>
         {
-            return Ok((ShortcutStep::HandsBack, template));
+            return Ok((ShortcutStep::HandsBack, template, deliverable_capacity));
         }
         // CR 732.2a: a proposal without end is legal only on an offer that published one.
         crate::analysis::decision_template::IterationCount::WithoutEnd
             if offer.schema.iteration_count
                 != crate::analysis::decision_template::IterationCount::WithoutEnd =>
         {
-            return Ok((ShortcutStep::HandsBack, template));
+            return Ok((ShortcutStep::HandsBack, template, deliverable_capacity));
         }
         crate::analysis::decision_template::IterationCount::Fixed(_)
         | crate::analysis::decision_template::IterationCount::WithoutEnd => {}
@@ -8417,7 +8532,7 @@ fn declare_step<'t>(
     // `WaitingFor::RespondToShortcut` never runs this handler) lives on
     // `apply_confirmed_shortcut`'s consumption guard.
     if template.is_some_and(|t| t.owner != offer.proposer) {
-        return Ok((ShortcutStep::HandsBack, template));
+        return Ok((ShortcutStep::HandsBack, template, deliverable_capacity));
     }
     // CR 732.2a: a declaration cannot pin choices the offer published none of. Every
     // `Some(t)` meets `declaration_conforms` whatever the schema published — its
@@ -8456,7 +8571,7 @@ fn declare_step<'t>(
             count,
             evidence,
         ) {
-            return Ok((ShortcutStep::HandsBack, template));
+            return Ok((ShortcutStep::HandsBack, template, deliverable_capacity));
         }
     } else {
         match template {
@@ -8479,7 +8594,7 @@ fn declare_step<'t>(
                     offer.period.recorded_answers(),
                     state,
                 ) {
-                    return Ok((ShortcutStep::HandsBack, template));
+                    return Ok((ShortcutStep::HandsBack, template, deliverable_capacity));
                 }
             }
             // CR 732.2a: a `template: None` declaration against a non-empty schema validates no
@@ -8487,7 +8602,7 @@ fn declare_step<'t>(
             // replays; without one a pin-consuming drive would run with no pins, so it fails closed
             // into the manual-play handback.
             None if !offer.schema.points.is_empty() && offer.period.is_empty() => {
-                return Ok((ShortcutStep::HandsBack, template));
+                return Ok((ShortcutStep::HandsBack, template, deliverable_capacity));
             }
             None => {}
         }
@@ -8518,7 +8633,7 @@ fn declare_step<'t>(
         // CR 732.2c: nobody else to poll ⇒ take the shortcut.
         None => ShortcutStep::Takes,
     };
-    Ok((step, template))
+    Ok((step, template, deliverable_capacity))
 }
 
 /// CR 732.2a: the proposer declared the loop shortcut. Build the public proposal and open
@@ -8532,7 +8647,7 @@ fn handle_declare_shortcut(
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
     let mut result = ActionResult::applied(std::mem::take(events), state.waiting_for.clone());
-    let (step, template) = declare_step(
+    let (step, template, deliverable_capacity) = declare_step(
         state,
         &offer,
         &count,
@@ -8561,6 +8676,7 @@ fn handle_declare_shortcut(
         leading_aims: offer.schema.leading_aims.clone(),
         counted_take: offer.counted_take,
         period: offer.period.clone(),
+        deliverable_capacity: Some(deliverable_capacity),
     };
     advance_shortcut(state, &mut result, proposal, step)?;
     Ok(result)
@@ -25489,6 +25605,8 @@ mod stage2_injector_tests {
                     },
                     kind: DecisionPointKind::MayChoice,
                 }],
+                // A minted offer is always measured; an unmeasured one takes no count.
+                headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                 ..ShortcutDecisionSchema::default()
             },
         );

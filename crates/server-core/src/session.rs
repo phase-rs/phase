@@ -9169,6 +9169,83 @@ mod tests {
         (mgr, code, token0, token1)
     }
 
+    #[test]
+    fn library_top_arrangement_session_authorizes_only_the_current_decision_controller() {
+        use engine::types::game_state::LibraryTopSet;
+        use engine::types::interaction::{
+            InteractionLibraryTopArrangement, InteractionOpportunityResponse, InteractionResponse,
+            InteractionResponseSpec, InteractionSubmission,
+        };
+
+        let db = lands_db();
+        let (mgr, code) = seated_room(&db, &name_deck("Forest", 40));
+        let mut session = mgr.try_session(&code).unwrap();
+        session.start_game(&db).expect("the decked room starts");
+        let chooser = PlayerId(0);
+        let holder = PlayerId(1);
+        let holder_token = session.player_tokens[usize::from(holder.0)].clone();
+        let cards: Vec<_> = session
+            .state
+            .library_of(holder)
+            .iter()
+            .take(2)
+            .copied()
+            .collect();
+        assert_eq!(cards.len(), 2, "the started holder has two cards to offer");
+        session.state.active_player = chooser;
+        session.state.turn_decision_controller = None;
+        session.state.waiting_for = WaitingFor::LibraryTopArrangement {
+            chooser,
+            sets: vec![LibraryTopSet {
+                holder,
+                cards: cards.clone(),
+            }],
+        };
+        let authority = session.state.interaction_session_id.clone().unwrap();
+        bind_interaction_authority(&mut session.state, authority).unwrap();
+        let chooser_view = derive_viewer_interaction(
+            &session.state,
+            &filter_state_for_player(&session.state, chooser),
+            chooser,
+        );
+        assert!(chooser_view.can_submit);
+        let [opportunity] = chooser_view.opportunities.as_slice() else {
+            panic!("the chooser must receive exactly one arrangement opportunity");
+        };
+        assert!(matches!(
+            &opportunity.response,
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::LibraryTopArrangement { sets, .. },
+                ..
+            } if sets.len() == 1
+                && sets[0].holder == holder.0
+                && sets[0].cards.iter().copied().eq(cards.iter().map(|id| id.0))
+        ));
+        let answer = InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::LibraryTopArrangement {
+                arrangements: vec![InteractionLibraryTopArrangement {
+                    holder: holder.0,
+                    top: vec![cards[1].0],
+                    bottom: vec![cards[0].0],
+                }],
+            },
+        };
+
+        let error = session
+            .handle_interaction(&holder_token, answer.clone())
+            .expect_err("the holder cannot answer for the chooser");
+        assert_eq!(error, "You are not authorized to answer that interaction.");
+        assert_eq!(session.state.library_of(holder).front(), Some(&cards[0]));
+        session.state.turn_decision_controller = Some(holder);
+        session
+            .handle_interaction(&holder_token, answer.clone())
+            .unwrap();
+        assert_eq!(session.state.library_of(holder).front(), Some(&cards[1]));
+        assert_eq!(session.state.library_of(holder).back(), Some(&cards[0]));
+        assert!(session.handle_interaction(&holder_token, answer).is_err());
+    }
+
     /// The multi-authority hostile fixture: two seats, both legitimately
     /// authenticated, one capability. Seat B holding a *valid* token for the
     /// same game must not be able to spend seat A's `interaction_id`.

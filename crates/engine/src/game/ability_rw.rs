@@ -2494,6 +2494,7 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::Controller
         | PlayerFilter::Opponent
         | PlayerFilter::DefendingPlayer
@@ -3651,6 +3652,9 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::SearchOutsideGame { filter, count, .. }
         | Effect::OpenBoosterPack { filter, count, .. } => {
             legacy_target_filter(filter) || legacy_quantity_expr(count)
+        }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            legacy_quantity_expr(count) || legacy_target_filter(holder)
         }
         Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
             legacy_quantity_expr(count) || legacy_quantity_expr(keep_on_top)
@@ -5423,6 +5427,12 @@ fn rw_effect(
         Effect::Surveil { count, target: _ } => {
             let mut p = ext_write(StateKind::HandLibrary);
             p.merge(rw_quantity_expr(count));
+            (p, None)
+        }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            let mut p = ext_write(StateKind::HandLibrary);
+            p.merge(rw_quantity_expr(count));
+            p.merge(rw_target_filter(holder));
             (p, None)
         }
         Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
@@ -8296,6 +8306,7 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         // CR 115.1: a declared-target read, the same read as
         // `ControllerRef::TargetPlayer` (no sibling-mutable state).
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => RwProfile::empty(),
         // CR 603.2: the event attackers are read from the trigger event, like
         // `OpponentOtherThanTriggering`.

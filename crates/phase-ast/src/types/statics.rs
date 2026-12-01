@@ -38,6 +38,17 @@ pub enum ProhibitionScope {
     EnchantedCreatureController,
 }
 
+/// CR 701.23 + CR 608.2c: Which participant the search prohibition scopes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SearchProhibitionSubject {
+    /// "Your opponents can't search libraries."
+    #[default]
+    Searcher,
+    /// "Spells and abilities your opponents control can't cause their controller
+    /// to search their library."
+    CauseController,
+}
+
 /// Legacy name retained as a type alias during the codebase-wide rename.
 /// Prefer `ProhibitionScope` in new code.
 pub type CastingProhibitionScope = ProhibitionScope;
@@ -1407,15 +1418,15 @@ pub enum StaticMode {
         #[serde(default)]
         kind: Option<ActivatedAbilityKind>,
     },
-    /// CR 701.23 + CR 609.3: "Spells and abilities <scope> can't cause their controller
-    /// to search their library." E.g., Ashiok, Dream Render's first static ability.
-    /// When a muzzled spell/ability would cause a search, the search is treated as
-    /// impossible and produces no-op behavior (CR 609.3).
-    ///
-    /// `cause` = which player's spells/abilities are muzzled (the *source* of the search,
-    /// not the searcher). For Ashiok: `cause = Opponents`.
+    /// CR 701.23 + CR 101.2 + CR 609.3: Prohibit a library search, scoping
+    /// either the searcher ("Your opponents can't search libraries.") or the
+    /// controller of the spell or ability causing them to search their own
+    /// library (Ashiok, Dream Render). A prohibited search does nothing.
     CantSearchLibrary {
         cause: ProhibitionScope,
+        // Older Opponents definitions are ambiguous between the two bindings.
+        // Require the subject even when it is Searcher.
+        subject: SearchProhibitionSubject,
     },
     /// CR 701.23f + CR 614.1a: "If an opponent would search a library, that
     /// player searches the top N cards of that library instead." (Aven
@@ -3654,7 +3665,12 @@ impl fmt::Display for StaticMode {
             },
             StaticMode::CantBeCast { who } => write!(f, "CantBeCast({who})"),
             StaticMode::CantBeActivated { who, .. } => write!(f, "CantBeActivated({who})"),
-            StaticMode::CantSearchLibrary { cause } => write!(f, "CantSearchLibrary({cause})"),
+            StaticMode::CantSearchLibrary { cause, subject } => match subject {
+                SearchProhibitionSubject::Searcher => write!(f, "CantSearchLibrary({cause})"),
+                SearchProhibitionSubject::CauseController => {
+                    write!(f, "CantSearchLibrary({cause},cause_controller)")
+                }
+            },
             StaticMode::RestrictLibrarySearchToTop { who, count } => {
                 write!(f, "RestrictLibrarySearchToTop({who},{count})")
             }
@@ -4716,9 +4732,13 @@ impl FromStr for StaticMode {
                     .strip_prefix("CantSearchLibrary(")
                     .and_then(|s| s.strip_suffix(')'))
                 {
-                    // CR 701.23: Round-trip of the scope identifier.
-                    if let Ok(cause) = ProhibitionScope::from_str(inner) {
-                        return Ok(StaticMode::CantSearchLibrary { cause });
+                    let (scope, subject) = inner
+                        .strip_suffix(",cause_controller")
+                        .map_or((inner, SearchProhibitionSubject::Searcher), |scope| {
+                            (scope, SearchProhibitionSubject::CauseController)
+                        });
+                    if let Ok(cause) = ProhibitionScope::from_str(scope) {
+                        return Ok(StaticMode::CantSearchLibrary { cause, subject });
                     }
                     return Ok(StaticMode::Other(other.to_string()));
                 } else if let Some(inner) = other
@@ -5021,6 +5041,15 @@ where
             }
         }
         other => {
+            if other
+                .get("CantSearchLibrary")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|fields| !fields.contains_key("subject"))
+            {
+                return Err(serde::de::Error::custom(
+                    "Incompatible CantSearchLibrary definition: required field `subject` is missing",
+                ));
+            }
             if let Some(mode) = deserialize_legacy_modify_cost_object(&other) {
                 return mode.map_err(serde::de::Error::custom);
             }
@@ -6222,11 +6251,30 @@ mod tests {
         };
         assert_eq!(mode.to_string(), "CantBeActivated(all_players)");
 
-        // CR 701.23: CantSearchLibrary display carries the cause scope.
-        let mode = StaticMode::CantSearchLibrary {
-            cause: ProhibitionScope::Opponents,
-        };
-        assert_eq!(mode.to_string(), "CantSearchLibrary(opponents)");
+        // CR 701.23: Both forms round-trip with their search prohibition subject.
+        for (subject, text) in [
+            (
+                SearchProhibitionSubject::Searcher,
+                "CantSearchLibrary(opponents)",
+            ),
+            (
+                SearchProhibitionSubject::CauseController,
+                "CantSearchLibrary(opponents,cause_controller)",
+            ),
+        ] {
+            let mode = StaticMode::CantSearchLibrary {
+                cause: ProhibitionScope::Opponents,
+                subject,
+            };
+            assert_eq!(mode.to_string(), text);
+            assert_eq!(StaticMode::from_str(text).unwrap(), mode);
+            let json = serde_json::to_value(&mode).unwrap();
+            assert_eq!(
+                json["CantSearchLibrary"]["subject"],
+                serde_json::to_value(subject).unwrap(),
+            );
+            assert_eq!(serde_json::from_value::<StaticMode>(json).unwrap(), mode);
+        }
 
         // CR 701.23f + CR 614.1a: RestrictLibrarySearchToTop display + FromStr
         // round-trip carries both the searcher scope and the count.

@@ -37,6 +37,7 @@
 pub mod ability_graph;
 pub mod decision_template;
 pub mod deck_signals;
+pub mod headroom;
 pub mod loop_check;
 pub mod repetition_delta;
 pub mod resource;

@@ -1,13 +1,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { ensureCardLocale, type LocalizedFace } from "../../../services/engineRuntime.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameState,
   buildStackEntry,
+  buildPriorityWaitingFor,
   buildTargetSelectionProgress,
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
@@ -55,7 +61,29 @@ function showPrompt(names = ["Guide of Souls", "Spirited Companion"]) {
   return dispatch;
 }
 
+let restoreEnvironment: () => Promise<void>;
+
 beforeEach(async () => {
+  const game = useGameStore.getState();
+  const multiplayer = useMultiplayerStore.getState();
+  const preferences = usePreferencesStore.getState();
+  const ui = useUiStore.getState();
+  const language = i18n.language;
+  const japaneseBundle = i18n.getResourceBundle("ja", "game");
+  const storage = ["phase-preferences", "phase-multiplayer"].map((key) => [key, localStorage.getItem(key)] as const);
+  restoreEnvironment = async () => {
+    useGameStore.setState(game, true);
+    useMultiplayerStore.setState(multiplayer, true);
+    usePreferencesStore.setState(preferences, true);
+    useUiStore.setState(ui, true);
+    i18n.removeResourceBundle("ja", "game");
+    if (japaneseBundle) i18n.addResourceBundle("ja", "game", japaneseBundle);
+    await i18n.changeLanguage(language);
+    for (const [key, value] of storage) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
+  };
   vi.mocked(ensureCardLocale).mockResolvedValue(locale);
   i18n.addResourceBundle("ja", "game", japanese);
   usePreferencesStore.setState({ language: "ja" });
@@ -64,9 +92,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
-  useGameStore.getState().reset();
-  usePreferencesStore.setState({ language: "en" });
-  await i18n.changeLanguage("en");
+  await restoreEnvironment();
   vi.clearAllMocks();
 });
 
@@ -189,4 +215,117 @@ it("keeps the original when content is absent and never shows a previous card or
   expect(screen.queryByText("魂の導き手")).not.toBeInTheDocument();
   expect(screen.getByText(/Whenever another creature you control enters/)).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Printed card text (reference)" })).not.toBeInTheDocument();
+});
+
+describe("global activation boundary", () => {
+  const legacyDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
+
+  function KeyboardHarness() {
+    useKeyboardShortcuts();
+    return <button type="button">Outside shortcuts</button>;
+  }
+
+  function mountStack(autoPass = false) {
+    const entry = buildStackEntry({
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 2, source_name: "Spirited Companion", ability: { targets: [] } },
+      },
+    });
+    const waitingFor = buildPriorityWaitingFor();
+    const gameState = buildGameState({
+      stack: [entry],
+      waiting_for: waitingFor,
+      auto_pass: autoPass ? { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } : {},
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor, gameMode: "ai", dispatch: legacyDispatch });
+      useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
+      useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });
+    });
+    render(<>
+      <KeyboardHarness />
+      <StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{
+        source_name: "Spirited Companion",
+        kind_label: "Triggered ability",
+        ability_kind: { type: "Triggered" },
+        ability_description: "When ~ enters, draw a card.",
+      }} />
+    </>);
+    return gameState;
+  }
+
+  async function focusReader() {
+    const reader = await screen.findByTestId("stack-read-ability");
+    expect(reader.closest("[data-stack-entry]")).not.toBeNull();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    reader.focus();
+    expect(reader).toHaveFocus();
+    return reader;
+  }
+
+  beforeEach(() => {
+    dispatchActionMock.mockReset().mockResolvedValue(undefined);
+    legacyDispatch.mockReset().mockResolvedValue([]);
+  });
+
+  it.each([
+    { key: " ", autoPass: false },
+    { key: "Enter", autoPass: false },
+    { key: "Enter", autoPass: true },
+    { key: "Spacebar", autoPass: false },
+  ])("leaves stack-reader $key defaults alone with auto-pass=$autoPass", async ({ key, autoPass }) => {
+    mountStack(autoPass);
+    // Same-state reach control, before opening the already-fenced Popover.
+    const outside = screen.getByRole("button", { name: "Outside shortcuts" });
+    outside.focus();
+    fireEvent.keyDown(outside, { key: " " });
+    expect(dispatchActionMock.mock.calls).toEqual([[{ type: "PassPriority" }]]);
+    expect(legacyDispatch).not.toHaveBeenCalled();
+    dispatchActionMock.mockClear();
+
+    const reader = await focusReader();
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    fireEvent(reader, event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(legacyDispatch).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each([" ", "{Enter}"])("opens the Japanese reference with keyboard activation %s", async (key) => {
+    const user = userEvent.setup();
+    mountStack();
+    await focusReader();
+
+    await user.keyboard(key);
+
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(companionText)).toBeInTheDocument();
+    expect(within(dialog).getByText("When Spirited Companion enters, draw a card.")).toBeInTheDocument();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(legacyDispatch).not.toHaveBeenCalled();
+  });
+
+  it.each(["button", "body"])("retains outside Space and auto-pass toggling on %s", async (target) => {
+    const gameState = mountStack();
+    await focusReader();
+    const outside = target === "body" ? document.body : screen.getByRole("button", { name: "Outside shortcuts" });
+    if (target === "button") outside.focus();
+    else (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(outside, { key: " " });
+    fireEvent.keyDown(outside, { key: "Enter" });
+    act(() => {
+      useGameStore.setState({ gameState: { ...gameState, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } } });
+    });
+    fireEvent.keyDown(outside, { key: "Enter" });
+
+    expect(dispatchActionMock.mock.calls).toEqual([
+      [{ type: "PassPriority" }],
+      [{ type: "SetAutoPass", data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } }],
+      [{ type: "CancelAutoPass" }],
+    ]);
+    expect(legacyDispatch).not.toHaveBeenCalled();
+  });
 });

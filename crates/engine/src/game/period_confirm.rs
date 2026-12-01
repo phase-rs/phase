@@ -15,6 +15,7 @@ use crate::analysis::decision_template::{
     ChoicePoint, DecisionSlot, DecisionTemplate, MayChoiceOption, PinnedDecision,
     ShortcutDecisionSchema, TargetPin,
 };
+use crate::analysis::headroom::PeriodExcursions;
 use crate::analysis::loop_check::{LoopCertificate, WinKind};
 use crate::analysis::resource::{
     admitted_only_as_self_multiplying, certify_instructed_library_departure,
@@ -452,6 +453,11 @@ pub(crate) struct Confirmation {
     /// CR 707.2: the object law of a self-multiplying period's certified delta, which bounds its
     /// offer; `None` for every other period.
     pub(crate) multiplying: Option<crate::analysis::repetition_delta::ObjectLaw>,
+    /// The repetitions, up to the shortcut budget, the confirmed frame can represent
+    /// (`analysis::headroom`); `None` when the whole budget fits. An engine limit, so the
+    /// unbounded road's offer states no more than this; a bounded offer already did, and a counted
+    /// one performed only what fit.
+    pub(crate) representable: Option<u32>,
 }
 
 /// The certificate, schema and declaration a bounded offer publishes, and the winner its
@@ -2402,6 +2408,14 @@ fn answer(
         } else {
             action
         };
+        // CR 603.3b + CR 732.2a: an ordering prompt that has grown since the record answered it,
+        // as a self-copying token's trigger joins each repetition, takes the record's order
+        // extended by trigger.
+        let action = item
+            .ordered
+            .as_deref()
+            .and_then(|recorded| grown_order(&point_labels(replay)?, recorded))
+            .map_or(action, |order| GameAction::OrderTriggers { order });
         let offered = item
             .cost_move
             .as_ref()
@@ -2656,8 +2670,10 @@ struct ReplayedPeriod {
     pinned: Option<u128>,
     /// The sources the replayed cycles carried out.
     executed: ExecutedSources,
-    /// The replayed cycles' events; the second cycle's start at `second_from`.
+    /// The replayed cycles' events; the first compared cycle's start at `first_from`, the
+    /// second's at `second_from`.
     events: Vec<GameEvent>,
+    first_from: usize,
     second_from: usize,
     /// Every frame above is read inside the probe.
     _probe: SimulationProbeGuard,
@@ -2707,6 +2723,21 @@ fn period_floors(
 }
 
 impl ReplayedPeriod {
+    /// The repetitions of this period, up to the shortcut budget, that `frame` can represent,
+    /// stepped from both replayed cycles; `None` when the whole budget fits. An engine limit, not
+    /// a rules one — see `analysis::headroom`.
+    fn representable_repetitions(&self, frame: &GameState) -> Option<u32> {
+        let excursions = [
+            PeriodExcursions::of_events(&self.events[..self.second_from]),
+            PeriodExcursions::of_events(&self.events[self.second_from..]),
+        ];
+        PeriodExcursions::representable_repetitions(
+            &excursions,
+            frame,
+            crate::game::engine::MAX_SHORTCUT_CYCLES,
+        )
+    }
+
     /// Each replayed frame's floor; the closing frame's needs a third cycle.
     fn floors(&self) -> [usize; 3] {
         let mut next = self.replay.clone();
@@ -2776,6 +2807,7 @@ fn replay_period(frame: &GameState, span: NamedSpan) -> Result<ReplayedPeriod, O
     // outcomes made, so the compared cycles start after a lead-in, under one outcome sequence.
     let pinned = (outcomes_admitted() && replay.rng.outcome_draws() != s_n.rng.outcome_draws())
         .then(|| s_n.rng.get_word_pos());
+    let mut first_from = 0;
     #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))]
     let performed = match (lead_in, pinned) {
         (Ok(performed), None) => performed,
@@ -2795,6 +2827,7 @@ fn replay_period(frame: &GameState, span: NamedSpan) -> Result<ReplayedPeriod, O
             s_n.rng.set_word_pos(at);
             replay = s_n.clone();
             choices.clear();
+            first_from = events.len();
             let performed = replay_cycle_ordered(
                 &mut replay,
                 &items,
@@ -2845,6 +2878,7 @@ fn replay_period(frame: &GameState, span: NamedSpan) -> Result<ReplayedPeriod, O
         pinned,
         executed,
         events,
+        first_from,
         second_from,
         _probe: probe,
     })
@@ -2876,6 +2910,7 @@ fn executed_sources(frames: &[GameState], events: &[GameEvent]) -> ExecutedSourc
 /// holder may propose to repeat.
 pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
     let replayed = replay_period(frame, span)?;
+    let representable = replayed.representable_repetitions(frame);
     // CR 405.5 + CR 608.1: the cover reads the floors the replayed frames keep.
     let floors = replayed.floors();
     let ReplayedPeriod {
@@ -2894,6 +2929,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         pinned: _,
         executed,
         events,
+        first_from,
         second_from,
         _probe,
     } = replayed;
@@ -3055,6 +3091,31 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     {
         return Err(OfferRefusal::UncertifiedMultiplier);
     }
+    // CR 732.2a: a loop that "repeats a specified number of times" is offered at a count its take
+    // performs. A period whose second repetition resolves more than its first, as one whose
+    // self-copying tokens each trigger again, grows past the last repetition every time, so only
+    // performing it counts the repetitions a take reaches: it is the counting replay's, as a spend
+    // is.
+    let resolutions = |events: &[GameEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
+            .count()
+    };
+    let sign = match sign {
+        Ok(PeriodSign::Unbounded(_))
+            if second == CycleEnd::CameRound
+                && verdict
+                    != ObjectGrowthVerdict::ResourceRecurrence(Some(
+                        RecurrenceCover::GrowthRead,
+                    ))
+                && resolutions(&events[second_from..])
+                    > resolutions(&events[first_from..second_from]) =>
+        {
+            Ok(PeriodSign::Spend)
+        }
+        sign => sign,
+    };
     // Only a spend, or a loss period a seat left in, reads past a period that stopped after one
     // repetition.
     if let (Ok(PeriodSign::Unbounded(_) | PeriodSign::LossAxis(_)) | Err(_), Some(stopped)) =
@@ -3312,6 +3373,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         performed,
         bounded,
         multiplying,
+        representable,
     })
 }
 
@@ -3349,6 +3411,7 @@ fn counted_confirmation(
         performed,
         bounded: Some(parts),
         multiplying: None,
+        representable: None,
     }
 }
 
@@ -5206,6 +5269,29 @@ mod tests {
                 assert_eq!(grown_order(&recorded(&small, &order), prompt), None);
             }
         }
+    }
+
+    /// CR 603.3b + CR 732.2a: a grown ordering prompt keeps the record's order by trigger, not by
+    /// position, wherever in the prompt the triggers the record never saw stand; a prompt that has
+    /// not grown, or no longer holds a trigger the record ordered, is not answered this way.
+    #[test]
+    fn a_grown_ordering_prompt_keeps_the_record_by_trigger() {
+        let occurrence = |name: &str| Occurrence {
+            source_name: name.to_string(),
+            description: None,
+        };
+        let recorded = ranked(vec![occurrence("B"), occurrence("A")]);
+        // The record ordered B beneath A; a new A and a new C stand before both in the prompt.
+        let prompt = ranked(vec![
+            occurrence("A"),
+            occurrence("C"),
+            occurrence("A"),
+            occurrence("B"),
+        ]);
+        assert_eq!(grown_order(&prompt, &recorded), Some(vec![3, 0, 1, 2]));
+        assert_eq!(grown_order(&recorded, &recorded), None);
+        let without_b = ranked(vec![occurrence("A"), occurrence("A"), occurrence("C")]);
+        assert_eq!(grown_order(&without_b, &recorded), None);
     }
 
     /// CR 603.3b: an order sequence that ends the loop is found though every repeated order

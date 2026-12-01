@@ -2839,6 +2839,33 @@ impl ResourceVector {
         }
     }
 
+    /// CR 119.3 + CR 704.3: this vector with its `life` axis replaced by each seat's per-period
+    /// life DIP — how far below the period's starting total the seat's life stands at its lowest
+    /// frame. The life-total PATH, where [`ResourceVector::with_frame_wise_life_loss`] is the
+    /// GROSS loss: a period that loses 3, regains 3 and loses 3 again has a gross loss of 6 and a
+    /// dip of 3, and only the dip is what CR 704.5a reads at a priority beat.
+    ///
+    /// The dip is never below the period's net loss (the last frame is one of the frames), and
+    /// never above its gross loss. Same NEGATIVE-as-loss convention as that sibling, so
+    /// [`ResourceVector::seat_life_charges`] consumes either.
+    #[cfg(test)]
+    pub(crate) fn with_frame_wise_life_dip(&self, frames: &[&GameState]) -> ResourceVector {
+        let mut life: BTreeMap<PlayerId, i64> = BTreeMap::new();
+        if let Some((&first, rest)) = frames.split_first() {
+            for &frame in rest {
+                for (seat, change) in Self::period(first, frame).life {
+                    let deepest = life.entry(seat).or_insert(0);
+                    *deepest = (*deepest).min(change);
+                }
+            }
+        }
+        life.retain(|_, dip| *dip < 0);
+        ResourceVector {
+            life,
+            ..self.clone()
+        }
+    }
+
     /// Iterate every scalar component of this vector as a signed value, paired
     /// with whether that axis is **consumed** (may legitimately be spent inside a
     /// beneficial loop, e.g. mana and life) — see [`Self::is_net_progress`].
@@ -4530,10 +4557,10 @@ pub(crate) fn tapped_fodder_members(
 fn board_covers_modulo_fodder(
     prior: &GameState,
     current: &GameState,
-    fodder_class: &GameObject,
+    fodder_classes: &[GameObject],
     growing: &HashSet<ObjectId>,
 ) -> bool {
-    // STABLE-ENGINE partition: strip the whole GROWING set — the fodder class plus every id
+    // STABLE-ENGINE partition: strip the whole GROWING set — the fodder classes plus every id
     // the caller's certificate accounts — from BOTH frames, require id-keyed content equality
     // on the remainder (all zones). Sole authority for stable content drift.
     //
@@ -4545,7 +4572,9 @@ fn board_covers_modulo_fodder(
         state
             .objects
             .iter()
-            .filter(|(id, o)| !growing.contains(id) && !fodder_content_eq(o, fodder_class))
+            .filter(|(id, o)| {
+                !growing.contains(id) && !fodder_classes.iter().any(|c| fodder_content_eq(o, c))
+            })
             .map(|(id, o)| (*id, o.clone()))
             .collect()
     };
@@ -4553,30 +4582,35 @@ fn board_covers_modulo_fodder(
         return false;
     }
 
-    // FODDER partition: tapped-split multiset cover.
-    let fodder_split = |state: &GameState| -> (usize, usize) {
-        let mut untapped = 0usize;
-        let mut total = 0usize;
-        for id in &state.battlefield {
-            if let Some(o) = state.objects.get(id) {
-                if fodder_content_eq(o, fodder_class) {
-                    total += 1;
-                    if !o.tapped {
-                        untapped += 1;
+    // FODDER partition: tapped-split multiset cover for each fodder class.
+    for fodder_class in fodder_classes {
+        let fodder_split = |state: &GameState| -> (usize, usize) {
+            let mut untapped = 0usize;
+            let mut total = 0usize;
+            for id in &state.battlefield {
+                if let Some(o) = state.objects.get(id) {
+                    if fodder_content_eq(o, fodder_class) {
+                        total += 1;
+                        if !o.tapped {
+                            untapped += 1;
+                        }
                     }
                 }
             }
+            (untapped, total)
+        };
+        let (prior_untapped, prior_total) = fodder_split(prior);
+        let (current_untapped, current_total) = fodder_split(current);
+        // Untapped reproduction preserved.
+        if current_untapped < prior_untapped {
+            return false;
         }
-        (untapped, total)
-    };
-    let (prior_untapped, prior_total) = fodder_split(prior);
-    let (current_untapped, current_total) = fodder_split(current);
-    // Untapped reproduction preserved.
-    if current_untapped < prior_untapped {
-        return false;
+        // STRICT growth only for each class reproduced by the period.
+        if current_total <= prior_total {
+            return false;
+        }
     }
-    // STRICT growth only (mirror of the object-growth `grown_ids.is_empty()` reject).
-    current_total > prior_total
+    true
 }
 
 /// CR 701.17a + CR 400.1: what one period's INSTRUCTED, choiceless
@@ -5138,6 +5172,15 @@ pub(crate) fn fodder_growth_cover_refusals(
     fodder_class: &GameObject,
     caster: PlayerId,
 ) -> (Vec<FodderCoverRefusal>, CoveredGrowth) {
+    fodder_classes_growth_cover_refusals(prior, current, std::slice::from_ref(fodder_class), caster)
+}
+
+pub(crate) fn fodder_classes_growth_cover_refusals(
+    prior: &GameState,
+    current: &GameState,
+    fodder_classes: &[GameObject],
+    caster: PlayerId,
+) -> (Vec<FodderCoverRefusal>, CoveredGrowth) {
     use crate::types::events::GameEvent;
 
     bump_loop_detect_cost(|cost| cost.compares_cover_modulo_fodder_growth += 1);
@@ -5162,14 +5205,15 @@ pub(crate) fn fodder_growth_cover_refusals(
     // must belong to the battlefield class on BOTH feeds.
     let mut growing = HashSet::new();
     let mut recipient_cohort = HashSet::new();
+    let is_fodder_member = |o: &GameObject| fodder_classes.iter().any(|c| fodder_content_eq(o, c));
     for id in pa.battlefield.iter().chain(pb.battlefield.iter()).copied() {
         if growing.contains(&id) {
             continue;
         }
         let prior_object = pa.objects.get(&id);
         let current_object = pb.objects.get(&id);
-        let prior_member = prior_object.is_some_and(|o| fodder_content_eq(o, fodder_class));
-        let current_member = current_object.is_some_and(|o| fodder_content_eq(o, fodder_class));
+        let prior_member = prior_object.is_some_and(is_fodder_member);
+        let current_member = current_object.is_some_and(is_fodder_member);
         if prior_member || current_member {
             growing.insert(id);
             if prior_object.is_none_or(|o| prior_member && o.zone == Zone::Battlefield)
@@ -5224,7 +5268,7 @@ pub(crate) fn fodder_growth_cover_refusals(
 
     // Tapped-split multiset cover on the fodder partition (B1 + strict growth), with the
     // growing set out of the stable partition on both sides.
-    if !board_covers_modulo_fodder(&pa, &pb, fodder_class, &growing) {
+    if !board_covers_modulo_fodder(&pa, &pb, fodder_classes, &growing) {
         refusals.push(FodderCoverRefusal::BoardCover);
     }
 
@@ -22099,6 +22143,36 @@ mod tests {
         );
     }
 
+    /// CR 119.3 + CR 704.3: the life DIP follows the life-total path where the gross loss sums
+    /// every fall. P1 falls 4 then 5 and never recovers, so both read 9. P2 rises 4 then falls 4,
+    /// a gross loss of 4 that never takes it below where it started: no dip at all. P3 falls 3,
+    /// recovers 3 and falls 3 again, a gross loss of 6 and a dip of 3. The gross edits split each
+    /// seat's movement into what it gained and what it lost, neither netted against the other.
+    #[test]
+    fn frame_wise_life_dip_reads_the_path() {
+        let walk = [
+            bound_board(&[40, 100, 100, 100]),
+            bound_board(&[40, 96, 104, 97]),
+            bound_board(&[40, 91, 100, 100]),
+            bound_board(&[40, 91, 100, 97]),
+        ];
+        let frames: Vec<&GameState> = walk.iter().collect();
+        assert_eq!(
+            ResourceVector::default()
+                .with_frame_wise_life_loss(&frames)
+                .life,
+            BTreeMap::from([(PlayerId(1), -9), (PlayerId(2), -4), (PlayerId(3), -6)]),
+            "reach guard: the gross loss sums every fall"
+        );
+        assert_eq!(
+            ResourceVector::default()
+                .with_frame_wise_life_dip(&frames)
+                .life,
+            BTreeMap::from([(PlayerId(1), -9), (PlayerId(3), -3)]),
+            "the dip is the deepest point below the start, and a seat never below it has none"
+        );
+    }
+
     /// **V5 — CR 119.3: the admitted member the class must REFUSE. A single-LEG accumulation
     /// publishes exactly what the endpoint pair does.**
     ///
@@ -23574,7 +23648,8 @@ mod tests {
             unbounded: vec![],
             rising: vec![],
             win_kind: Some(WinKind::LethalDamage),
-            win_kind_at: None,
+            // A populated crossing rides the wire beside the populated signature.
+            win_kind_at: Some(1),
             template: None,
             per_cycle: Some(PeriodSignature::EveryRepetition(PeriodicDelta {
                 delta,
@@ -23594,6 +23669,7 @@ mod tests {
             leading_aims: Vec::new(),
             counted_take: Default::default(),
             period: Default::default(),
+            deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
         };
         let wait = WaitingFor::RespondToShortcut {
             player: PlayerId(1),
