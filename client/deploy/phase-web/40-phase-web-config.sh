@@ -14,6 +14,12 @@
 # project's auth redirect allow-list must include this site's origin. The anon
 # key is public by design; Row-Level Security is the access control.
 #
+# /config.js is served to every visitor, so PHASE_SUPABASE_ANON_KEY is written
+# only when it is recognizably a public key: a publishable key (sb_publishable_…)
+# or a legacy JWT key whose role is "anon". Anything else, such as a secret key
+# (sb_secret_…) or the service_role JWT pasted by mistake, is left out and
+# reported at start, and the client keeps its build-time project.
+#
 # Every variable is optional. An unset or empty one leaves its key out, as the
 # phase-server chart's ConfigMap does, and the client then keeps its build-time
 # default; the client also ignores a value it cannot parse. The default
@@ -39,6 +45,34 @@ js_string() {
   printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
+# Succeeds when $1 is a Supabase key meant for browsers. A guard against an
+# operator's mistake, not against a forged token: it reads the JWT's role claim
+# without checking the signature, which only Supabase can do.
+public_supabase_key() {
+  case $1 in
+    sb_publishable_*) return 0 ;;
+    *.*.*)
+      claims=$(jwt_payload "$1") &&
+        printf '%s' "$claims" | grep -Eq '"role"[[:space:]]*:[[:space:]]*"anon"'
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# The decoded payload (second segment) of JWT $1, failing unless it decodes
+# cleanly. base64url has no padding and uses -_ for +/, which BusyBox base64
+# does not accept as is: unpadded, it silently drops the last bytes.
+jwt_payload() {
+  payload=${1#*.}
+  payload=${payload%%.*}
+  case $((${#payload} % 4)) in
+    2) payload="$payload==" ;;
+    3) payload="$payload=" ;;
+    1) return 1 ;;
+  esac
+  printf '%s' "$payload" | tr '_-' '/+' | base64 -d 2>/dev/null
+}
+
 newline='
 '
 carriage_return=$(printf '\r')
@@ -61,6 +95,10 @@ set_keys=
         continue
         ;;
     esac
+    if [ "$key" = supabaseAnonKey ] && ! public_supabase_key "$value"; then
+      entrypoint_log "ignoring $var: it is not a Supabase publishable or anon key, and /config.js is public" >&2
+      continue
+    fi
     # printf, not echo: some sh implementations (dash) expand backslash escapes
     # in echo's arguments, which would undo js_string's escaping.
     printf '  %s: %s,\n' "$key" "$(js_string "$value")"
@@ -78,7 +116,8 @@ mv "$tmp" "$out_dir/config.js"
 # A lone Supabase key is written like any other, but the client reads the pair
 # or nothing, so a deployment with one would quietly keep syncing with the
 # build-time project. Say so where the operator looks. Checked on the keys
-# written, so a variable dropped above for a line break counts as unset.
+# written, so a variable dropped above (a line break, or a key that is not
+# public) counts as unset.
 supabase_keys=0
 for key in supabaseUrl supabaseAnonKey; do
   case " $set_keys " in

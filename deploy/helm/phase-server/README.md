@@ -671,7 +671,12 @@ one, and the container logs a warning at start when only one is set (a value
 dropped for a line break counts as unset). The project's auth redirect
 allow-list must include the site's origin, or Supabase sends players to the
 project's Site URL instead of back to this site. The anon key is public by
-design, as Row-Level Security is the access control.
+design, as Row-Level Security is the access control. Because `/config.js` is
+served to every visitor, the container writes `PHASE_SUPABASE_ANON_KEY` only
+when it is recognizably a browser key: a publishable key (`sb_publishable_…`)
+or a legacy JWT key whose role is `anon`. A secret key (`sb_secret_…`), the
+`service_role` JWT or anything else is left out, with an error in the start
+log, and the client keeps its build-time project.
 
 The [version rule](#serving-the-web-client) applies here too: run the web image
 of the same release as the server it points at.
