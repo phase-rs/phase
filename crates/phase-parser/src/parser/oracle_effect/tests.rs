@@ -45144,7 +45144,7 @@ fn conduit_of_worlds_full_card_is_supported_no_unimplemented() {
 #[test]
 fn the_great_mound_full_card_is_supported_no_unimplemented() {
     let parsed = parse_oracle_text(
-        "{T}: Add {C}.\n{3}, {T}: Create a tapped Vibranium token.\n{6}, {T}: Draw a card.",
+        "{T}: Add {C}.\n{3}, {T}: Create a tapped Vibranium token. (It's an artifact with indestructible and \"{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.\")\n{6}, {T}: Draw a card.",
         "The Great Mound",
         &[],
         &["Land".to_string()],
@@ -45206,7 +45206,7 @@ fn the_great_mound_full_card_is_supported_no_unimplemented() {
 #[test]
 fn vibranium_mining_mech_full_card_is_supported_no_unimplemented() {
     let parsed = parse_oracle_text(
-        "Trample\nWhenever this Vehicle enters or attacks, create a tapped Vibranium token.\n{2}: This Vehicle gets +1/+0 until end of turn.\nCrew 2",
+        "Trample\nWhenever this Vehicle enters or attacks, create a tapped Vibranium token. (It's an artifact with indestructible and \"{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.\")\n{2}: This Vehicle gets +1/+0 until end of turn.\nCrew 2",
         "Vibranium Mining Mech",
         &["Trample".to_string(), "Crew".to_string()],
         &["Artifact".to_string()],
