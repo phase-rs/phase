@@ -1042,7 +1042,7 @@ pub fn candidate_actions_broad_with_probe(
             crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
                 // CR 805.5a: A player may cast a spell, activate an ability, or
                 // take a special action when their team has priority. The window
-                // is parked on the representative, but every living member needs
+                // names one member at a time, but every living member needs
                 // their own candidates with their own semantic owner. The shared
                 // cast probe belongs to the holder; teammates enumerate without
                 // it (direct castability, same result, no wrong-player reuse).

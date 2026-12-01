@@ -245,8 +245,15 @@ pub(crate) fn handle_priority_pass_with_limit(
     } else {
         // CR 117.3d + CR 117.6 + CR 805.5b: the seat passed. When its team
         // still has a living member who has not passed, the TEAM retains
-        // priority (parked on its representative — any teammate may still
-        // act). Otherwise priority moves to the next team in turn order.
+        // priority — any teammate may still act — but the window moves to
+        // the member who still owes a decision, not back to the
+        // representative. Parking on an already-passed representative
+        // soft-locks every single-seat consumer: human clients key their
+        // prompt and auto-pass beat off `waiting_for.player`, so the passed
+        // representative re-passes its recorded pass forever while the
+        // teammate who owes a decision is never prompted (the window must
+        // name a seat whose pass can still advance the team). Otherwise
+        // priority moves to the next team in turn order.
         // Advance from the semantic seat that just passed, canonicalized to
         // its priority representative, not from `priority_player` — under
         // CR 723 turn-control the latter is the controller, which would
@@ -255,7 +262,7 @@ pub(crate) fn handle_priority_pass_with_limit(
         let next = if super::topology::team_has_passed(state, canonical_seat) {
             next_priority_player(state, canonical_seat)
         } else {
-            canonical_seat
+            super::topology::next_team_passer(state, canonical_seat)
         };
         state.priority_player = next;
 
@@ -1111,15 +1118,17 @@ mod tests {
         let mut events = Vec::new();
 
         // CR 805.5b: one teammate's pass never passes for the team — P0 passes,
-        // the active team retains priority parked on its representative.
+        // the active team retains priority, and the window moves to P1, who
+        // still owes a decision (parking back on the passed P0 would leave
+        // every single-seat consumer re-passing a recorded pass forever).
         let result = handle_priority_pass(PlayerId(0), &mut state, &mut events);
         assert!(matches!(
             result,
             WaitingFor::Priority {
-                player: PlayerId(0)
+                player: PlayerId(1)
             }
         ));
-        assert_eq!(state.priority_player, PlayerId(0));
+        assert_eq!(state.priority_player, PlayerId(1));
         assert!(state.priority_passes.contains(&PlayerId(0)));
         assert!(!state.priority_passes.contains(&PlayerId(1)));
 

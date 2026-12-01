@@ -1,6 +1,7 @@
 //! CR 805.5a: a player may act when their TEAM has priority, not only the
-//! team's representative. In Two-Headed Giant the engine parks priority on the
-//! team representative (P0 / P2); the teammate (P1 / P3) must still be able to
+//! team's representative. In Two-Headed Giant the engine opens the team's
+//! window on its representative (P0 / P2) and rotates it across unpassed
+//! members as each passes; any living teammate (P1 / P3 included) may still
 //! play lands, cast spells, and activate abilities on the team's turn.
 
 use engine::ai_support;
@@ -1099,7 +1100,7 @@ fn teammate_until_stack_empty_preserves_session_and_merges_baseline() {
         },
     )
     .expect("P0 install must be accepted");
-    // Reach pre-P1-install: session live, window P0, passes == {P0}.
+    // Reach pre-P1-install: session live, window P1 (P0 passed), passes == {P0}.
     let session = runner
         .state()
         .stack_resolution_session
@@ -1109,9 +1110,9 @@ fn teammate_until_stack_empty_preserves_session_and_merges_baseline() {
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::Priority { player } if player == P0
+            WaitingFor::Priority { player } if player == P1
         ),
-        "reach: pre-P1-install window P0, got {:?}",
+        "reach: pre-P1-install window P1, got {:?}",
         runner.state().waiting_for
     );
     assert_eq!(passes_set(&runner), BTreeSet::from([P0]));
@@ -1125,8 +1126,8 @@ fn teammate_until_stack_empty_preserves_session_and_merges_baseline() {
         },
     )
     .expect("P1 install must be accepted");
-    // Post: the runner drove P1 from its own preference and stopped at P2's
-    // meaningful action with the session intact.
+    // Post: the install passes immediately for P1 (P1 holds its own window)
+    // and the drive stops at P2's meaningful action with the session intact.
     assert_eq!(runner.state().stack.len(), 2, "nothing resolves on install");
     assert!(
         matches!(
@@ -1340,14 +1341,14 @@ fn runner_continues_across_round_boundary_stops_at_next_team() {
     );
     runner.pass_holding_team().expect("team 0 passes");
     game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority).expect("P2 passes");
-    // Reach pre: {P0,P1,P2} with the window parked on P2.
+    // Reach pre: {P0,P1,P2} with the window rotated to P3, who still owes.
     assert_eq!(passes_set(&runner), BTreeSet::from([P0, P1, P2]));
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::Priority { player } if player == P2
+            WaitingFor::Priority { player } if player == P3
         ),
-        "reach: window P2, got {:?}",
+        "reach: window P3, got {:?}",
         runner.state().waiting_for
     );
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
@@ -1493,7 +1494,7 @@ fn teammate_cancel_removes_only_own_key_session_survives() {
         "reach: the cast clears passes"
     );
     assert_eq!(runner.state().stack.len(), 2);
-    // P0 installs: passes {P0}, session {P0}, window P0 retained.
+    // P0 installs: passes {P0}, session {P0}, window rotates to P1, who owes.
     game_engine::apply(
         runner.state_mut(),
         P0,
@@ -1506,13 +1507,15 @@ fn teammate_cancel_removes_only_own_key_session_survives() {
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::Priority { player } if player == P0
+            WaitingFor::Priority { player } if player == P1
         ),
-        "reach: pre-P1-install window P0, got {:?}",
+        "reach: pre-P1-install window P1, got {:?}",
         runner.state().waiting_for
     );
-    // P1 installs its turn boundary. A boundary preference breaks over
-    // another seat's spell, so P1 then passes manually through the session.
+    // P1 installs its turn boundary. P1 holds its own window, so the install
+    // passes immediately for P1 through the session (no separate manual pass:
+    // a boundary preference breaks over another seat's spell, which is why
+    // the install's own immediate pass — not the runner — records it).
     game_engine::apply(
         runner.state_mut(),
         P1,
@@ -1523,8 +1526,6 @@ fn teammate_cancel_removes_only_own_key_session_survives() {
         },
     )
     .expect("P1 install must be accepted");
-    game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority)
-        .expect("P1 passes manually through the session");
     // Reach pre-cancel: session + P1 + window P2 + passes {P0,P1}.
     assert!(
         runner.state().stack_resolution_session.is_some(),
@@ -1922,9 +1923,9 @@ fn teammate_shared_or_limited_begin_refused_without_mutation() {
         assert!(
             matches!(
                 runner.state().waiting_for,
-                WaitingFor::Priority { player } if player == P0
+                WaitingFor::Priority { player } if player == P1
             ),
-            "window P0, got {:?}",
+            "window P1, got {:?}",
             runner.state().waiting_for
         );
         // Tail: P1's manual pass completes the round; the Bolt resolves.
@@ -2496,9 +2497,9 @@ fn committed_batch_stops_for_teammate_full_control_window() {
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::Priority { player } if player == P0
+            WaitingFor::Priority { player } if player == P1
         ),
-        "priority must return to P0 with the second trigger pending, got {:?}",
+        "priority must reach P1's Full Control window with the second trigger pending, got {:?}",
         runner.state().waiting_for
     );
 
@@ -2752,5 +2753,119 @@ fn teammate_companion_refused_outside_main_phase() {
     assert!(
         matches!(err, game_engine::EngineError::InvalidAction(ref msg) if msg.contains("sorcery speed")),
         "the refusal must come from the timing check, got {err:?}"
+    );
+}
+
+/// CR 805.5b: after the representative passes, the window moves to the
+/// teammate who still owes a decision — it must not park back on the
+/// already-passed representative.
+///
+/// Regression: the window parked on the representative, so single-seat
+/// consumers (human clients key their prompt and auto-pass beat off
+/// `waiting_for.player`) re-passed the recorded pass forever while the
+/// teammate was never prompted — a 2HG Commander game looped priority to
+/// player 1 with `priority_pass_count` climbing (160 in the report) and
+/// could not proceed.
+#[test]
+fn representative_pass_moves_window_to_unpassed_teammate() {
+    let sc = team_turn_board();
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+
+    // The representative passes: the TEAM retains priority, but the window
+    // names the teammate who still owes a decision.
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("representative pass accepted");
+    assert_eq!(passes_set(&runner), BTreeSet::from([P0]));
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "the window must move to the unpassed teammate, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().priority_player, P1);
+
+    // The prompted teammate is offered its pass ...
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, GameAction::PassPriority)),
+        "P1 must be offered its pass while holding the window, got {actions:?}"
+    );
+
+    // ... while a duplicate pass from the already-passed representative
+    // (a client's auto-pass beat firing before it sees the new window)
+    // leaves the window on the teammate.
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("duplicate representative pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "a duplicate pass must not move the window off the teammate, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // The teammate passes: the team is complete, so the opposing team
+    // receives priority.
+    game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority)
+        .expect("teammate pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P2 || player == P3
+        ),
+        "opposing team must receive priority after both teammates pass, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// The reported stuck save heals on the next pass: `Priority { P0 }` with
+/// `{P0, P2, P3}` recorded and P1 owing must hand the window to P1 — the
+/// seat whose pass can still advance the team — instead of re-parking on
+/// the already-passed P0.
+#[test]
+fn stuck_parked_window_advances_to_teammate_who_owes() {
+    let sc = team_turn_board();
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.state_mut().priority_passes.insert(P0);
+    runner.state_mut().priority_passes.insert(P2);
+    runner.state_mut().priority_passes.insert(P3);
+
+    // The already-passed representative passes again (the client's
+    // auto-pass beat): the window must move to P1, who still owes.
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("representative pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "the stuck window must advance to the teammate who owes, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1's pass completes every living player: the all-passed event fires
+    // (records reset) and the step advances with an empty stack.
+    game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority)
+        .expect("teammate pass accepted");
+    assert!(
+        runner.state().priority_passes.is_empty(),
+        "all four passes must reset the pass records, got {:?}",
+        runner.state().priority_passes
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the game must hold a fresh priority window, got {:?}",
+        runner.state().waiting_for
     );
 }

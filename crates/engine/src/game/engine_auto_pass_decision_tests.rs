@@ -2040,12 +2040,12 @@ fn two_hg_session_uses_team_representatives_in_the_live_runner() {
             .representatives,
         [PlayerId(0)].into_iter().collect()
     );
-    // CR 805.5b: P0 passes alone - the active team retains priority until the
-    // teammate passes too.
+    // CR 805.5b: P0 passes alone - the active team retains priority, and
+    // the window moves to the teammate, who still owes a decision.
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(0)
+            player: PlayerId(1)
         }
     ));
     apply(&mut state, PlayerId(1), GameAction::PassPriority)
