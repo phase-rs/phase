@@ -6,7 +6,10 @@ use engine::types::ability::{
     QuantityExpr, QuantityRef, TargetRef,
 };
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, PayCostKind, PersistedGameState, WaitingFor};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{
+    CastPaymentMode, PayCostKind, PersistedGameState, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
@@ -41,7 +44,7 @@ fn elect_optional_cost(runner: &mut GameRunner) {
 
 fn pay_sacrifice(
     runner: &mut GameRunner,
-    eligible: &[ObjectId; 2],
+    eligible: &[ObjectId],
     min: usize,
     max: usize,
     chosen: &[ObjectId],
@@ -70,13 +73,57 @@ fn pay_sacrifice(
         .expect("pay the sacrifice cost");
 }
 
-fn assert_cast(runner: &GameRunner, spell: ObjectId) {
+fn assert_cast_with_triggers(runner: &GameRunner, spell: ObjectId, triggers: usize) {
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
-    assert_eq!(runner.state().stack.len(), 1);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1 + triggers);
+    assert_eq!(stack.front().unwrap().id, spell);
+    assert!(stack
+        .iter()
+        .skip(1)
+        .all(|entry| matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })));
     assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+}
+
+fn assert_cast(runner: &GameRunner, spell: ObjectId) {
+    assert_cast_with_triggers(runner, spell, 0);
+}
+
+// GameRunner::resolve_top waits for the stack to shrink. A copy ability can
+// grow the stack, so track the departure of the specific top entry.
+fn resolve_one(runner: &mut GameRunner) {
+    let top = runner.state().stack.back().expect("entry to resolve").id;
+    for _ in 0..8 {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+        if runner.state().stack.iter().all(|entry| entry.id != top) {
+            return;
+        }
+    }
+    panic!("stack entry {top:?} did not resolve");
+}
+
+fn order_triggers(runner: &mut GameRunner, count: usize) {
+    let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected trigger ordering, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(triggers.len(), count);
+    runner
+        .act(GameAction::OrderTriggers {
+            order: (0..count).collect(),
+        })
+        .expect("order simultaneous triggers");
+}
+
+fn fill_library(scenario: &mut GameScenario, count: usize) {
+    for _ in 0..count {
+        scenario.add_card_to_library_top(P0, "Draw fixture");
+    }
 }
 
 fn add_fodder(scenario: &mut GameScenario) -> [ObjectId; 2] {
@@ -92,18 +139,8 @@ fn add_fodder(scenario: &mut GameScenario) -> [ObjectId; 2] {
 fn plumb_pays_one_or_two_creatures_and_rejects_zero() {
     for n in [1, 2] {
         let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let spell = scenario
-            .add_spell_to_hand_from_oracle(P0, "Plumb the Forbidden", true, PLUMB)
-            .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::Black],
-                generic: 1,
-            })
-            .id();
-        let land = scenario.add_basic_land(P0, ManaColor::Black);
-        scenario.add_basic_land(P0, ManaColor::Black);
-        let second = scenario.add_card_to_library_top(P0, "Second card");
-        let drawn = scenario.add_card_to_library_top(P0, "Drawn card");
+        let spell = plumb_with_mana(&mut scenario);
+        fill_library(&mut scenario, 4);
         let fodder = add_fodder(&mut scenario);
         let mut runner = scenario.build();
         let life = runner.life(P0);
@@ -129,11 +166,12 @@ fn plumb_pays_one_or_two_creatures_and_rejects_zero() {
             .all(|id| runner.state().objects[id].zone == Zone::Battlefield));
         pay_sacrifice(&mut runner, &fodder, 1, 2, &fodder[..n]);
 
-        assert_cast(&runner, spell);
+        assert_cast_with_triggers(&runner, spell, 1);
+        assert_eq!(runner.state().stack.back().unwrap().source_id, spell);
         let ability = runner
             .state()
             .stack
-            .back()
+            .front()
             .and_then(|entry| entry.ability())
             .expect("Plumb's effect on the stack");
         assert_eq!(ability.chosen_x, None);
@@ -147,19 +185,67 @@ fn plumb_pays_one_or_two_creatures_and_rejects_zero() {
                 }
             );
         }
-        assert_eq!(runner.state().objects[&land].zone, Zone::Battlefield);
-        runner.resolve_top();
+        // CR 707.10: each copy is put on the stack above the original.
+        resolve_one(&mut runner);
+        assert_eq!(runner.state().stack.len(), n + 1);
+        assert!(runner
+            .state()
+            .stack
+            .iter()
+            .skip(1)
+            .all(|entry| matches!(entry.kind, StackEntryKind::Spell { .. })));
+        for resolved in 1..=n + 1 {
+            resolve_one(&mut runner);
+            assert_eq!(runner.state().stack.len(), n + 1 - resolved);
+            assert_eq!(runner.life(P0), life - resolved as i32);
+            assert_eq!(
+                runner.state().players[0].library.len(),
+                library_count - resolved
+            );
+            assert_eq!(
+                runner.state().objects[&spell].zone,
+                if resolved <= n {
+                    Zone::Stack
+                } else {
+                    Zone::Graveyard
+                }
+            );
+        }
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
-        assert!(runner.state().stack.is_empty());
-        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
-        assert_eq!(runner.life(P0), life - 1);
-        assert_eq!(runner.state().players[0].library.len(), library_count - 1);
-        assert_eq!(runner.state().objects[&drawn].zone, Zone::Hand);
-        assert_eq!(runner.state().objects[&second].zone, Zone::Library);
     }
+}
+
+#[test]
+fn plumb_declined_printed_cost_has_no_copy_trigger() {
+    let mut scenario = GameScenario::new();
+    let spell = plumb_with_mana(&mut scenario);
+    let fodder = add_fodder(&mut scenario);
+    fill_library(&mut scenario, 2);
+    let mut runner = scenario.build();
+    let life = runner.life(P0);
+
+    cast(&mut runner, spell);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice {
+            origin: AdditionalCostOrigin::Printed,
+            ..
+        }
+    ));
+    runner
+        .act(GameAction::DecideOptionalCost { index: 1 })
+        .expect("decline the printed cost");
+    assert_cast(&runner, spell);
+    assert!(fodder
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Battlefield));
+    resolve_one(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.life(P0), life - 1);
+    assert_eq!(runner.state().players[0].library.len(), 1);
 }
 
 /// CR 601.2f: the reduction is applied once for each creature sacrificed.
@@ -355,7 +441,7 @@ fn plumb_and_granted_casualty_record_separate_payments() {
         panic!("expected casualty's one-creature payment");
     };
     assert!(choices.contains(&silverquill));
-    // Paying with the grant source leaves only the original spell on the stack.
+    // Paying with the grant source removes its grant before the cast completes.
     runner
         .act(GameAction::SelectCards {
             cards: vec![silverquill],
@@ -371,12 +457,229 @@ fn plumb_and_granted_casualty_record_separate_payments() {
     elect_optional_cost(&mut runner);
     pay_sacrifice(&mut runner, &fodder, 1, 2, &fodder);
 
-    assert_cast(&runner, spell);
+    assert_cast_with_triggers(&runner, spell, 1);
     assert_paid(&runner, spell, AdditionalCostOrigin::Casualty, 1);
     assert_paid(&runner, spell, AdditionalCostOrigin::Printed, 2);
     for id in [silverquill, fodder[0], fodder[1]] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
     }
+}
+
+/// CR 601.2i + CR 702.153b: both triggers use the payment bound to their own cost.
+#[test]
+fn plumb_copies_follow_only_the_printed_payment_when_casualty_is_also_paid() {
+    for printed_paid in [0, 2] {
+        let mut scenario = GameScenario::new();
+        let spell = plumb_with_mana(&mut scenario);
+        let silverquill = scenario
+            .add_creature_from_oracle(P0, "Silverquill, the Disputant", 4, 4, SILVERQUILL)
+            .id();
+        let fodder = add_fodder(&mut scenario);
+        let casualty_fodder = scenario.add_creature(P0, "Casualty fodder", 1, 1).id();
+        fill_library(&mut scenario, 5);
+        let mut runner = scenario.build();
+        let life = runner.life(P0);
+
+        cast(&mut runner, spell);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice {
+                origin: AdditionalCostOrigin::Casualty,
+                ..
+            }
+        ));
+        elect_optional_cost(&mut runner);
+        pay_sacrifice(
+            &mut runner,
+            &[silverquill, fodder[0], fodder[1], casualty_fodder],
+            1,
+            1,
+            &[casualty_fodder],
+        );
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice {
+                origin: AdditionalCostOrigin::Printed,
+                ..
+            }
+        ));
+        if printed_paid == 0 {
+            runner
+                .act(GameAction::DecideOptionalCost { index: 1 })
+                .expect("decline Plumb's cost after paying Casualty");
+        } else {
+            elect_optional_cost(&mut runner);
+            pay_sacrifice(
+                &mut runner,
+                &[silverquill, fodder[0], fodder[1]],
+                1,
+                3,
+                &fodder,
+            );
+            order_triggers(&mut runner, 2);
+        }
+        let trigger_count = 1 + usize::from(printed_paid != 0);
+        assert_cast_with_triggers(&runner, spell, trigger_count);
+        assert_paid(&runner, spell, AdditionalCostOrigin::Casualty, 1);
+        let mut copy_counts = Vec::new();
+        for _ in 0..trigger_count {
+            let stack = &runner.state().stack;
+            let StackEntryKind::TriggeredAbility { description, .. } = &stack.back().unwrap().kind
+            else {
+                panic!("expected a copy trigger");
+            };
+            let expected = if description.as_deref() == Some("Casualty") {
+                1
+            } else {
+                printed_paid
+            };
+            let remaining = stack.len() - 1;
+            resolve_one(&mut runner);
+            assert_eq!(runner.state().stack.len(), remaining + expected);
+            copy_counts.push(expected);
+            for _ in 0..expected {
+                resolve_one(&mut runner);
+            }
+        }
+        copy_counts.sort_unstable();
+        assert_eq!(
+            copy_counts,
+            if printed_paid == 0 {
+                vec![1]
+            } else {
+                vec![1, 2]
+            }
+        );
+        assert_cast(&runner, spell);
+        resolve_one(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.life(P0), life - 2 - printed_paid as i32);
+        assert_eq!(runner.state().players[0].library.len(), 3 - printed_paid);
+    }
+}
+
+/// CR 113.7a + CR 608.2h + CR 707.10: the trigger copies the paid-for spell
+/// from its last known information after Counterspell removes the original.
+#[test]
+fn plumb_makes_its_paid_copies_after_the_original_is_countered() {
+    let mut scenario = GameScenario::new();
+    let spell = plumb_with_mana(&mut scenario);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let counterspell = scenario
+        .add_spell_to_hand_from_oracle(P1, "Counterspell", true, "Counter target spell.")
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    let fodder = add_fodder(&mut scenario);
+    fill_library(&mut scenario, 3);
+    let mut runner = scenario.build();
+    let life = runner.life(P0);
+
+    cast(&mut runner, spell);
+    elect_optional_cost(&mut runner);
+    pay_sacrifice(&mut runner, &fodder, 1, 2, &fodder);
+    assert_cast_with_triggers(&runner, spell, 1);
+    let trigger = runner.state().stack.back().unwrap().id;
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    cast(&mut runner, counterspell);
+    let counter = runner.state().stack.back().unwrap();
+    assert_eq!(counter.id, counterspell);
+    assert_eq!(
+        counter.ability().unwrap().targets,
+        [TargetRef::Object(spell)]
+    );
+    resolve_one(&mut runner);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack.back().unwrap().id, trigger);
+    resolve_one(&mut runner);
+    assert_eq!(runner.state().stack.len(), 2);
+    for _ in 0..2 {
+        resolve_one(&mut runner);
+    }
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.life(P0), life - 2);
+    assert_eq!(runner.state().players[0].library.len(), 1);
+}
+
+const ARCHMAGE_EMERITUS: &str =
+    "Magecraft — Whenever you cast or copy an instant or sorcery spell, draw a card.";
+
+#[test]
+fn plumb_triggers_magecraft_for_the_cast_and_each_copy_only_for_survivors() {
+    let mut scenario = GameScenario::new();
+    let spell = plumb_with_mana(&mut scenario);
+    let archmage = scenario
+        .add_creature_from_oracle(P0, "Archmage Emeritus", 2, 2, ARCHMAGE_EMERITUS)
+        .id();
+    let sacrificed_archmage = scenario
+        .add_creature_from_oracle(P0, "Archmage Emeritus", 2, 2, ARCHMAGE_EMERITUS)
+        .id();
+    let fodder = scenario.add_creature(P0, "Fodder", 2, 2).id();
+    fill_library(&mut scenario, 8);
+    let mut runner = scenario.build();
+    let life = runner.life(P0);
+
+    cast(&mut runner, spell);
+    elect_optional_cost(&mut runner);
+    pay_sacrifice(
+        &mut runner,
+        &[archmage, sacrificed_archmage, fodder],
+        1,
+        3,
+        &[sacrificed_archmage, fodder],
+    );
+    order_triggers(&mut runner, 2);
+    assert_cast_with_triggers(&runner, spell, 2);
+    assert_eq!(
+        runner.state().objects[&sacrificed_archmage].zone,
+        Zone::Graveyard
+    );
+    let mut cast_triggers = 0;
+    let mut copy_triggers = 0;
+    for _ in 0..7 {
+        let Some(entry) = runner.state().stack.back() else {
+            break;
+        };
+        assert_ne!(entry.source_id, sacrificed_archmage);
+        let magecraft = entry.source_id == archmage;
+        if magecraft {
+            match &entry.kind {
+                StackEntryKind::TriggeredAbility {
+                    trigger_event: Some(GameEvent::SpellCast { object_id, .. }),
+                    ..
+                } => {
+                    assert_eq!(*object_id, spell);
+                    cast_triggers += 1;
+                }
+                StackEntryKind::TriggeredAbility {
+                    trigger_event: Some(GameEvent::SpellCopied { .. }),
+                    ..
+                } => copy_triggers += 1,
+                other => panic!("unexpected magecraft trigger: {other:?}"),
+            }
+        }
+        let before = runner.state().players[0].library.len();
+        resolve_one(&mut runner);
+        if magecraft {
+            assert_eq!(runner.state().players[0].library.len(), before - 1);
+        }
+        if matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+            order_triggers(&mut runner, 2);
+        }
+    }
+    // CR 601.2i + CR 707.10: magecraft sees one spell cast and two spell copies.
+    assert!(runner.state().stack.is_empty());
+    assert_eq!((cast_triggers, copy_triggers), (1, 2));
+    assert_eq!(runner.life(P0), life - 3);
+    assert_eq!(runner.state().players[0].library.len(), 2);
 }
 
 #[test]
@@ -423,7 +726,7 @@ fn plumb_payment_count_survives_replacement_pause_and_restore() {
         runner.act(GameAction::ChooseReplacement { index }).unwrap();
     }
 
-    assert_cast(&runner, spell);
+    assert_cast_with_triggers(&runner, spell, 1);
     assert_paid(&runner, spell, AdditionalCostOrigin::Printed, 2);
     for id in fodder {
         assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
@@ -466,7 +769,7 @@ fn linked_sacrifice_is_offered_once_when_a_spell_has_targets() {
         })
         .unwrap();
 
-    assert_cast(&runner, spell);
+    assert_cast_with_triggers(&runner, spell, 1);
     assert_paid(&runner, spell, AdditionalCostOrigin::Printed, 1);
 }
 

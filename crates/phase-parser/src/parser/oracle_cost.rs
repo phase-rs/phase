@@ -987,6 +987,26 @@ pub(super) fn parse_minimum_sacrifice_quantifier(input: &str) -> OracleResult<'_
     .parse(input)
 }
 
+/// Read the entire object phrase shared by a ranged sacrifice cost and its
+/// linked instructions. A selector or unparsed restriction cannot name the set.
+pub(super) fn parse_ranged_sacrifice_filter(filter_text: &str) -> Option<TargetFilter> {
+    let phrase = format!("target {filter_text}");
+    let mut ctx = ParseContext::default();
+    let (filter, remainder, _) = parse_target_with_syntax(&phrase, &mut ctx);
+    (take_until::<_, _, OracleError<'_>>(". ")
+        .parse(filter_text)
+        .is_err()
+        && remainder.trim().is_empty()
+        && ctx.diagnostics.is_empty()
+        && ctx.target_selection_mode.is_chosen()
+        && matches!(
+            &filter,
+            TargetFilter::Typed(_) | TargetFilter::Or { .. } | TargetFilter::And { .. }
+        )
+        && target_filter_has_meaningful_content(&filter))
+    .then_some(filter)
+}
+
 /// [`parse_single_cost`] for a cost leg written on an explicit [`CostChannel`].
 pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
     type E<'a> = super::oracle_nom::error::OracleError<'a>;
@@ -1102,21 +1122,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
             if let Some(((), filter_text)) =
                 nom_on_lower(rest, &rest_lower, parse_minimum_sacrifice_quantifier)
             {
-                let phrase = format!("target {filter_text}");
-                let mut ctx = ParseContext::default();
-                let (filter, remainder, _) = parse_target_with_syntax(&phrase, &mut ctx);
-                if take_until::<_, _, OracleError<'_>>(". ")
-                    .parse(filter_text)
-                    .is_err()
-                    && remainder.trim().is_empty()
-                    && ctx.diagnostics.is_empty()
-                    && ctx.target_selection_mode.is_chosen()
-                    && matches!(
-                        &filter,
-                        TargetFilter::Typed(_) | TargetFilter::Or { .. } | TargetFilter::And { .. }
-                    )
-                    && target_filter_has_meaningful_content(&filter)
-                {
+                if let Some(filter) = parse_ranged_sacrifice_filter(filter_text) {
                     return AbilityCost::Sacrifice(SacrificeCost::new(
                         filter,
                         SacrificeRequirement::ObjectCount {

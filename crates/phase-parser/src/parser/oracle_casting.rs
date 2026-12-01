@@ -10,7 +10,7 @@ use nom::Parser;
 use super::oracle_classifier::lower_starts_with;
 use super::oracle_cost::{
     parse_blight_operand, parse_gerund_cost, parse_minimum_sacrifice_quantifier, parse_oracle_cost,
-    BlightOperand,
+    parse_ranged_sacrifice_filter, BlightOperand,
 };
 use super::oracle_modal::{
     label_names_rules_term, split_short_label_prefix, FLAVOR_WORD_COST_LABEL_MAX_WORDS,
@@ -24,8 +24,11 @@ use super::oracle_util::{parse_mana_symbols, parse_ordinal, TextPair};
 use crate::parser::oracle_condition::parse_restriction_condition;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AbilityCost, AdditionalCost, BlightCount, CastingRestriction, Comparator, CountScope,
-    ParsedCondition, QuantityExpr, QuantityRef, SpellCastingOption, TargetFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, AdditionalCostOrigin,
+    AdditionalCostPaymentMeasure, AdditionalCostPaymentSource, BlightCount, CastingRestriction,
+    Comparator, CopyRetargetPermission, CountScope, Effect, ParsedCondition, QuantityExpr,
+    QuantityRef, SacrificeCost, SacrificeRequirement, SpellCastingOption, TargetFilter,
+    TriggerCondition, TriggerDefinition,
 };
 use crate::types::mana::ManaColor;
 
@@ -96,6 +99,62 @@ pub(super) fn split_additional_cost_when_you_do<'a>(
     };
     let cost_len = line.len() - ". ".len() - trigger.len();
     (line[..cost_len].trim(), Some(trigger))
+}
+
+/// CR 601.2i: publish the linked copy trigger when the spell becomes cast.
+pub(super) fn parse_additional_cost_copy_trigger(
+    tail: &str,
+    cost: &SacrificeCost,
+) -> Option<TriggerDefinition> {
+    let ordinal = cost.printed_additional_cost_ordinal?;
+    if !matches!(cost.requirement, SacrificeRequirement::ObjectCount { .. }) {
+        return None;
+    }
+    let ((), operand) = nom_on_lower(tail, &tail.to_ascii_lowercase(), |input| {
+        value((), tag("when you do, copy this spell for each ")).parse(input)
+    })?;
+    let suffix = " sacrificed this way.";
+    let (filter_len, _) = nom_on_lower(operand, &operand.to_ascii_lowercase(), |input| {
+        all_consuming(terminated(map(take_until(suffix), str::len), tag(suffix))).parse(input)
+    })?;
+    if parse_ranged_sacrifice_filter(&operand[..filter_len]).as_ref() != Some(&cost.target) {
+        return None;
+    }
+
+    let mut execute = AbilityDefinition::new(
+        AbilityKind::Spell,
+        // CR 707.10: copies inherit the original spell's targets.
+        Effect::CopySpell {
+            target: TargetFilter::SelfRef,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            copier: None,
+            additional_modifications: Vec::new(),
+            starting_loyalty_from_casualty_sacrifice: false,
+        },
+    );
+    let origin = AdditionalCostOrigin::Printed;
+    execute.repeat_for = Some(QuantityExpr::Ref {
+        qty: QuantityRef::AdditionalCostPaymentCountFor {
+            origin,
+            origin_ordinal: Some(ordinal),
+            measure: AdditionalCostPaymentMeasure::ObjectsPaid,
+        },
+    });
+    Some(
+        TriggerDefinition::new(crate::types::triggers::TriggerMode::SpellCast)
+            .valid_card(TargetFilter::SelfRef)
+            .trigger_zones(vec![crate::types::zones::Zone::Stack])
+            .condition(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::NonKicker,
+                origin: Some(origin),
+                origin_ordinal: Some(ordinal),
+                variant: None,
+                kicker_cost: None,
+                min_count: 1,
+            })
+            .execute(execute)
+            .description(tail.to_string()),
+    )
 }
 
 /// Parse "As an additional cost to cast this spell, ..." into an `AdditionalCost`.
@@ -3820,6 +3879,35 @@ mod ranged_additional_cost_tests {
                     && description == follow_up
         )));
         assert!(parsed.triggers.is_empty());
+    }
+
+    #[test]
+    fn spell_ranged_sacrifice_copy_follow_up_requires_the_same_filter_and_full_sentence() {
+        for tail in [
+            "When you do, copy this spell for each artifact sacrificed this way.",
+            "When you do, copy this spell for each creature sacrificed this way. Draw a card.",
+        ] {
+            let raw = format!(
+                "As an additional cost to cast this spell, you may sacrifice one or more creatures. {tail}"
+            );
+            let parsed = parse_oracle_text(&raw, "Test", &[], &["Instant".to_string()], &[]);
+            assert!(matches!(
+                parsed.additional_cost,
+                Some(AdditionalCost::Optional {
+                    cost: AbilityCost::Sacrifice(SacrificeCost {
+                        printed_additional_cost_ordinal: Some(0),
+                        ..
+                    }),
+                    ..
+                })
+            ));
+            assert!(parsed.triggers.is_empty());
+            assert!(parsed.parse_warnings.iter().any(|warning| matches!(
+                warning,
+                OracleDiagnostic::SwallowedClause { detector, description, .. }
+                    if detector == "AdditionalCostFollowUp" && description == tail
+            )));
+        }
     }
 
     #[test]
