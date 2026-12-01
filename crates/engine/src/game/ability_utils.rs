@@ -8564,8 +8564,9 @@ pub(crate) fn per_player_target_fanout_population(
     }
 }
 
-/// CR 101.4 + CR 115.1: Order the available seats for presentation. The
-/// ability's controller makes the object choices for every seat.
+/// CR 115.1: Order the available seats for presentation, active seat first.
+/// The ability's controller makes the object choices for every seat, so the
+/// order is an engine presentation convention.
 fn per_player_fanout_players(state: &GameState, ability: &ResolvedAbility) -> Vec<PlayerId> {
     let Some(population) = per_player_target_fanout_population(ability) else {
         return Vec::new();

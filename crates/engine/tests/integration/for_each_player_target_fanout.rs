@@ -281,7 +281,8 @@ fn all_nils_slots(runner: &GameRunner, nils: ObjectId, ids: [ObjectId; 3]) {
     );
 }
 
-/// CR 101.4 + CR 603.3d: present seats in APNAP order to the trigger controller.
+/// CR 603.3d: the trigger controller chooses every seat's target; seats are
+/// presented active seat first.
 #[test]
 fn nils_announces_apnap_slots_including_his_controller() {
     let (mut runner, nils, ids, _) = setup_nils(false, None);
