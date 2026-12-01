@@ -21268,13 +21268,14 @@ pub(super) fn try_parse_attack_if_able(
             super::subject::chosen_player_anaphor_filter(scope)
                 .expect("a ChosenPlayer scope always builds the shared anaphor filter")
         }
-        // Scope-free legacy fallback: the Ruhan class ("choose an opponent at
-        // random. Ruhan attacks that player this combat if able") parses with
-        // no relative-player scope, so the anaphor keeps the historical
-        // ChosenPlayer { index: 0 } binding (index 0: the opponent choice is
-        // the single preceding choice in every card of this class). Any other
-        // non-triggering scope takes the same legacy binding — no card of
-        // this shape carries one today, and the parse must not fail for it.
+        // Legacy unscoped default: with no relative-player scope the anaphor
+        // keeps the historical ChosenPlayer { index: 0 } binding. The printed
+        // Ruhan sequence ("choose an opponent at random. Ruhan attacks that
+        // player this combat if able") does not reach this arm: the choice
+        // parser sets a ChosenPlayer scope that the clause loop carries into
+        // the next sentence, so it takes the explicit-scope arm above. Any
+        // other non-triggering scope takes the same legacy binding — no card
+        // of this shape carries one today, and the parse must not fail for it.
         None | Some(_) => TargetFilter::Typed(
             TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
         ),
@@ -29714,9 +29715,10 @@ mod tests {
     fn parse_attack_that_player_this_combat_if_able() {
         // CR 508.1d: Ruhan of the Fomori / Raving Dead / Knight Rampager —
         // "attacks that player" references the opponent chosen earlier in the
-        // same resolution, lowered to ControllerRef::ChosenPlayer { index: 0 }.
-        // The scope-free default keeps that binding; only a TriggeringPlayer
-        // scope rebinds it (see below).
+        // same resolution. Parsed alone with no scope, it takes the legacy
+        // ControllerRef::ChosenPlayer { index: 0 } default; an explicit
+        // ChosenPlayer scope preserves its carried index, and a
+        // TriggeringPlayer scope rebinds it (see below).
         let result = try_parse_attack_if_able("attacks that player this combat if able", None)
             .expect("should parse 'attacks that player this combat if able'");
         match result {
