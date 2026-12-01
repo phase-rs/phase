@@ -55263,23 +55263,26 @@ fn parse_effect_chain_ir_body(
             .or_else(|| pending_repeat_for.take().map(RepeatCount::sequential));
         let owner_relative_player_scope = chain_parent_target_owner_scope_for_chunk
             .zip(strip_owner_relative_each_other_player_subject(&text));
-        let (each_player_fanout_body, each_player_fanout) =
+        let each_player_fanout =
             if early_player_scope.is_none() && owner_relative_player_scope.is_none() {
-                lower::probe_each_player_target_fanout(&text, ctx)
-                    .map_or((None, None), |(body, fanout)| {
-                        (Some(body.to_string()), Some(fanout))
-                    })
+                lower::probe_each_player_target_fanout(&text, ctx).map(|fanout| {
+                    let fallback = super::clause_shell::peel_player_scope_subject(
+                        &text,
+                        chain_prior_targeted_player(builder.clauses()),
+                    );
+                    (fanout, fallback)
+                })
             } else {
-                (None, None)
+                None
             };
         let (player_scope, text, subject_worded_exile) = match (
             early_player_scope,
             owner_relative_player_scope,
-            each_player_fanout_body,
+            each_player_fanout.as_ref(),
         ) {
             (Some(scope), _, _) => (Some(scope), text, false),
             (None, Some((scope, stripped)), _) => (Some(scope), stripped.to_string(), true),
-            (None, None, Some(body)) => (None, body, false),
+            (None, None, Some((fanout, _))) => (None, fanout.body(&text).to_string(), false),
             (None, None, None) => {
                 let subject_worded = nom_on_lower(&text, &text.to_lowercase(), |i| {
                     value((), tag("each ")).parse(i)
@@ -56772,7 +56775,7 @@ fn parse_effect_chain_ir_body(
             // it is the body of a delayed triggered ability that resolves later.
             ctx.enter_delayed_trigger_body();
         }
-        let (text_no_qty, mut multi_target) =
+        let (mut text_no_qty, mut multi_target) =
             if imperative::aggregate_return_choice_cardinality(text_no_temporal, ctx).is_some() {
                 (text_no_temporal.to_string(), None)
             } else {
@@ -56848,10 +56851,31 @@ fn parse_effect_chain_ir_body(
         // parser reports the window it actually lowers at the clause's head (see
         // `ParseContext::head_window`). Lifted onto the clause's `ClauseIr` below.
         ctx.head_window = HeadWindowProbe::Armed;
-        let (clause, repeat_for) = if let Some(fanout) = each_player_fanout {
-            let (clause, spec) = fanout.lower(ctx);
-            multi_target = Some(spec);
-            (clause, None)
+        let (clause, repeat_for) = if let Some((fanout, (fallback_scope, fallback_text))) =
+            each_player_fanout
+        {
+            if let Some((clause, spec)) = fanout.lower(&text_no_qty, ctx, damage_context) {
+                multi_target = Some(spec);
+                (clause, None)
+            } else {
+                // Preserve the original player-subject reading if preparation
+                // changes the effect shape. The failed parse has its own context.
+                player_scope = fallback_scope.or(player_scope);
+                ctx.clause_player_scope = player_scope.clone();
+                if player_scope.is_some() && ctx.relative_player_scope.is_none() {
+                    ctx.relative_player_scope = Some(ControllerRef::ScopedPlayer);
+                }
+                let fallback_body = if delayed_condition.is_some() {
+                    strip_temporal_suffix(&fallback_text).0
+                } else {
+                    &fallback_text
+                };
+                (text_no_qty, multi_target) = strip_any_number_quantifier(fallback_body);
+                (
+                    parse_effect_clause_with_damage_context(&text_no_qty, ctx, damage_context),
+                    repeat_for,
+                )
+            }
         } else if let Some(retained_type_clause) = retained_type_clause {
             let duration_binding = retained_type_duration_binding(builder.clauses());
             (retained_type_clause.lower(duration_binding), repeat_for)

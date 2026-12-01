@@ -6584,26 +6584,39 @@ pub(super) fn parse_for_each_multiplier_prefix(text: &str) -> Option<QuantityExp
     parse_for_each_clause_expr(clause_lower.trim_end_matches('.').trim())
 }
 
-pub(super) struct EachPlayerTargetFanout {
-    clause: ParsedEffectClause,
+pub(super) struct EachPlayerTargetFanoutAdmission {
+    body_offset: usize,
+    population: PlayerFilter,
     spec: MultiTargetSpec,
-    head_window: HeadWindowProbe,
 }
 
-impl EachPlayerTargetFanout {
-    pub(super) fn lower(self, ctx: &mut ParseContext) -> (ParsedEffectClause, MultiTargetSpec) {
-        ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
-        ctx.head_window = self.head_window;
-        (self.clause, self.spec)
+impl EachPlayerTargetFanoutAdmission {
+    pub(super) fn body<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.body_offset..]
+    }
+
+    pub(super) fn lower(
+        self,
+        text: &str,
+        ctx: &mut ParseContext,
+        damage_context: super::DamageTargetContext,
+    ) -> Option<(ParsedEffectClause, MultiTargetSpec)> {
+        let (clause, scoped_ctx) =
+            parse_per_player_target_fanout_clause(text, &self.population, ctx, damage_context)?;
+        *ctx = scoped_ctx;
+        Some((
+            clause,
+            player_target_fanout_spec(self.spec.min, self.population),
+        ))
     }
 }
 
-/// CR 601.2c + CR 603.3d: admit and parse a seat-bound stack choice before the
-/// player-subject peel. Carry the parsed clause through chunk preparation.
-pub(super) fn probe_each_player_target_fanout<'a>(
-    text: &'a str,
+/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice before the
+/// player-subject peel. The executable clause is lowered after chunk preparation.
+pub(super) fn probe_each_player_target_fanout(
+    text: &str,
     ctx: &ParseContext,
-) -> Option<(&'a str, EachPlayerTargetFanout)> {
+) -> Option<EachPlayerTargetFanoutAdmission> {
     let ((), body) = nom_on_lower(text, &text.to_lowercase(), |input| {
         value((), tag("for each player, ")).parse(input)
     })?;
@@ -6620,16 +6633,13 @@ pub(super) fn probe_each_player_target_fanout<'a>(
     scratch.head_window = HeadWindowProbe::Armed;
     let clause = parse_effect_clause(&stripped, &mut scratch);
     let population = PlayerFilter::All;
-    is_per_player_target_fanout_clause(&clause, &population).then(|| {
-        (
-            body,
-            EachPlayerTargetFanout {
-                clause,
-                spec: player_target_fanout_spec(spec.min, population),
-                head_window: scratch.head_window,
-            },
-        )
-    })
+    is_per_player_target_fanout_clause(&clause, &population).then_some(
+        EachPlayerTargetFanoutAdmission {
+            body_offset: text.len() - body.len(),
+            population,
+            spec,
+        },
+    )
 }
 
 fn is_optional_single_target(spec: &MultiTargetSpec) -> bool {
@@ -6663,12 +6673,12 @@ pub(super) fn parse_for_each_opponent_target_fanout_clause(
     }
 
     let population = PlayerFilter::Opponent;
-    let mut scoped_ctx = ctx.clone();
-    scoped_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
-    let clause = parse_effect_clause(text, &mut scoped_ctx);
-    if !is_per_player_target_fanout_clause(&clause, &population) {
-        return None;
-    }
+    let (clause, scoped_ctx) = parse_per_player_target_fanout_clause(
+        text,
+        &population,
+        ctx,
+        super::DamageTargetContext::InheritedTargets,
+    )?;
 
     let min = stripped_multi_target
         .map(|spec| spec.min.clone())
@@ -6680,6 +6690,19 @@ pub(super) fn parse_for_each_opponent_target_fanout_clause(
         player_target_fanout_spec(min, population),
         scoped_ctx,
     ))
+}
+
+fn parse_per_player_target_fanout_clause(
+    text: &str,
+    population: &PlayerFilter,
+    ctx: &ParseContext,
+    damage_context: super::DamageTargetContext,
+) -> Option<(ParsedEffectClause, ParseContext)> {
+    let mut scoped_ctx = ctx.clone();
+    scoped_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
+    let clause =
+        super::parse_effect_clause_with_damage_context(text, &mut scoped_ctx, damage_context);
+    is_per_player_target_fanout_clause(&clause, population).then_some((clause, scoped_ctx))
 }
 
 fn is_per_player_target_fanout_clause(

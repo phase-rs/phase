@@ -113643,6 +113643,43 @@ Each creature with one or more counters on it can't attack you or planeswalkers 
 }
 
 #[test]
+fn each_player_target_fanout_preserves_opponent_chooser() {
+    // SYNTHETIC: Demonic Junker's triggered destruction with the target
+    // chooser qualifier from Volcanic Offering. Neither prints both together.
+    let parsed = parse_oracle_text(
+        "When this Vehicle enters, for each player, destroy up to one target creature that player controls of an opponent's choice.",
+        "Synthetic Junker",
+        &[],
+        &["Artifact".to_string()],
+        &["Vehicle".to_string()],
+    );
+    let mut nodes = Vec::new();
+    collect_parsed_roots(&parsed, false, &mut nodes);
+    let fanout = nodes
+        .into_iter()
+        .find(|node| {
+            node.multi_target
+                == Some(MultiTargetSpec::bounded(
+                    0,
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::PlayerCount {
+                            filter: PlayerFilter::All,
+                        },
+                    },
+                ))
+        })
+        .expect("one optional target per player");
+    assert_eq!(
+        fanout
+            .effect
+            .target_filter()
+            .and_then(target_filter_controller_ref),
+        Some(ControllerRef::TargetPlayer)
+    );
+    assert_eq!(fanout.target_chooser, Some(TargetFilter::Opponent));
+}
+
+#[test]
 fn each_player_target_fanout_helvault_parser_shape() {
     assert_each_player_fanout(
         "Battle at the Helvault",
