@@ -10,7 +10,7 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
-use engine::types::phase::Phase;
+use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
@@ -446,6 +446,78 @@ fn nils_finishes_announcement_when_the_last_unanswered_seat_concedes() {
         [counters(&runner, ids[0]), counters(&runner, ids[1])],
         [0, 1]
     );
+}
+
+/// CR 800.4a + CR 603.3d: a departure can complete a surviving player's
+/// trigger announcement, then hand priority to the next player in turn order.
+#[test]
+fn junker_finishes_announcement_in_reversed_order_after_priority_recipient_concedes() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let db = shared_card_db().expect("printed card fixture");
+    let aeon = scenario.add_real_card(P0, "Aeon Engine", Zone::Battlefield, db);
+    let key = scenario.add_real_card(P0, "Voltaic Key", Zone::Battlefield, db);
+    let show_and_tell = scenario.add_real_card(P0, "Show and Tell", Zone::Hand, db);
+    let junker = printed(&mut scenario, P1, JUNKER, Zone::Hand);
+    for player in [P0, P1, P2] {
+        scenario.add_real_card(player, "Plains", Zone::Hand, db);
+    }
+    let creature = bear(&mut scenario, P0);
+    let mut runner = scenario.build();
+
+    runner.activate(key, 0).target_object(aeon).resolve();
+    runner.activate(aeon, 0).resolve();
+    assert_eq!(runner.state().turn_direction, TurnDirection::Reversed);
+
+    cast(&mut runner, show_and_tell);
+    for _ in 0..3 {
+        pass(&mut runner);
+    }
+    for player in [P0, P2, P1] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: chooser, .. } if chooser == player
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect {
+                accept: player == P1,
+            })
+            .expect("answer Show and Tell's offer");
+    }
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { player: P1, cards, .. } if cards.contains(&junker)
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![junker],
+        })
+        .expect("put Demonic Junker onto the battlefield");
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Demonic Junker's target announcement");
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(target_slots.len(), 2);
+    assert_eq!(target_slots[0].legal_targets, [TargetRef::Player(P0)]);
+    assert_eq!(target_slots[1].legal_targets, [TargetRef::Object(creature)]);
+
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concedes during target announcement");
+
+    let (trigger, announced) = targets(&runner, junker);
+    assert!(announced.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P2 }
+    );
+    assert!(complete(&mut runner).iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == trigger)
+    ));
 }
 
 fn helvault_chapter_resolved(runner: &mut GameRunner, saga: ObjectId, chapter: ObjectId) -> bool {
