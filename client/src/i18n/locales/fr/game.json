@@ -1560,9 +1560,11 @@
       "badgeTop": "Dessus {{order}}",
       "badgeBottom": "Dessous",
       "hintSplit": "Glissez pour réorganiser · les vertes vont dessus (la première tout en haut), les grises dessous",
-      "moveEarlier": "Déplacer {{card}} vers l’avant",
-      "moveLater": "Déplacer {{card}} vers l’arrière",
       "hintSplitOrderOnly": "Glissez ou utilisez les flèches pour réorganiser dans chaque pile · un autre joueur a choisi les cartes qui vont dessus"
+    },
+    "reorder": {
+      "moveEarlier": "Déplacer {{card}} en position {{position}} vers l’avant",
+      "moveLater": "Déplacer {{card}} en position {{position}} vers l’arrière"
     },
     "surveil": {
       "title": "Surveillance",
@@ -1974,9 +1976,7 @@
       "title": "Mettez le reste en dessous",
       "subtitle_one": "Mettez {{count}} carte révélée au-dessous de votre bibliothèque",
       "subtitle_other": "Mettez {{count}} cartes révélées au-dessous de votre bibliothèque, dans l'ordre de votre choix",
-      "hint": "Faites glisser pour réorganiser · la position 1 se retrouve au-dessus de ce tas",
-      "moveLeft": "Déplacer vers la gauche",
-      "moveRight": "Déplacer vers la droite"
+      "hint": "Faites glisser pour réorganiser · la position 1 se retrouve au-dessus de ce tas"
     },
     "libraryArrangement": {
       "title": "Ordonner les cartes de la bibliothèque",
