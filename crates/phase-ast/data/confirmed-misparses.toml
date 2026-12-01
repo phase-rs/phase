@@ -1090,7 +1090,6 @@ face = [
   { key = "invasion of regatha", class = "target_wrong", clauses = ["When this Siege enters, it deals 4 damage to another target battle or opponent", "and 1 damage to up to one target creature."] },
   { key = "invasion of tolvada", class = "target_wrong", clauses = ["When this Siege enters, return target nonbattle permanent card from your graveyard to the battlefield."] },
   { key = "invent", class = "wrong_count", clauses = ["Search your library for an instant card and/or a sorcery card, reveal them, put them into your hand, then shuffle."] },
-  { key = "invert polarity", class = "wrong_count", clauses = ["If you win the flip, gain control of that spell and you may choose new targets for it.", "If you lose the flip, counter that spell."] },
   { key = "inverter of truth", class = "dropped_qualifier", clauses = ["When this creature enters, exile all cards from your library face down"] },
   { key = "invisible woman", class = "missing_effect", clauses = ["When you do, target creature gets +1/+0 until end of turn for each creature you control and can't be blocked this turn."] },
   { key = "invoke justice", class = "missing_effect", clauses = ["then distribute four +1/+1 counters among any number of creatures and/or Vehicles target player controls."] },

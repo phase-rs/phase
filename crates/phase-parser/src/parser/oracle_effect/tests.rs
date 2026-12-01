@@ -69518,7 +69518,8 @@ fn coin_flip_outcome_conjuncts_stay_inside_their_outcome() {
         draw.effect
     );
 
-    // Not claimed: only the coin count is pinned for Invert Polarity.
+    // Invert Polarity: only the coin count is pinned here; its outcomes run through the engine
+    // in `issue_11503_frenetic_sliver.rs`.
     let invert = parse_oracle_text(
         INVERT_POLARITY,
         "Invert Polarity",
