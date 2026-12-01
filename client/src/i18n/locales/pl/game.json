@@ -1978,6 +1978,14 @@
       "moveLeft": "Przesuń w lewo",
       "moveRight": "Przesuń w prawo"
     },
+    "libraryArrangement": {
+      "title": "Ułóż karty z biblioteki",
+      "subtitle": "Przenoś karty między stosami i ułóż każdy stos od pierwszej do ostatniej karty.",
+      "library": "Biblioteka gracza {{player}}",
+      "moveEarlier": "Przesuń wcześniej",
+      "moveToTop": "Na wierzch",
+      "moveToBottom": "Na spód"
+    },
     "heroEvent": {
       "chromeOverload": {
         "title": "Chrome Dome's Overload",

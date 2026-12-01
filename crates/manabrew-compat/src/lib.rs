@@ -693,7 +693,7 @@ pub fn unsupported_protocol_capabilities() -> &'static [UnsupportedCapability] {
 /// `upstream.` = the protocol has no primitive for something the engine can do.
 /// `local.` = the protocol has the primitive but this engine cannot source it,
 /// or a documented adapter-local extension is intentionally in use.
-static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 96] = [
+static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
     UnsupportedCapability {
         code: "upstream.object-selection-missing",
         area: "prompts",
@@ -1186,6 +1186,12 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 96] = [
         area: "actions",
         reason: "Five 'you may cast this now' offers share this code: DiscoverChoice (CR 701.57), CascadeChoice (CR 702.85), RippleChoice (CR 702.60), GraveyardPaidCastChoice, and FreeCastWindowChoice. Every one is a yes/no on casting a specific revealed card, so ChooseBoolean is the family and the card rides the prompt's sourceCard. They are grouped because they are one shape with one cause. Note the sibling that IS mapped: the miracle offer (CR 702.94a) takes exactly this treatment already, which is the proof the shape works.",
         suggested_protocol_extension: "None needed upstream — ChooseBoolean, exactly as the miracle offer already does. Adapter work.",
+    },
+    UnsupportedCapability {
+        code: "local.library-arrangement-unsupported",
+        area: "actions",
+        reason: "GameAction::ArrangeLibraryTop carries an ordered top and bottom pile for each library holder. AvailableActionKind only exposes Cast, ActivateAbility, and UndoMana. Scry can represent one library's two piles, but its flat cards and zones carry no per-holder grouping.",
+        suggested_protocol_extension: "Add a grouped Scry prompt and answer with one identified library holder and two ordered piles per group, submitted together.",
     },
     UnsupportedCapability {
         code: "local.top-bottom-unsupported",
@@ -2862,6 +2868,9 @@ pub fn convert_available_action(
         // exist on the wire; v2's pool is a per-color count.
         GameAction::SpendPoolMana { .. } | GameAction::UnspendPoolMana { .. } => {
             AvailableActionConversion::Unsupported("upstream.mana-pool-entries-missing")
+        }
+        GameAction::ArrangeLibraryTop { .. } => {
+            AvailableActionConversion::Unsupported("local.library-arrangement-unsupported")
         }
         GameAction::SelectCards { .. } => AvailableActionConversion::Skip,
         GameAction::ChooseRemoveCounterCostDistribution { .. } => {
@@ -4930,6 +4939,7 @@ fn waiting_for_type(waiting_for: &WaitingFor) -> &'static str {
         WaitingFor::TargetSelection { .. } => "TargetSelection",
         WaitingFor::DeclareAttackers { .. } => "DeclareAttackers",
         WaitingFor::DeclareBlockers { .. } => "DeclareBlockers",
+        WaitingFor::LibraryTopArrangement { .. } => "LibraryTopArrangement",
         WaitingFor::ScryChoice { .. } => "ScryChoice",
         WaitingFor::DigChoice { .. } => "DigChoice",
         WaitingFor::SurveilChoice { .. } => "SurveilChoice",
@@ -9189,13 +9199,15 @@ mod tests {
     #[test]
     fn unsupported_capability_registry_is_well_formed() {
         let capabilities = unsupported_protocol_capabilities();
-        assert_eq!(capabilities.len(), 96);
+        // 97: + `local.library-arrangement-unsupported` (the ordered top and bottom
+        // piles of `GameAction::ArrangeLibraryTop` have no ManaBrew action kind).
+        assert_eq!(capabilities.len(), 97);
 
         let codes: HashSet<_> = capabilities
             .iter()
             .map(|capability| capability.code)
             .collect();
-        assert_eq!(codes.len(), 96, "capability codes must be unique");
+        assert_eq!(codes.len(), 97, "capability codes must be unique");
 
         for capability in capabilities {
             assert!(

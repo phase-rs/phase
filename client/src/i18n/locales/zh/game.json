@@ -871,6 +871,14 @@
       "subtitle_other": "将{{count}}张展示的牌以任意顺序置于你的牌库底",
       "title": "将其余的按顺序置于牌库底"
     },
+    "libraryArrangement": {
+      "title": "排列牌库中的牌",
+      "subtitle": "在牌堆之间移动牌，并将每个牌堆从第一张到最后一张排序。",
+      "library": "{{player}}的牌库",
+      "moveEarlier": "上移",
+      "moveToTop": "移到顶部",
+      "moveToBottom": "移到底部"
+    },
     "ringBearer": {
       "subtitle": "选择一个由你操控的生物",
       "title": "选择持戒人"
