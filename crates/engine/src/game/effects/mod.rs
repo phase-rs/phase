@@ -3452,6 +3452,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             order_fixed,
             staged_copies: _,
             spell_copy_base_counts: _,
+            spell_copy_base_start: _,
         } = pending;
         // CR 608.2c + CR 608.2d (E1′): a per-object player choice — members
         // snapshotted and the repeated process the choice alone. The
@@ -3484,6 +3485,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                         order_fixed,
                         staged_copies: None,
                         spell_copy_base_counts: None,
+                        spell_copy_base_start: None,
                     },
                     boundary,
                 );
@@ -3566,6 +3568,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                             order_fixed,
                             staged_copies: None,
                             spell_copy_base_counts: None,
+                            spell_copy_base_start: None,
                         },
                         stack_depth_before_iteration,
                     );
@@ -3655,9 +3658,9 @@ fn adjusted_spell_copy_count(
     copy_spell::copy_count_with_replacements(state, &bound, repetitions)
 }
 
-/// CR 614.1 + CR 707.10: refresh replacements for the copier's unstarted
-/// copies. Keep the consumed prefix so prepared copies stay accounted for,
-/// including copies the departure cleanup discarded.
+/// CR 614.1 + CR 707.10: refresh replacements for unstarted copies.
+/// Preparing a copy fixes that iteration, including a bonus copy whose
+/// retarget prompt is still open.
 fn refresh_unstarted_spell_copy_counts(
     state: &mut GameState,
     restored_controller: Option<PlayerId>,
@@ -3669,32 +3672,42 @@ fn refresh_unstarted_spell_copy_counts(
         return;
     };
     let next = frame.next_iteration;
+    let start = frame.spell_copy_base_start.unwrap_or_default();
     let mut started_counts = HashMap::<ObjectId, usize>::new();
-    for &spell in &frame.tracked_members[..next] {
+    for &spell in &frame.tracked_members[start..next] {
         *started_counts.entry(spell).or_default() += 1;
     }
-    let remaining: Vec<_> = base_counts
+    let started_for = |spell| started_counts.get(&spell).copied().unwrap_or_default();
+    // The handoff transfers only the base instruction still owed. Keep the
+    // old prefix in the batch but exclude it from the new copier's recounts.
+    let inherited = restored_controller.map(|_| {
+        base_counts
+            .iter()
+            .filter_map(|&(spell, base)| {
+                let remaining_base = base.saturating_sub(started_for(spell));
+                (remaining_base > 0).then_some((spell, remaining_base))
+            })
+            .collect::<Vec<_>>()
+    });
+    let remaining: Vec<_> = inherited
+        .as_ref()
+        .unwrap_or(base_counts)
         .iter()
         .flat_map(|&(spell, base)| {
-            let started = started_counts.get(&spell).copied().unwrap_or_default();
-            let copies = if restored_controller.is_some() {
-                // The restored controller inherits the remaining base instruction.
-                adjusted_spell_copy_count(
-                    state,
-                    &frame.ability,
-                    spell,
-                    base.saturating_sub(started),
-                )
+            let adjusted = adjusted_spell_copy_count(state, &frame.ability, spell, base);
+            let copies = if inherited.is_some() {
+                adjusted
             } else {
-                // For the same copier, account for started copies against the
-                // replacement-adjusted total, including any bonus still owed.
-                adjusted_spell_copy_count(state, &frame.ability, spell, base)
-                    .saturating_sub(started)
+                adjusted.saturating_sub(started_for(spell))
             };
             std::iter::repeat_n(spell, copies)
         })
         .collect();
     let frame = state.active_repeat_for_mut().expect("active copy batch");
+    if let Some(inherited) = inherited {
+        frame.spell_copy_base_counts = Some(inherited);
+        frame.spell_copy_base_start = Some(next);
+    }
     frame.tracked_members.truncate(next);
     frame.tracked_members.extend(remaining);
     frame.total_iterations = frame.tracked_members.len();
@@ -22949,6 +22962,7 @@ fn drive_repeat_for_outermost(
                         order_fixed: None,
                         staged_copies: None,
                         spell_copy_base_counts: None,
+                        spell_copy_base_start: None,
                     },
                     stack_depth_before_iteration,
                 );
@@ -30967,6 +30981,7 @@ fn resolve_chain_body(
                         order_fixed: Some(0),
                         staged_copies: Some(Vec::new()),
                         spell_copy_base_counts,
+                        spell_copy_base_start: None,
                     },
                     events,
                 );
@@ -31044,6 +31059,7 @@ fn resolve_chain_body(
                             order_fixed,
                             staged_copies: None,
                             spell_copy_base_counts: None,
+                            spell_copy_base_start: None,
                         },
                         boundary,
                     );
@@ -31325,6 +31341,7 @@ fn resolve_chain_body(
                                 order_fixed,
                                 staged_copies: None,
                                 spell_copy_base_counts: None,
+                                spell_copy_base_start: None,
                             },
                             stack_depth_before_iteration,
                         );
@@ -58884,6 +58901,7 @@ mod tests {
             order_fixed: None,
             staged_copies: None,
             spell_copy_base_counts: None,
+            spell_copy_base_start: None,
         };
 
         // An owned repeat template on top.
@@ -59029,6 +59047,7 @@ mod tests {
             order_fixed: None,
             staged_copies: None,
             spell_copy_base_counts: None,
+            spell_copy_base_start: None,
         });
 
         let mut events = Vec::new();
@@ -76254,6 +76273,7 @@ mod entry_observation_settlement_tests {
             order_fixed: None,
             staged_copies: None,
             spell_copy_base_counts: None,
+            spell_copy_base_start: None,
         };
         let mut state = GameState::new_two_player(3);
         state
@@ -78189,6 +78209,7 @@ mod resolution_progress_contract_tests {
             order_fixed: None,
             staged_copies: None,
             spell_copy_base_counts: None,
+            spell_copy_base_start: None,
         });
         let mut events = Vec::new();
         drain_active_repeat_for(&mut state, &mut events);

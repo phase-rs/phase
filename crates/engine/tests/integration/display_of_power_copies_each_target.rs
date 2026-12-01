@@ -834,10 +834,11 @@ fn conceding_during_retarget_discards_the_staged_copy_batch() {
 
 fn commandeered_display_at_copy_order(
     staff_controller: Option<PlayerId>,
+    player_count: u8,
 ) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     const P2: PlayerId = PlayerId(2);
     let db = crate::support::shared_card_db().expect("integration card fixture");
-    let mut scenario = GameScenario::new_n_player(3, 42);
+    let mut scenario = GameScenario::new_n_player(player_count, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let display = spell(
         &mut scenario,
@@ -851,7 +852,7 @@ fn commandeered_display_at_copy_order(
     let bolt = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
     let shock = scenario.add_real_card(P2, "Shock", Zone::Hand, db);
     if let Some(controller) = staff_controller {
-        scenario.add_artifact_from_oracle(controller, "Twinning Staff", STAFF);
+        scenario.add_real_card(controller, "Twinning Staff", Zone::Battlefield, db);
     }
     for (player, color, count) in [
         (P0, ManaType::Red, 3),
@@ -870,11 +871,15 @@ fn commandeered_display_at_copy_order(
     }
     runner.cast(bolt).target_player(P0).commit();
     runner.cast(shock).target_player(P0).commit();
-    runner.act(GameAction::PassPriority).expect("pass to P0");
+    for _ in 2..player_count {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass toward P0");
+    }
     cast_display(&mut runner, display, &[bolt, shock], &[bolt, shock]);
     runner.act(GameAction::PassPriority).expect("pass to P1");
     runner.cast(commandeer).target_object(display).commit();
-    for _ in 0..8 {
+    for _ in 0..(2 * player_count + 2) {
         match runner.state().waiting_for {
             WaitingFor::Priority { .. } => {
                 runner
@@ -907,7 +912,7 @@ fn commandeered_display_at_copy_order(
 #[test]
 fn commandeered_display_resumes_its_copy_batch_under_the_restored_controller() {
     const P2: PlayerId = PlayerId(2);
-    let (mut runner, display, bolt, shock) = commandeered_display_at_copy_order(None);
+    let (mut runner, display, bolt, shock) = commandeered_display_at_copy_order(None, 3);
     let mut events = runner
         .act(GameAction::SelectCards { cards: vec![bolt] })
         .expect("P1 chooses Lightning Bolt first")
@@ -984,7 +989,8 @@ fn check_display_copy_counts_after_copier_leaves(
     staff_controller: PlayerId,
     copies_per_spell: usize,
 ) {
-    let (runner, display, bolt, shock) = commandeered_display_at_copy_order(Some(staff_controller));
+    let (runner, display, bolt, shock) =
+        commandeered_display_at_copy_order(Some(staff_controller), 3);
     assert_eq!(
         runner
             .state()
@@ -1129,7 +1135,7 @@ fn restore_rejects_staged_copy_identity_collisions() {
 
 #[test]
 fn restore_rejects_impossible_staged_spell_copy_base_count() {
-    let (runner, display, bolt, shock) = commandeered_display_at_copy_order(Some(P1));
+    let (runner, display, bolt, shock) = commandeered_display_at_copy_order(Some(P1), 3);
     let saved = save(runner.state());
     let mut malformed = saved.clone();
     let base_counts = malformed["state"]["resolution_frames"]["frames"]
@@ -1398,4 +1404,324 @@ fn display_recounts_copies_when_a_concession_returns_twinning_staff() {
     );
     assert!(runner.state().resolution_stack.is_empty());
     assert_priority(&runner);
+}
+
+fn published_spell_copies(events: &[GameEvent]) -> Vec<(PlayerId, ObjectId, ObjectId)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCopied {
+                controller,
+                object_id,
+                original_id,
+                ..
+            } => Some((*controller, *object_id, *original_id)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_later_concession_does_not_restore_a_copy_consumed_before_handoff() {
+    const P3: PlayerId = PlayerId(3);
+    let (mut runner, display, bolt, shock) = commandeered_display_at_copy_order(Some(P0), 4);
+    let mut events = runner
+        .act(GameAction::SelectCards { cards: vec![bolt] })
+        .expect("P1 chooses Lightning Bolt first")
+        .events;
+    let WaitingFor::CopyRetarget {
+        player: P1,
+        copy_id: abandoned,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected P1's staged Bolt copy");
+    };
+
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("P1 concedes after staging the Bolt copy")
+            .events,
+    );
+    assert_eq!(runner.state().objects[&display].controller, P0);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: first_shock,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected P0 to start the first inherited Shock copy");
+    };
+    assert_ne!(first_shock, abandoned);
+    assert!(copies(&runner).is_empty());
+
+    let saved = save(runner.state());
+    let mut malformed = saved.clone();
+    let repeat = malformed["state"]["resolution_frames"]["frames"]
+        .as_array_mut()
+        .expect("serialized resolution frames")
+        .iter_mut()
+        .find(|frame| frame["data"]["spell_copy_base_start"].is_number())
+        .expect("serialized copy-count cursor");
+    repeat["data"]["spell_copy_base_start"] = serde_json::json!(usize::MAX);
+    let Err(error) = serde_json::from_value::<PersistedGameState>(malformed) else {
+        panic!("reject a copy-count cursor beyond the started prefix");
+    };
+    assert!(error
+        .to_string()
+        .contains("invalid staged spell-copy base cursor"));
+
+    let mut runner = GameRunner::from_state(
+        try_restore(saved).expect("restore P0's parked retarget prompt after handoff"),
+    );
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P3 })
+            .expect("P3 concedes during the restored controller's Shock retarget")
+            .events,
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, copy_id, .. } if copy_id == first_shock
+    ));
+
+    // CR 800.4a + CR 614.1 + CR 707.10: only the inherited Shock instruction
+    // remains after P1's departure, and P0's Staff adds one copy of Shock.
+    events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: second_shock,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected the second Shock retarget without another order prompt");
+    };
+    assert_ne!(first_shock, second_shock);
+    events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    assert_eq!(
+        published_spell_copies(&events),
+        [(P0, first_shock, shock), (P0, second_shock, shock)]
+    );
+    assert_eq!(
+        copies(&runner),
+        [
+            ("Shock", vec![TargetRef::Player(P0)]),
+            ("Shock", vec![TargetRef::Player(P0)])
+        ]
+    );
+    assert!(runner.state().resolution_stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+fn check_losing_borrowed_staff(bonus_started: bool) {
+    const P2: PlayerId = PlayerId(2);
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let staff = scenario.add_real_card(P1, "Twinning Staff", Zone::Battlefield, db);
+    let steal = scenario.add_real_card(P0, "Steal Artifact", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
+    let shock = scenario.add_real_card(P2, "Shock", Zone::Hand, db);
+    let display = spell(
+        &mut scenario,
+        "Display of Power",
+        true,
+        DISPLAY,
+        1,
+        vec![ManaCostShard::Red; 2],
+    );
+    for (player, color, count) in [(P0, ManaType::Blue, 4), (P2, ManaType::Red, 2)] {
+        scenario.with_mana_pool(
+            player,
+            vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count],
+        );
+    }
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let mut runner = scenario.build();
+    runner.cast(steal).target_object(staff).resolve();
+    assert_eq!(runner.state().objects[&staff].controller, P0);
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    runner.act(GameAction::PassPriority).expect("pass to P2");
+    runner.cast(bolt).target_player(P0).commit();
+    runner.cast(shock).target_player(P0).commit();
+    runner.act(GameAction::PassPriority).expect("pass to P0");
+    cast_display(&mut runner, display, &[bolt, shock], &[bolt, shock]);
+    runner.resolve_top();
+
+    let mut events = choose_copy(&mut runner, &[bolt, shock], bolt);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: first_bolt,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected the first Bolt retarget");
+    };
+    let mut expected_bolts = vec![first_bolt];
+    if bonus_started {
+        events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+        events.extend(choose_copy(&mut runner, &[bolt, shock], bolt));
+        let WaitingFor::CopyRetarget {
+            player: P0,
+            copy_id: bonus_bolt,
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!("expected the bonus Bolt retarget before the Staff left");
+        };
+        assert_ne!(bonus_bolt, first_bolt);
+        expected_bolts.push(bonus_bolt);
+    }
+    let current_bolt = *expected_bolts.last().unwrap();
+
+    // CR 800.4a + CR 614.1 + CR 707.10: losing the Staff changes unstarted
+    // iterations. A Bolt already prepared for retargeting remains in the batch.
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("the Staff's owner concedes")
+            .events,
+    );
+    assert!(!runner.state().battlefield.contains(&staff));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, copy_id, .. } if copy_id == current_bolt
+    ));
+    assert!(copies(&runner).is_empty());
+    events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: shock_copy,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected the single Shock retarget after losing the Staff");
+    };
+    events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    let expected: Vec<_> = expected_bolts
+        .iter()
+        .map(|&id| (P0, id, bolt))
+        .chain([(P0, shock_copy, shock)])
+        .collect();
+    assert_eq!(published_spell_copies(&events), expected);
+    assert_eq!(copies(&runner).len(), expected.len());
+    assert!(runner.state().resolution_stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+#[test]
+fn losing_borrowed_staff_removes_an_unstarted_bonus_copy() {
+    check_losing_borrowed_staff(false);
+}
+
+#[test]
+fn losing_borrowed_staff_preserves_a_staged_bonus_copy() {
+    check_losing_borrowed_staff(true);
+}
+
+#[test]
+fn twincast_reopens_a_retarget_slot_on_the_same_live_copy_after_concession() {
+    const P2: PlayerId = PlayerId(2);
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let electrolyze = scenario.add_real_card(P0, "Electrolyze", Zone::Hand, db);
+    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db);
+    // One more than both costs need, so Electrolyze's generic can't strand Twincast's {U}{U}.
+    for color in [
+        ManaColor::Blue,
+        ManaColor::Blue,
+        ManaColor::Blue,
+        ManaColor::Blue,
+        ManaColor::Red,
+        ManaColor::Red,
+    ] {
+        scenario.add_basic_land(P0, color);
+    }
+    let mut runner = scenario.build();
+    runner
+        .cast(electrolyze)
+        .target_players(&[P0, P1])
+        .distribute_among(&[(TargetRef::Player(P0), 1), (TargetRef::Player(P1), 1)])
+        .commit();
+    runner.cast(twincast).target_object(electrolyze).commit();
+
+    let mut events = Vec::new();
+    for _ in 0..3 {
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass to resolve Twincast")
+                .events,
+        );
+    }
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        current_slot: 0,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected the live Electrolyze copy's first retarget slot");
+    };
+    assert!(runner.state().stack.iter().any(|entry| entry.id == copy_id));
+    events.extend(retarget(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P2)),
+        },
+    ));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, copy_id: second_slot, current_slot: 1, .. }
+            if second_slot == copy_id
+    ));
+
+    // CR 104.3a + CR 115.7d + CR 115.7e: replay reopens the invalidated choice.
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P2 })
+            .expect("P2 concedes")
+            .events,
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, copy_id: reopened, current_slot: 0, can_keep_rest: true, .. }
+            if reopened == copy_id
+    ));
+    events.extend(retarget(&mut runner, GameAction::KeepAllCopyTargets));
+    assert_eq!(
+        published_spell_copies(&events),
+        [(P0, copy_id, electrolyze)]
+    );
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        [electrolyze, copy_id]
+    );
+    assert_eq!(
+        copies(&runner),
+        [(
+            "Electrolyze",
+            vec![TargetRef::Player(P0), TargetRef::Player(P1)]
+        )]
+    );
+    assert!(runner.state().resolution_stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
 }

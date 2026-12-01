@@ -5801,9 +5801,20 @@ impl ResolutionStack {
                         message: "invalid staged spell-copy batch cursor or template".into(),
                     });
                 }
+                let base_start = repeat.spell_copy_base_start.unwrap_or_default();
+                if repeat.spell_copy_base_start.is_some()
+                    && (repeat.spell_copy_base_counts.is_none()
+                        || base_start > repeat.next_iteration
+                        || base_start > repeat.tracked_members.len())
+                {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy base cursor".into(),
+                    });
+                }
                 if let Some(base_counts) = &repeat.spell_copy_base_counts {
                     let mut occurrences = HashMap::<ObjectId, usize>::new();
-                    for &spell in &repeat.tracked_members {
+                    for &spell in &repeat.tracked_members[base_start..] {
                         *occurrences.entry(spell).or_default() += 1;
                     }
                     // Supported copy-count replacements only add copies.
@@ -12252,6 +12263,7 @@ mod tests {
                 order_fixed: None,
                 staged_copies: None,
                 spell_copy_base_counts: None,
+                spell_copy_base_start: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());
