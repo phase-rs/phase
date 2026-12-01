@@ -5836,8 +5836,9 @@ impl ResolutionStack {
                             message: "invalid staged spell-copy base counts".into(),
                         });
                     }
-                    // Only the current copier can have staged entries. Earlier
-                    // copiers' attempts are retained solely for the handoff cursor.
+                    // Legacy saves can contain a previous copier's attempted
+                    // iterations before base_start. Staged entries must match
+                    // iterations of the current copier.
                     for copy in copies {
                         let Some(remaining) =
                             started.get_mut(&copy.original_id).filter(|n| **n > 0)

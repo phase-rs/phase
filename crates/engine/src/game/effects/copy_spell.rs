@@ -152,6 +152,9 @@ pub(super) fn prepare(
         // CR 123.1 + CR 707.2: stickers and their changes aren't copiable values.
         crate::game::stickers::remove_stickers_from_copy(&mut copy_obj);
         copy_obj.id = copy_id;
+        // CR 707.10: "A copy of a spell is owned by the player under whose
+        // control it was put on the stack."
+        copy_obj.owner = copy_controller;
         copy_obj.controller = copy_controller;
         // allow-raw-zone: spell-copy birth directly on stack has no from-zone event (CR 707.10).
         copy_obj.zone = Zone::Stack;

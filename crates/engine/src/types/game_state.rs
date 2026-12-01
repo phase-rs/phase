@@ -4651,12 +4651,12 @@ pub struct PendingRepeatIteration {
     /// CR 608.2f + CR 707.10c: ordered copies awaiting simultaneous publication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_copies: Option<Vec<StagedSpellCopy>>,
-    /// Base repetitions per spell when the current copier took over the batch.
+    /// Base repetitions per eligible spell before copy-count replacements.
     /// Older saves without base counts only carry the adjusted iterations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
-    /// First iteration assigned to the current copier. An absent boundary
-    /// means the base counts are relative to the start of the batch.
+    /// Legacy save boundary for batches that kept a previous copier's attempted
+    /// iterations. New handoffs restart at the beginning of the unpublished batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell_copy_base_start: Option<usize>,
 }

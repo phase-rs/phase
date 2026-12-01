@@ -485,7 +485,7 @@ pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
     // CR 800.4a + CR 614.1 + CR 707.10: departures can change which
     // replacement effects apply to a surviving copier's unpublished copies.
     if !chooser_left || restored_controller.is_some() {
-        super::refresh_spell_copy_counts(state, restored_controller);
+        super::refresh_spell_copy_counts(state, restored_controller.is_some());
     }
     if !chooser_left {
         let prompt_survives = match state.waiting_for {

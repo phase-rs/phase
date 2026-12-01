@@ -3662,82 +3662,87 @@ fn adjusted_spell_copy_count(
 
 /// CR 614.1 + CR 707.10 + CR 707.10c: copy-count replacements apply when the
 /// batch is published to the stack. A staged copy can still be dropped.
-fn refresh_spell_copy_counts(state: &mut GameState, restored_controller: Option<PlayerId>) {
+fn refresh_spell_copy_counts(state: &mut GameState, controller_changed: bool) {
     let Some(frame) = state.active_repeat_for() else {
         return;
     };
-    let Some(base_counts) = &frame.spell_copy_base_counts else {
-        return;
+    // CR 608.2c + CR 707.10 + CR 800.4d: no iteration of this batch has
+    // published yet. A restored controller starts the entire instruction anew.
+    let next = if controller_changed {
+        0
+    } else {
+        frame.next_iteration
     };
-    let next = frame.next_iteration;
-    let start = frame.spell_copy_base_start.unwrap_or_default();
+    let start = if controller_changed {
+        0
+    } else {
+        frame.spell_copy_base_start.unwrap_or_default()
+    };
     let mut started_counts = HashMap::<ObjectId, usize>::new();
     for &spell in &frame.tracked_members[start..next] {
         *started_counts.entry(spell).or_default() += 1;
     }
-    let started_for = |spell| started_counts.get(&spell).copied().unwrap_or_default();
-    // The handoff transfers only the base instruction still owed. Keep the
-    // old prefix in the batch but exclude it from the new copier's recounts.
-    let inherited = restored_controller.map(|_| {
-        base_counts
+    let mut base_counts = frame.spell_copy_base_counts.clone();
+    let mut adjusted_counts = Vec::new();
+    if let Some(counts) = &mut base_counts {
+        counts.retain_mut(|(spell, base)| {
+            // CR 800.4a + CR 608.2d: a source that left supplies no unstarted
+            // copies. A surviving copier can still publish its staged copies.
+            let adjusted = if copy_spell::is_copyable_stack_member(state, *spell) {
+                adjusted_spell_copy_count(state, &frame.ability, *spell, *base)
+            } else {
+                let started = started_counts.get(spell).copied().unwrap_or_default();
+                *base = (*base).min(started);
+                started
+            };
+            adjusted_counts.push((*spell, adjusted));
+            adjusted > 0
+        });
+    }
+    // Frames without base counts carry only their adjusted repetitions.
+    let remaining = base_counts.is_none().then(|| {
+        frame.tracked_members[next..]
             .iter()
-            .filter_map(|&(spell, base)| {
-                let remaining_base = base.saturating_sub(started_for(spell));
-                (remaining_base > 0).then_some((spell, remaining_base))
-            })
+            .copied()
+            .filter(|&spell| copy_spell::is_copyable_stack_member(state, spell))
             .collect::<Vec<_>>()
     });
-    let adjusted_counts: Vec<_> = inherited
-        .as_ref()
-        .unwrap_or(base_counts)
-        .iter()
-        .map(|&(spell, base)| {
-            (
-                spell,
-                adjusted_spell_copy_count(state, &frame.ability, spell, base),
-            )
-        })
-        .collect();
+
     let frame = state.active_repeat_for_mut().expect("active copy batch");
     frame.tracked_members.truncate(next);
-    if let Some(inherited) = inherited {
-        frame.spell_copy_base_counts = Some(inherited);
-        frame.spell_copy_base_start = Some(next);
-        started_counts.clear();
+    let staged = frame.staged_copies.as_mut().expect("copy batch");
+    if controller_changed {
+        staged.clear();
+        frame.spell_copy_base_start = None;
+    }
+    if let Some(remaining) = remaining {
+        frame.tracked_members.extend(remaining);
+        frame.next_iteration = next;
     } else {
-        // Preserve the first surviving iterations of each spell in their
-        // chosen order. Skipped preparations still count as started attempts.
+        frame.spell_copy_base_counts = base_counts;
+        // Preserve the chosen order of the earliest iterations that still
+        // fit the adjusted counts and drop staged copies above those counts.
         let mut unfilled_counts: HashMap<_, _> = adjusted_counts.iter().copied().collect();
         let mut index = 0;
         frame.tracked_members.retain(|spell| {
-            let in_previous_copiers_prefix = index < start;
+            let legacy_copier_prefix = index < start;
             index += 1;
-            in_previous_copiers_prefix || take_spell_copy_slot(&mut unfilled_counts, spell)
+            legacy_copier_prefix || take_spell_copy_slot(&mut unfilled_counts, spell)
         });
-        started_counts = adjusted_counts
+        let mut staged_slots: HashMap<_, _> = adjusted_counts
             .iter()
             .map(|&(spell, adjusted)| (spell, adjusted - unfilled_counts[&spell]))
             .collect();
-
-        // Earlier copiers' staged copies were removed on their departure.
-        // Keep the earliest staged copies of each spell within its new count.
-        let mut staged_slots = started_counts.clone();
-        frame
-            .staged_copies
-            .as_mut()
-            .expect("copy batch")
-            .retain(|copy| take_spell_copy_slot(&mut staged_slots, &copy.original_id));
+        staged.retain(|copy| take_spell_copy_slot(&mut staged_slots, &copy.original_id));
+        frame.next_iteration = frame.tracked_members.len();
+        frame.tracked_members.extend(
+            adjusted_counts
+                .into_iter()
+                .flat_map(|(spell, _)| std::iter::repeat_n(spell, unfilled_counts[&spell])),
+        );
     }
-    let next = frame.tracked_members.len();
-    frame
-        .tracked_members
-        .extend(adjusted_counts.into_iter().flat_map(|(spell, adjusted)| {
-            let started = started_counts.get(&spell).copied().unwrap_or_default();
-            std::iter::repeat_n(spell, adjusted - started)
-        }));
-    frame.next_iteration = next;
     frame.total_iterations = frame.tracked_members.len();
-    frame.order_fixed = Some(next);
+    frame.order_fixed = Some(frame.next_iteration);
 }
 
 fn take_spell_copy_slot(slots: &mut HashMap<ObjectId, usize>, spell: &ObjectId) -> bool {
@@ -3772,8 +3777,14 @@ fn drive_spell_copy_batch(
     }
     while pending.next_iteration < pending.total_iterations {
         let iteration = pending.next_iteration;
+        // CR 707.10: an unavailable member cannot supply an unstarted copy.
+        let spell = pending.tracked_members[iteration];
+        if !copy_spell::is_copyable_stack_member(state, spell) {
+            pending.next_iteration += 1;
+            continue;
+        }
         let mut bound = (*pending.ability).clone();
-        rebind_member_driven_parent_target(&mut bound, pending.tracked_members[iteration]);
+        rebind_member_driven_parent_target(&mut bound, spell);
         // CR 800.4d + CR 707.10: a departed copier neither orders nor
         // creates a spell copy. Keep advancing through the remaining members.
         let copier = copy_spell::resolve_copy_controller(state, &bound);
@@ -3792,8 +3803,6 @@ fn drive_spell_copy_batch(
             return ResolutionProgress::Waiting;
         }
         pending.next_iteration += 1;
-        // CR 707.10: a member that left the stack or can't be copied yields
-        // no copy; the rest of the batch continues.
         let Ok(Some(copy)) = copy_spell::prepare(state, &bound) else {
             continue;
         };
@@ -3856,16 +3865,20 @@ fn open_member_order_choice(
     if iteration < fixed_through {
         return false;
     }
+    let purpose = member_order_purpose(ability);
     let mut choices: Vec<crate::types::identifiers::ObjectId> = Vec::new();
     for &member in tracked_members.get(iteration..).unwrap_or_default() {
-        if !choices.contains(&member) {
+        // CR 608.2d: a spell that cannot be copied is not an order choice.
+        if !choices.contains(&member)
+            && (purpose != MemberOrderPurpose::SpellCopies
+                || copy_spell::is_copyable_stack_member(state, member))
+        {
             choices.push(member);
         }
     }
     if choices.len() < 2 {
         return false;
     }
-    let purpose = member_order_purpose(ability);
     let player = match purpose {
         MemberOrderPurpose::SpellCopies => {
             let mut bound = ability.clone();
