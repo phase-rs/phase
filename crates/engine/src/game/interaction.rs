@@ -42,14 +42,15 @@ use crate::types::interaction::{
     InteractionAttachmentFan, InteractionAttachmentFanChild, InteractionAttachmentView,
     InteractionAttachmentViewCard, InteractionAvailability, InteractionChoice, InteractionChoiceId,
     InteractionChoiceStatus, InteractionDamageAssignmentMode, InteractionGroupConstraint,
-    InteractionId, InteractionIntentCode, InteractionManaAbilityActivationScope,
-    InteractionManaColor, InteractionManaComparator, InteractionManaRestriction,
-    InteractionManaSpecialAction, InteractionManaSpellCostCriterion, InteractionManaSpellProperty,
-    InteractionManaZoneSpendPolarity, InteractionObjectProperty, InteractionOpportunity,
-    InteractionOpportunityResponse, InteractionOutcomeCode, InteractionPresentationSurface,
-    InteractionPreview, InteractionPreviewRequest, InteractionPreviewStatus, InteractionProgress,
-    InteractionReasonCode, InteractionRelationConstraint, InteractionRelationSourceConstraint,
-    InteractionResponse, InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
+    InteractionId, InteractionIntentCode, InteractionLibraryTopSet,
+    InteractionManaAbilityActivationScope, InteractionManaColor, InteractionManaComparator,
+    InteractionManaRestriction, InteractionManaSpecialAction, InteractionManaSpellCostCriterion,
+    InteractionManaSpellProperty, InteractionManaZoneSpendPolarity, InteractionObjectProperty,
+    InteractionOpportunity, InteractionOpportunityResponse, InteractionOutcomeCode,
+    InteractionPresentationSurface, InteractionPreview, InteractionPreviewRequest,
+    InteractionPreviewStatus, InteractionProgress, InteractionReasonCode,
+    InteractionRelationConstraint, InteractionRelationSourceConstraint, InteractionResponse,
+    InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
     InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutPin,
     InteractionShortcutPoint, InteractionShortcutPointKind, InteractionShortcutPreview,
     InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily, InteractionShortcutReply,
@@ -162,6 +163,7 @@ enum HumanResponseModel {
     ShortcutReply,
     DirectChoices,
     SideboardPartition,
+    LibraryTopArrangement,
     NumberRange(NumberResponseAction),
     LoopShortcut,
 }
@@ -173,6 +175,7 @@ enum HumanResponseModel {
 fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> HumanResponseModel {
     match waiting_for {
         WaitingFor::GameOver { .. } => HumanResponseModel::Terminal,
+        WaitingFor::LibraryTopArrangement { .. } => HumanResponseModel::LibraryTopArrangement,
         WaitingFor::OrderTriggers { .. } => HumanResponseModel::TriggerOrder,
         // CR 705.1 / CR 706.6: both are "pick exactly K of N" sequences; the
         // materializer forks on the variant to produce the right action.
@@ -545,6 +548,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::RippleBottomOrder { .. }
         | WaitingFor::RevealUntilBottomOrder { .. }
         | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
         | WaitingFor::ArrangePlanarDeckTopChoice { .. }
         | WaitingFor::DigChoice { .. }
         | WaitingFor::DigRestSplitChoice { .. }
@@ -4677,6 +4681,8 @@ fn selection_projection(
 
     Ok(match waiting_for {
         WaitingFor::ResolveAllConsent { .. } | WaitingFor::ResolveAllReady { .. } => None,
+        // The dedicated response schema carries two ordered piles per library.
+        WaitingFor::LibraryTopArrangement { .. } => None,
         WaitingFor::OpeningHandBottomCards { pending, .. } => pending
             .iter()
             .find(|entry| entry.player == semantic_owner)
@@ -6293,6 +6299,22 @@ fn project_action_payload(
             push_object_list(surfaces, state, order, InteractionRoleCode::HandCard)
         }
         GameAction::SpendPoolMana { .. } | GameAction::UnspendPoolMana { .. } => {}
+        GameAction::ArrangeLibraryTop { arrangements } => {
+            for arrangement in arrangements {
+                push_object_list(
+                    surfaces,
+                    state,
+                    &arrangement.top,
+                    InteractionRoleCode::Selected,
+                );
+                push_object_list(
+                    surfaces,
+                    state,
+                    &arrangement.bottom,
+                    InteractionRoleCode::Selected,
+                );
+            }
+        }
         GameAction::SelectCards { cards } => {
             push_object_list(surfaces, state, cards, InteractionRoleCode::Selected)
         }
@@ -7088,6 +7110,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::UntapLandForMana { .. } => InteractionActionCode::UntapLandForMana,
         GameAction::SpendPoolMana { .. } => InteractionActionCode::SpendPoolMana,
         GameAction::UnspendPoolMana { .. } => InteractionActionCode::UnspendPoolMana,
+        GameAction::ArrangeLibraryTop { .. } => InteractionActionCode::ArrangeLibraryTop,
         GameAction::SelectCards { .. } => InteractionActionCode::SelectCards,
         GameAction::ChooseRemoveCounterCostDistribution { .. } => {
             InteractionActionCode::ChooseRemoveCounterCostDistribution
@@ -8981,6 +9004,35 @@ fn opportunity_for_slot(
                 InteractionAvailability::InputRequired,
             )
         }
+        HumanResponseModel::LibraryTopArrangement => {
+            let WaitingFor::LibraryTopArrangement { sets, .. } = &filtered_state.waiting_for else {
+                unreachable!()
+            };
+            (
+                InteractionOpportunity {
+                    interaction_id: slot.interaction_id.clone(),
+                    response: InteractionOpportunityResponse::Schema {
+                        spec: InteractionResponseSpec::LibraryTopArrangement {
+                            sets: sets
+                                .iter()
+                                .map(|set| InteractionLibraryTopSet {
+                                    holder: set.holder.0,
+                                    cards: set.cards.iter().map(|id| id.0).collect(),
+                                })
+                                .collect(),
+                            confirm: ConfirmSemantics::Explicit,
+                        },
+                        candidates: Vec::new(),
+                    },
+                    surfaces: Vec::new(),
+                    progress: InteractionProgress {
+                        confirmable: true,
+                        ..InteractionProgress::default()
+                    },
+                },
+                InteractionAvailability::InputRequired,
+            )
+        }
         HumanResponseModel::SideboardPartition => {
             let projection = match sideboard_projection(
                 &filtered_state.waiting_for,
@@ -9699,6 +9751,7 @@ fn attachment_fans_for_slot(
         | HumanResponseModel::TextChoice
         | HumanResponseModel::ShortcutReply
         | HumanResponseModel::DirectChoices
+        | HumanResponseModel::LibraryTopArrangement
         | HumanResponseModel::SideboardPartition
         | HumanResponseModel::NumberRange(_)
         | HumanResponseModel::LoopShortcut => Vec::new(),
@@ -10122,6 +10175,12 @@ fn bound_outbound_spec(
                 budget.string(escape.as_str())?;
             }
         }
+        InteractionResponseSpec::LibraryTopArrangement { sets, .. } => {
+            budget.list(sets.len())?;
+            for set in sets {
+                budget.list(set.cards.len())?;
+            }
+        }
         InteractionResponseSpec::GroupedSequence { groups, .. } => budget.list(groups.len())?,
         InteractionResponseSpec::ManaGroups { groups, escape, .. } => {
             budget.list(groups.len())?;
@@ -10190,6 +10249,13 @@ fn bound_outbound_response(
     budget: &mut OutboundBudget,
 ) -> Result<(), InteractionReasonCode> {
     match response {
+        InteractionResponse::LibraryTopArrangement { arrangements } => {
+            budget.list(arrangements.len())?;
+            for arrangement in arrangements {
+                budget.list(arrangement.top.len())?;
+                budget.list(arrangement.bottom.len())?;
+            }
+        }
         InteractionResponse::Choose { choice_id } => budget.string(choice_id.as_str())?,
         InteractionResponse::Select { choice_ids }
         | InteractionResponse::Sequence { choice_ids }
@@ -10313,6 +10379,9 @@ fn bound_ids(ids: &[InteractionChoiceId]) -> Result<(), InteractionReasonCode> {
 
 fn validate_response_bounds(response: &InteractionResponse) -> Result<(), InteractionReasonCode> {
     match response {
+        InteractionResponse::LibraryTopArrangement { .. } => {
+            bound_outbound_response(response, &mut OutboundBudget::default())
+        }
         InteractionResponse::Choose { choice_id } => bound_string(choice_id.as_str()),
         InteractionResponse::Select { choice_ids } => bound_ids(choice_ids),
         InteractionResponse::AssignAmounts { assignments }
@@ -11788,6 +11857,36 @@ fn materialize_response(
         .map(|slot| PlayerId(slot.semantic_owner))
         .ok_or(InteractionReasonCode::StaleInteraction)?;
     match human_response_model(&filtered_state.waiting_for, semantic_owner) {
+        HumanResponseModel::LibraryTopArrangement => {
+            let InteractionResponse::LibraryTopArrangement { arrangements } = response else {
+                return Err(InteractionReasonCode::UnsupportedResponse);
+            };
+            let WaitingFor::LibraryTopArrangement { sets, .. } = &authoritative_state.waiting_for
+            else {
+                return Err(InteractionReasonCode::StaleInteraction);
+            };
+            let arrangements: Vec<_> = arrangements
+                .iter()
+                .map(|entry| crate::types::actions::LibraryTopArrangement {
+                    holder: PlayerId(entry.holder),
+                    top: entry.top.iter().copied().map(ObjectId).collect(),
+                    bottom: entry.bottom.iter().copied().map(ObjectId).collect(),
+                })
+                .collect();
+            super::engine_resolution_choices::validate_library_top_arrangement(
+                authoritative_state,
+                sets,
+                &arrangements,
+            )
+            .map_err(|_| InteractionReasonCode::ConstraintUnsatisfied)?;
+            return Ok((
+                GameAction::ArrangeLibraryTop { arrangements },
+                InteractionProgress {
+                    confirmable: true,
+                    ..InteractionProgress::default()
+                },
+            ));
+        }
         HumanResponseModel::Terminal => return Err(InteractionReasonCode::UnsupportedResponse),
         HumanResponseModel::TriggerOrder => {
             let projection = trigger_order_projection(&filtered_state.waiting_for)?

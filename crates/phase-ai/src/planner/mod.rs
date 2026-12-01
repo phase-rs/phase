@@ -3891,6 +3891,7 @@ pub(crate) mod tests {
         let mut scoped = state.clone();
         let tutor = object_named(state, "Demonic Tutor");
         scoped.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Draw {
                     count: QuantityExpr::Fixed { value: 1 },
