@@ -13471,6 +13471,34 @@ fn amount_reads_only_controller_life(amount: &QuantityExpr) -> bool {
     })
 }
 
+/// CR 502.3 + CR 614.1a: parse the step-owner possessive preceding `"untap step"`
+/// in an untap-step replacement (`"its controller's untap step"`, `"your untap step"`,
+/// `"an opponent's untap step"`, or an unqualified `"an/each/the untap step"`).
+/// Unrecognized step-owner qualifiers fail closed so a restriction is never dropped.
+fn parse_untap_step_owner(input: &str) -> nom::IResult<&str, Option<PlayerScope>, OracleError<'_>> {
+    terminated(
+        alt((
+            value(
+                Some(PlayerScope::RecipientController),
+                alt((
+                    tag("its controller's "),
+                    tag("that permanent's controller's "),
+                )),
+            ),
+            value(Some(PlayerScope::Controller), tag("your ")),
+            value(
+                Some(PlayerScope::Opponent {
+                    aggregate: crate::types::ability::AggregateFunction::Max,
+                }),
+                alt((tag("an opponent's "), tag("each opponent's "))),
+            ),
+            value(None, alt((tag("an "), tag("each "), tag("the ")))),
+        )),
+        tag("untap step"),
+    )
+    .parse(input)
+}
+
 fn parse_untap_step_replacement_with_provenance(
     original_text: &str,
     lower: &str,
@@ -13498,10 +13526,11 @@ fn parse_untap_step_replacement_with_provenance(
         return None;
     }
 
-    // Skip past "[its controller's | your] untap step" to the alternative effect.
-    let after_would_lc = after_would.to_ascii_lowercase();
-    let (_step_owner, after_step) =
-        split_once_on_lower(after_would, &after_would_lc, "untap step")?;
+    // Preserve the printed step-owner restriction before "untap step".
+    let after_would_trimmed = after_would.trim_start();
+    let after_would_lc = after_would_trimmed.to_ascii_lowercase();
+    let (step_owner, after_step) =
+        nom_on_lower(after_would_trimmed, &after_would_lc, parse_untap_step_owner)?;
     let after_step = after_step.trim_start_matches([',', ' ']);
 
     // Effect is the text before " instead".
@@ -13517,7 +13546,7 @@ fn parse_untap_step_replacement_with_provenance(
     Some(Lowered {
         value: ReplacementDefinition::new(ReplacementEvent::Untap)
             .valid_card(filter)
-            .condition(ReplacementCondition::DuringUntapStep)
+            .condition(ReplacementCondition::DuringUntapStep { step_owner })
             .execute(lowered.value)
             .description(original_text.to_string()),
         history: lowered.history,
@@ -19210,7 +19239,12 @@ mod tests {
         )
         .expect("untap-step replacement should parse");
         assert_eq!(def.event, ReplacementEvent::Untap);
-        assert_eq!(def.condition, Some(ReplacementCondition::DuringUntapStep));
+        assert_eq!(
+            def.condition,
+            Some(ReplacementCondition::DuringUntapStep {
+                step_owner: Some(PlayerScope::Controller),
+            })
+        );
         assert!(
             def.execute.is_some(),
             "alternative effect (+1/+1 counters) must not be dropped"
@@ -19233,7 +19267,12 @@ mod tests {
         )
         .expect("counter-filtered untap-step replacement should parse");
         assert_eq!(def.event, ReplacementEvent::Untap);
-        assert_eq!(def.condition, Some(ReplacementCondition::DuringUntapStep));
+        assert_eq!(
+            def.condition,
+            Some(ReplacementCondition::DuringUntapStep {
+                step_owner: Some(PlayerScope::RecipientController),
+            })
+        );
         assert!(def.execute.is_some());
     }
 
