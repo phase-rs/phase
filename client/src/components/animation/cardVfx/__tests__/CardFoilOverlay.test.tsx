@@ -51,9 +51,9 @@ afterEach(() => {
 
 it("keeps a shared base sheen beneath all three foil sweeps", () => {
   const bases = [...stylesheet.matchAll(
-    /\.card-foil-overlay(?:\[data-card-foil="(etched|surge)"\])?\s*\{([^{}]*)\}/g,
+    /\.card-foil-overlay(?:\[data-card-foil="(etched)"\])?\s*\{([^{}]*)\}/g,
   )];
-  expect(bases.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched", "surge"]);
+  expect(bases.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched"]);
   const sheen = bases[0][2].match(/--foil-sheen:\s*linear-gradient\(115deg,([^;]+)\);/);
   expect(sheen).not.toBeNull();
   const alphas = [...sheen![1].matchAll(/#[\da-f]{6}([\da-f]{2})\b/gi)]
@@ -63,16 +63,16 @@ it("keeps a shared base sheen beneath all three foil sweeps", () => {
     expect(alphas[index]).toBeGreaterThanOrEqual(original * 2.5);
     expect(alphas[index]).toBeLessThanOrEqual(original * 3);
   }
-  for (const [, , declarations] of bases) {
+  for (const declarations of [...bases.map(([, , css]) => css), rule('.card-foil-overlay[data-card-foil="surge"]::before')]) {
     expect(declarations).toMatch(/background(?:-image)?:[^;]*var\(--foil-sheen\)/);
   }
 });
 
-it("places the whole sweep beyond the card at both wrap endpoints for each treatment", () => {
+it("places the whole sweep beyond the card at both wrap endpoints for Standard and Etched", () => {
   const sweeps = [...stylesheet.matchAll(
-    /\.card-foil-overlay(?:\[data-card-foil="(etched|surge)"\])?::before\s*\{([^{}]*)\}/g,
+    /\.card-foil-overlay(?:\[data-card-foil="(etched)"\])?::before\s*\{([^{}]*)\}/g,
   )];
-  expect(sweeps.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched", "surge"]);
+  expect(sweeps.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched"]);
   expect(sweeps[0][2]).toContain("background-size: 400% 400%");
   expect(sweeps[0][2]).toContain("background-position: var(--foil-position) var(--foil-position)");
   for (const [, , declarations] of sweeps) {
@@ -89,31 +89,102 @@ it("places the whole sweep beyond the card at both wrap endpoints for each treat
   }
 });
 
-it("uses only the shared sheen for the surge base", () => {
-  const surge = stylesheet.match(/\.card-foil-overlay\[data-card-foil="surge"\]\s*\{([^{}]*)\}/)?.[1];
-  const backgrounds = surge?.match(/background(?:-image)?:[^;]+;/g);
-  expect(backgrounds).toEqual(["background-image: var(--foil-sheen);"]);
-});
+function rule(selector: string) {
+  const start = stylesheet.lastIndexOf(`${selector} {`);
+  expect(start, selector).toBeGreaterThanOrEqual(0);
+  return stylesheet.slice(start, stylesheet.indexOf("}", start));
+}
 
-it("uses broad surge stripes with soft ramps", () => {
-  const mask = stylesheet.match(
-    /\.card-foil-overlay\[data-card-foil="surge"\]::before\s*\{[^{}]*mask-image:\s*repeating-linear-gradient\(122deg,([^;]+)\);/,
-  )?.[1];
-  expect(mask).toBeDefined();
-  const stops = [...mask!.matchAll(/(\d+)px/g)].map(([, pixels]) => Number(pixels));
-  expect(stops).toHaveLength(7);
-  const [start, peak, peakEnd, fade, fadeEnd, end, period] = stops;
-  expect(period).toBeGreaterThanOrEqual(60);
-  for (const ramp of [peak - start, fade - peakEnd, end - fadeEnd]) {
-    expect(ramp / period).toBeGreaterThanOrEqual(0.125);
-    expect(ramp / period).toBeLessThanOrEqual(0.25);
+const surgeSelector = '.card-foil-overlay[data-card-foil="surge"]';
+
+it("renders the approved Surge stroke, sweep, glow and patch layers in order", async () => {
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  render(<CardFoilImage src={squall.source.src} ownerFace={squall} alt="Surge card" />);
+  const image = screen.getByRole("img", { name: "Surge card" });
+  imageState(image, squall.source.src);
+  await act(async () => fireEvent.load(image));
+  const layer = image.nextElementSibling!;
+  expect(layer.getAttribute("data-card-foil")).toBe("surge");
+  expect(rule(surgeSelector)).toContain('url("./surgeFoilStrokes.png")');
+  expect(rule(surgeSelector)).toContain("display: contents");
+  expect(rule('.card-foil-overlay:where([data-card-foil="surge"]) > span')).toMatch(
+    /mask-image: var\(--surge-strokes\);[^}]*mask-mode: luminance;/,
+  );
+  const layers = [
+    ["surge-strokes", ".02"],
+    ["surge-sweep", ".60"],
+    ["surge-sweep-glow", ".10"],
+    ["surge-patch-1", ".45"],
+    ["surge-patch-2", ".35"],
+    ["surge-patch-3", ".25"],
+  ];
+  expect([...layer.children].map((child) => child.classList.item(child.classList.length - 1)))
+    .toEqual(layers.map(([name]) => name));
+  for (const [name, opacity] of layers) {
+    expect(rule(`.card-foil-overlay > .${name}`)).toContain(`opacity: ${opacity};`);
+  }
+  expect(rule(".card-foil-overlay > .surge-sweep")).toContain("var(--surge-strokes), var(--surge-sweep-mask)");
+  expect(rule(".card-foil-overlay > .surge-sweep-glow")).toContain("mix-blend-mode: soft-light;");
+  const patches = rule(".card-foil-overlay > .surge-patch");
+  expect(patches).toContain("mask-mode: luminance, alpha, alpha;");
+  expect(patches).toContain("mask-composite: intersect;");
+  for (const [index, angles] of [[52, 147], [12, 98], [75, 165]].entries()) {
+    const patch = rule(`.card-foil-overlay > .surge-patch-${index + 1}`);
+    expect(patch).toContain("mask-image: var(--surge-strokes),");
+    expect([...patch.matchAll(/repeating-linear-gradient\((\d+)deg/g)].map(([, angle]) => Number(angle)))
+      .toEqual(angles);
   }
 });
 
-it("keeps the base visible while hiding the moving sweep and highlight for reduced motion", () => {
-  const reduced = stylesheet.split("@media (prefers-reduced-motion: reduce)")[1];
+it("scales every Surge sweep and patch length with the aligned card width", async () => {
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  render(<CardFoilImage src={squall.source.src} ownerFace={squall} alt="Surge card" />);
+  const image = screen.getByRole<HTMLImageElement>("img", { name: "Surge card" });
+  let width = 180;
+  Object.defineProperty(image, "offsetWidth", { get: () => width });
+  imageState(image, image.src);
+  await act(async () => fireEvent.load(image));
+  const layer = image.nextElementSibling as HTMLElement;
+  expect(layer.style.getPropertyValue("--foil-width")).toBe("180px");
+  width = 360;
+  fireEvent(window, new Event("resize"));
+  expect(layer.style.getPropertyValue("--foil-width")).toBe("360px");
+  const surge = rule(surgeSelector);
+  expect(surge).toContain("--surge-unit: calc(var(--foil-width) / 180);");
+  expect(surge).toContain("--foil-period: 36000;");
+  const lengths = (css: string) => [...css.matchAll(/(-?\d+) \* var\(--surge-unit\)/g)]
+    .map(([, length]) => Number(length));
+  expect(lengths(surge)).toEqual([1920, 340, 420, 470, 550, 640]);
+  for (const [index, expected] of [
+    [690, -510, 60, 110, 160, 230, 40, 80, 126, 170],
+    [-570, 780, 50, 86, 130, 190, 70, 120, 176, 260],
+    [450, -630, 30, 60, 96, 150, 50, 90, 138, 210],
+  ].entries()) {
+    expect(lengths(rule(`.card-foil-overlay > .surge-patch-${index + 1}`))).toEqual(expected);
+  }
+});
+
+it("keeps the Surge strokes and one fixed patch visible under reduced motion", () => {
+  const surge = rule(surgeSelector);
+  expect(surge).toContain("--surge-phase: .45;");
+  expect(surge).toContain("--surge-moving-layer: none;");
+  expect(stylesheet).toMatch(
+    /@media \(prefers-reduced-motion: no-preference\)\s*\{\s*\.card-foil-overlay\[data-card-foil="surge"\]\[data-foil-motion="moving"\]\s*\{[^}]*--surge-phase: var\(--foil-phase, \.45\);[^}]*--surge-moving-layer: block;/,
+  );
+  for (const name of ["surge-sweep", "surge-sweep-glow", "surge-patch-1", "surge-patch-2"]) {
+    expect(rule(`.card-foil-overlay > .${name}`)).toContain("display: var(--surge-moving-layer);");
+  }
+  for (const name of ["surge-strokes", "surge-patch-3"]) {
+    expect(rule(`.card-foil-overlay > .${name}`)).toContain("display: block;");
+  }
+});
+
+it("keeps the Standard and Etched sheen visible under reduced motion", () => {
+  const reduced = stylesheet.match(/^@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)^\}/m)?.[1];
   expect(reduced).toMatch(/\.card-foil-overlay\[data-foil-motion\]\s*\{[^}]*opacity: \.7;/);
-  expect(reduced).toMatch(/\.card-foil-overlay::before,\s*\.card-foil-overlay > span\s*\{\s*display: none;/);
+  expect(reduced).toMatch(
+    /\.card-foil-overlay:not\(\[data-card-foil="surge"\]\)::before,\s*\.card-foil-overlay:not\(\[data-card-foil="surge"\]\) > span\s*\{\s*display: none;/,
+  );
   expect(reduced).not.toMatch(/background|--foil-sheen/);
 });
 

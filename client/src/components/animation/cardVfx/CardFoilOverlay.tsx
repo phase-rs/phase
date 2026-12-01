@@ -132,6 +132,9 @@ function alignOverlay(image: HTMLImageElement, overlay: HTMLElement) {
     scale: style.scale,
     translate: style.translate,
   });
+  if (overlay.dataset.cardFoil === "surge") {
+    overlay.style.setProperty("--foil-width", overlay.style.width);
+  }
 }
 
 function ObservedFace({ image, finish, source, objectId, tilt }: {
@@ -248,6 +251,7 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
     if (!moving) return;
 
     const unlisten = subscribe(() => observer.current());
+    if (finish === "surge") return unlisten;
     const highlight = (x: number, y: number) => {
       overlay.style.setProperty("--foil-light", "0.32");
       overlay.style.setProperty("--foil-x", `${x}%`);
@@ -287,7 +291,7 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
       }
       reset();
     };
-  }, [moving, visible, paint?.revision, paint?.url, tiltX, tiltY]);
+  }, [finish, moving, visible, paint?.revision, paint?.url, tiltX, tiltY]);
 
   return (
     <>
@@ -311,7 +315,16 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
           data-foil-motion={moving ? "moving" : "static"}
           style={{ "--foil-offset": offset, "--foil-period-scale": periodScale } as React.CSSProperties}
         >
-          <span />
+          {finish === "surge" ? (
+            <>
+              <span className="surge-strokes" />
+              <span className="surge-sweep" />
+              <span className="surge-sweep-glow" />
+              <span className="surge-patch surge-patch-1" />
+              <span className="surge-patch surge-patch-2" />
+              <span className="surge-patch surge-patch-3" />
+            </>
+          ) : <span />}
         </span>
       )}
     </>
