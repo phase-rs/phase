@@ -796,9 +796,10 @@ enum AsEntersRollScan {
 impl AsEntersRollScan {
     /// CR 614.12a + CR 603.6d + CR 603.2c: is `event` withheld from this scan? A
     /// parked entry is collected only by its replay, release or owner; an
-    /// as-enters roll only by the scan made when it was rolled.
+    /// unsettled entry cohort waits for instruction completion; an as-enters
+    /// roll is collected by the scan made when it was rolled.
     fn withholds(self, state: &GameState, event: &GameEvent) -> bool {
-        crate::game::engine_replacement::entry_event_is_parked(state, event)
+        entry_event_is_held(state, event)
             || match self {
                 Self::Held => crate::game::engine_replacement::is_as_enters_roll(event),
                 Self::AtEmission => false,
@@ -13197,9 +13198,10 @@ enum DelayedObservers {
 /// action has settled, so the caller must have installed the wait it is about to
 /// return: entries are held only while that wait is not `Priority`, and are
 /// released by the first collector that runs once it is.
-pub(crate) fn collect_action_end_triggers_into_deferred(
+fn collect_action_end_triggers_into_deferred(
     state: &mut GameState,
     events: &[GameEvent],
+    buffer: &[GameEvent],
 ) {
     if action_has_settled(state) && state.unsettled_entry_batch_events.is_empty() {
         collect_triggers_into_deferred(state, events);
@@ -13207,6 +13209,7 @@ pub(crate) fn collect_action_end_triggers_into_deferred(
     }
     let scan = settle_entry_batch_scan(state, events.to_vec());
     collect_triggers_into_deferred(state, &scan);
+    collect_released_entry_delayed_observers(state, &scan, buffer);
 }
 
 /// CR 603.6a + CR 603.6b + CR 611.3c + CR 603.2c: the entry event of an instruction that was
@@ -13214,8 +13217,9 @@ pub(crate) fn collect_action_end_triggers_into_deferred(
 /// not after the later instructions of the same resolution have changed which permanents
 /// observe or suppress it. The whole event is collected once: the held entries and the entries
 /// of the same instruction in `events` (ledger rows `first_row..` below the new instruction
-/// mark). Those in `events` are claimed for ordinary collectors, so the action's own scan does
-/// not collect them again, while delayed triggers keep their view of them (CR 603.7). The
+/// mark). Both ordinary and delayed observers match a held cohort here. A repeated
+/// occurrence without held entries still leaves delayed matching to the action's scan.
+/// Claims keep the action's own scan from collecting the same observers again. The
 /// triggers are queued, not put on the stack: that waits for a player to receive priority
 /// (CR 603.3b). An instruction whose entries were never held is left to the action's scan, as
 /// it is for every other resolution (`CompletedEntryCollection::HeldInstruction`), unless the
@@ -13269,6 +13273,7 @@ pub(crate) fn collect_completed_entry_instruction(
     }
     note_released_entry_cohorts(state, &scan, &held_keys);
     collect_triggers_into_deferred(state, &scan);
+    collect_released_entry_delayed_observers(state, &scan, events);
     resolve_and_apply_trigger_collection(
         state,
         ResolvedTriggerCollection::ConsumeBeforePriority {
@@ -13305,6 +13310,19 @@ fn battlefield_entry_key(event: &GameEvent) -> Option<(u32, usize, ObjectId)> {
         )),
         _ => None,
     }
+}
+
+/// CR 603.6a: neither trigger collector can observe an unfinished entry cohort.
+/// An entry parked for its own continuation retains its separate replay owner.
+fn entry_event_is_held(state: &GameState, event: &GameEvent) -> bool {
+    crate::game::engine_replacement::entry_event_is_parked(state, event)
+        || (!state.unsettled_entry_batch_events.is_empty()
+            && battlefield_entry_key(event).is_some_and(|key| {
+                state
+                    .unsettled_entry_batch_events
+                    .iter()
+                    .any(|held| battlefield_entry_key(held) == Some(key))
+            }))
 }
 
 /// CR 117.5 + CR 614.12a + CR 616.1f: has the action settled? `Priority` with no
@@ -13414,7 +13432,7 @@ fn battlefield_entry_instruction_completed(state: &GameState, event: &GameEvent)
 }
 
 /// CR 603.6a + CR 603.6b + CR 611.3c: the one gate between battlefield-entry
-/// events and the ordinary observer scan.
+/// events and their observer scans.
 ///
 /// Each time an event puts one or more permanents onto the battlefield, all
 /// permanents on the battlefield, including the newcomers, are checked for
@@ -13454,8 +13472,8 @@ fn battlefield_entry_instruction_completed(state: &GameState, event: &GameEvent)
 /// unheld here), the replay of an entry parked for its own mid-entry choice
 /// (`engine_replacement::collect_deferred_entry_replay`), the initial collection
 /// of a payment transaction's events
-/// (`payment_transaction::collect_initial_payment_events`), and the delayed-trigger
-/// scans (which read the acting buffer only). `meld::refresh_meld_entry_records`
+/// (`payment_transaction::collect_initial_payment_events`). Delayed scans leave
+/// held cohorts to their release. `meld::refresh_meld_entry_records`
 /// rewrites the records parked in `deferred_entry_events` and not the held ones; a
 /// meld result is not an entry the gate holds today.
 pub(crate) fn settle_entry_batch_scan(
@@ -13554,6 +13572,47 @@ fn note_released_entry_cohorts(
         .map(|(_, row, _)| row)
         .collect();
     state.released_entry_rows = rows;
+}
+
+/// CR 603.6a + CR 603.7: observe the settled cohort, including the entries
+/// released from earlier answers. Claim its occurrences in this action's raw
+/// buffer, which can still carry a copy of a released entry.
+pub(crate) fn collect_released_entry_delayed_observers(
+    state: &mut GameState,
+    scan: &[GameEvent],
+    buffer: &[GameEvent],
+) {
+    if state.released_entry_rows.is_empty() {
+        return;
+    }
+    let mut keys = HashSet::new();
+    let released: Vec<_> = scan
+        .iter()
+        .filter(|event| {
+            battlefield_entry_key(event).is_some_and(|key @ (turn, row, _)| {
+                turn == state.turn_number
+                    && state.released_entry_rows.contains(&row)
+                    && keys.insert(key)
+            })
+        })
+        .cloned()
+        .collect();
+    collect_delayed_trigger_contexts_into_deferred(state, &released);
+    let occurrences = buffer
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| battlefield_entry_key(event).is_some_and(|key| keys.contains(&key)))
+        .map(|(index, event)| ConsumedTriggerEventOccurrence {
+            event: event.clone(),
+            occurrence: trigger_event_occurrence(buffer, index),
+            scope: ConsumedTriggerEventScope::AllCollectors,
+        })
+        .collect();
+    resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::ConsumeBeforePriority { occurrences },
+    )
+    .expect("an entry-cohort claim must have a live journal cause");
 }
 
 /// CR 117.5 + CR 603.3b: a settled action still holds entries whose observers
@@ -13737,6 +13796,7 @@ fn collect_unclaimed_ordinary_observers_matching(
                 scan.leading(),
             );
             collect_triggers_into_deferred_observing(state, &scan.events, Some(departures));
+            collect_released_entry_delayed_observers(state, &scan.events, events);
         }
     }
     resolve_and_apply_trigger_collection(
@@ -13798,7 +13858,7 @@ pub(crate) fn collect_and_drain_observer_triggers_if_settled(
         &state.consumed_before_priority_trigger_events,
     );
     let candidates = paused_observer_trigger_events(state, candidates);
-    collect_action_end_triggers_into_deferred(state, &candidates);
+    collect_action_end_triggers_into_deferred(state, &candidates, &events[..owned.end]);
     if !state.deferred_triggers.is_empty() {
         // CR 603.2c: the drain's windows run on the action buffer; claim them.
         let _ = drain_on_action_buffer(state, events, drain_deferred_trigger_queue);
@@ -18574,8 +18634,8 @@ pub(crate) fn filter_consumed_trigger_events(
 /// 1. `consumed` — occurrences explicitly claimed by
 ///    [`mark_logical_zone_events_consumed_before_priority`]. Required wherever an
 ///    intervening `drain_deferred_trigger_queue` has already emptied
-///    `deferred_triggers`. Four sites mark, and their ordinals are NOT
-///    uniformly exact: `effects/mod.rs` passes the whole action buffer (exact);
+///    `deferred_triggers`. The marking sites do not all use full-buffer ordinals:
+///    `effects/mod.rs` passes the whole action buffer (exact);
 ///    `zone_pipeline.rs`'s two synchronous-completion sites pass sub-slices, so
 ///    their ordinals are rebased; its batch-drain site passes the whole buffer
 ///    only after `drain_pending_batch_deliveries` has moved it out and
@@ -18588,8 +18648,7 @@ pub(crate) fn filter_consumed_trigger_events(
 /// 2. `state.deferred_triggers` — the `ZoneChanged` values carried by contexts
 ///    that [`complete_logical_zone_trigger_collection`] and
 ///    [`append_and_collect_logical_zone_trigger_segment`] already queued. This is
-///    the only witness for the four owners that deliberately do NOT mark
-///    (`effects/change_zone.rs` x2, `engine_resolution_choices.rs` x2). Do NOT
+///    the witness for a logical owner that has queued a zone change without recording an ordinary claim. Do NOT
 ///    add an `AllCollectors` claim where only ordinary triggers were collected:
 ///    it also hides the occurrence from `check_delayed_triggers`
 ///    (`engine_priority.rs`), silently killing the CR 603.7b
@@ -18738,7 +18797,7 @@ pub(crate) fn filter_consumed_trigger_events(
 /// `zone_pipeline::move_objects_simultaneously_then`, which completes and marks),
 /// and applies the ledger half ONLY, not the queued-context witness. It is safe
 /// today solely because that owner marks; if `zone_pipeline` ever stops marking —
-/// which is the right call for four of the seven owners, per witness 2 above —
+/// without another occurrence witness —
 /// that collector is exposed. Any remaining raw-slice collector newly placed
 /// after `complete_logical_zone_trigger_collection` must route through here.
 pub(crate) fn filter_already_collected_trigger_events_from(
@@ -22257,7 +22316,7 @@ fn delayed_zone_change_event_with_index(
     events
         .iter()
         .enumerate()
-        .filter(|(_, e)| !crate::game::engine_replacement::entry_event_is_parked(state, e))
+        .filter(|(_, e)| !entry_event_is_held(state, e))
         .find(|(_, event)| {
             matches!(
                 event,

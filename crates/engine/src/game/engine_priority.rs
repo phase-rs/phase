@@ -427,6 +427,7 @@ fn run_post_action_pipeline_core(
             unconsumed_events.leading(),
         );
         let filtered_events = unconsumed_events.events;
+        let mut released_entry_origin = None;
         // CR 603.3b: If the resolution step that just ran paused for a player
         // resolution-choice (Scry/Surveil/Dig/Search/...), the triggered
         // abilities it generated (e.g. "whenever you scry, ...") must NOT be
@@ -510,6 +511,7 @@ fn run_post_action_pipeline_core(
             // abilities that triggered on the action's events never go on the
             // stack.
             if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                released_entry_origin = Some(pass_hold_origin(state));
                 hold_pass_triggers(state, &filtered_events, Some(action_departures));
             } else {
                 triggers::process_triggers_observing(
@@ -517,6 +519,13 @@ fn run_post_action_pipeline_core(
                     &filtered_events,
                     Some(action_departures),
                 );
+            }
+        }
+        if !skip_trigger_scan && state.game_end.is_none() {
+            let first_new_context = state.deferred_triggers.len();
+            triggers::collect_released_entry_delayed_observers(state, &filtered_events, events);
+            if let Some(origin) = released_entry_origin {
+                triggers::stamp_deferred_triggers_from(state, first_new_context, origin);
             }
         }
     }

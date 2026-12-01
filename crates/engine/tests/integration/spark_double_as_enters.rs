@@ -973,6 +973,7 @@ mod feldon_tokens {
     use super::*;
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::ability::ChosenAttribute;
+    use engine::types::actions::LearnOption;
     use engine::types::events::GameEvent;
     use engine::types::keywords::Keyword;
     use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1549,15 +1550,7 @@ mod feldon_tokens {
 
     fn body_double_board_in(scenario: GameScenario) -> BodyDoubleBoard {
         let (mut scenario, feldon) = setup_in(scenario);
-        let body_double = scenario
-            .add_creature_to_graveyard(P0, "Body Double", 0, 0)
-            .with_subtypes(vec!["Shapeshifter"])
-            .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::Blue],
-                generic: 4,
-            })
-            .from_oracle_text(BODY_DOUBLE)
-            .id();
+        let body_double = graveyard_body_double(&mut scenario);
         let scales = scenario
             .add_enchantment_from_oracle(P0, "Hardened Scales", SCALES)
             .id();
@@ -1571,6 +1564,18 @@ mod feldon_tokens {
             scales,
             season,
         }
+    }
+
+    fn graveyard_body_double(scenario: &mut GameScenario) -> ObjectId {
+        scenario
+            .add_creature_to_graveyard(P0, "Body Double", 0, 0)
+            .with_subtypes(vec!["Shapeshifter"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 4,
+            })
+            .from_oracle_text(BODY_DOUBLE)
+            .id()
     }
 
     fn graveyard_triskelion(scenario: &mut GameScenario) -> ObjectId {
@@ -2704,8 +2709,174 @@ mod feldon_tokens {
         assert_eq!(runner.life(P0) - life, 2, "Soul Warden sees both tokens");
     }
 
+    const FIRST_DAY_OF_CLASS: &str = "Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.\nLearn. (You may reveal a Lesson card you own from outside the game and put it into your hand, or discard a card to draw a card.)";
+
+    fn first_day_of_class(scenario: &mut GameScenario) -> ObjectId {
+        scenario.add_land_to_hand(P0, "Mountain");
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "First Day of Class", true, FIRST_DAY_OF_CLASS)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            })
+            .id()
+    }
+
+    fn resolve_first_day_of_class(runner: &mut GameRunner, spell: ObjectId) {
+        runner.cast(spell).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::LearnChoice { player, .. } if player == P0
+        ));
+        runner
+            .act(GameAction::LearnDecision {
+                choice: LearnOption::Skip,
+            })
+            .expect("decline to learn");
+        assert!(runner.state().delayed_triggers.iter().any(|trigger| {
+            trigger.source_id == spell && trigger.controller == P0 && !trigger.one_shot
+        }));
+    }
+
+    /// CR 603.6a + CR 603.7b: First Day of Class can trigger for each member
+    /// of the simultaneous entry, after checking the completed battlefield.
+    #[test]
+    fn delayed_enters_observer_waits_for_the_completed_token_entry_event() {
+        for persist in [false, true] {
+            for suppress in [true, false] {
+                let (mut scenario, feldon) = setup();
+                scenario.add_enchantment_from_oracle(P0, "Doubling Season", SEASON);
+                let body_double = graveyard_body_double(&mut scenario);
+                let painter = scenario
+                    .add_creature_to_graveyard(P0, "Painter's Servant", 1, 3)
+                    .as_artifact_creature()
+                    .with_subtypes(vec!["Scarecrow"])
+                    .with_mana_cost(ManaCost::generic(2))
+                    .from_oracle_text(PAINTERS_SERVANT)
+                    .id();
+                let second_donor = if suppress {
+                    graveyard_hushbringer(&mut scenario)
+                } else {
+                    graveyard_hill_giant(&mut scenario)
+                };
+                let spell = first_day_of_class(&mut scenario);
+                let mut runner = scenario.build();
+                resolve_first_day_of_class(&mut runner, spell);
+
+                let first = activate_copy(&mut runner, feldon, body_double, painter);
+                choose_color(&mut runner, first, "blue");
+                assert_first_entered_with_second_offer_open(&runner, first, painter);
+                assert!(runner.state().unsettled_entry_batch_events.iter().any(|event| {
+                    matches!(event, GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. } if *object_id == first)
+                }));
+                assert!(
+                    !runner
+                        .state()
+                        .deferred_triggers
+                        .iter()
+                        .any(|context| context.pending.source_id == spell),
+                    "First Day of Class must wait for the second entrant"
+                );
+                if persist {
+                    runner = restore(runner);
+                    assert_first_entered_with_second_offer_open(&runner, first, painter);
+                }
+
+                let (second, _) = choose_copy(&mut runner, second_donor);
+                assert_ne!(first, second);
+                if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+                    let order = (0..triggers.len()).collect();
+                    runner.act(GameAction::OrderTriggers { order }).unwrap();
+                }
+                assert_token_entry_complete(&mut runner);
+                assert!(runner.state().unsettled_entry_batch_events.is_empty());
+                for (token, donor) in [(first, painter), (second, second_donor)] {
+                    let entrant = &runner.state().objects[&token];
+                    assert_eq!(entrant.zone, Zone::Battlefield);
+                    assert_eq!(entrant.name, runner.state().objects[&donor].name);
+                    assert_eq!(
+                        entrant
+                            .counters
+                            .get(&CounterType::Plus1Plus1)
+                            .copied()
+                            .unwrap_or_default(),
+                        if suppress { 0 } else { 2 },
+                        "token {token:?}, Hushbringer present: {suppress}, restored: {persist}"
+                    );
+                }
+            }
+        }
+    }
+
     const FANATIC_OF_XENAGOS: &str = "Trample\nTribute 1 (As this creature enters, an opponent of your choice may put a +1/+1 counter on it.)\nWhen this creature enters, if tribute wasn't paid, it gets +1/+1 and gains haste until end of turn.";
     const CACKLING_COUNTERPART: &str = "Create a token that's a copy of target creature you control.\nFlashback {5}{U}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+
+    #[test]
+    fn delayed_enters_observer_sees_both_copies_when_the_spell_settles() {
+        let (mut scenario, _) = setup();
+        scenario.with_mana_pool(
+            P0,
+            [
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Blue,
+            ]
+            .into_iter()
+            .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .collect(),
+        );
+        scenario.add_enchantment_from_oracle(P0, "Doubling Season", SEASON);
+        let painter = scenario
+            .add_creature_from_oracle(P0, "Painter's Servant", 1, 3, PAINTERS_SERVANT)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Scarecrow"])
+            .with_mana_cost(ManaCost::generic(2))
+            .id();
+        let spell = first_day_of_class(&mut scenario);
+        let counterpart = scenario
+            .add_spell_to_hand_from_oracle(P0, "Cackling Counterpart", true, CACKLING_COUNTERPART)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 1,
+            })
+            .id();
+        let mut runner = scenario.build();
+        resolve_first_day_of_class(&mut runner, spell);
+        runner.cast(counterpart).target_object(painter).resolve();
+        let color_entrant = |runner: &GameRunner| {
+            let WaitingFor::NamedChoice {
+                source: Some(source),
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("Painter's Servant copy must choose a color");
+            };
+            source.prompt.identity.reference.object_id
+        };
+        let first = color_entrant(&runner);
+        choose_color(&mut runner, first, "blue");
+        let second = color_entrant(&runner);
+        assert_ne!(first, second);
+        assert_eq!(runner.state().objects[&first].zone, Zone::Battlefield);
+        assert_eq!(runner.state().unsettled_entry_batch_events.len(), 1);
+        choose_color(&mut runner, second, "red");
+        if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+            let order = (0..triggers.len()).collect();
+            runner.act(GameAction::OrderTriggers { order }).unwrap();
+        }
+        assert_token_entry_complete(&mut runner);
+        assert!(runner.state().unsettled_entry_batch_events.is_empty());
+        assert_eq!(runner.state().objects[&counterpart].zone, Zone::Graveyard);
+        for (token, color) in [(first, ManaColor::Blue), (second, ManaColor::Red)] {
+            let entrant = &runner.state().objects[&token];
+            assert_eq!(entrant.zone, Zone::Battlefield);
+            assert!(entrant.is_token);
+            assert_eq!(entrant.chosen_color(), Some(color));
+            assert_eq!(entrant.counters.get(&CounterType::Plus1Plus1), Some(&2));
+        }
+    }
 
     /// Cackling Counterpart under Doubling Season copies Fanatic of Xenagos
     /// twice. Each copy's Tribute is answered by `tribute_payer`, the opponent
