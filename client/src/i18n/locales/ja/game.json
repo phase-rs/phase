@@ -454,6 +454,7 @@
     "playerTarget": "{{name}}（プレイヤー — ライフ{{life}}）",
     "playerTargetProjected": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}}）",
     "playerTargetLethal": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}} · 致死）",
+    "hordeTarget": "{{name}}（Horde — 残り{{library}}枚）",
     "planeswalkerTarget": "{{name}}（プレインズウォーカー）",
     "battleTarget": "{{name}}（バトル）",
     "you": "あなた",
@@ -499,7 +500,11 @@
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "libraryLabel": "CARDS",
-    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
+    "libraryTooltip": "Hordeにライフ総量はなく、ダメージは代わりにライブラリーを切削する。Hordeはライブラリーが空でクリーチャーをコントロールしていないときに敗北する（このデッキ：残り{{library}}枚、クリーチャー{{creatures}}体）。",
+    "creaturesLeft_one": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_few": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_many": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_other": "残り{{count}}体のクリーチャー"
   },
   "phaseStop": {
     "untapLabel": "アンタップ・ステップ",
