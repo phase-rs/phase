@@ -359,7 +359,7 @@ fn isengard_unleashed_triples_opponent_damage_this_turn_only() {
 }
 
 /// CR 120.3e + CR 614.1a: Goldnight Castigator doubles damage dealt to itself and
-/// to its controller, and leaves damage to another creature unchanged.
+/// leaves damage to another creature unchanged.
 #[test]
 fn goldnight_castigator_doubles_damage_to_itself_not_other_creatures() {
     let mut scenario = GameScenario::new();
