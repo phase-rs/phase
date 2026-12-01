@@ -11675,6 +11675,7 @@ fn keyword_is_inert_protection_grant(keyword: &Keyword) -> bool {
         | ProtectionTarget::ChosenPlayer
         | ProtectionTarget::Everything
         | ProtectionTarget::FromPlayer(_)
+        | ProtectionTarget::RingBearers
         | ProtectionTarget::EachColor(_) => false,
     }
 }

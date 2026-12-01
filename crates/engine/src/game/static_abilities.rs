@@ -2701,16 +2701,18 @@ fn all_matching_player_protections(
                 ProtectionTarget::EachColor(_) => None,
                 // CR 701.54b: the designation reads the same way for a player
                 // bearer as for an object (`keywords::matching_protection_quality`).
-                ProtectionTarget::RingBearers => crate::game::keywords::matching_protection_quality(
-                    state,
-                    target,
-                    crate::game::keywords::ProtectionBearer::Player {
+                ProtectionTarget::RingBearers => {
+                    crate::game::keywords::matching_protection_quality(
                         state,
-                        id: player_id,
-                    },
-                    source_ref,
-                    source_name,
-                ),
+                        target,
+                        crate::game::keywords::ProtectionBearer::Player {
+                            state,
+                            id: player_id,
+                        },
+                        source_ref,
+                        source_name,
+                    )
+                }
             };
             if let Some(quality) = matched {
                 if !out.contains(&quality) {

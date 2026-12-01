@@ -4930,44 +4930,43 @@ impl<'a> TargetingProtectionSource<'a> {
         // CR 608.2b + CR 608.2h + CR 400.7: A departed ability source is
         // read as it last was in its original zone, not at its current ID.
         // Prefer the activation epoch: paying the cost can itself move the source.
-        let (characteristics, name, stack_ability_controller) =
-            if let Some(source) = context
-                .trigger_source
-                .filter(|source| source.identity.reference.object_id == id)
-            {
-                let characteristics = match source.source_read(state) {
-                    TriggerSourceRead::ExactLive(object) => ProtectionSourceRef::Live(object),
-                    TriggerSourceRead::Latched(latched) => {
-                        let reference = latched.identity.reference;
-                        ProtectionSourceRef::Lki(
-                            super::filter::exit_lki_for_incarnation(
-                                state,
-                                reference.object_id,
-                                reference.incarnation,
-                            )
-                            .unwrap_or(&latched.lki),
+        let (characteristics, name, stack_ability_controller) = if let Some(source) = context
+            .trigger_source
+            .filter(|source| source.identity.reference.object_id == id)
+        {
+            let characteristics = match source.source_read(state) {
+                TriggerSourceRead::ExactLive(object) => ProtectionSourceRef::Live(object),
+                TriggerSourceRead::Latched(latched) => {
+                    let reference = latched.identity.reference;
+                    ProtectionSourceRef::Lki(
+                        super::filter::exit_lki_for_incarnation(
+                            state,
+                            reference.object_id,
+                            reference.incarnation,
                         )
-                    }
-                };
-                (characteristics, None, Some(controller))
-            } else if let Some(incarnation) = context
-                .ability
-                .and_then(|ability| ability.announced_source_incarnation)
-            {
-                // CR 400.7: a hidden-zone source has no exit LKI here; read the
-                // live object (or latest exit record), as on base. The pre-payment
-                // activation record is not present on a stacked ability and is not
-                // consulted.
-                let (characteristics, name) =
-                    match protection_source(state, Some(id), Some(incarnation)) {
-                        ProtectionSourceRef::NameOnly => read_unpinned(),
-                        source => (source, None),
-                    };
-                (characteristics, name, Some(controller))
-            } else {
-                let (characteristics, name) = read_unpinned();
-                (characteristics, name, None)
+                        .unwrap_or(&latched.lki),
+                    )
+                }
             };
+            (characteristics, None, Some(controller))
+        } else if let Some(incarnation) = context
+            .ability
+            .and_then(|ability| ability.announced_source_incarnation)
+        {
+            // CR 400.7: a hidden-zone source has no exit LKI here; read the
+            // live object (or latest exit record), as on base. The pre-payment
+            // activation record is not present on a stacked ability and is not
+            // consulted.
+            let (characteristics, name) =
+                match protection_source(state, Some(id), Some(incarnation)) {
+                    ProtectionSourceRef::NameOnly => read_unpinned(),
+                    source => (source, None),
+                };
+            (characteristics, name, Some(controller))
+        } else {
+            let (characteristics, name) = read_unpinned();
+            (characteristics, name, None)
+        };
         Self {
             stack_ability_controller,
             characteristics,

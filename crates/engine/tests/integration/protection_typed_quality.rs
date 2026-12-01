@@ -363,12 +363,7 @@ fn ronom_hulk_is_not_a_legal_target_for_a_departed_snow_sources_dies_trigger() {
         let incarnation = object.incarnation;
         runner.state_mut().players[P0.0 as usize]
             .mana_pool
-            .add(ManaUnit::new(
-                ManaType::Red,
-                ObjectId(0),
-                false,
-                vec![],
-            ));
+            .add(ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
         runner.cast(bolt).target_object(fiend).commit();
         for _ in 0..24 {
             match runner.state().waiting_for {

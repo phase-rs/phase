@@ -1934,6 +1934,7 @@ fn protection_prop_matches(
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::Unpaired
         | FilterProp::OtherThanTriggerObject
         | FilterProp::PtComparison { .. }
