@@ -210,7 +210,7 @@ fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
                         ..
                     } if *grantee == P0 && *source == scarlet
                 )),
-            "the accepted cast grants the without-paying permission (CR 406.3b)"
+            "the existing lingering driver receives this first-hit candidate"
         );
     }
 }

@@ -30533,8 +30533,9 @@ fn has_player_anaphoric_reference(lower: &str) -> bool {
 
 /// CR 608.2c: the possessive "their library" / "their libraries" — a
 /// library-owner anaphor that a preceding player declaration can bind. The
-/// singular and plural spell the same anaphor (Mindslaver: "while they're
-/// searching their libraries"); both anchor at word boundaries on each side.
+/// singular and plural spell the same anaphor (Opposition Agent: "while
+/// they're searching their libraries"); both anchor at word boundaries on each
+/// side.
 fn has_their_library_possessive(lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(lower, |input| {
         let (input, _) = tag::<_, _, OracleError<'_>>("their librar").parse(input)?;
