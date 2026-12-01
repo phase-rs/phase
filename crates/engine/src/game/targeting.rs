@@ -2465,6 +2465,27 @@ pub(crate) fn resolve_live_declared_player(
     (!illegal && super::players::is_alive(state, player)).then_some(player)
 }
 
+/// CR 608.2c + CR 608.2b + CR 800.4a: read the local group's announced players
+/// from the resolving root, omitting illegal targets and players who left the game.
+pub(crate) fn live_declared_group_players(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    group: crate::types::ability::ChosenGroupId,
+) -> Vec<PlayerId> {
+    let root = resolving_root_ability(state, ability);
+    let illegal_slots = resolution_carrier_entry(state, ability)
+        .and_then(StackEntry::ability)
+        .map_or(&[][..], |root| root.illegal_target_slots.as_slice());
+    super::ability_utils::declared_group_player_slots(root, group)
+        .into_iter()
+        .flatten()
+        .filter_map(|(slot, player)| {
+            (!illegal_slots.contains(&slot) && super::players::is_alive(state, player))
+                .then_some(player)
+        })
+        .collect()
+}
+
 /// CR 603.7a + CR 800.4: the player the creating chain announced for `group`, carried on the
 /// delayed payload `root`, while that player is in the game. Takes the root itself because a
 /// payload that is not yet on the stack has no stack root to find by source.
@@ -3745,7 +3766,7 @@ pub(crate) fn inferred_source_referent_is_unbound(
     })
 }
 
-fn blocked_attacker_from_event(
+pub(crate) fn blocked_attacker_from_event(
     event: &crate::types::events::GameEvent,
     source_id: ObjectId,
 ) -> Option<ObjectId> {

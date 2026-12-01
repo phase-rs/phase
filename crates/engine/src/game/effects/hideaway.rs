@@ -14,7 +14,9 @@
 //!   player once admitted look at the card.
 //!
 //! This is a continuation step, never announced as a targeted effect: its target
-//! is `TargetFilter::ParentTarget`, inherited from the `Dig` continuation.
+//! is `TargetFilter::ParentTarget`, inherited from the `Dig` continuation — or
+//! the just-published set sentinel after a look-then-exile-all `ExileTop`
+//! rewrite, which publishes a set but binds no targets.
 
 use crate::game::effects::grant_permission;
 use crate::game::targeting::resolved_object_ids_for_filter;
@@ -44,25 +46,21 @@ pub fn resolve(
             Some(obj) if obj.zone == Zone::Exile => obj.face_down = true,
             _ => continue,
         }
-        // CR 406.3 + CR 608.2c: the conceal's controller was instructed to look,
-        // and with no grantee the source's controller may too (CR 702.75a). A
-        // grantee that names no player records no look link for the card.
-        let grant = match grantee {
+        // CR 406.3 + CR 608.2c: the player admitted to look. With no grantee
+        // the source's controller may (CR 702.75a); otherwise whoever the
+        // grantee names — usually the controller, but a subject-performed
+        // exile (Vulcan Mind-Meld) admits its exiler. A grantee that names no
+        // player records no look link for the card.
+        let (grant, looker) = match grantee {
             Some(grantee) => {
                 match grant_permission::resolve_grantee(state, ability, *grantee, obj_id) {
-                    Some(player) => LookGrant::Player { player },
+                    Some(player) => (LookGrant::Player { player }, player),
                     None => continue,
                 }
             }
-            None => LookGrant::SourceController,
+            None => (LookGrant::SourceController, ability.controller),
         };
-        crate::game::exile_links::push_look_link(
-            state,
-            obj_id,
-            ability.source_id,
-            grant,
-            ability.controller,
-        );
+        crate::game::exile_links::push_look_link(state, obj_id, ability.source_id, grant, looker);
     }
 
     events.push(GameEvent::EffectResolved {

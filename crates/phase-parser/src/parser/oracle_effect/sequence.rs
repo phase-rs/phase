@@ -1698,45 +1698,6 @@ fn parse_exile_n_of_them_face_down(lower: &str) -> Option<(u32, Vec<(CounterType
     }
 }
 
-// CR 603.7b + CR 608.2c: keep both life instructions in the creature-entry
-// watcher. The recursive body split sees no event head and splits them normally.
-fn keeps_delayed_entry_life_body(before: TextPair<'_>, after: &str) -> bool {
-    if terminated(
-        tag::<_, _, OracleError<'_>>("whenever"),
-        nom::character::complete::space1,
-    )
-    .parse(before.lower)
-    .is_err()
-    {
-        return false;
-    }
-    let Some((head, loss)) = super::parse_delayed_this_turn_head(before) else {
-        return false;
-    };
-    if !super::super::oracle_trigger::is_singular_controlled_creature_entry_head(head) {
-        return false;
-    }
-    let gain = take_until::<_, _, OracleError<'_>>(". ")
-        .parse(after)
-        .map_or(after, |(_, sentence)| sentence);
-    // allow-noncombinator: remove sentence punctuation after isolating the clause.
-    let gain = gain.strip_suffix('.').unwrap_or(gain);
-    let (scope, loss) = super::lower::strip_player_scope_subject(loss, false);
-    scope == Some(PlayerFilter::Opponent)
-        && all_consuming(preceded(
-            nom::bytes::complete::tag_no_case("lose "),
-            super::imperative::parse_fixed_life_amount,
-        ))
-        .parse(loss.trim())
-        .is_ok()
-        && all_consuming(preceded(
-            nom::bytes::complete::tag_no_case("you gain "),
-            super::imperative::parse_fixed_life_amount,
-        ))
-        .parse(gain.trim())
-        .is_ok()
-}
-
 // CR 603.7b + CR 608.2c: the installer owns the complete damage-trigger body,
 // including unsupported instructions that must prevent a partial installation.
 fn keeps_delayed_player_damage_body(text: TextPair<'_>) -> bool {
@@ -2291,10 +2252,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         let suppress = (nom_primitives::scan_contains(&before_lower, "from among")
                         && !sacrifice_rest_remainder)
                         || is_inside_temporal_prefix(&before_lower)
-                        || keeps_delayed_entry_life_body(
-                            TextPair::new(before_and, &before_lower),
-                            remainder_trimmed,
-                        )
+                        || is_inside_when_delayed_body(&before_lower)
                         || keeps_delayed_player_damage_body(TextPair::new(before_and, &before_lower))
                         || targeted_compound_continuation
                         || prevent_then_put_continuation
@@ -3695,6 +3653,28 @@ fn is_inside_temporal_prefix(lower: &str) -> bool {
     ))
     .parse(trimmed)
     .is_ok()
+}
+
+/// CR 603.7a + CR 608.2c: a bare " and " past the head comma of a
+/// when/whenever-headed clause is an internal conjunct of the delayed
+/// trigger's payload, not a clause boundary (Heroic Sacrifice: "When that
+/// creature dies this turn, put its counters on up to one target creature you
+/// control and draw a card" — the draw belongs inside the delayed payload, not
+/// as a sibling that resolves immediately). An " and " before the head comma
+/// (inside the head itself) still splits. Mirrors the ", and" suppression
+/// `inside_prefix_comma_and_continuation`, which already keeps comma-joined
+/// conjuncts of prefix heads intact.
+fn is_inside_when_delayed_body(lower: &str) -> bool {
+    let trimmed = lower.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+    if alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when ")))
+        .parse(trimmed)
+        .is_err()
+    {
+        return false;
+    }
+    take_until::<_, _, OracleError<'_>>(", ")
+        .parse(trimmed)
+        .is_ok()
 }
 
 /// CR 109.5 + CR 115.1 + CR 608.2c: Detect that the remainder after the first
@@ -7854,6 +7834,26 @@ pub(super) fn apply_clause_continuation(
             // controller over the union of exiled cards.
             let d = &mut defs[bound_index];
             super::lift_distributive_exile_top_scope(&mut d.effect, &mut d.player_scope);
+            // CR 406.3: "instructed to look at a card and then exile it face
+            // down" — the looking player keeps the look. The rewrite above
+            // erased the Dig look step, so chain the conceal that re-binds it
+            // to the just-published exiled set; without it visibility redacts
+            // the cards from their own controller. Scope: look access only.
+            // Whether a trailing "cast from among them" can select and cast
+            // during resolution (CR 608.2g) is a separate, still-open engine
+            // defect, not claimed here. Face-up exile needs nothing (public).
+            // The grantee is the recorded exiler — the controller in the
+            // usual shape, the performing subject when one is named (Vulcan
+            // Mind-Meld's "Target opponent looks … then exiles it").
+            if face_down {
+                append_conceal_sub_ability(
+                    d,
+                    PermissionGrantee::ObjectExiler,
+                    TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                );
+            }
         }
         // CR 702.75a + CR 406.3: "exile <N> of them face down" patches the
         // preceding private `Dig` into the Hideaway shape — the controller
@@ -7914,7 +7914,11 @@ pub(super) fn apply_clause_continuation(
                 _ => unreachable!(),
             }
             // CR 406.3 + CR 608.2c: the looking player, the ability's controller, keeps the look.
-            append_conceal_sub_ability(previous, PermissionGrantee::AbilityController);
+            append_conceal_sub_ability(
+                previous,
+                PermissionGrantee::AbilityController,
+                TargetFilter::ParentTarget,
+            );
             // CR 122.1: a "... face down with a <type> counter on it" rider (The
             // Dragon-Kami Reborn) places the counters on the CHOSEN dug card.
             // Append after the conceal so each `PutCounter { ParentTarget }`
@@ -7940,17 +7944,24 @@ pub(super) fn apply_clause_continuation(
     }
 }
 
-/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card
-/// face down and binds its look to `grantee`.
-fn append_conceal_sub_ability(dig: &mut AbilityDefinition, grantee: PermissionGrantee) {
+/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card(s)
+/// face down and binds their look to `grantee`. `target` names the exiled cards:
+/// `ParentTarget` for the Dig-choice flow (the chosen card), the just-published
+/// set sentinel for the look-then-exile-all rewrite (ExileTop publishes a set
+/// but binds no targets).
+fn append_conceal_sub_ability(
+    previous: &mut AbilityDefinition,
+    grantee: PermissionGrantee,
+    target: TargetFilter,
+) {
     let conceal = Box::new(AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::HideawayConceal {
-            target: TargetFilter::ParentTarget,
+            target,
             grantee: Some(grantee),
         },
     ));
-    let mut cursor = dig;
+    let mut cursor = previous;
     while cursor.sub_ability.is_some() {
         cursor = cursor
             .sub_ability
@@ -12211,6 +12222,35 @@ mod tests {
         assert_eq!(split_clause_sequence(plain).len(), 2, "{plain}");
     }
 
+    /// CR 603.7a + CR 608.2c: a bare "and" past the head comma of a
+    /// when/whenever-headed clause stays inside it — Heroic Sacrifice's draw
+    /// belongs to the delayed payload. An "and" with no when head, or before
+    /// the head comma, still splits.
+    #[test]
+    fn when_delayed_body_keeps_its_bare_and_conjuncts() {
+        // Verbatim Heroic Sacrifice third sentence (Scryfall).
+        let heroic = "When that creature dies this turn, put its counters on up to one target creature you control and draw a card.";
+        let chunks = split_clause_sequence(heroic);
+        assert_eq!(chunks.len(), 1, "{chunks:?}");
+        assert_eq!(chunks[0].text, heroic.trim_end_matches('.'));
+        // Nearest printed grammar: Cruel Celebrant ("Whenever this creature or
+        // another creature or planeswalker you control dies, each opponent
+        // loses 1 life and you gain 1 life.") — whenever-dies head with a
+        // bare-and payload; the exile-and-gain verbs here are unmatched.
+        let whenever = "Whenever a creature dies this turn, exile it and you gain 1 life.";
+        assert_eq!(split_clause_sequence(whenever).len(), 1, "{whenever}");
+        // No when head: still splits.
+        let plain = "Put a +1/+1 counter on target creature you control and draw a card.";
+        assert_eq!(split_clause_sequence(plain).len(), 2, "{plain}");
+        // Before the head comma (inside the head itself): still splits.
+        assert!(!is_inside_when_delayed_body(
+            "when that creature dies this turn"
+        ));
+        assert!(!is_inside_when_delayed_body(
+            "put a counter on target creature you control"
+        ));
+    }
+
     #[test]
     fn then_for_each_prefix_keeps_its_effect_body_together() {
         let text = "put a blight counter on it. Then for each blight counter on it, each opponent loses 4 life unless that player sacrifices a nonland permanent of their choice or discards a card.";
@@ -15643,6 +15683,57 @@ mod tests {
         );
     }
 
+    /// CR 406.3: a face-down look-then-exile-all fold keeps the controller's
+    /// look via a conceal on the just-published set; face-up exile (public)
+    /// chains no conceal.
+    #[test]
+    fn exile_looked_at_card_face_down_chains_conceal_on_published_set() {
+        for face_down in [true, false] {
+            let mut defs = vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                make_dig_effect(),
+            )];
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                ContinuationAst::ExileLookedAtCard {
+                    player: TargetFilter::Controller,
+                    count: QuantityExpr::Fixed { value: 3 },
+                    face_down,
+                },
+                AbilityKind::Spell,
+                &env,
+            );
+            assert!(
+                matches!(
+                    &*defs[0].effect,
+                    Effect::ExileTop {
+                        face_down: rewritten,
+                        ..
+                    } if *rewritten == face_down
+                ),
+                "the Dig must rewrite into an ExileTop carrying face_down={face_down}"
+            );
+            let conceal = defs[0].sub_ability.as_deref();
+            if face_down {
+                let conceal = conceal.expect("face-down fold must chain a conceal");
+                assert!(
+                    matches!(
+                        &*conceal.effect,
+                        Effect::HideawayConceal {
+                            target: TargetFilter::TrackedSet { id },
+                            grantee: Some(PermissionGrantee::ObjectExiler),
+                        } if id.0 == 0
+                    ),
+                    "conceal binds the just-published set, got {:?}",
+                    conceal.effect
+                );
+            } else {
+                assert!(conceal.is_none(), "face-up fold chains no conceal");
+            }
+        }
+    }
+
     #[test]
     fn dig_all_from_among_lowers_to_all_seen_cards() {
         let mut defs = vec![AbilityDefinition::new(
@@ -17121,26 +17212,43 @@ mod tests {
         );
     }
 
+    /// CR 603.7a + CR 608.2c: every when/whenever-headed delayed body stays
+    /// whole — the whenever parser lowers each kept body end to end (plural
+    /// heads batch, "from your hand" binds origin Hand, "instead" raises an
+    /// honest swallow warning), so the old singular-only keeper is subsumed.
+    /// The same body without the event head still splits.
+    /// Printed analogues: the Berserker line is verbatim Bloodsky Massacre II
+    /// (Scryfall); the counter-and-haste line is verbatim The Naked Time II
+    /// (Scryfall); the plural-entry line mirrors Raven's Warning II (one-or-more
+    /// head with a bare-and payload, damage flavor unmatched); the from-hand
+    /// line mirrors Thousand-Faced Shadow (the only printed "enters from your
+    /// hand" head in Magic — self-head where the probe is an observer); the
+    /// instead lines mirror Rumor Gatherer (trigger body with a trailing
+    /// instead tail; closest compositional match). The singular-entry line is
+    /// verbatim Thunder of Unity II and III. The synthetic per-player line
+    /// combines that chapter body with Benediction of Moons' 'You gain 1 life
+    /// for each player.'
     #[test]
-    fn delayed_entry_life_body_shape_preserves_only_a_singular_complete_watcher() {
-        let admitted = "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life.";
-        assert_eq!(split_clause_sequence(admitted).len(), 1);
-        assert_eq!(
-            split_clause_sequence("each opponent loses 1 life and you gain 1 life.").len(),
-            2
-        );
-        for refused in [
+    fn delayed_entry_life_bodies_stay_whole() {
+        for kept in [
+            "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life.",
             "Whenever one or more creatures you control enter this turn, each opponent loses 1 life and you gain 1 life.",
+            // Mirrors Thousand-Faced Shadow ("When this creature enters from
+            // your hand, ...") — self-head where this probe is an observer.
             "Whenever a creature you control enters from your hand this turn, each opponent loses 1 life and you gain 1 life.",
+            // Mirror Rumor Gatherer (trigger body with a trailing instead tail).
             "Whenever a creature you control enters this turn, each opponent loses 1 life instead and you gain 1 life.",
             "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life instead.",
             "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life for each player.",
+            // Verbatim Bloodsky Massacre II (Scryfall).
             "Whenever a Berserker attacks this turn, you draw a card and you lose 1 life.",
+            // Verbatim The Naked Time II (Scryfall).
+            "Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.",
         ] {
-            assert_eq!(split_clause_sequence(refused).len(), 2, "{refused}");
+            assert_eq!(split_clause_sequence(kept).len(), 1, "{kept}");
         }
         assert_eq!(
-            split_clause_sequence("Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.").len(),
+            split_clause_sequence("each opponent loses 1 life and you gain 1 life.").len(),
             2
         );
     }

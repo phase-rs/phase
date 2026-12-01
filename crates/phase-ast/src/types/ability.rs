@@ -7603,6 +7603,17 @@ pub enum CombatRelationSubject {
     /// one). It opens no target slot: the word "target" does not identify it here.
     /// `ParentTarget` is the same-instruction form that does open one (Trial).
     AnaphoricTarget,
+    /// CR 509.1g + CR 608.2c: the object the current trigger event binds to the
+    /// `ParentTarget` anaphor ("that Hero", "it") — read through the same
+    /// `targeting::blocked_attacker_from_event` authority the effect target
+    /// uses, so a count and its sibling target can never diverge
+    /// (She-Hulk, Wallbreaker; Spined Sliver). Unlike `ParentTarget`, which
+    /// reads ANNOUNCED targets, this reads the UNANNOUNCED event narrowing, so
+    /// it applies exactly where no target slot was opened. Yields nothing
+    /// outside a trigger resolution or for a non-block event; the subject is
+    /// pinned to its live battlefield incarnation (a departed subject's count
+    /// is moot — its sibling effect target is gone with it).
+    EventParentTarget,
 }
 
 /// CR 701.3a + CR 303.4b: What a [`FilterProp::AttachedTo`] candidate must be
@@ -10143,6 +10154,7 @@ pub fn player_filter_contains(filter: &PlayerFilter, leaf: &dyn Fn(&TargetFilter
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -10449,6 +10461,7 @@ pub fn player_filter_grammar_any(
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -11189,6 +11202,7 @@ pub fn rewrite_player_filter_props<C>(
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => {}
     }
 }
@@ -13614,6 +13628,7 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
         PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => true,
         PlayerFilter::OpponentDealtDamage { source, .. } => source
             .as_deref()
@@ -16818,6 +16833,11 @@ pub enum PlayerFilter {
     /// sibling. Ability-aware only: resolved by `players_for_filter`; the
     /// generic `matches_player_scope` answers `false`.
     TargetPlayer,
+    /// CR 115.1 + CR 608.2b + CR 608.2c + CR 800.4a: every player announced by
+    /// the chain node tagged `declares_chosen_group == Some(group)`, excluding
+    /// slots stamped illegal and players who have left the game.
+    /// Ability-aware only, with membership read from the local declaration.
+    DeclaredPlayers { group: ChosenGroupId },
     /// CR 608.2c + CR 608.2h + CR 109.4 + CR 102.2: Each player matching
     /// `relation` who possessed — per `possession` — at least one member of the
     /// most recent tracked object set matching `filter`, restricted to members
@@ -25642,11 +25662,15 @@ pub enum Effect {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
     },
-    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card
-    /// face down and link it to the source in the `exile_links` pool. Chained as
+    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card(s)
+    /// face down and link them to the source in the `exile_links` pool. Chained as
     /// a `sub_ability` after the `Effect::Dig` of a Hideaway ETB ability
     /// (`database/hideaway.rs`); `target` is `ParentTarget` (the card the Dig
-    /// continuation exiled), never announced. Resolver: `game/effects/hideaway.rs`.
+    /// continuation exiled), never announced. After a look-then-exile-all
+    /// `Effect::ExileTop` rewrite the same step targets the just-published set
+    /// (`TrackedSetId(0)` sentinel — ExileTop publishes a set but binds no
+    /// targets) to keep the CR 406.3 look the rewrite erased. Resolver:
+    /// `game/effects/hideaway.rs`.
     HideawayConceal {
         #[serde(default = "default_target_filter_parent")]
         target: TargetFilter,
@@ -30490,6 +30514,7 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
             | PlayerFilter::ChosenPlayer { .. }
             | PlayerFilter::ParentObjectTargetOwner
             | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
             | PlayerFilter::GrantingObjectCaster
             | PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::ControlsCount { .. }
@@ -32511,6 +32536,14 @@ impl TargetFilter {
                 | TargetFilter::TriggeringSpellOwner
                 | TargetFilter::TriggeringPlayer
                 | TargetFilter::TriggeringSource
+                // CR 603.2 + CR 115.1: the controller of the object that caused
+                // the trigger is read from the triggering event at resolution,
+                // never announced as a target. Without this arm the targeting
+                // layer builds a slot for it, finds zero legal candidates
+                // (there is no such player to choose while the trigger goes on
+                // the stack) and removes the whole ability for lack of a legal
+                // target before it can resolve.
+                | TargetFilter::TriggeringSourceController
                 | TargetFilter::EventTarget
                 | TargetFilter::DefendingPlayer { .. }
                 // CR 506.3 + CR 115.10a: read from combat at resolution, never declared.
@@ -47380,8 +47413,6 @@ pub enum EffectError {
     Unregistered(String),
     #[error("a library search session is already active")]
     SearchAlreadyActive,
-    #[error("scoped library search produced incompatible dispositions for one object")]
-    ConflictingScopedSearchDisposition,
 }
 
 pub fn is_false(value: &bool) -> bool {

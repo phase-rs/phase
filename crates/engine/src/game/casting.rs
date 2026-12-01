@@ -36466,7 +36466,8 @@ fn player_filter_reads_chosen_target(filter: &PlayerFilter, read: TargetRead) ->
         // declared-player-target anchor has the same property.
         PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
-        | PlayerFilter::TargetPlayer => true,
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. } => true,
         PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_chosen_target(exclude, read),
         PlayerFilter::AnyOf { filters } => filters
             .iter()
@@ -36641,7 +36642,12 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
                 && match subject {
                     CombatRelationSubject::ParentTarget
                     | CombatRelationSubject::AnaphoricTarget => true,
-                    CombatRelationSubject::Source => false,
+                    // `Source` reads the resolving object; `EventParentTarget`
+                    // reads the unannounced event narrowing — neither is a
+                    // chosen target.
+                    CombatRelationSubject::Source | CombatRelationSubject::EventParentTarget => {
+                        false
+                    }
                 }
         }
         FilterProp::ControllerMatches { player } => player_filter_reads_chosen_target(player, read),

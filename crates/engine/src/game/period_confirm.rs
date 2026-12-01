@@ -15,6 +15,7 @@ use crate::analysis::decision_template::{
     ChoicePoint, DecisionSlot, DecisionTemplate, MayChoiceOption, PinnedDecision,
     ShortcutDecisionSchema, TargetPin,
 };
+use crate::analysis::headroom::PeriodExcursions;
 use crate::analysis::loop_check::{LoopCertificate, WinKind};
 use crate::analysis::resource::{
     certify_instructed_library_departure, driving_resources_non_decreasing_carried, frame_without,
@@ -441,6 +442,11 @@ pub(crate) struct Confirmation {
     /// measured it on the replayed frames (CR 704.5a), or a spend period's as the counting replay
     /// performed it; `None` on the unbounded road.
     pub(crate) bounded: Option<BoundedOfferParts>,
+    /// The repetitions, up to the shortcut budget, the confirmed frame can represent
+    /// (`analysis::headroom`); `None` when the whole budget fits. An engine limit, so the
+    /// unbounded road's offer states no more than this; a bounded offer already did, and a counted
+    /// one performed only what fit.
+    pub(crate) representable: Option<u32>,
 }
 
 /// The certificate, schema and declaration a bounded offer publishes, and the winner its
@@ -2644,6 +2650,21 @@ fn period_floors(
 }
 
 impl ReplayedPeriod {
+    /// The repetitions of this period, up to the shortcut budget, that `frame` can represent,
+    /// stepped from both replayed cycles; `None` when the whole budget fits. An engine limit, not
+    /// a rules one — see `analysis::headroom`.
+    fn representable_repetitions(&self, frame: &GameState) -> Option<u32> {
+        let excursions = [
+            PeriodExcursions::of_events(&self.events[..self.second_from]),
+            PeriodExcursions::of_events(&self.events[self.second_from..]),
+        ];
+        PeriodExcursions::representable_repetitions(
+            &excursions,
+            frame,
+            crate::game::engine::MAX_SHORTCUT_CYCLES,
+        )
+    }
+
     /// Each replayed frame's floor; the closing frame's needs a third cycle.
     fn floors(&self) -> [usize; 3] {
         let mut next = self.replay.clone();
@@ -2816,6 +2837,7 @@ fn executed_sources(frames: &[GameState], events: &[GameEvent]) -> ExecutedSourc
 /// holder may propose to repeat.
 pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
     let replayed = replay_period(frame, span)?;
+    let representable = replayed.representable_repetitions(frame);
     // CR 405.5 + CR 608.1: the cover reads the floors the replayed frames keep.
     let floors = replayed.floors();
     let ReplayedPeriod {
@@ -3185,6 +3207,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         #[cfg(any(test, feature = "test-support"))]
         performed,
         bounded,
+        representable,
     })
 }
 
@@ -3220,6 +3243,7 @@ fn counted_confirmation(
         #[cfg(any(test, feature = "test-support"))]
         performed,
         bounded: Some(parts),
+        representable: None,
     }
 }
 

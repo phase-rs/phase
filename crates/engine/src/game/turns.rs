@@ -1285,6 +1285,9 @@ pub(super) fn drain_pending_phase_transition_progress(
                     // registration that creates the stash, so on current code the only
                     // bound-less stash is one deserialized from a save written before the
                     // bound was tracked.
+                    //
+                    // Life gained at the collapse stops at the `i32` limit rather than
+                    // failing, so no live total narrows the agreed count.
                     max: state
                         .pending_materialization_count
                         .get(&controller)
