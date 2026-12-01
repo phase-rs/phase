@@ -25199,26 +25199,7 @@ pub(super) fn bind_resolution_exile_batch_paths(
                 && !effect_refs_parent_target(&ability.effect)
     );
     if eligible {
-        let paired = ability.targets.len() == ability.target_incarnations.len()
-            && ability
-                .targets
-                .iter()
-                .zip(&ability.target_incarnations)
-                .all(
-                    |(target, pin)| matches!(target, TargetRef::Object(id) if *id == pin.object_id),
-                );
-        if paired {
-            for pin in batch {
-                if !ability
-                    .target_incarnations
-                    .iter()
-                    .any(|existing| existing.object_id == pin.object_id)
-                {
-                    ability.push_target(TargetRef::Object(pin.object_id));
-                    ability.target_incarnations.push(*pin);
-                }
-            }
-        }
+        pin_resolution_exile_batch(ability, batch);
         for (_, child) in ability.child_links_mut() {
             bind_resolution_exile_batch_paths(child, batch);
         }
@@ -25227,8 +25208,56 @@ pub(super) fn bind_resolution_exile_batch_paths(
     if linked_exile_producer_barrier(ability) {
         return;
     }
+    // CR 406.3 + CR 608.2c: a concealment visibility step moves no cards, so
+    // the exile batch passes through it to a source-linked lingering cast
+    // tail. Without the carry-through the tail takes the no-target fallback,
+    // which intersects the pile with the trigger-time snapshot — empty on
+    // Scarlet Witch's first hit — and both eligible spells lose their
+    // grants. Lingering casts take pinned targets on the bound path, the
+    // same channel the conceal-less base inherits; earlier hits keep their
+    // access through their own durable grants.
+    if matches!(ability.effect, Effect::HideawayConceal { .. }) {
+        if let Some(sub) = ability.sub_ability.as_mut() {
+            if matches!(
+                &sub.effect,
+                Effect::CastFromZone {
+                    target,
+                    driver: CastFromZoneDriver::LingeringPermission { .. },
+                    ..
+                } if target.references_exiled_by_source()
+                    && !effect_refs_parent_target(&sub.effect)
+            ) {
+                pin_resolution_exile_batch(sub, batch);
+            }
+        }
+    }
     for (_, child) in ability.child_links_mut() {
         bind_resolution_exile_batch_paths(child, batch);
+    }
+}
+
+/// Pin this resolution's linked-exile batch as incarnation-paired object
+/// targets, skipping cards already bound. Shared by the resolution-window
+/// seam above and the concealment carry-through: both hand the consumer the
+/// batch the producer just published.
+fn pin_resolution_exile_batch(ability: &mut ResolvedAbility, batch: &[ObjectIncarnationRef]) {
+    let paired = ability.targets.len() == ability.target_incarnations.len()
+        && ability
+            .targets
+            .iter()
+            .zip(&ability.target_incarnations)
+            .all(|(target, pin)| matches!(target, TargetRef::Object(id) if *id == pin.object_id));
+    if paired {
+        for pin in batch {
+            if !ability
+                .target_incarnations
+                .iter()
+                .any(|existing| existing.object_id == pin.object_id)
+            {
+                ability.push_target(TargetRef::Object(pin.object_id));
+                ability.target_incarnations.push(*pin);
+            }
+        }
     }
 }
 

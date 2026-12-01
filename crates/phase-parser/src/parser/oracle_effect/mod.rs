@@ -30533,11 +30533,21 @@ fn has_player_anaphoric_reference(lower: &str) -> bool {
     .is_some()
 }
 
-/// CR 608.2c: the possessive "their library" — a library-owner anaphor that a
-/// preceding player declaration can bind.
+/// CR 608.2c: the possessive "their library" / "their libraries" — a
+/// library-owner anaphor that a preceding player declaration can bind. The
+/// singular and plural spell the same anaphor (Opposition Agent: "while
+/// they're searching their libraries"); both anchor at word boundaries on each
+/// side.
 fn has_their_library_possessive(lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(lower, |input| {
-        tag::<_, _, OracleError<'_>>("their library").parse(input)
+        let (input, _) = tag::<_, _, OracleError<'_>>("their librar").parse(input)?;
+        let (input, _) = alt((tag("y"), tag("ies"))).parse(input)?;
+        peek(alt((
+            value((), eof),
+            value((), satisfy(|c: char| !c.is_alphanumeric())),
+        )))
+        .parse(input)?;
+        Ok((input, ()))
     })
     .is_some()
 }
@@ -38538,19 +38548,29 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         {
             *flipper = subject_filter;
         }
-        // CR 608.2c + CR 115.1: "Target opponent looks at the top card of YOUR
-        // library, then exiles it face down" (Vulcan Mind-Meld) — the subject
-        // is not the library's owner, so it is the player who performs the
-        // exile. A subject acting on its own library ("their") keeps the
-        // library-owner reading; only "your library" under a player subject
-        // reaches this arm.
+        // CR 608.2c + CR 115.1: a named subject that is neither the
+        // controller nor the library's owner performs the exile — "Target
+        // opponent looks at the top card of YOUR library, then exiles it face
+        // down" (Vulcan Mind-Meld), and "its controller looks at the top card
+        // of that opponent's library and exiles it face down" in a damage
+        // trigger (Gonti, Night Minister). A subject acting on its own
+        // library keeps the library-owner reading instead. That is the
+        // spelled-out owner (`subject == player`) — plus the possessive
+        // anaphor "their library", which no filter shape can see: at
+        // injection time it is still the unbound `ParentTarget` (Audacious
+        // Swap's "the owner … shuffles it into their library, then exiles
+        // the top card of their library" — subject and owner corefer by
+        // grammar, so stamping the subject would misattribute the exile).
+        // The possessive read goes through the shared
+        // `has_their_library_possessive` recognizer.
         Effect::ExileTop {
             player,
             actor: actor @ crate::types::ability::LibraryInstructionActor::Controller,
             ..
         } if subject_names_player
-            && *player == TargetFilter::Controller
-            && subject_filter != TargetFilter::Controller =>
+            && subject_filter != TargetFilter::Controller
+            && subject_filter != *player
+            && !has_their_library_possessive(&original_clause.to_lowercase()) =>
         {
             *actor = crate::types::ability::LibraryInstructionActor::Player {
                 player: subject_filter,
