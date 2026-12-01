@@ -6209,7 +6209,13 @@ impl ResolutionStack {
 /// payloads migrate the event shared set into key-less appended batches.
 /// Version 17 lets a draw frame hold `this_way_antecedent_ledger`, omitted when
 /// absent; earlier versions decode it as absent.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 17;
+/// Version 18 retains destruction `approved_outer`, optional SBA source,
+/// `DestroyEventsOnlySettled`, `StateBasedDestroyPopulationSettled`, and nested
+/// `PendingReplacement::destroy_provenance`. Older saves default provenance to
+/// None and numeric sources to Some. Old scalar inner pauses cannot recover a
+/// destruction origin from their generic zone move; older readers must refuse
+/// the new wire rather than silently dropping an owed report.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 18;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -7513,6 +7519,7 @@ impl ResolutionStateWire {
             | 14
             | LEGACY_SHARED_TOKEN_BATCH_APPLIED_RESOLUTION_STATE_WIRE_VERSION
             | 16
+            | 17
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -13284,6 +13291,7 @@ mod tests {
             },
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: bear,
                 index: 0,
@@ -14062,20 +14070,80 @@ mod tests {
     }
 
     #[test]
-    fn the_current_wire_declares_17_and_v16_still_decodes() {
-        let wire = serde_json::to_value(ResolutionStateWire::from_game_state(
-            GameState::new_two_player(42),
-        ))
-        .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 17);
+    fn current_wire_version_and_supported_predecessors() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let host = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let aura = scenario.add_enchantment_from_oracle(P0, "Hyena Umbra",
+            "Enchant creature\nEnchanted creature gets +1/+1 and has first strike.\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)")
+            .with_subtypes(vec!["Aura"]).id();
+        scenario.add_enchantment_from_oracle(P1, "Rest in Peace",
+            "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.");
+        scenario.add_enchantment_from_oracle(P1, "Leyline of the Void",
+            "If this card is in your opening hand, you may begin the game with it on the battlefield.\nIf a card would be put into an opponent's graveyard from anywhere, exile it instead.");
+        let day = scenario
+            .add_spell_to_hand_from_oracle(P0, "Day of Judgment", false, "Destroy all creatures.")
+            .id();
+        let mut runner = scenario.build();
+        crate::game::effects::attach::attach_to(runner.state_mut(), aura, host);
+        crate::game::layers::flush_layers(runner.state_mut());
+        runner.cast(day).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        // CR 701.8a + CR 702.89a: the paused Aura move owes its destruction report.
+        let provenance = crate::types::game_state::PendingDestroyProvenance {
+            object_id: aura,
+            source_id: Some(day),
+        };
+        assert_eq!(
+            runner
+                .state()
+                .pending_replacement
+                .as_ref()
+                .unwrap()
+                .destroy_provenance,
+            Some(provenance)
+        );
+        let wire =
+            serde_json::to_value(ResolutionStateWire::from_game_state(runner.state().clone()))
+                .expect("wire serializes");
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
-        let mut legacy = wire.clone();
-        legacy["resolution_state_version"] = Value::from(16);
-        serde_json::from_value::<ResolutionStateWire>(legacy)
-            .expect("a declared-16 payload still decodes");
+        let current = serde_json::from_value::<ResolutionStateWire>(wire.clone())
+            .expect("current pause decodes")
+            .into_game_state();
+        assert_eq!(
+            current
+                .pending_replacement
+                .as_ref()
+                .unwrap()
+                .destroy_provenance,
+            Some(provenance)
+        );
+        for version in [16, 17] {
+            let mut legacy = wire.clone();
+            legacy["resolution_state_version"] = Value::from(version);
+            legacy["pending_replacement"]
+                .as_object_mut()
+                .unwrap()
+                .remove("destroy_provenance");
+            let restored = serde_json::from_value::<ResolutionStateWire>(legacy)
+                .expect("predecessor decodes")
+                .into_game_state();
+            assert_eq!(
+                restored
+                    .pending_replacement
+                    .as_ref()
+                    .unwrap()
+                    .destroy_provenance,
+                None
+            );
+        }
         let mut future = wire;
         future["resolution_state_version"] = Value::from(RESOLUTION_STATE_WIRE_VERSION + 1);
         let error = serde_json::from_value::<ResolutionStateWire>(future)

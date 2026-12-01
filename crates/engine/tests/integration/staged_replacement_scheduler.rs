@@ -84,6 +84,36 @@ fn round_trip(runner: &mut GameRunner) {
     *runner.state_mut() = restored;
 }
 
+/// CR 614.5 + CR 701.8a: only a consulted, approved member retains outer debt.
+fn assert_no_outer_destroy_approval(state: &engine::types::game_state::GameState, case: &str) {
+    use engine::types::game_state::{
+        StagedBatchMemberState, StagedDestroyOuterApproval, StagedMemberOperation,
+    };
+    for frame in state.resolution_stack.iter() {
+        if let engine::types::resolution::ResolutionFrame::BatchDelivery(batch) = frame {
+            if let Some(staged) = &batch.staged {
+                for member in &staged.members {
+                    let approved = matches!(member.operation, StagedMemberOperation::Destroy(op)
+                        if op.outer == StagedDestroyOuterApproval::Approved);
+                    if !approved
+                        || matches!(
+                            member.state,
+                            StagedBatchMemberState::Unconsulted
+                                | StagedBatchMemberState::Abandoned
+                                | StagedBatchMemberState::OuterConsulting
+                        )
+                    {
+                        assert!(
+                            member.approved_outer.is_none(),
+                            "{case}: invalid retained outer approval"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Cast `spell` and pass priority until the population's first decision.
 fn cast_until_decision(runner: &mut GameRunner, spell: ObjectId) {
     runner.cast(spell).commit();
@@ -1119,16 +1149,8 @@ enum Shown {
 /// order: every one of them can be made first, whichever order the battlefield
 /// lists the permanents.
 ///
-/// P1 always applies Hyena Umbra's armor. CR 616.2: that makes "destroy this
-/// Aura" part of the creature's replaced event, and that destruction's own
-/// choice is asked.
-/// - Armor first: the armor's destruction of Hyena Umbra replaces the Aura's
-///   own unanswered choice, so each Aura is asked once.
-/// - Spider Umbra first, then the armor: likewise, three questions.
-/// - Hyena Umbra first, then the armor: the Aura's own move was already
-///   answered (Rest in Peace) when the armor destroys it, so the armor's
-///   destruction is asked as well, and that answer (Dauthi Voidwalker) is the
-///   one applied.
+/// CR 400.6: a decided Aura move remains authoritative. Otherwise the armor's
+/// live child owns its unanswered choice. Each Aura is asked exactly once.
 #[test]
 fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
     for auras_first in [true, false] {
@@ -1174,6 +1196,7 @@ fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
                             .expect("an offered decision");
                         shown.push(Shown::Order(objects));
                         round_trip(&mut runner);
+                        assert_no_outer_destroy_approval(runner.state(), &case);
                         select_decision(&mut runner, pick);
                     }
                     WaitingFor::ReplacementChoice { .. } => {
@@ -1181,6 +1204,7 @@ fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
                         assert_eq!(player, P1, "{case}");
                         shown.push(Shown::Choice(subject));
                         round_trip(&mut runner);
+                        assert_no_outer_destroy_approval(runner.state(), &case);
                         let source = if subject == host {
                             armor_applied = true;
                             hyena
@@ -1228,8 +1252,6 @@ fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
                     Shown::Choice(hyena),
                     Shown::Order(without(hyena)),
                     Shown::Choice(host),
-                    Shown::Order(after_armor),
-                    Shown::Choice(hyena),
                     Shown::Choice(spider),
                 ],
                 _ => vec![
@@ -1246,8 +1268,8 @@ fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
             assert_eq!(zone(&runner, hyena), Zone::Exile, "{case}");
             assert_eq!(
                 void_counters(&runner, hyena),
-                1,
-                "{case}: the armor's destruction moved Hyena Umbra, through Dauthi Voidwalker"
+                u32::from(first_pick != "Hyena Umbra"),
+                "{case}: the chosen redirect stays authoritative"
             );
             assert_eq!(zone(&runner, spider), Zone::Exile, "{case}");
             assert_eq!(void_counters(&runner, spider), 0, "{case}");
@@ -1277,12 +1299,8 @@ fn void_counters(runner: &GameRunner, object: ObjectId) -> u32 {
 /// whichever order the battlefield lists the members; P1's armor choice does
 /// not delay them. Only then does P1 choose the armor.
 ///
-/// CR 616.2 + CR 101.4d: applying Hyena Umbra's armor makes "destroy this
-/// Aura" part of the replaced event, and Dauthi Voidwalker and Rest in Peace
-/// both apply to that destruction. It is P0's choice, exposed by P1's answer,
-/// so APNAP order restarts and P0 is asked. That destruction is the one that
-/// moves Hyena Umbra, so its answer is the one applied; Spider Umbra moves as
-/// P0 first chose.
+/// CR 400.6: both Aura moves were decided before armor; retain those answers
+/// without another choice or void counter.
 #[test]
 fn akromas_vengeance_asks_the_earlier_seats_auras_before_the_later_seats_armor() {
     for auras_first in [true, false] {
@@ -1336,21 +1354,14 @@ fn akromas_vengeance_asks_the_earlier_seats_auras_before_the_later_seats_armor()
         );
         round_trip(&mut runner);
         choose_source(&mut runner, hyena);
-        assert_eq!(
-            asked_choice(&runner),
-            (P0, hyena),
-            "{case}: the armor's destruction of the Aura is P0's choice again"
-        );
-        round_trip(&mut runner);
-        choose_source(&mut runner, dauthi);
         finish(&mut runner);
 
         assert_eq!(zone(&runner, host), Zone::Battlefield, "{case}");
         assert_eq!(zone(&runner, hyena), Zone::Exile, "{case}");
         assert_eq!(
             void_counters(&runner, hyena),
-            1,
-            "{case}: the destruction that moved Hyena Umbra used Dauthi Voidwalker"
+            0,
+            "{case}: Hyena Umbra retains P0's Rest in Peace answer"
         );
         assert_eq!(zone(&runner, spider), Zone::Exile, "{case}");
         assert_eq!(
@@ -1756,14 +1767,11 @@ fn wrath_work(n: usize, umbras: bool) -> ReplacementWork {
 /// - no choice: exactly two pipeline entries (the outer destruction and its
 ///   move, CR 701.8a) and two index rebuilds per member, and no dependency
 ///   refresh per member (one for the whole sweep);
-/// - an Umbra armor choice per member (CR 702.89a): exactly two entries and
-///   four rebuilds per member, covering its consult, the answer's
-///   continuation and the chosen Aura's own destruction, and two dependency
-///   refreshes per choice (one when it is held, one when it is answered), each
-///   a single pass over the members that never enters the pipeline.
+/// - armor (CR 702.89a): three entries and five rebuilds per member, including
+///   the Aura's own outer destruction consult, and two blocking refreshes.
 #[test]
 fn staged_scheduler_consults_each_member_once() {
-    for (umbras, expected) in [(false, [2, 2, 0]), (true, [2, 4, 2])] {
+    for (umbras, expected) in [(false, [2, 2, 0]), (true, [3, 5, 2])] {
         let [w1, w2, w3] = [8, 16, 24].map(|n| wrath_work(n, umbras));
         let per_member = |pick: fn(&ReplacementWork) -> u64| {
             let first = (pick(&w2) - pick(&w1)) / 8;
@@ -2981,18 +2989,10 @@ fn a_dandan_staged_mass_return_gives_the_caster_the_cards_it_takes() {
 
 const REKNIT: &str = "Regenerate target permanent.";
 
-/// CR 701.19a + CR 702.89a + CR 616.1: P0's two Grizzly Bears each wear Hyena
-/// Umbra and Spider Umbra. Reknit ("Regenerate target permanent.") shields the
-/// first Hyena Umbra; Akroma's Vengeance ("Destroy all artifacts, creatures, and
-/// enchantments.") then consults that Aura, whose destruction the shield
-/// prevents (a staged `Prevented` terminal). P0 chooses to make the first
-/// Bear's choice first and picks Hyena Umbra's armor, which destroys that same
-/// Aura as part of its replacing action; the logical action now retains the
-/// Aura's departure as `Moved` while the second Bear's choice parks the run.
-/// That pause is a legitimate state: it saves, restores through the checked
-/// path and completes.
+/// CR 400.6 + CR 701.19a + CR 702.89a: Reknit's one decided regeneration
+/// protects the simultaneously destroyed Aura even after armor applies.
 #[test]
-fn a_prevented_aura_that_armor_later_destroys_still_saves_restores_and_completes() {
+fn a_regenerated_aura_still_saves_its_host_after_restore() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let bear_a = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
@@ -3029,14 +3029,21 @@ fn a_prevented_aura_that_armor_later_destroys_still_saves_restores_and_completes
     assert_eq!(
         asked_choice(&runner),
         (P0, bear_b),
-        "reach guard: the second Bear's choice parks the run after the first Aura moved"
+        "reach guard: the second Bear parks the run after the first Aura regenerated"
     );
     round_trip(&mut runner);
     choose_source(&mut runner, hyena_b);
     finish(&mut runner);
     assert_eq!(zone(&runner, bear_a), Zone::Battlefield);
     assert_eq!(zone(&runner, bear_b), Zone::Battlefield);
-    assert_eq!(zone(&runner, hyena_a), Zone::Graveyard);
+    assert_eq!(zone(&runner, hyena_a), Zone::Battlefield);
+    assert!(runner.state().objects[&hyena_a].tapped);
+    assert_eq!(attached_to(&runner, hyena_a), Some(bear_a));
+    assert!(!runner.state().objects[&hyena_a]
+        .replacement_definitions
+        .as_slice()
+        .iter()
+        .any(|replacement| replacement.shield_kind.is_shield() && !replacement.is_consumed));
     assert_eq!(zone(&runner, hyena_b), Zone::Graveyard);
 }
 
@@ -3339,4 +3346,210 @@ fn the_replacement_order_prompt_keeps_public_battlefield_members_for_every_viewe
         };
         assert_eq!(objects, vec![first, second]);
     }
+}
+
+/// CR 400.6 + CR 614.5 + CR 603.7b: Arrogant Bloodlord's two combat
+/// firings install separate end-of-combat destructions, not one population.
+///
+/// Complete Oracle, typed infrastructure (not a full-card parse claim):
+/// "Whenever this creature blocks or becomes blocked by a creature with power
+/// 1 or less, destroy this creature at end of combat."
+#[test]
+fn arrogant_bloodlords_second_end_of_combat_destruction_is_a_new_event() {
+    use engine::types::ability::{
+        AbilityDefinition, AbilityKind, Comparator, DelayedTriggerCondition, Effect, FilterProp,
+        PtStat, PtValueScope, QuantityExpr, TargetFilter, TriggerDefinition, TypeFilter,
+        TypedFilter,
+    };
+    use engine::types::events::GameEvent;
+    use engine::types::triggers::TriggerMode;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let trigger = TriggerDefinition::new(TriggerMode::BlocksOrBecomesBlocked)
+        .valid_card(TargetFilter::SelfRef)
+        .valid_target(TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::PtComparison {
+                stat: PtStat::Power,
+                scope: PtValueScope::Current,
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 1 },
+            }],
+        }))
+        .execute(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::AtNextPhase {
+                    phase: Phase::EndCombat,
+                },
+                effect: Box::new(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::Destroy {
+                        target: TargetFilter::SelfRef,
+                        cant_regenerate: false,
+                    },
+                )),
+                uses_tracked_set: false,
+            },
+        ));
+    let bloodlord = s
+        .add_creature(P0, "Arrogant Bloodlord", 4, 4)
+        .with_trigger_definition(trigger)
+        .id();
+    let aura = umbra(&mut s, P0, "Hyena Umbra", HYENA_UMBRA);
+    let alarm = s
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Raise the Alarm",
+            true,
+            "Create two 1/1 white Soldier creature tokens.",
+        )
+        .id();
+    let mut runner = s.build();
+    attach(&mut runner, aura, bloodlord);
+    engine::game::layers::flush_layers(runner.state_mut());
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    runner.cast(alarm).resolve();
+    let soldiers: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let o = &runner.state().objects[id];
+            o.is_token && o.card_types.subtypes.iter().any(|s| s == "Soldier")
+        })
+        .collect();
+    assert_eq!(soldiers.len(), 2);
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(bloodlord, engine::game::combat::AttackTarget::Player(P1))])
+        .unwrap();
+    // CR 508.2 + CR 117.4 + CR 509.1: blockers follow the attackers'
+    // priority window, not merely a phase label returned by the driver.
+    for _ in 0..4 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player, .. } if player == P1
+    ));
+    runner
+        .declare_blockers(&[(soldiers[0], bloodlord), (soldiers[1], bloodlord)])
+        .unwrap();
+    if matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+        engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+    }
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|e| e.source_id == bloodlord)
+            .count(),
+        2
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner
+            .state()
+            .delayed_triggers
+            .iter()
+            .filter(|d| d.source_id == bloodlord)
+            .count(),
+        2
+    );
+    let incarnation = runner.state().objects[&bloodlord].incarnation;
+    let mut events = vec![];
+    for _ in 0..4 {
+        events.extend(runner.combat_damage().events().iter().cloned());
+        if runner.state().phase == Phase::EndCombat {
+            break;
+        }
+        if let WaitingFor::AssignCombatDamage {
+            total_damage,
+            blockers,
+            ..
+        } = runner.state().waiting_for.clone()
+        {
+            assert_eq!(blockers.len(), 2);
+            events.extend(
+                runner
+                    .act(GameAction::AssignCombatDamage {
+                        mode: Default::default(),
+                        assignments: vec![
+                            (blockers[0].blocker_id, 1),
+                            (blockers[1].blocker_id, total_damage - 1),
+                        ],
+                        trample_damage: 0,
+                        controller_damage: 0,
+                    })
+                    .unwrap()
+                    .events,
+            );
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    if matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+        engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+    }
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|e| e.source_id == bloodlord)
+            .count(),
+        2
+    );
+    for _ in 0..4 {
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+        if runner.state().objects[&aura].zone == Zone::Graveyard {
+            break;
+        }
+    }
+    let reports = |events: &[GameEvent], id| {
+        events
+            .iter()
+            .filter(|e| {
+                matches!(e,
+        GameEvent::CreatureDestroyed { object_id, .. } if *object_id == id)
+            })
+            .count()
+    };
+    assert_eq!(reports(&events, aura), 1);
+    assert_eq!(reports(&events, bloodlord), 0);
+    assert_eq!(runner.state().objects[&bloodlord].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&bloodlord].incarnation, incarnation);
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|e| e.source_id == bloodlord)
+            .count(),
+        1
+    );
+    for _ in 0..4 {
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+        if runner.state().stack.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(runner.state().objects[&bloodlord].zone, Zone::Graveyard);
+    assert_eq!(reports(&events, bloodlord), 1);
+    assert_eq!(reports(&events, aura), 1);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().resolution_stack.is_empty());
 }

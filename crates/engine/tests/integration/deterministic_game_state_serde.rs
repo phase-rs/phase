@@ -535,6 +535,19 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         );
     }
 
+    // Lexical scratch is consumed before a pause; durable authority stays on members.
+    for field in ["settled", "created"] {
+        add_spec(
+            &mut specs,
+            game_state,
+            "ReplacementDestructionConsult",
+            None,
+            field,
+            "HashSet",
+            Classification::DeserializeOnlyOrRuntime,
+        );
+    }
+
     for (owner, field, shape) in [
         ("PublicStateDirty", "dirty_objects", "HashSet"),
         ("PublicStateDirty", "dirty_players", "HashSet"),

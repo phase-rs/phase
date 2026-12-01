@@ -863,9 +863,10 @@ fn accept_every_jinnie_prompt(
                     "each prompt names Jinnie's replacement: {candidates:?}"
                 );
                 assert!(
-                    seen.iter().any(
-                        |event| matches!(event, GameEvent::ReplacementApplied { source_id, .. } if *source_id == kalitas)
-                    ),
+                    seen.iter().any(|event| matches!(event, GameEvent::ReplacementApplied { source_id, .. } if *source_id == kalitas))
+                        || runner.state().resolution_stack.active_batch_delivery_or_post_replacement_child()
+                            .is_some_and(|owner| owner.deferred_events.iter().any(|event|
+                                matches!(event, GameEvent::ReplacementApplied { source_id, .. } if *source_id == kalitas))),
                     "Kalitas's replacement applied before this Jinnie prompt"
                 );
                 let result = runner

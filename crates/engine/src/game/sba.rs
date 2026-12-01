@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::game::functioning_abilities::static_kind_present;
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zone_pipeline::{
@@ -11,8 +12,10 @@ use crate::types::ability::{ControllerRef, FilterProp, TargetFilter, TypedFilter
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
-use crate::types::game_state::{GameState, WaitingFor};
-use crate::types::identifiers::ObjectId;
+use crate::types::game_state::{
+    GameState, ReplacementDestructionConsult, WaitingFor, ZoneChangeAnnouncement,
+};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
@@ -93,6 +96,8 @@ fn mid_resolution_entry_pauses_sba(state: &GameState) -> bool {
         && !matches!(state.waiting_for, WaitingFor::Priority { .. });
     paused_on_prompt
         || state.pending_replacement.is_some()
+        // CR 704.3 + CR 704.4: an unfinished retained event owns this check.
+        || state.resolution_stack.staged_batch_owners().next().is_some()
         || matches!(state.waiting_for, WaitingFor::ReturnAsAuraTarget { .. })
 }
 
@@ -530,6 +535,10 @@ fn run_state_based_action_iterations(
         // observers (Rot Wolf, Blood Artist) still trigger for each other.
         if any_performed && events.len() > iteration_events_start {
             zones::stamp_simultaneous_from_slice(state, &mut events[iteration_events_start..]);
+            crate::game::triggers::restamp_collected_occurrence_copies(
+                state,
+                &events[iteration_events_start..],
+            );
         }
 
         if !any_performed {
@@ -998,13 +1007,13 @@ pub(crate) fn move_to_graveyard_via_pipeline(
 /// CR 704.5f-h: Creature-death SBAs share a batch, while preserving whether
 /// each creature is put into a graveyard or destroyed.
 #[derive(Clone, Copy)]
-enum CreatureDeathSba {
+pub(crate) enum CreatureDeathSba {
     ZeroToughness(ObjectId),
     Destroy(ObjectId),
 }
 
 impl CreatureDeathSba {
-    fn object_id(self) -> ObjectId {
+    pub(crate) fn object_id(self) -> ObjectId {
         match self {
             Self::ZeroToughness(id) | Self::Destroy(id) => id,
         }
@@ -1085,7 +1094,21 @@ fn check_lethal_damage(
         .into_iter()
         .map(CreatureDeathSba::Destroy)
         .collect();
+    if to_die.is_empty() {
+        return;
+    }
     perform_creature_deaths(state, events, any_performed, &to_die);
+}
+
+/// CR 704.3 + CR 704.5f-h + CR 616.1: destruction includes outer and inner
+/// pause sources, while zero toughness is only a zone move.
+fn sba_death_may_pause(state: &GameState, death: CreatureDeathSba) -> bool {
+    match death {
+        CreatureDeathSba::Destroy(id) => replacement::destruction_may_pause(state, id, None, false),
+        CreatureDeathSba::ZeroToughness(id) => {
+            replacement::zone_move_may_pause(state, id, Zone::Graveyard)
+        }
+    }
 }
 
 fn perform_creature_deaths(
@@ -1094,6 +1117,9 @@ fn perform_creature_deaths(
     any_performed: &mut bool,
     to_die: &[CreatureDeathSba],
 ) {
+    if to_die.is_empty() {
+        return;
+    }
     // CR 704.3 + CR 614.6: zero-toughness and lethal-damage SBAs are
     // simultaneous. Consult every graveyard move (and, for lethal damage, its
     // destruction) while the complete co-dying set is still present, then
@@ -1103,25 +1129,55 @@ fn perform_creature_deaths(
     //
     // A replacement consult is not pure: applying an earlier one-shot can mark
     // it consumed before a later object surfaces a CR 616.1 ordering choice.
-    // Keep a transaction snapshot for this multi-object path and, on a pause,
-    // restore both state and emitted events before falling back to the safe
-    // sequential path below. There, every consumed replacement is delivered
-    // before the later prompt is parked; no approved move can be dropped.
+    // Retain a transaction snapshot; a pause rolls back state AND events
+    // before staging the complete population, including consumed one-shots.
     let co_dying_replacement_source = to_die.iter().any(|death| {
         state
             .objects
             .get(&death.object_id())
             .is_some_and(|obj| !obj.replacement_definitions.is_empty())
     });
-    if to_die.len() > 1 && co_dying_replacement_source {
+    if to_die.len() > 1
+        && co_dying_replacement_source
+        && !state.has_post_replacement_drain()
+        && to_die.iter().all(|death| {
+            state
+                .objects
+                .get(&death.object_id())
+                .is_some_and(|object| object.merged_components.is_empty())
+        })
+    {
         let snapshot = state.clone();
         let events_start = events.len();
         let mut deliveries: Vec<(ObjectId, Option<ObjectId>, Option<ApprovedZoneChange>, bool)> =
             Vec::with_capacity(to_die.len());
         let mut paused = false;
+        let outer_destructions = state
+            .replacement_destructions
+            .replace(ReplacementDestructionConsult::default());
 
         for &death in to_die {
+            if state.pending_replacement.is_some() {
+                paused = true;
+                break;
+            }
             let id = death.object_id();
+            // CR 400.6 + CR 702.89a: only new armor destruction supersedes an
+            // undecided member of this simultaneous check.
+            if death.is_destroy()
+                && snapshot.objects.get(&id).is_some_and(|object| {
+                    state
+                        .replacement_destructions
+                        .as_ref()
+                        .is_some_and(|destructions| {
+                            destructions
+                                .created
+                                .contains(&ObjectIncarnationRef::from_object(object))
+                        })
+                })
+            {
+                continue;
+            }
             if !death.is_destroy() {
                 let proposed =
                     ProposedEvent::zone_change(id, Zone::Battlefield, Zone::Graveyard, None);
@@ -1182,7 +1238,31 @@ fn perform_creature_deaths(
                     break;
                 }
             }
+            if let Some(object) = snapshot
+                .objects
+                .get(&id)
+                .filter(|object| object.has_keyword(&crate::types::keywords::Keyword::TotemArmor))
+            {
+                state
+                    .replacement_destructions
+                    .as_mut()
+                    .expect("co-dying consult owns context")
+                    .settled
+                    .insert(ObjectIncarnationRef::from_object(object));
+            }
         }
+        let destructions =
+            std::mem::replace(&mut state.replacement_destructions, outer_destructions)
+                .expect("co-dying consult owns output");
+        deliveries.retain(|(id, _, _, destroyed)| {
+            !*destroyed
+                || !snapshot.objects.get(id).is_some_and(|object| {
+                    destructions
+                        .created
+                        .contains(&ObjectIncarnationRef::from_object(object))
+                })
+        });
+        paused |= state.has_post_replacement_drain() || state.pending_replacement.is_some();
 
         if !paused {
             let mut performed_ids = Vec::with_capacity(deliveries.len());
@@ -1222,10 +1302,22 @@ fn perform_creature_deaths(
         events.truncate(events_start);
     }
 
-    // CR 701.19b: Route a single death (or a rolled-back, choice-bearing batch)
-    // through the replacement pipeline so regeneration shields can intercept
-    // destruction. The synchronous multi-object path above keeps co-dying
-    // replacement sources alive through all consultations.
+    // CR 704.3 + CR 616.1: retain the entire mixed population before a pause.
+    if to_die
+        .iter()
+        .copied()
+        .any(|death| sba_death_may_pause(state, death))
+    {
+        let ids: Vec<_> = to_die.iter().map(|death| death.object_id()).collect();
+        let group = crate::game::triggers::allocate_logical_zone_change_group(
+            state,
+            &ZoneChangeAnnouncement::all(&ids, Zone::Graveyard),
+        );
+        zone_pipeline::admit_staged_state_based_deaths(state, to_die, group, events);
+        *any_performed = true;
+        return;
+    }
+    // CR 701.19b: an unpausable death needs no retained owner.
     let mut performed_ids = Vec::new();
     for &death in to_die {
         let id = death.object_id();
@@ -1364,7 +1456,11 @@ fn perform_creature_deaths(
 /// CR 603.2c + CR 704.3: the simultaneous-departure stamp changes the
 /// event's payload without creating a second occurrence. Stamp exact claims
 /// from the deliveries along with their events.
-fn stamp_sba_departures(state: &mut GameState, events: &mut [GameEvent], performed: &[ObjectId]) {
+pub(crate) fn stamp_sba_departures(
+    state: &mut GameState,
+    events: &mut [GameEvent],
+    performed: &[ObjectId],
+) {
     let departed = zones::departed_subset(state, performed);
     if departed.len() < 2 {
         return;
@@ -1380,6 +1476,7 @@ fn stamp_sba_departures(state: &mut GameState, events: &mut [GameEvent], perform
         }
     }
     zones::mark_simultaneous_departures(events, &departed);
+    crate::game::triggers::restamp_collected_occurrence_copies(state, events);
 }
 
 /// CR 704.5j: A legendary permanent is exempt from the legend rule while a
@@ -3450,6 +3547,62 @@ mod tests {
         assert!(state.battlefield.contains(&id));
     }
 
+    /// CR 704.3 + CR 616.1: plain deaths cannot pause.
+    #[test]
+    fn sba_death_pause_predicate_is_false_without_a_replacement() {
+        let mut state = setup();
+        let id = create_creature(&mut state, CardId(1), PlayerId(0), "Grizzly Bears", 2, 2);
+        assert!(!sba_death_may_pause(&state, CreatureDeathSba::Destroy(id)));
+        assert!(!sba_death_may_pause(
+            &state,
+            CreatureDeathSba::ZeroToughness(id)
+        ));
+    }
+
+    /// CR 730.3: component delivery can pause without a parent replacement.
+    #[test]
+    fn sba_death_pause_predicate_sees_merged_component_batch() {
+        let mut state = setup();
+        let id = create_creature(&mut state, CardId(1), PlayerId(0), "Grizzly Bears", 2, 2);
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .merged_components
+            .push(ObjectId(999));
+        assert!(sba_death_may_pause(
+            &state,
+            CreatureDeathSba::ZeroToughness(id)
+        ));
+    }
+
+    /// CR 701.19a + CR 704.5g: regeneration replaces destruction, so reports none.
+    #[test]
+    fn sba_lethal_damage_with_regeneration_shield_is_staged_and_reports_nothing() {
+        let mut state = setup();
+        let id = create_creature(&mut state, CardId(1), PlayerId(0), "Grizzly Bears", 2, 2);
+        let object = state.objects.get_mut(&id).unwrap();
+        object.damage_marked = 2;
+        object.replacement_definitions.push(
+            ReplacementDefinition::new(ReplacementEvent::Destroy)
+                .valid_card(TargetFilter::SelfRef)
+                .regeneration_shield(),
+        );
+        let mut events = Vec::new();
+        let ((), work) = replacement::measure_replacement_work(|| {
+            check_state_based_actions(&mut state, &mut events)
+        });
+        assert_eq!(work.destroy_stagings, 1);
+        assert!(state.battlefield.contains(&id));
+        assert_eq!(state.objects[&id].damage_marked, 0);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, GameEvent::Regenerated { object_id } if *object_id == id)));
+        assert!(!events.iter().any(
+            |e| matches!(e, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == id)
+        ));
+    }
+
     #[test]
     fn sba_legend_rule_presents_choice() {
         let mut state = setup();
@@ -4856,6 +5009,7 @@ mod tests {
             },
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: Vec::new(),
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),
@@ -5040,6 +5194,7 @@ mod tests {
             },
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: Vec::new(),
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),
