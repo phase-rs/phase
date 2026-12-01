@@ -5073,6 +5073,10 @@ mod per_player_conditional_prohibition_tests {
 
     #[test]
     fn leading_if_non_controller_subjects_decline() {
+        // Synthetic boundary cases: no printed card has these exact subject
+        // permutations; Prahv is the nearest printed leading-if witness. These
+        // strings test parser ownership/rejection, not card support, and keep
+        // non-controller clauses from being weakened into unconditional rules.
         // Positive reach guard: the Prahv-shaped controller subject still
         // reaches this parser and lowers successfully.
         let supported = "If you cast a spell this turn, you can't cast spells.";

@@ -54492,6 +54492,27 @@ fn parse_effect_chain_ir_body(
             (Some(reflexive), None) => Some(reflexive),
             (None, None) => None,
         };
+        // CR 608.2c + CR 509.1b: the generic effect parser has already peeled
+        // a leading condition before it dispatches the body. If the body is a
+        // bare `it can't attack/block` restriction with no proven parent target,
+        // fail closed here; otherwise the subject parser would lower only the
+        // terminal predicate as an unconditional SelfRef static. A conditional
+        // body with a real chain referent remains eligible for normal parsing.
+        let unbound_conditional_combat = if condition.is_some() {
+            subject::is_unbound_conditional_combat_restriction(&text)
+        } else {
+            conditions::split_leading_conditional(normalized_text)
+                .is_some_and(|(_, body)| subject::is_unbound_conditional_combat_restriction(&body))
+        };
+        if !instead_parent_target_available && unbound_conditional_combat {
+            unimplemented_clause(
+                &mut builder,
+                "unbound_conditional_combat_restriction",
+                normalized_text,
+                chunk.boundary_after,
+            );
+            continue;
+        }
         // CR 608.2c + CR 611.2a: "If you do, it gains <modifications>" after the
         // chain's most recent clause granted the cast is the same
         // gains-modifications rider in its gate form (The Mysterious Sphere's

@@ -1001,6 +1001,17 @@ pub(crate) fn parse_static_line_inner(
     if let Some(def) = parse_per_player_conditional_prohibition(&tp, &text) {
         return Some(def);
     }
+    // A leading-if combat restriction whose subject is not the controller is
+    // not owned by the generic subject-combat parser. Decline it here so a
+    // failed subject parse cannot turn a conditional printed clause into an
+    // unconditional SelfRef restriction (Unstickerify is the printed witness).
+    let (leading_condition, leading_body) = split_leading_if_gate(&tp);
+    if leading_condition.is_some()
+        && (nom_primitives::scan_contains(leading_body.lower, "can't attack")
+            || nom_primitives::scan_contains(leading_body.lower, "can't block"))
+    {
+        return None;
+    }
     if let Some(def) = parse_every_creature_type_static(&tp, &text) {
         return Some(def);
     }

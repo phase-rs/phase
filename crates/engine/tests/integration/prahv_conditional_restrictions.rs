@@ -181,8 +181,15 @@ fn attack_before_cast_restricts_only_the_controller_casts() {
         .declare_attackers(&[(controller_creature, AttackTarget::Player(P1))])
         .expect("the controller's creature must be declared through combat");
 
+    let mut controller_priority_state = runner.state().clone();
+    controller_priority_state.waiting_for = WaitingFor::Priority { player: P0 };
+    // CR 500.4: mana empties when the precombat-main step ends. Restore real
+    // mana in P0's post-declaration priority window so this negative query is
+    // discriminating for Prahv rather than for affordability.
+    controller_priority_state.players[P0.0 as usize].mana_pool =
+        ManaPool::from_units(white_mana(2));
     assert!(
-        !can_cast_object_now(runner.state(), P0, controller_spell),
+        !can_cast_object_now(&controller_priority_state, P0, controller_spell),
         "the controller must not cast a spell after attacking with creatures"
     );
     let mut opponent_priority_state = runner.state().clone();

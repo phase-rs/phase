@@ -26461,6 +26461,37 @@ fn unsupported_leading_if_attack_restriction_does_not_become_unconditional() {
     );
 }
 
+/// Unstickerify's exact Oracle text must not lower its enchanted-permanent
+/// leading-if restriction to unconditional SelfRef combat statics. The printed
+/// line is the nearest real witness for the non-controller subject boundary;
+/// the unsupported conditional clause remains an honest parser gap.
+#[test]
+fn unstickerify_does_not_make_its_conditional_combat_clause_unconditional() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Enchant permanent\nIf enchanted permanent isn't a stickered playtest card, it can't attack or block.\nIf enchanted permanent is a stickered playtest card, treat it as the card beneath its sticker. If it's unclear without peeling the sticker, treat it as a Wastes. (Mystery Booster playtest cards count as stickered.)",
+        "Unstickerify",
+        &[],
+        &["Enchantment".to_string(), "Aura".to_string()],
+        &[],
+    );
+    assert!(
+        !parsed.abilities.iter().any(|ability| {
+            matches!(
+                ability.effect.as_ref(),
+                Effect::GenericEffect {
+                    static_abilities,
+                    ..
+                } if static_abilities.iter().any(|def| matches!(
+                    def.mode,
+                    StaticMode::CantAttack | StaticMode::CantBlock
+                ))
+            )
+        }),
+        "Unstickerify's conditional combat clause must not become unconditional: {:?}",
+        parsed.abilities
+    );
+}
+
 // --- Group A: Enchanted land type changes ---
 
 #[test]
