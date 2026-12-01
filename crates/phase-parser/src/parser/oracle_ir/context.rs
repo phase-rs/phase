@@ -343,6 +343,13 @@ impl TriggerZoneChangeProvenance {
     }
 }
 
+/// The demonstrative nouns supported by the departure counter-count grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepartureSubjectNoun {
+    Creature,
+    Permanent,
+}
+
 /// Parser-only provenance: which objects the enclosing trigger's CONDITION
 /// names, as classified from that condition's parsed `TriggerDefinition` and
 /// its text (`oracle_trigger::trigger_condition_objects`).
@@ -1373,6 +1380,11 @@ pub struct ParseContext {
     /// reads "it" as the ability's own object only under `SourceOnly`. See
     /// [`TriggerConditionObjects`].
     pub trigger_condition_objects: TriggerConditionObjects,
+
+    /// The singular noun named by a proven battlefield-departure trigger.
+    pub departure_subject_noun: Option<DepartureSubjectNoun>,
+    /// Whether earlier instructions in this trigger body declared an object target.
+    pub prior_trigger_body_object_target: bool,
     /// CR 608.2k: the owner a possessive PRONOUN ("its"/"his"/"her"/"their")
     /// characteristic binds to while this context is active. Set ONLY by
     /// quantity interpreters parsing a clause whose subject position is known:
@@ -1463,17 +1475,21 @@ impl ParseContext {
         self.diagnostics.push(d);
     }
 
-    /// CR 608.2c: a context carrying only the caller's player
-    /// antecedents — the fields `player_antecedents` reads for "that player" /
-    /// "they" — for a sub-parse that must bind an anaphoric controller phrase the
-    /// way its caller would, without re-reading object anaphors (`subject`,
-    /// `object_pronoun_ref`, …) or inheriting any other caller state.
+    pub(crate) fn departure_subject_noun(&self) -> Option<DepartureSubjectNoun> {
+        self.departure_subject_noun
+            .filter(|_| !self.prior_trigger_body_object_target)
+    }
+
+    /// CR 608.2c: carry the caller's player antecedents and the proven singular
+    /// departure noun for the counter-threshold grammar. Do not carry the
+    /// caller's general object anaphors or other mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
             relative_player_scope: self.relative_player_scope.clone(),
             declared_player_scope: self.declared_player_scope.clone(),
             prior_player_declaration: self.prior_player_declaration,
             trigger_condition_scope: self.trigger_condition_scope,
+            departure_subject_noun: self.departure_subject_noun(),
             ..Self::default()
         }
     }
@@ -1533,6 +1549,7 @@ impl ParseContext {
             // enclosing condition, so that condition's object classification
             // does not describe it.
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
+            departure_subject_noun: None,
             ..self.clone()
         }
     }
@@ -1551,6 +1568,7 @@ impl ParseContext {
     /// the chunk's own context, whose other state that chunk keeps.
     pub fn enter_delayed_trigger_body(&mut self) {
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
+        self.departure_subject_noun = None;
     }
 
     /// CR 608.2c + CR 608.2k: the binding a bare "that spell" anaphor takes here.

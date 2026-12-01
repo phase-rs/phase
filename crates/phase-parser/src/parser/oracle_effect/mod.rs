@@ -33608,6 +33608,47 @@ fn fixed_slot_count(spec: &MultiTargetSpec) -> Option<usize> {
     }
 }
 
+/// CR 115.1d + CR 608.2c: an earlier object declaration can compete with the
+/// departure noun even when an intervening clause stops the nearest-antecedent walk.
+fn clause_declares_object_target(clause: &ClauseIr) -> bool {
+    fn declares_object(effect: &Effect) -> bool {
+        use std::ops::ControlFlow;
+
+        crate::types::ability_visit::visit_own_resolution_effects(effect, &mut |effect| {
+            if crate::types::ability::effect_stack_target_declaration_matching(
+                effect,
+                || false,
+                || false,
+                &|filter| !filter.is_context_ref() && !filter_names_only_players(filter),
+            ) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
+    fn ability_declares_object(ability: &AbilityDefinition) -> bool {
+        declares_object(&ability.effect)
+            || ability
+                .sub_ability
+                .as_deref()
+                .is_some_and(ability_declares_object)
+            || ability
+                .else_ability
+                .as_deref()
+                .is_some_and(ability_declares_object)
+    }
+
+    declares_object(&clause.parsed.effect)
+        || clause
+            .parsed
+            .sub_ability
+            .as_deref()
+            .is_some_and(ability_declares_object)
+}
+
 /// CR 601.2c + CR 608.2c: the typed declared-slot registry for the clauses
 /// pushed so far (see [`DeclaredSlotRegistry`]). Walks each clause's head node
 /// and its compound `sub_ability` line in declared order — the order
@@ -53647,6 +53688,10 @@ fn parse_effect_chain_ir_body(
     // while the pre-loop special-case IR builders above still observe the
     // caller's value. The pair is always reached — the loop body contains no
     // statement-level `return` — so no value can escape to the caller.
+    // CR 601.2c + CR 608.2k: a nested chain may clear its local target
+    // registry, but that cannot reinstate a departure referent shadowed by
+    // an enclosing clause's announced object.
+    let outer_prior_object_target = ctx.prior_trigger_body_object_target;
     let outer_declared_object_target = ctx.chain_declared_object_target.take();
     let outer_declared_slots = std::mem::take(&mut ctx.chain_declared_slots);
     // CR 608.2c + CR 601.2c: the enclosing chunk's plural-demonstrative antecedent;
@@ -53683,6 +53728,10 @@ fn parse_effect_chain_ir_body(
         // a stale antecedent for the next chunk.
         ctx.chain_declared_object_target = chain_declared_object_target(builder.clauses()).cloned();
         ctx.chain_declared_slots = chain_declared_slot_registry(builder.clauses());
+        if ctx.departure_subject_noun.is_some() {
+            ctx.prior_trigger_body_object_target = outer_prior_object_target
+                || builder.clauses().iter().any(clause_declares_object_target);
+        }
         // CR 608.2c + CR 601.2c: "those creatures" names the nearest announced
         // creature-target set, reassigned per chunk like the slot registry.
         ctx.plural_demonstrative_object_ref =
@@ -57168,6 +57217,8 @@ fn parse_effect_chain_ir_body(
             // kinds-census pronoun gate reads it. Spelled for the same reason
             // as `trigger_zone_change`.
             trigger_condition_objects: ctx.trigger_condition_objects,
+            departure_subject_noun: ctx.departure_subject_noun,
+            prior_trigger_body_object_target: ctx.prior_trigger_body_object_target,
             // CR 701.38a + CR 608.2c: a caller-bound count belongs to the first
             // chunk's count position only; later chunks read their own text.
             caller_bound_count: ctx.caller_bound_count.take(),
@@ -60457,6 +60508,7 @@ fn parse_effect_chain_ir_body(
     // `take()` immediately above the loop; this line is the reason no chain's
     // declared-object-target fact can escape to its caller.
     ctx.chain_declared_object_target = outer_declared_object_target;
+    ctx.prior_trigger_body_object_target = outer_prior_object_target;
     ctx.chain_declared_slots = outer_declared_slots;
     // CR 608.2c + CR 601.2c: pairs with the `outer_plural_demonstrative` take above.
     ctx.plural_demonstrative_object_ref = outer_plural_demonstrative;
