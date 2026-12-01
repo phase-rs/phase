@@ -46,7 +46,7 @@ import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResol
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
-import { formatLifeReadout, lifeReadout } from "../hooks/useDisplayedLife.ts";
+import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../components/card/CardTextReference.tsx";
 import { useGameViewportLock } from "../hooks/useGameViewportLock.ts";
@@ -3157,13 +3157,16 @@ function GameOverScreen({
   const seatKnown = localSeat !== null;
   const activePlayerId = localSeat ?? PLAYER_ID;
 
+  // Horde-aware: a seat with no life total shows its remaining library ("Library
+  // (N cards)"), never the frozen `life` field, which would read as a real total.
+  const formatLibrary = (count: number) => t("zone.libraryCount", { count });
   const playerLife = gameState && seatKnown
-    ? formatLifeReadout(lifeReadout(gameState, activePlayerId))
+    ? seatClockText(gameState, activePlayerId, formatLibrary)
     : null;
   const opponentId = seatKnown ? players?.find((p) => p.id !== activePlayerId)?.id : undefined;
   const opponentLife =
     gameState && seatKnown && opponentId !== undefined
-      ? formatLifeReadout(lifeReadout(gameState, opponentId))
+      ? seatClockText(gameState, opponentId, formatLibrary)
       : null;
 
   const isVictory = seatKnown && winner === activePlayerId;

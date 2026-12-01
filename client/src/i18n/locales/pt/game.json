@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Jogador — {{life}} de vida)",
     "playerTargetProjected": "{{name}} (Jogador — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Jogador — {{life}} → {{projectedLife}} · Letal)",
+    "hordeTarget": "{{name}} (Horda — {{library}} cartas)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Batalha)",
     "you": "Você",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "libraryLabel": "CARTAS",
-    "libraryTooltip": "A Horda não tem total de vidas. Dano e perda de vida fazem com que ela moa o próprio grimório — ela é derrotada quando seu grimório acaba, então este número é seu verdadeiro relógio."
+    "libraryTooltip": "A Horda não tem total de vida — o dano faz com que ela moa seu grimório. A Horda perde quando seus grimórios estão vazios e ela não controla criaturas (este deck: {{library}} cartas, {{creatures}} criaturas).",
+    "creaturesLeft_one": "{{count}} criatura restante",
+    "creaturesLeft_few": "{{count}} criaturas restantes",
+    "creaturesLeft_many": "{{count}} criaturas restantes",
+    "creaturesLeft_other": "{{count}} criaturas restantes"
   },
   "phaseStop": {
     "untapLabel": "Etapa de desvirar",

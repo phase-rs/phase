@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Gracz — {{life}} życia)",
     "playerTargetProjected": "{{name}} (Gracz — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Gracz — {{life}} → {{projectedLife}} · Śmiertelne)",
+    "hordeTarget": "{{name}} (Horda — {{library}} kart)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Bitwa)",
     "you": "Ty",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
     "libraryLabel": "KARTY",
-    "libraryTooltip": "Horda nie ma punktów życia. Obrażenia i utrata życia zamiast tego mielą jej bibliotekę — zostaje pokonana, gdy skończą się jej karty, więc ta liczba to jej prawdziwy zegar."
+    "libraryTooltip": "Horda nie ma punktów życia — obrażenia zamiast tego mielą jej bibliotekę. Horda przegrywa, gdy jej biblioteki są puste i nie kontroluje żadnych stworów (ta talia: {{library}} kart, {{creatures}} stworów).",
+    "creaturesLeft_one": "pozostał {{count}} stwór",
+    "creaturesLeft_few": "pozostałe {{count}} stwory",
+    "creaturesLeft_many": "pozostało {{count}} stworów",
+    "creaturesLeft_other": "pozostało {{count}} stwora"
   },
   "phaseStop": {
     "untapLabel": "Krok odwracania",

@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Jugador — {{life}} vidas)",
     "playerTargetProjected": "{{name}} (Jugador — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Jugador — {{life}} → {{projectedLife}} · Letal)",
+    "hordeTarget": "{{name}} (Horda — {{library}} cartas)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Batalla)",
     "you": "Tú",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "libraryLabel": "CARTAS",
-    "libraryTooltip": "La Horda no tiene total de vidas. El daño y la pérdida de vidas la hacen descartar cartas de su biblioteca en su lugar: es derrotada cuando su biblioteca se agota, así que este número es su verdadero reloj."
+    "libraryTooltip": "La Horda no tiene total de vidas — el daño hace que muela su biblioteca en su lugar. La Horda pierde cuando sus bibliotecas están vacías y no controla criaturas (este mazo: {{library}} cartas, {{creatures}} criaturas).",
+    "creaturesLeft_one": "{{count}} criatura restante",
+    "creaturesLeft_few": "{{count}} criaturas restantes",
+    "creaturesLeft_many": "{{count}} criaturas restantes",
+    "creaturesLeft_other": "{{count}} criaturas restantes"
   },
   "phaseStop": {
     "untapLabel": "Paso de enderezar",

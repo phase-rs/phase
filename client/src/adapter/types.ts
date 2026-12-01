@@ -2367,10 +2367,11 @@ export interface Player {
    * Engine-derived: this seat has NO life total, so `life` is meaningless for it
    * and must not be presented as a resource. True only for the Horde seat in a
    * `Horde` game — damage and life loss are redirected into milling its library,
-   * and it is defeated when that library runs out.
+   * and the Horde loses when its libraries are empty AND it controls no
+   * creatures (an empty library alone does NOT end the game).
    *
-   * Render the seat's library count instead (see `LifeTotal`). Never infer this
-   * from format/archenemy on the client; the engine publishes it.
+   * Render the shared defeat-clock instead (see `HordeClockReadout`). Never
+   * infer this from format/archenemy on the client; the engine publishes it.
    */
   has_no_life_total?: boolean;
   poison_counters: number;
@@ -4299,6 +4300,14 @@ export interface HordeView {
   horde_seat_ids?: PlayerId[];
   hero_player_ids?: PlayerId[];
   deployed_boss_ids?: ObjectId[];
+  /**
+   * Per-Horde-seat phased-in creature census, keyed by player id; sparse — a
+   * Horde seat with no phased-in creatures has no entry, and the key is
+   * omitted when no Horde seat controls one. Read it through
+   * `hordeCreatureCount`. Mirrors
+   * `engine::game::derived_views::HordeView::creature_counts`.
+   */
+  creature_counts?: Record<string, number>;
 }
 
 /** Mirrors `engine::analysis::resource::ObjectClass` (unit variants → strings). */

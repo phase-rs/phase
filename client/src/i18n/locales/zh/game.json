@@ -216,6 +216,7 @@
     "playerTarget": "{{name}}（牌手 —— {{life}}点生命）",
     "playerTargetLethal": "{{name}}（牌手 —— {{life}} → {{projectedLife}} · 致命）",
     "playerTargetProjected": "{{name}}（牌手 —— {{life}} → {{projectedLife}}）",
+    "hordeTarget": "{{name}}（Horde —— {{library}}张牌）",
     "removeOne": "从{{label}}移除一个",
     "resetAssignments": "重置",
     "restoreDialog": "恢复对话框",
@@ -1894,7 +1895,11 @@
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "libraryLabel": "CARDS",
-    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
+    "libraryTooltip": "Horde没有生命总值——伤害改为磨其牌库。当Horde牌库为空且未操控生物时落败（此套牌：{{library}}张牌，{{creatures}}个生物）。",
+    "creaturesLeft_one": "剩余{{count}}个生物",
+    "creaturesLeft_few": "剩余{{count}}个生物",
+    "creaturesLeft_many": "剩余{{count}}个生物",
+    "creaturesLeft_other": "剩余{{count}}个生物"
   },
   "log": {
     "abilityActivated": "异能已起动（来源 {{sourceId}}）",
