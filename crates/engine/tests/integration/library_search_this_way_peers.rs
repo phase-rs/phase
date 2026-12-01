@@ -50,7 +50,9 @@ use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization, WaitingFor};
+use engine::types::game_state::{
+    PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -450,6 +452,10 @@ fn round_trip(runner: &GameRunner) -> GameRunner {
 
 #[derive(Debug)]
 struct MerchantObs {
+    /// The Food activation and the merchant's sacrifice trigger both went on
+    /// the stack. Nothing else on this board triggers, so two pushes after
+    /// the activation mean the merchant triggered.
+    triggered: bool,
     optional_offered: bool,
     /// Some(true/false) once the engine accepted the decision action.
     decision: Option<bool>,
@@ -564,6 +570,7 @@ fn run_synthetic_merchant_case(
         "the cast synthetic merchant is on the battlefield"
     );
     let food = food_on_battlefield(&runner);
+    let activation_start = events.len();
 
     // The Food's printed "{2}, {T}, Sacrifice this token: You gain 3 life." is
     // ability 0 of the predefined token. The sacrifice is an object cost paid
@@ -580,6 +587,7 @@ fn run_synthetic_merchant_case(
         WaitingFor::OptionalEffectChoice { player: P0, .. }
     );
     let mut obs = MerchantObs {
+        triggered: false,
         optional_offered,
         decision: None,
         search_offered: false,
@@ -624,6 +632,11 @@ fn run_synthetic_merchant_case(
         settle_to_priority(&mut runner, &mut events);
     }
 
+    obs.triggered = events[activation_start..]
+        .iter()
+        .filter(|event| matches!(event, GameEvent::StackPushed { .. }))
+        .count()
+        == 2;
     obs.searched = count_action(&events, PlayerActionKind::SearchedLibrary);
     obs.shuffles = count_action(&events, PlayerActionKind::ShuffledLibrary);
     obs.merchant_to_library = 0;
@@ -732,6 +745,10 @@ fn synthetic_cabbage_merchant_muzzled_library_keeps_it_on_the_battlefield() {
     // offered. The merchant stays on the battlefield because no search occurred.
     let o = run_synthetic_merchant_case(true, false, true);
     assert!(
+        o.triggered,
+        "reach guard: the Food sacrifice triggered the merchant: {o:?}"
+    );
+    assert!(
         !o.optional_offered,
         "the prohibited may-search is skipped: {o:?}"
     );
@@ -824,15 +841,23 @@ fn pathmaker_mana_pool() -> Vec<ManaUnit> {
 
 /// Cast the printed Vehicle from hand (CR 601) and pass priority until its ETB
 /// may-search parks at `OptionalEffectChoice` or the trigger settles at priority.
-fn cast_pathmaker_to_may_search(runner: &mut GameRunner, pathmaker: ObjectId) -> Vec<GameEvent> {
+fn cast_pathmaker_to_may_search(
+    runner: &mut GameRunner,
+    pathmaker: ObjectId,
+) -> (Vec<GameEvent>, bool) {
     let mut events = Vec::new();
+    let mut triggered = false;
     runner.cast(pathmaker).commit();
     for _ in 0..16 {
+        triggered |= runner.state().stack.iter().any(|entry| {
+            entry.source_id == pathmaker
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        });
         if matches!(
             runner.state().waiting_for,
             WaitingFor::OptionalEffectChoice { player: P0, .. }
         ) {
-            return events;
+            return (events, triggered);
         }
         assert!(
             matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
@@ -840,7 +865,7 @@ fn cast_pathmaker_to_may_search(runner: &mut GameRunner, pathmaker: ObjectId) ->
             runner.state().waiting_for
         );
         if runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty() {
-            return events;
+            return (events, triggered);
         }
         let result = runner
             .act(GameAction::PassPriority)
@@ -852,6 +877,8 @@ fn cast_pathmaker_to_may_search(runner: &mut GameRunner, pathmaker: ObjectId) ->
 
 #[derive(Debug)]
 struct PathmakerObs {
+    /// The Vehicle's ETB trigger went on the stack.
+    triggered: bool,
     optional_offered: bool,
     search_offered: bool,
     searched: usize,
@@ -875,7 +902,7 @@ fn run_pathmaker_case(found_name: &str, accept: bool, muzzled: bool) -> Pathmake
     scenario.with_mana_pool(P0, pathmaker_mana_pool());
     let mut runner = scenario.build();
 
-    let mut events = cast_pathmaker_to_may_search(&mut runner, pathmaker);
+    let (mut events, triggered) = cast_pathmaker_to_may_search(&mut runner, pathmaker);
     let optional_offered = matches!(
         runner.state().waiting_for,
         WaitingFor::OptionalEffectChoice { player: P0, .. }
@@ -942,6 +969,7 @@ fn run_pathmaker_case(found_name: &str, accept: bool, muzzled: bool) -> Pathmake
     });
 
     PathmakerObs {
+        triggered,
         optional_offered,
         search_offered,
         searched,
@@ -1071,6 +1099,10 @@ fn guidelight_pathmaker_declining_the_may_search_does_not_search_or_shuffle() {
 #[test]
 fn guidelight_pathmaker_muzzled_search_does_not_shuffle() {
     let o = run_pathmaker_case(PATHMAKER_SMALL_ARTIFACT, true, true);
+    assert!(
+        o.triggered,
+        "reach guard: the Vehicle's ETB triggered: {o:?}"
+    );
     assert!(
         !o.optional_offered,
         "the prohibited ETB may-search is skipped: {o:?}"
