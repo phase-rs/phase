@@ -23,6 +23,7 @@ const nativeDefaults = envelope.data.state;
 // Both the restored object and database carry the printed keyword. The real
 // WASM projection, not an injected derived map, must publish the Enchant badge.
 const enchantLand = { Enchant: { type: "Typed", type_filters: ["Land"], controller: null, properties: [] } };
+const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Artifact"], controller: "Opponent", properties: [] } };
 type ReviewScene = "stack" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
@@ -45,7 +46,7 @@ const invasionTrigger = {
   },
 };
 
-function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0) {
+function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: "lands" | "support" = "lands") {
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
   const objects = [
     boardObject("forest", 1, 0, "Hand"),
@@ -55,17 +56,18 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
         ...(scene === "combat" && seat === 1 ? { tapped: true } : {}),
       })),
-    ...opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
+    ...(attachmentZone === "support" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
       ...(scene === "tapped" ? { tapped: true } : {}),
-      attachments: Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index),
-    })),
+      attachments: attachmentZone === "lands" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
+    }))),
     ...opponents.flatMap((seat) => Array.from({ length: auraCount }, (_, index) =>
-      boardObject("wild growth", 150 + seat * 10 + index, seat, "Battlefield", {
-        attached_to: { type: "Object", data: 110 + seat },
+      boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
+        attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
       }))),
     ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel") && !withBattle ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
+        attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
       }))),
     ...(withBattle ? opponents.map((seat) => boardObject("invasion of kamigawa", 130 + seat, seat, "Battlefield", {
       ...(scene ? { chosen_attributes: [{ type: "Player", value: 0 }] } : {}),
@@ -120,6 +122,13 @@ const database = {
     oracle_text: "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.",
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [enchantLand],
   },
+  "relic bind": {
+    name: "Relic Bind", mana_cost: { type: "Cost", generic: 2, shards: ["Blue"] },
+    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "Enchant artifact an opponent controls\nWhenever enchanted artifact becomes tapped, choose one —\n• This Aura deals 1 damage to target player or planeswalker.\n• Target player gains 1 life.",
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [enchantOpponentArtifact],
+  },
   "darksteel citadel": {
     name: "Darksteel Citadel", mana_cost: { type: "NoCost" },
     card_type: { supertypes: [], core_types: ["Artifact", "Land"], subtypes: [] },
@@ -172,6 +181,7 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "invasion of kamigawa": { cardId: 4, color: ["Blue"] },
   "wild growth": { cardId: 5, color: ["Green"] },
   "darksteel citadel": { cardId: 6, color: [] },
+  "relic bind": { cardId: 7, color: ["Blue"] },
 };
 
 function boardObject(
@@ -208,18 +218,20 @@ const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, inde
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
+  attachmentZone = "lands", collapsedZone, summaryScale,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic";
   motion?: "normal" | "reduced";
   auraCount?: number;
+  attachmentZone?: "lands" | "support"; collapsedZone?: "lands" | "support"; summaryScale?: number;
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -229,13 +241,17 @@ async function loadBoard(page: Page, {
         battlefieldCardDisplay: display, tapRotation,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
         ...(scene ? { priorityPassingMode: "FullControl" } : {}),
-        ...(bands ? { flexLayout: { gridBands: bands } } : {}),
+        ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
+        ...(bands || summaryScale !== undefined ? { flexLayout: {
+          ...(bands ? { gridBands: bands } : {}),
+          ...(summaryScale !== undefined ? { scales: { summaryTile: summaryScale } } : {}),
+        } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene, auraCount)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene, auraCount, attachmentZone)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
 }
@@ -526,6 +542,122 @@ async function expectDefault4KBands(page: Page) {
   })).toBeLessThan(0.6);
 }
 
+async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
+  await page.setViewportSize({ width: 1920, height: 600 });
+  const summaryScale = zone === "lands" ? 1 : 1.25;
+  await loadBoard(page, {
+    seats: 2, scene: zone === "lands" ? "tap-animation" : "access",
+    display: "full_card", tapRotation: "classic", cardSize: "medium",
+    auraCount: 1, attachmentZone: zone, collapsedZone: zone, summaryScale,
+    bands: { top: { pct: 30, pxCap: 1000 }, bottom: { pct: 30, pxCap: 1000 } },
+  });
+  await expect.poll(() => page.evaluate(() =>
+    Number(document.documentElement.style.getPropertyValue("--card-size-scale")),
+  )).toBe(1);
+  expect(await page.evaluate((zone) => {
+    const saved: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
+    if (!saved || typeof saved !== "object" || !("state" in saved)
+      || !saved.state || typeof saved.state !== "object") throw new Error("No saved preferences");
+    return ["cardSize", "battlefieldCardDisplay", "tapRotation", zone === "lands" ? "collapseLands" : "collapseSupport"]
+      .map((key) => Reflect.get(saved.state as object, key));
+  }, zone)).toEqual(["medium", "full_card", "classic", "on"]);
+  const grid = page.getByTestId("player-area-0")
+    .locator('xpath=ancestor::*[contains(@style, "grid-template-rows")][1]');
+  await expect.poll(() => grid.evaluate((element) => {
+    const css = getComputedStyle(element);
+    const height = element.getBoundingClientRect().height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+    const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
+    return Math.max(Math.abs(rows[0] - height * 0.3), Math.abs(rows[2] - height * 0.3));
+  })).toBeLessThan(0.6);
+  const area = page.getByTestId("player-area-1");
+  const rows = area.locator("[data-opponent-rows-scroller]");
+  const cell = area.locator(`[data-debug-label="${zone === "lands" ? "Lands" : "Support"}"]`);
+  const summary = cell.getByRole("button", { name: new RegExp(`^Open ${zone} drawer`) });
+  const label = summary.getByText(zone === "lands" ? "Lands" : "Support", { exact: true });
+  const hostId = zone === "lands" ? 111 : 121;
+  const host = area.locator(`[data-permanent-card="${hostId}"]`);
+  await expect(host).toHaveCount(0); // The zone is genuinely collapsed.
+  await summary.click();
+  const drawer = page.getByRole("dialog", { name: zone === "lands" ? "Lands (1)" : "Support (1)", exact: true });
+  await expect(drawer).toBeVisible();
+  const drawerHost = drawer.locator(`[data-permanent-card="${hostId}"]`);
+  const aura = drawerHost.locator('[data-permanent-card="160"]');
+  await expect(aura).toBeVisible();
+  await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+  await page.waitForTimeout(1200); // Settle layout before measuring either surface.
+  const bandHeight = (await rows.boundingBox())!.height;
+  expect(bandHeight).toBeGreaterThan(20);
+  expect(bandHeight).toBeLessThan(100);
+  const drawerSize = await drawerHost.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
+    return { height: element.offsetHeight, scale: element.getBoundingClientRect().width / element.offsetWidth };
+  });
+  expect(drawerSize.height - bandHeight, "real card footprint exceeds the constrained inline band").toBeGreaterThan(10);
+  expect(drawerSize.scale, "portaled cards do not inherit inline fitting").toBeCloseTo(1, 1);
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  const expectSummarySize = async () => {
+    await page.waitForTimeout(1200);
+    const painted = await label.evaluate((element) => {
+      if (!(element instanceof HTMLElement)) throw new Error("Not a summary label");
+      return {
+        font: parseFloat(getComputedStyle(element).fontSize),
+        scale: element.getBoundingClientRect().height / element.offsetHeight,
+      };
+    });
+    expect(painted.font).toBe(10);
+    // At the reviewed head the real Aura's fit shrinks this 10px label, not
+    // just cards. Check painted size AFTER proving the attachment/band premise.
+    expect(painted.font * painted.scale, "collapsed label retains its configured painted font size").toBeCloseTo(10 * summaryScale, 1);
+    const buttonScale = await summary.evaluate((element) => {
+      if (!(element instanceof HTMLElement)) throw new Error("Not a summary button");
+      const rect = element.getBoundingClientRect();
+      return { x: rect.width / element.offsetWidth, y: rect.height / element.offsetHeight };
+    });
+    expect(buttonScale.x).toBeCloseTo(summaryScale, 1);
+    expect(buttonScale.y).toBeCloseTo(summaryScale, 1);
+  };
+  await expectSummarySize();
+  const setCollapse = async (mode: "Always on" | "Always off") => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Gameplay", exact: true }).click();
+    await settings.getByText(zone === "lands" ? "Collapse Lands" : "Collapse Support", { exact: true })
+      .locator("..").getByRole("button", { name: mode, exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+  };
+  await setCollapse("Always off");
+  await expect(summary).toHaveCount(0);
+  await expect(host.locator('[data-permanent-card="160"] [data-keyword-badge]')).toHaveAttribute("title", /^Enchant/);
+  await page.waitForTimeout(1200);
+  await rows.evaluate((element) => { element.scrollTop = 0; });
+  await expect.poll(() => host.evaluate((element) => {
+    const row = element.closest("[data-opponent-paint-row]");
+    if (!(row instanceof HTMLElement)) throw new Error("No fitted inline row");
+    return Number(row.style.zoom);
+  })).toBeLessThan(0.8);
+  expect(await host.evaluate((element) => {
+    const row = element.closest("[data-opponent-paint-row]");
+    return row instanceof HTMLElement ? Number(row.style.zoom) : 0;
+  })).toBeGreaterThan(0);
+  await expect.poll(() => host.evaluate((element) => {
+    const band = element.closest("[data-opponent-rows-scroller]")?.getBoundingClientRect();
+    if (!band) throw new Error("No opponent scrollport");
+    return Math.max(...[element, ...Array.from(element.querySelectorAll("[data-permanent-card], [data-attachment-type-badge], [data-keyword-badge], button"))].map((face) => {
+      const rect = face.getBoundingClientRect();
+      return Math.max(band.top - rect.top, rect.bottom - band.bottom, band.left - rect.left, rect.right - band.right);
+    }));
+  })).toBeLessThan(0.6);
+  await setCollapse("Always on");
+  await expect(host).toHaveCount(0);
+  await expectSummarySize(); // Same mounted board; no stale fit after re-collapse.
+  await summary.click();
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator(`[data-permanent-card="${hostId}"] [data-permanent-card="160"]`)).toBeVisible();
+}
+
 for (const display of ["art_crop", "full_card"] as const) {
   for (const { tapRotation, auraCount } of (["mtga", "classic"] as const).flatMap((tapRotation) =>
     [0, 1, 2].map((auraCount) => ({ tapRotation, auraCount })))) {
@@ -692,6 +824,17 @@ for (const display of ["art_crop", "full_card"] as const) {
     // witness above; retain its live sweep and every attachment/support case.
     if (display === "full_card" && tapRotation === "mtga" && auraCount === 0) continue;
 
+    // Replace two weaker settled no-Aura duplicates; keep their live sweeps
+    // and every default-band attachment/oversized-group regression.
+    if (auraCount === 0 && ((display === "art_crop" && tapRotation === "mtga")
+      || (display === "full_card" && tapRotation === "classic"))) {
+      const zone = display === "art_crop" ? "lands" : "support";
+      test(`constrained focused board: collapsed ${zone} summary keeps configured size and opens its drawer`, async ({ page }) => {
+        await expectCollapsedSummary(page, zone);
+      });
+      continue;
+    }
+
     // Replace a weaker settled no-Aura duplicate with an oversized expanded
     // group; do not add another costly browser case. Its live zero-Aura sibling
     // above remains, along with every one/two-Aura transition.
@@ -743,7 +886,7 @@ for (const display of ["art_crop", "full_card"] as const) {
         // Run after the paint assertion: the maintainer-reviewed head must fail
         // on clipping first. The previous correction passes in Chromium but
         // leaves a CSS length/length expression that Firefox/WebKit reject.
-        const fittedRow = land.locator('xpath=ancestor::*[@data-debug-label="Lands"][1]');
+        const fittedRow = land.locator('xpath=ancestor::*[@data-opponent-paint-row="lands"][1]');
         const readZoom = () => fittedRow.evaluate((element) => {
           if (!(element instanceof HTMLElement)) throw new Error("Not a fitted row");
           return element.style.zoom;
@@ -772,7 +915,7 @@ for (const display of ["art_crop", "full_card"] as const) {
               expect(await land.evaluate((element, original) => element === original && original.isConnected, mounted)).toBe(true);
               expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
               const stability = await land.evaluateHandle((element) => {
-                const row = element.closest('[data-debug-label="Lands"]');
+                const row = element.closest('[data-opponent-paint-row="lands"]');
                 if (!(row instanceof HTMLElement)) throw new Error("Not a fitted row");
                 const viewport = element.closest("[data-opponent-rows-scroller]");
                 if (!viewport) throw new Error("No opponent scrollport");

@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -143,21 +143,69 @@ function MiddleRowCell({
   );
 }
 
-/** Resolve the footprint OUTSIDE the fitted row, in the same CSS variable context.
- * A descendant's used height can round differently under zoom and feed back into
- * the fit. Copy only variables; padding/zoom must not reach the measuring box. */
-function OpponentPaintProbe({ row, style }: { row: Exclude<MiddleCell, "command"> | "other"; style?: CSSProperties }) {
-  const variables = Object.fromEntries(Object.entries(style ?? {}).filter(([key]) => key.startsWith("--"))) as CSSProperties;
+/** Clearance and fitting belong to inline cards, never the zone's summary or
+ * portaled drawer. Mount this only after the zone decides to render its row. */
+function OpponentPaintRow({ row, style, heightFraction, children }: {
+  row: Exclude<MiddleCell, "command"> | "other";
+  style: CSSProperties;
+  heightFraction: number;
+  children: ReactNode;
+}) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const probeRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const fittedRow = rowRef.current;
+    const probe = probeRef.current;
+    const viewport = fittedRow?.closest("[data-opponent-rows-scroller]");
+    const area = viewport?.parentElement?.parentElement;
+    if (!fittedRow || !probe || !area) return;
+    let appliedZoom: number | null = null;
+    const measure = () => {
+      const css = getComputedStyle(area);
+      const height = area.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+      const cap = Math.max(1, height * heightFraction - 2);
+      // Probe outside the zoomed row: used-height rounding must not feed back
+      // into the denominator. Fit the whole swept group, including fixed peeks.
+      const reservedHeight = parseFloat(getComputedStyle(probe).height);
+      const zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
+      if (appliedZoom !== zoom) {
+        fittedRow.style.zoom = zoom === null ? "" : String(zoom);
+        appliedZoom = zoom;
+      }
+    };
+    measure();
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    });
+    observer.observe(area);
+    observer.observe(probe);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      fittedRow.style.zoom = "";
+    };
+  }, [style, heightFraction]);
+  const variables = Object.fromEntries(Object.entries(style).filter(([key]) => key.startsWith("--"))) as CSSProperties;
   return (
-    <div aria-hidden className="pointer-events-none invisible absolute h-0 w-0 overflow-hidden" style={variables}>
-      <div data-opponent-paint-probe={row} style={{ height: "var(--opponent-paint-height, 0px)" }} />
-    </div>
+    <>
+      <div ref={rowRef} className="min-w-0 w-full" data-opponent-paint-row={row} style={style}>
+        {children}
+      </div>
+      <div aria-hidden className="pointer-events-none invisible absolute h-0 w-0 overflow-hidden" style={variables}>
+        <div ref={probeRef} data-opponent-paint-probe={row} style={{ height: "var(--opponent-paint-height, 0px)" }} />
+      </div>
+    </>
   );
 }
 
 /** Observe both the viewport and its intrinsic content: either can change
  * overflow without a window resize (cards, Card Size, or the row cap). */
-function OpponentRowsScroller({ children, gap, heightFraction }: { children: ReactNode; gap: string; heightFraction: number }) {
+function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: string }) {
   const { t } = useTranslation("game");
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -167,34 +215,7 @@ function OpponentRowsScroller({ children, gap, heightFraction }: { children: Rea
     const viewport = viewportRef.current;
     const content = contentRef.current;
     if (!viewport || !content) return;
-    // The cap comes from the containing area's content box, NOT this scroller's
-    // current height. Fitting a short row must not feed back into its own cap.
-    const area = viewport.parentElement?.parentElement;
-    const probes = content.querySelectorAll<HTMLElement>("[data-opponent-paint-probe]");
-    const measurements = Array.from(probes, (probe) => ({
-      probe,
-      row: content.querySelector<HTMLElement>(`[data-opponent-paint-row="${probe.dataset.opponentPaintProbe}"]`),
-      zoom: null as number | null,
-    }));
     const measure = () => {
-      if (!area) return;
-      const css = getComputedStyle(area);
-      const height = area.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
-      const cap = Math.max(1, height * heightFraction - 2);
-      for (const measurement of measurements) {
-        const { probe, row } = measurement;
-        if (!row) continue;
-        // The probe is a sibling of the fitted row, never its descendant:
-        // applied zoom cannot affect this denominator's used-height rounding.
-        const reservedHeight = parseFloat(getComputedStyle(probe).height);
-        const zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
-        // CSSOM can serialize fewer digits than String(zoom). Compare numbers
-        // so an unchanged fit never rewrites layout on observer deliveries.
-        if (measurement.zoom !== zoom) {
-          row.style.zoom = zoom === null ? "" : String(zoom);
-          measurement.zoom = zoom;
-        }
-      }
       setOverflows(viewport.scrollHeight > viewport.clientHeight);
     };
     measure();
@@ -210,16 +231,11 @@ function OpponentRowsScroller({ children, gap, heightFraction }: { children: Rea
     });
     observer.observe(viewport);
     observer.observe(content);
-    if (area) observer.observe(area);
-    for (const probe of probes) observer.observe(probe);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
-      for (const { row } of measurements) {
-        if (row) row.style.zoom = "";
-      }
     };
-  }, [children, heightFraction]);
+  }, [children]);
 
   return (
     <div
@@ -419,26 +435,26 @@ export function PlayerArea({
       // `flexGrow` overrides `flex-1`'s grow so the lands/support boundary sits
       // at the stored ratio; shrink/basis from `flex-1` are unchanged.
       className: `z-10 flex min-w-0 basis-0 flex-1 gap-2 pl-2 ${landAlignClass}`,
-      style: {
-        ...landStyle, flexGrow: landSupportRatio,
-        ...(constrainOpponentRows && landCount > 0 ? tapPadding(partitioned?.lands ?? []) : {}),
-      },
+      style: { ...landStyle, flexGrow: landSupportRatio },
       debugLabel: "Lands",
       flexZone: isOwnArea ? "lands-col" : undefined,
       labelKey: "battlefieldOverflow.lands.label",
       editClass: "ring-2 ring-emerald-400/70 bg-emerald-400/10",
       badgeClass: "bg-emerald-400",
       content: (
-        <>
-          <BattlefieldZoneOverflow
-            groups={partitioned?.lands ?? []}
-            zone="lands"
-            side="left"
-            className="justify-start px-0"
-            showCollapseControl={isOwnArea}
-            splitOverview={splitOverview}
-          />
-        </>
+        <BattlefieldZoneOverflow
+          groups={partitioned?.lands ?? []}
+          zone="lands"
+          side="left"
+          className="justify-start px-0"
+          showCollapseControl={isOwnArea}
+          splitOverview={splitOverview}
+          renderInlineRow={constrainOpponentRows && landCount > 0 ? (row) => (
+            <OpponentPaintRow row="lands" style={tapPadding(partitioned?.lands ?? [])} heightFraction={opponentRowsHeightFraction}>
+              {row}
+            </OpponentPaintRow>
+          ) : undefined}
+        />
       ),
     },
     // Support cluster: artifacts/enchantments + planeswalkers in ONE wrapping row
@@ -446,10 +462,7 @@ export function PlayerArea({
     // the two sub-clusters without stacking them onto a second row.
     support: {
       className: `z-10 flex min-w-0 basis-0 flex-1 gap-2 ${supportAlignClass}`,
-      style: {
-        ...supportStyle, flexGrow: 1 - landSupportRatio,
-        ...(constrainOpponentRows && supportCount > 0 ? tapPadding(supportGroups) : {}),
-      },
+      style: { ...supportStyle, flexGrow: 1 - landSupportRatio },
       debugLabel: "Support",
       flexZone: isOwnArea ? "support-col" : undefined,
       labelKey: "battlefieldOverflow.support.label",
@@ -464,6 +477,11 @@ export function PlayerArea({
           className="justify-end px-0"
           showCollapseControl={isOwnArea}
           splitOverview={splitOverview}
+          renderInlineRow={constrainOpponentRows && supportCount > 0 ? (row) => (
+            <OpponentPaintRow row="support" style={tapPadding(supportGroups)} heightFraction={opponentRowsHeightFraction}>
+              {row}
+            </OpponentPaintRow>
+          ) : undefined}
         />
       ),
     },
@@ -537,18 +555,15 @@ export function PlayerArea({
         {middleOrder.map((key) => {
           const cell = middleCells[key];
           return (
-            <Fragment key={key}>
-              <div
-                className={cell.className}
-                style={cell.style}
-                data-debug-label={cell.debugLabel}
-                data-flex-zone={cell.flexZone}
-                data-opponent-paint-row={constrainOpponentRows && key !== "command" ? key : undefined}
-              >
-                {cell.content}
-              </div>
-              {constrainOpponentRows && key !== "command" && <OpponentPaintProbe row={key} style={cell.style} />}
-            </Fragment>
+            <div
+              key={key}
+              className={cell.className}
+              style={cell.style}
+              data-debug-label={cell.debugLabel}
+              data-flex-zone={cell.flexZone}
+            >
+              {cell.content}
+            </div>
           );
         })}
       </div>
@@ -615,14 +630,11 @@ export function PlayerArea({
               style={constrainOpponentRows ? { maxHeight: `${opponentRowsHeightFraction * 100}%` } : undefined}
             >
               {constrainOpponentRows ? (
-                <OpponentRowsScroller gap={areaGap} heightFraction={opponentRowsHeightFraction}>
+                <OpponentRowsScroller gap={areaGap}>
                   {(partitioned?.other.length ?? 0) > 0 && (
-                    <>
-                      <div data-opponent-paint-row="other" style={otherPaintStyle}>
-                        <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
-                      </div>
-                      <OpponentPaintProbe row="other" style={otherPaintStyle} />
-                    </>
+                    <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
+                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+                    </OpponentPaintRow>
                   )}
                   {middleRow}
                 </OpponentRowsScroller>
