@@ -16369,9 +16369,9 @@ fn effect_krark_win_flip_chunk_includes_retarget_clause() {
         chunks.len() == 3,
         "expected three sentence chunks, got {chunks:?}"
     );
-    let (is_win, effect_text) =
+    let (result, effect_text) =
         try_parse_coin_flip_branch(chunks[2].trim()).expect("win chunk should parse");
-    assert!(is_win);
+    assert_eq!(result, CoinFlipResult::Won);
     let def = parse_effect_chain(effect_text, AbilityKind::Spell);
     assert!(
         matches!(
@@ -19719,6 +19719,18 @@ fn hunger_tide_rises_chapter_iv_sacrifice_search_put_chain() {
         matches!(&*shuffle.effect, Effect::Shuffle { .. }),
         "expected Shuffle tail, got {:?}",
         shuffle.effect
+    );
+    // CR 701.23a + CR 608.2c: the printed "If you search your library this way" guard is carried on
+    // the Shuffle (reach guard: the Shuffle tail above is the node asserted here).
+    assert_eq!(
+        shuffle.condition,
+        Some(AbilityCondition::ScopedPlayerMatches {
+            filter: crate::types::ability::PlayerFilter::PerformedActionThisWay {
+                relation: crate::types::ability::PlayerRelation::Controller,
+                action: crate::types::event_kinds::PlayerActionKind::SearchedLibrary,
+            },
+        }),
+        "the shuffle must be gated on the controller's library search"
     );
 }
 
@@ -45140,6 +45152,156 @@ fn conduit_of_worlds_full_card_is_supported_no_unimplemented() {
     }
 }
 
+/// CR 605.1a + CR 111.4 + CR 111.1 + CR 110.5b: the WHOLE Great Mound card
+/// (verbatim Oracle text) parses to an honest, fully-supported AST — "{T}: Add
+/// {C}" to a mana ability, "{3}, {T}" to a tapped Vibranium token creation via
+/// the registry-named-token path (Vibranium resolves from the predefined-token
+/// registry with Indestructible; its "{T}: Add {C}" ability materializes from
+/// the token catalog at creation time), and "{6}, {T}" to a draw. No
+/// Effect::Unimplemented anywhere and no parse warnings.
+#[test]
+fn the_great_mound_full_card_is_supported_no_unimplemented() {
+    let parsed = parse_oracle_text(
+        "{T}: Add {C}.\n{3}, {T}: Create a tapped Vibranium token. (It's an artifact with indestructible and \"{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.\")\n{6}, {T}: Draw a card.",
+        "The Great Mound",
+        &[],
+        &["Land".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        3,
+        "three activated abilities, got {:?}",
+        parsed.abilities.len()
+    );
+    assert!(
+        matches!(&*parsed.abilities[0].effect, Effect::Mana { .. }),
+        "line 1 must parse to a mana ability, got {:?}",
+        parsed.abilities[0].effect
+    );
+    match &*parsed.abilities[1].effect {
+        Effect::Token {
+            name,
+            tapped,
+            keywords,
+            count,
+            ..
+        } => {
+            assert_eq!(name, "Vibranium");
+            assert!(*tapped, "the Vibranium token must enter tapped");
+            assert!(
+                keywords.contains(&Keyword::Indestructible),
+                "the Vibranium token must carry Indestructible from the registry body, got {keywords:?}"
+            );
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 1 }),
+                "one token, got {count:?}"
+            );
+        }
+        other => panic!("line 2 must parse to a Token effect, got {other:?}"),
+    }
+    assert!(
+        matches!(&*parsed.abilities[2].effect, Effect::Draw { .. }),
+        "line 3 must parse to a draw, got {:?}",
+        parsed.abilities[2].effect
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
+/// CR 603.6a + CR 508.3a + CR 111.4 + CR 111.1 + CR 702.122: the WHOLE Vibranium
+/// Mining Mech card (verbatim Oracle text) parses to an honest,
+/// fully-supported AST — Trample + Crew 2 keywords, an EntersOrAttacks trigger
+/// creating a tapped Vibranium token (registry-named, Indestructible; mana
+/// ability from the token catalog at creation time), and the "{2}" pump. No
+/// Effect::Unimplemented anywhere and no parse warnings.
+#[test]
+fn vibranium_mining_mech_full_card_is_supported_no_unimplemented() {
+    let parsed = parse_oracle_text(
+        "Trample\nWhenever this Vehicle enters or attacks, create a tapped Vibranium token. (It's an artifact with indestructible and \"{T}: Add {C}. This mana can't be spent to cast a nonartifact spell.\")\n{2}: This Vehicle gets +1/+0 until end of turn.\nCrew 2",
+        "Vibranium Mining Mech",
+        &["Trample".to_string(), "Crew".to_string()],
+        &["Artifact".to_string()],
+        &["Vehicle".to_string()],
+    );
+    assert!(
+        parsed.extracted_keywords.contains(&Keyword::Trample),
+        "Trample must be extracted, got {:?}",
+        parsed.extracted_keywords
+    );
+    assert!(
+        parsed.extracted_keywords.iter().any(|k| matches!(
+            k,
+            Keyword::Crew {
+                power: 2,
+                once_per_turn: None
+            }
+        )),
+        "Crew 2 must be extracted, got {:?}",
+        parsed.extracted_keywords
+    );
+    assert_eq!(
+        parsed.triggers.len(),
+        1,
+        "one trigger, got {:?}",
+        parsed.triggers.len()
+    );
+    let trigger = &parsed.triggers[0];
+    assert!(
+        matches!(
+            trigger.mode,
+            crate::types::triggers::TriggerMode::EntersOrAttacks
+        ),
+        "must parse to EntersOrAttacks, got {:?}",
+        trigger.mode
+    );
+    let execute = trigger
+        .execute
+        .as_deref()
+        .expect("the trigger must carry its token-creation body");
+    match &*execute.effect {
+        Effect::Token {
+            name,
+            tapped,
+            keywords,
+            ..
+        } => {
+            assert_eq!(name, "Vibranium");
+            assert!(*tapped, "the Vibranium token must enter tapped");
+            assert!(
+                keywords.contains(&Keyword::Indestructible),
+                "the Vibranium token must carry Indestructible from the registry body, got {keywords:?}"
+            );
+        }
+        other => panic!("trigger body must be a Token effect, got {other:?}"),
+    }
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one activated ability (the pump), got {:?}",
+        parsed.abilities.len()
+    );
+    assert!(
+        matches!(&*parsed.abilities[0].effect, Effect::Pump { .. }),
+        "the activated ability must be a Pump, got {:?}",
+        parsed.abilities[0].effect
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
 /// CR 608.2c + CR 611.2a: Emry, Lurker in the Loch — "Choose target artifact card
 /// in your graveyard. You may cast that card this turn." — is a graveyard-scoped
 /// chosen target too, but its "this turn" duration keeps it a
@@ -69192,6 +69354,169 @@ fn claim_jumper_parses_repeat_once_while_opponent_lands() {
         "Claim Jumper repeats once, got {:?}",
         trigger.repeat_until
     );
+    // CR 608.2c + CR 701.23a: the "If you search your library this way" guard lowers onto a `Shuffle`
+    // somewhere reachable from the trigger's execute definition. Guard lowering is asserted by
+    // condition only: no claim about where the shuffle sits relative to the repeat body or how often
+    // it runs.
+    assert!(
+        any_ability_node(trigger, &|def| {
+            matches!(&*def.effect, Effect::Shuffle { .. })
+                && def.condition == Some(controller_searched_library_gate())
+        }),
+        "a guard-carrying shuffle exists under the trigger's execute definition"
+    );
+}
+
+/// The `ScopedPlayerMatches { PerformedActionThisWay { Controller, SearchedLibrary } }` gate that
+/// "If you search your library this way" lowers to (CR 701.23a + CR 608.2c).
+fn controller_searched_library_gate() -> AbilityCondition {
+    AbilityCondition::ScopedPlayerMatches {
+        filter: crate::types::ability::PlayerFilter::PerformedActionThisWay {
+            relation: crate::types::ability::PlayerRelation::Controller,
+            action: crate::types::event_kinds::PlayerActionKind::SearchedLibrary,
+        },
+    }
+}
+
+/// First node of the `sub_ability` chain starting at `node` whose effect satisfies `is_wanted`.
+fn find_effect_node(
+    mut node: Option<&AbilityDefinition>,
+    is_wanted: impl Fn(&Effect) -> bool,
+) -> Option<&AbilityDefinition> {
+    while let Some(link) = node {
+        if is_wanted(&link.effect) {
+            return Some(link);
+        }
+        node = link.sub_ability.as_deref();
+    }
+    None
+}
+
+/// Whether `def` or any `AbilityDefinition` nested under it (`sub_ability`, `else_ability`,
+/// `mode_abilities`) satisfies `pred`.
+fn any_ability_node(def: &AbilityDefinition, pred: &impl Fn(&AbilityDefinition) -> bool) -> bool {
+    if pred(def) {
+        return true;
+    }
+    if let Some(child) = def.sub_ability.as_deref() {
+        if any_ability_node(child, pred) {
+            return true;
+        }
+    }
+    if let Some(child) = def.else_ability.as_deref() {
+        if any_ability_node(child, pred) {
+            return true;
+        }
+    }
+    def.mode_abilities
+        .iter()
+        .any(|child| any_ability_node(child, pred))
+}
+
+/// CR 701.23a + CR 701.24a + CR 608.2c: Unlucky Cabbage Merchant ("If you search your library this way,
+/// put this creature on the bottom of its owner's library, then shuffle.") lowers the guard onto the
+/// head clause it guards, the `PutAtLibraryPosition`, not onto a `Shuffle`. Parse-only: the card stays
+/// unsupported (its "then shuffle" is not parsed), so no support is claimed here.
+#[test]
+fn unlucky_cabbage_merchant_guard_lands_on_the_put_on_bottom_clause() {
+    let parsed = parse_oracle_text(
+        "When this creature enters, create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nWhenever you sacrifice a Food, you may search your library for a basic land card and put it onto the battlefield tapped. If you search your library this way, put this creature on the bottom of its owner's library, then shuffle.",
+        "Unlucky Cabbage Merchant",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let sacrifice_trigger = parsed
+        .triggers
+        .iter()
+        .filter_map(|t| t.execute.as_deref())
+        .find(|execute| {
+            find_effect_node(Some(*execute), |effect| {
+                matches!(effect, Effect::SearchLibrary { .. })
+            })
+            .is_some()
+        })
+        .expect("reach guard: the Food-sacrifice trigger carries the library search");
+    assert!(
+        find_effect_node(Some(sacrifice_trigger), |effect| {
+            matches!(effect, Effect::Unimplemented { .. })
+        })
+        .is_none(),
+        "the Food-sacrifice trigger chain parses without an Unimplemented node"
+    );
+    let put_on_bottom = find_effect_node(Some(sacrifice_trigger), |effect| {
+        matches!(effect, Effect::PutAtLibraryPosition { .. })
+    })
+    .expect("the put-on-bottom clause is parsed");
+    assert_eq!(
+        put_on_bottom.condition,
+        Some(controller_searched_library_gate())
+    );
+}
+
+/// CR 701.24a + CR 608.2c: negative with a reach guard. A tutor that shuffles with no "this way" guard
+/// (Demonic Tutor: "Search your library for a card, put that card into your hand, then shuffle.") keeps an
+/// unconditional `Shuffle`; the gate is not applied to every shuffle after a search.
+#[test]
+fn unguarded_tutor_shuffle_stays_unconditional() {
+    use crate::types::ability::AbilityKind;
+    let def = parse_effect_chain(
+        "Search your library for a card, put that card into your hand, then shuffle.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        find_effect_node(Some(&def), |effect| matches!(
+            effect,
+            Effect::SearchLibrary { .. }
+        ))
+        .is_some(),
+        "reach guard: the tutor parsed its library search"
+    );
+    let shuffle = find_effect_node(Some(&def), |effect| {
+        matches!(effect, Effect::Shuffle { .. })
+    })
+    .expect("the tutor parsed its shuffle");
+    assert_eq!(shuffle.condition, None);
+}
+
+/// CR 701.24a + CR 608.2c: Natural Balance's population shuffle ("Then each player who searched their
+/// library this way shuffles.") is the who-path, not the controller guard: its `Shuffle` keeps no
+/// `condition` and stays scoped to every player who searched (`PerformedActionThisWay`), unchanged.
+#[test]
+fn natural_balance_population_shuffle_is_not_given_the_controller_gate() {
+    let parsed = parse_oracle_text(
+        "Each player who controls six or more lands chooses five lands they control and sacrifices the rest. Each player who controls four or fewer lands may search their library for up to X basic land cards and put them onto the battlefield, where X is five minus the number of lands they control. Then each player who searched their library this way shuffles.",
+        "Natural Balance",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let spell = parsed
+        .abilities
+        .first()
+        .expect("reach guard: the spell parsed an ability");
+    assert!(
+        find_effect_node(Some(spell), |effect| matches!(
+            effect,
+            Effect::SearchLibrary { .. }
+        ))
+        .is_some(),
+        "reach guard: the card parsed its library search"
+    );
+    let shuffle = find_effect_node(Some(spell), |effect| {
+        matches!(effect, Effect::Shuffle { .. })
+    })
+    .expect("the card parsed its shuffle");
+    assert_eq!(shuffle.condition, None);
+    assert_eq!(
+        shuffle.player_scope,
+        Some(
+            crate::types::ability::PlayerFilter::PerformedActionThisWay {
+                relation: crate::types::ability::PlayerRelation::All,
+                action: crate::types::event_kinds::PlayerActionKind::SearchedLibrary,
+            }
+        )
+    );
 }
 
 /// CR 705.2 + CR 608.2c: the resolution-scoped coin-flip loop gate — the flip
@@ -69232,6 +69557,430 @@ fn strip_coin_flip_conditional_no_gate_is_noop() {
     let (cond, body) = strip_coin_flip_conditional("if you do, repeat this process");
     assert_eq!(cond, None);
     assert_eq!(body, "if you do, repeat this process");
+}
+
+// Verbatim Oracle text (MTGJSON `AtomicCards.json`).
+const FRENETIC_SLIVER: &str = "All Slivers have \"{0}: If this permanent is on the battlefield, flip a coin. If you win the flip, exile this permanent and return it to the battlefield under its owner's control at the beginning of the next end step. If you lose the flip, sacrifice it.\"";
+const GOBLIN_ARCHAEOLOGIST: &str = "{R}, {T}: Flip a coin. If you win the flip, destroy target artifact and untap this creature. If you lose the flip, sacrifice this creature.";
+const SORCERERS_STRONGBOX: &str =
+    "{2}, {T}: Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.";
+const INVERT_POLARITY: &str = "Choose target spell, then flip a coin. If you win the flip, gain control of that spell and you may choose new targets for it. If you lose the flip, counter that spell.";
+const DURKWOOD_TRACKER: &str = "{1}{G}, {T}: If this creature is on the battlefield, it deals damage equal to its power to target attacking creature. That creature deals damage equal to its power to this creature.";
+
+/// Every `Effect::FlipCoins` node reachable from `def`, outcome bodies and
+/// delayed payloads included.
+fn flip_coin_nodes(def: &AbilityDefinition) -> Vec<Effect> {
+    let mut nodes = Vec::new();
+    let _ = crate::types::ability_visit::visit_ability_def(def, &mut |effect| {
+        if matches!(effect, Effect::FlipCoins { .. }) {
+            nodes.push(effect.clone());
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    nodes
+}
+
+/// Reach guard: no node reachable from `def` is an honest-failure stub.
+fn assert_tree_has_no_unimplemented(def: &AbilityDefinition, card: &str) {
+    let _ = crate::types::ability_visit::visit_ability_def(def, &mut |effect| {
+        assert!(
+            !matches!(effect, Effect::Unimplemented { .. }),
+            "{card}: no instruction may lower to Unimplemented: {effect:#?}"
+        );
+        std::ops::ControlFlow::Continue(())
+    });
+}
+
+/// The `SourceMatchesFilter` gate a source-zone "is on the battlefield" check
+/// lowers to (CR 400.7: read against the source incarnation).
+fn source_on_battlefield_gate() -> AbilityCondition {
+    AbilityCondition::SourceMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter {
+            properties: vec![FilterProp::InZone {
+                zone: Zone::Battlefield,
+            }],
+            ..Default::default()
+        }),
+    }
+}
+
+/// The activated ability Frenetic Sliver grants to every Sliver (CR 602.1).
+fn frenetic_sliver_granted_ability() -> AbilityDefinition {
+    let parsed = parse_oracle_text(
+        FRENETIC_SLIVER,
+        "Frenetic Sliver",
+        &[],
+        &["Creature".to_string()],
+        &["Sliver".to_string()],
+    );
+    parsed
+        .statics
+        .iter()
+        .flat_map(|static_definition| static_definition.modifications.iter())
+        .find_map(|modification| match modification {
+            ContinuousModification::GrantAbility { definition } => Some((**definition).clone()),
+            _ => None,
+        })
+        .expect("Frenetic Sliver grants its activated ability to every Sliver")
+}
+
+/// CR 705.2 + CR 608.2c: the single head grammar of an inline coin-flip outcome.
+/// The typed result names the outcome; the body keeps its original case.
+#[test]
+fn coin_flip_branch_head_grammar() {
+    use super::conditions::parse_coin_flip_branch_head;
+    use super::imperative::try_parse_coin_flip_branch;
+
+    assert_eq!(
+        parse_coin_flip_branch_head("if you win the flip, x"),
+        Ok(("x", CoinFlipResult::Won))
+    );
+    assert_eq!(
+        parse_coin_flip_branch_head("if you lose the flip, x"),
+        Ok(("x", CoinFlipResult::Lost))
+    );
+    assert_eq!(
+        try_parse_coin_flip_branch("If You Win The Flip, Exile ~"),
+        Some((CoinFlipResult::Won, "Exile ~"))
+    );
+    // CR 603.12: "when you win the flip" is the reflexive-trigger wording, not
+    // an inline outcome; the head needs its comma and the present tense.
+    for rejected in [
+        "when you win the flip, x",
+        "if you win the flip x",
+        "if you won the flip, x",
+    ] {
+        assert!(
+            parse_coin_flip_branch_head(rejected).is_err(),
+            "{rejected:?} is not an inline coin-flip outcome head"
+        );
+    }
+}
+
+/// SHAPE. CR 705.2 + CR 608.2c + CR 603.7a + CR 400.7: Frenetic Sliver's granted
+/// ability is one coin gated on its source being on the battlefield. The won
+/// outcome exiles the source and creates the delayed return of that card; the
+/// lost outcome sacrifices the source.
+#[test]
+fn frenetic_sliver_grants_one_gated_coin_with_owned_outcomes() {
+    let granted = frenetic_sliver_granted_ability();
+    assert_tree_has_no_unimplemented(&granted, "Frenetic Sliver");
+    assert_eq!(
+        flip_coin_nodes(&granted).len(),
+        1,
+        "CR 608.2c: one coin per resolution: {granted:#?}"
+    );
+    // CR 602.2a + CR 608.2c: the opening battlefield check gates the resolution.
+    assert_eq!(granted.condition, Some(source_on_battlefield_gate()));
+    assert!(
+        granted.sub_ability.is_none(),
+        "no instruction follows the flip: {granted:#?}"
+    );
+    let Effect::FlipCoins {
+        flips,
+        win_effect: Some(win),
+        lose_effect: Some(lose),
+        ..
+    } = granted.effect.as_ref()
+    else {
+        panic!("expected one flip carrying both outcomes, got {granted:#?}");
+    };
+    assert_eq!(*flips, CoinFlipRun::single());
+
+    assert!(
+        matches!(
+            win.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "won outcome exiles the source, got {:?}",
+        win.effect
+    );
+    let delayed = win
+        .sub_ability
+        .as_ref()
+        .expect("the return is part of the won outcome");
+    let Effect::CreateDelayedTrigger {
+        condition,
+        effect: payload,
+        uses_tracked_set,
+    } = delayed.effect.as_ref()
+    else {
+        panic!("expected the delayed return, got {:?}", delayed.effect);
+    };
+    assert_eq!(
+        *condition,
+        DelayedTriggerCondition::AtNextPhase { phase: Phase::End }
+    );
+    assert!(
+        *uses_tracked_set,
+        "CR 400.7j: the return finds the card the exile moved"
+    );
+    assert!(
+        matches!(
+            payload.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Exile),
+                destination: Zone::Battlefield,
+                target: TargetFilter::SelfRef,
+                enters_under: None,
+                ..
+            }
+        ),
+        "CR 603.7c + CR 110.2a: the return takes the card from exile under its owner's \
+         control, got {:?}",
+        payload.effect
+    );
+
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "CR 701.21a: the lost outcome sacrifices the source, got {:?}",
+        lose.effect
+    );
+}
+
+/// SHAPE. CR 705.2 + CR 608.2c: a bare " and " conjunct of a coin-flip outcome
+/// stays inside that outcome, so the ability keeps one coin.
+#[test]
+fn coin_flip_outcome_conjuncts_stay_inside_their_outcome() {
+    let archaeologist = parse_oracle_text(
+        GOBLIN_ARCHAEOLOGIST,
+        "Goblin Archaeologist",
+        &[],
+        &["Creature".to_string()],
+        &["Goblin".to_string(), "Artificer".to_string()],
+    );
+    let root = &archaeologist.abilities[0];
+    assert_tree_has_no_unimplemented(root, "Goblin Archaeologist");
+    assert_eq!(flip_coin_nodes(root).len(), 1, "{root:#?}");
+    assert!(root.sub_ability.is_none(), "{root:#?}");
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        lose_effect: Some(lose),
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!("Goblin Archaeologist: expected one flip with both outcomes, got {root:#?}");
+    };
+    assert!(matches!(win.effect.as_ref(), Effect::Destroy { .. }));
+    let untap = win
+        .sub_ability
+        .as_ref()
+        .expect("the untap belongs to the won outcome");
+    assert!(
+        matches!(
+            untap.effect.as_ref(),
+            Effect::SetTapState {
+                target: TargetFilter::SelfRef,
+                state: TapStateChange::Untap,
+                ..
+            }
+        ),
+        "won outcome untaps the source, got {:?}",
+        untap.effect
+    );
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "lost outcome sacrifices the source, got {:?}",
+        lose.effect
+    );
+
+    let strongbox = parse_oracle_text(
+        SORCERERS_STRONGBOX,
+        "Sorcerer's Strongbox",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let root = &strongbox.abilities[0];
+    assert_tree_has_no_unimplemented(root, "Sorcerer's Strongbox");
+    assert_eq!(flip_coin_nodes(root).len(), 1, "{root:#?}");
+    assert!(
+        root.sub_ability.is_none(),
+        "ruling: \"If you lose the flip, nothing happens.\" {root:#?}"
+    );
+    let Effect::FlipCoins {
+        win_effect: Some(win),
+        lose_effect: None,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!("Sorcerer's Strongbox: expected one flip with a won outcome, got {root:#?}");
+    };
+    assert!(
+        matches!(
+            win.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "won outcome sacrifices the source, got {:?}",
+        win.effect
+    );
+    let draw = win
+        .sub_ability
+        .as_ref()
+        .expect("the draw belongs to the won outcome");
+    assert!(
+        matches!(
+            draw.effect.as_ref(),
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 3 },
+                ..
+            }
+        ),
+        "won outcome draws three cards, got {:?}",
+        draw.effect
+    );
+
+    // Invert Polarity: only the coin count is pinned here; its outcomes run through the engine
+    // in `issue_11503_frenetic_sliver.rs`.
+    let invert = parse_oracle_text(
+        INVERT_POLARITY,
+        "Invert Polarity",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let root = &invert.abilities[0];
+    assert_eq!(flip_coin_nodes(root).len(), 1, "{root:#?}");
+}
+
+/// CR 608.2c + CR 705.2: a coin-flip outcome's bare "it" binds the source only
+/// when the outcome printed just before it, in the same flip, acted on the
+/// source.
+#[test]
+fn coin_outcome_pronoun_binds_the_source_only_after_a_source_acting_outcome() {
+    let granted = frenetic_sliver_granted_ability();
+    let frenetic_flips = flip_coin_nodes(&granted);
+    let [Effect::FlipCoins {
+        lose_effect: Some(lose),
+        ..
+    }] = frenetic_flips.as_slice()
+    else {
+        panic!("Frenetic Sliver: expected one flip with a lost outcome, got {granted:#?}");
+    };
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Sacrifice {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "\"sacrifice it\" names the source the won outcome exiled, got {:?}",
+        lose.effect
+    );
+
+    // Negative: Invert Polarity's won outcome acts on the spell the ability
+    // targeted (CR 115.1), not on the source, so "that spell" keeps its binding.
+    let invert = parse_oracle_text(
+        INVERT_POLARITY,
+        "Invert Polarity",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let root = &invert.abilities[0];
+    let invert_flips = flip_coin_nodes(root);
+    let [Effect::FlipCoins {
+        win_effect: Some(_),
+        lose_effect: Some(lose),
+        ..
+    }] = invert_flips.as_slice()
+    else {
+        panic!("Invert Polarity: expected one flip carrying both outcomes, got {root:#?}");
+    };
+    // Reach guard: the lose stub folded right after the win stub, so the
+    // binding gate was evaluated for it.
+    assert!(
+        matches!(
+            lose.effect.as_ref(),
+            Effect::Counter {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "\"counter that spell\" keeps the targeted spell, got {:?}",
+        lose.effect
+    );
+}
+
+/// SHAPE. CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening
+/// source-zone check gates its first instruction. Only the first instruction of
+/// the ability's own chain is gated this way.
+#[test]
+fn activated_head_source_zone_gate() {
+    let tracker = parse_oracle_text(
+        DURKWOOD_TRACKER,
+        "Durkwood Tracker",
+        &[],
+        &["Creature".to_string()],
+        &["Giant".to_string()],
+    );
+    let head = &tracker.abilities[0];
+    assert!(
+        matches!(head.effect.as_ref(), Effect::DealDamage { .. }),
+        "Durkwood Tracker: the gated head deals damage, got {:?}",
+        head.effect
+    );
+    assert_eq!(head.condition, Some(source_on_battlefield_gate()));
+    let fight_back = head
+        .sub_ability
+        .as_ref()
+        .expect("sentence 2 follows the head");
+    assert!(matches!(
+        fight_back.effect.as_ref(),
+        Effect::DealDamage { .. }
+    ));
+    assert_eq!(fight_back.condition, None, "the gate is the head's alone");
+
+    // Synthetic: no printed activated ability has a source-zone check after its
+    // first instruction (nearest printed card: Durkwood Tracker). A later
+    // instruction would still read the activation-epoch incarnation after an
+    // earlier instruction of the same resolution moved the source (the #11269
+    // hazard; printed witness: the trigger Auratouched Mage), so it must not be
+    // gated this way.
+    let synthetic = parse_oracle_text(
+        "{T}: Draw a card. If ~ is on the battlefield, you gain 1 life.",
+        "Gate Position Probe",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let root = &synthetic.abilities[0];
+    assert!(
+        matches!(root.effect.as_ref(), Effect::Draw { .. }),
+        "reach guard: the first instruction parses, got {:?}",
+        root.effect
+    );
+    let gain_life = std::iter::successors(Some(root), |def| def.sub_ability.as_deref())
+        .find(|def| matches!(def.effect.as_ref(), Effect::GainLife { .. }))
+        .expect("reach guard: the later instruction parses");
+    assert!(
+        !matches!(
+            gain_life.condition,
+            Some(AbilityCondition::SourceMatchesFilter { .. })
+        ),
+        "a later instruction is never gated on the activation-epoch source, got {:?}",
+        gain_life.condition
+    );
 }
 
 /// CR 705.2 + CR 608.2c: end-to-end — the flip gate feeds a `WhileCondition`
@@ -76841,6 +77590,7 @@ fn player_filter_has_chosen_color(pf: &PlayerFilter) -> bool {
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -77173,6 +77923,7 @@ fn effect_filter_has_chosen_color(effect: &Effect) -> bool {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -83411,43 +84162,6 @@ fn assert_untargeted_any_number_placement_shape(placement: &AbilityDefinition) {
     assert_eq!(*draw_target, TargetFilter::Controller);
 }
 
-/// The B-5 shape assertions shared by rows 4 and 5: a pronoun partition keeps
-/// its base placement shape.
-fn assert_pronoun_partition_keeps_base_shape(
-    placement: &AbilityDefinition,
-    expected_position: LibraryPosition,
-) {
-    let Effect::PutAtLibraryPosition {
-        target,
-        count,
-        position,
-        arranger,
-    } = placement.effect.as_ref()
-    else {
-        panic!(
-            "reach guard: expected PutAtLibraryPosition, got {:?}",
-            placement.effect
-        );
-    };
-    assert_eq!(
-        *arranger, None,
-        "a pronoun partition is not an announced target set, so it names no arranger"
-    );
-    assert_eq!(
-        *count,
-        QuantityExpr::Fixed { value: 1 },
-        "\"any number of them\" is a deterministic anaphor, not a population, so the \
-         untargeted any-number arm must not rewrite its count"
-    );
-    assert_eq!(*target, TargetFilter::ParentTarget);
-    assert_eq!(*position, expected_position);
-    assert!(
-        placement.multi_target.is_none(),
-        "reach guard: no announced target set, got {:?}",
-        placement.multi_target
-    );
-}
-
 /// B-4 helper half and precedence. The helper recognizes an untargeted
 /// "any number of" as `AnyNumber`, but only AFTER the target-set authority
 /// (`strip_optional_target_prefix`) has declined, so "any number of target …"
@@ -83743,38 +84457,32 @@ fn target_opponent_puts_up_to_three_target_cards_keeps_inner_target_set() {
     );
 }
 
-/// B-5 — Ransack's "put any number of THEM on the bottom" is a pronoun
-/// partition of the Dig continuation: its recipient is the deterministic
-/// anaphor `ParentTarget`, not a population, so the untargeted any-number arm
-/// must leave its base shape alone.
-///
-/// GREEN AT BASE. Its pairing is mutation MP-GUARD (the arm's guard forced to
-/// `true`), which must turn it red.
 #[test]
-fn ransack_pronoun_partition_placement_keeps_base_shape() {
-    let parsed = parse_oracle_text(
-        "Look at the top five cards of target player's library. Put any number of them on the \
-         bottom of that library in any order and the rest on top of the library in any order.",
-        "Ransack",
-        &[],
-        &["Sorcery".to_string()],
-        &[],
-    );
-    let nodes = collect_library_placement_nodes(&parsed.abilities);
-    assert_eq!(
-        nodes.len(),
-        1,
-        "reach guard: Ransack lowers to exactly one placement node, got {nodes:?}"
-    );
-    assert_pronoun_partition_keeps_base_shape(nodes[0], LibraryPosition::Top);
+fn ransack_pronoun_partition_claims_both_sentences() {
+    for referent in ["them", "those cards"] {
+        let text = format!(
+            "Look at the top five cards of target player's library. Put any number of {referent} on the \
+             bottom of that library in any order and the rest on top of the library in any order."
+        );
+        let parsed = parse_oracle_text(&text, "Ransack", &[], &["Sorcery".to_string()], &[]);
+        let [node] = parsed.abilities.as_slice() else {
+            panic!("expected one spell ability");
+        };
+        assert!(matches!(
+            node.effect.as_ref(),
+            Effect::ArrangeLibraryTop {
+                count: QuantityExpr::Fixed { value: 5 },
+                holder: TargetFilter::Player,
+            }
+        ));
+        assert_eq!(node.effect.target_filter(), Some(&TargetFilter::Player));
+        assert!(node.sub_ability.is_none());
+        assert!(collect_library_placement_nodes(&parsed.abilities).is_empty());
+    }
 }
 
-/// B-5 — Inzerva, Master of Insights's −2 "put any number of THEM on the bottom"
-/// is the same pronoun partition as Ransack, and keeps its base shape.
-///
-/// GREEN AT BASE. Its pairing is mutation MP-GUARD, which must turn it red.
 #[test]
-fn inzerva_pronoun_partition_placement_keeps_base_shape() {
+fn inzerva_pronoun_partition_preserves_the_once_only_scry_tail() {
     let parsed = parse_oracle_text(
         "[+2]: Draw two cards, then discard a card.\n\
          [−2]: Look at the top two cards of each other player's library, then put any number of \
@@ -83786,24 +84494,51 @@ fn inzerva_pronoun_partition_placement_keeps_base_shape() {
         &["Legendary".to_string(), "Planeswalker".to_string()],
         &[],
     );
-    let nodes = collect_library_placement_nodes(&parsed.abilities);
+    let node = parsed
+        .abilities
+        .iter()
+        .find(|ability| matches!(ability.effect.as_ref(), Effect::ArrangeLibraryTop { .. }))
+        .expect("the minus-two ability opens an arrangement");
+    let Effect::ArrangeLibraryTop {
+        count: QuantityExpr::Fixed { value: 2 },
+        holder: TargetFilter::PlayerMatching { player },
+    } = node.effect.as_ref()
+    else {
+        panic!("expected an untargeted look at two cards in each other library");
+    };
     assert_eq!(
-        nodes.len(),
-        1,
-        "reach guard: Inzerva lowers to exactly one placement node, got {nodes:?}"
+        **player,
+        PlayerFilter::AllExcept {
+            relation: PlayerRelation::All,
+            exclude: Box::new(PlayerFilter::Controller),
+        }
     );
-    assert_pronoun_partition_keeps_base_shape(nodes[0], LibraryPosition::Bottom);
-    assert!(
-        matches!(
-            nodes[0]
-                .sub_ability
-                .as_deref()
-                .map(|sub| sub.effect.as_ref()),
-            Some(Effect::Scry { .. })
-        ),
-        "reach guard: the placement chains into Scry 2, got {:?}",
-        nodes[0].sub_ability
+    assert!(node.effect.target_filter().is_none());
+    assert!(node.player_scope.is_none());
+    assert!(matches!(
+        node.sub_ability.as_deref().map(|sub| sub.effect.as_ref()),
+        Some(Effect::Scry {
+            count: QuantityExpr::Fixed { value: 2 },
+            ..
+        })
+    ));
+    assert!(collect_library_placement_nodes(&parsed.abilities).is_empty());
+}
+
+#[test]
+fn library_arrangement_accepts_a_restricted_announced_holder() {
+    let parsed = parse_effect_chain(
+        "Look at the top card of target opponent's library, then put any number of them on the bottom of that library and the rest on top in any order.",
+        AbilityKind::Spell,
     );
+    assert!(matches!(
+        parsed.effect.as_ref(),
+        Effect::ArrangeLibraryTop {
+            count: QuantityExpr::Fixed { value: 1 },
+            ..
+        }
+    ));
+    assert!(parsed.effect.target_filter().is_some());
 }
 
 /// B-5 carrier — the bare pronoun clause "put any number of them on the bottom of
@@ -110512,6 +111247,107 @@ fn otherwise_one_of_those_tokens_clones_the_then_branch_token() {
     );
 }
 
+/// CR 701.23a + CR 701.24a + CR 608.2c: "If you search your library this way, shuffle." lowers its guard onto
+/// the `Shuffle` (it was dropped, so the shuffle was unconditional). Verbatim Oracle text of Ashiok's
+/// Forerunner (MTGJSON); the guard reads the controller's `SearchedLibrary` action.
+#[test]
+fn if_you_search_your_library_this_way_shuffle_is_gated() {
+    use crate::types::ability::{PlayerFilter, PlayerRelation};
+    use crate::types::event_kinds::PlayerActionKind;
+
+    let def = parse_effect_chain(
+        "You may search your library and/or graveyard for a card named Ashiok, Sculptor of Fears, reveal it, and put it into your hand. If you search your library this way, shuffle.",
+        AbilityKind::Spell,
+    );
+    let mut node = Some(&def);
+    let mut shuffle = None;
+    while let Some(link) = node {
+        if matches!(&*link.effect, Effect::Shuffle { .. }) {
+            shuffle = Some(link);
+        }
+        node = link.sub_ability.as_deref();
+    }
+    let shuffle = shuffle.expect("the chain ends in the printed shuffle");
+    assert_eq!(
+        shuffle.condition,
+        Some(AbilityCondition::ScopedPlayerMatches {
+            filter: PlayerFilter::PerformedActionThisWay {
+                relation: PlayerRelation::Controller,
+                action: PlayerActionKind::SearchedLibrary,
+            },
+        })
+    );
+}
+
+/// The guard is the controller's own library search only: another reading keeps its prior parse (no gate on
+/// the shuffle), so the rung does not widen to any "... this way" text.
+#[test]
+fn search_this_way_guard_rung_does_not_widen() {
+    for text in [
+        "Search your library for a card, put it into your hand. If an opponent searches their library this way, shuffle.",
+        "Search your library for a card, put it into your hand. If you searched your library this way, shuffle.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let mut node = Some(&def);
+        let mut shuffles_seen = 0;
+        while let Some(link) = node {
+            if matches!(&*link.effect, Effect::Shuffle { .. }) {
+                shuffles_seen += 1;
+                assert!(
+                    !matches!(
+                        link.condition,
+                        Some(AbilityCondition::ScopedPlayerMatches { .. })
+                    ),
+                    "{text}: {:?}",
+                    link.condition
+                );
+            }
+            node = link.sub_ability.as_deref();
+        }
+        assert!(shuffles_seen > 0, "reach guard: {text} parsed a Shuffle");
+    }
+}
+
+/// The two sentences above are constructed: no printed card says "an opponent searches their library this way"
+/// or "you searched your library this way" (MTGJSON 5.3.0+20261115 has no hit for either). The printed neighbours of
+/// the clause are pinned here with their verbatim Oracle text: Auditore Ambush ("they", a targeted player's
+/// search) keeps an unguarded `Shuffle`, and
+/// Prishe's Wanderings (a "when you search your library this way" reflexive trigger) is not turned into a
+/// guard either. Each has a reach guard: the parse still carries its `Shuffle` or its counter effect.
+#[test]
+fn search_this_way_guard_rung_leaves_printed_neighbours_alone() {
+    let cases = [
+        (
+            "Auditore Ambush",
+            "Choose one or both \u{2014}\n\u{2022} Return target creature to its owner's hand.\n\u{2022} Target player searches their library and/or graveyard for a card named Ezio, Blade of Vengeance, reveals it, and puts it into their hand. If they search their library this way, they shuffle.",
+            "Sorcery",
+            "\"Shuffle\"",
+            "reach guard: the modal ability parsed a Shuffle",
+        ),
+        (
+            "Prishe's Wanderings",
+            "Search your library for a basic land card or Town card, put it onto the battlefield tapped, then shuffle. When you search your library this way, put a +1/+1 counter on target creature you control.",
+            "Instant",
+            "\"PutCounter\"",
+            "reach guard: the reflexive trigger parsed its counter effect",
+        ),
+    ];
+    for (name, text, card_type, reach, reach_msg) in cases {
+        let parsed = parse_oracle_text(text, name, &[], &[card_type.to_string()], &[]);
+        let json = serde_json::to_string(&parsed).expect("serialize parsed abilities");
+        assert!(
+            // allow-noncombinator: test assertion scans serialized AST JSON, not parsing dispatch
+            json.contains(reach),
+            "{name}: {reach_msg}"
+        );
+        assert!(
+            // allow-noncombinator: test assertion scans serialized AST JSON, not parsing dispatch
+            !json.contains("\"ScopedPlayerMatches\""),
+            "{name}: the printed neighbour must not gain a PerformedActionThisWay guard"
+        );
+    }
+}
+
 /// CR 603.2b + CR 608.2c + CR 611.2a + CR 702.1d: the shared-predicate
 /// condition and the "same is true" continuation must remain typed all the way
 /// through the real card parser. The class census was generated with:
@@ -112978,4 +113814,170 @@ fn self_sourced_damage_each_player_controls_keep_none_source() {
         "Impact Tremors must keep damage_source: None, got {:?}",
         tremors_body.effect
     );
+}
+
+#[test]
+fn each_of_them_binds_the_player_group_for_the_printed_tutor_chains() {
+    let text = "Choose two target players. Each of them searches their library for a card, then shuffles and puts that card on top.";
+    let spell = parse_oracle_text(text, "Scheming Symmetry", &[], &["Sorcery".into()], &[]);
+    let plane = parse_oracle_text(
+        "Change the text of each sorcery spell and sorcery card not on the stack by replacing \"sorcery\" with \"instant.\"\nWhenever chaos ensues, choose two target players. Each of them searches their library for a card, then shuffles and puts that card on top.",
+        "Deceptive Divination", &[], &["Plane".into()], &[],
+    );
+    let chaos = plane.triggers[0]
+        .execute
+        .as_deref()
+        .expect("chaos trigger body");
+    for root in [&spell.abilities[0], chaos] {
+        assert!(matches!(
+            root.effect.as_ref(),
+            Effect::TargetOnly {
+                target: TargetFilter::Player
+            }
+        ));
+        let group = root.declares_chosen_group.expect("announced player group");
+        assert_eq!(root.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+        let search = root.sub_ability.as_deref().expect("search");
+        assert_eq!(
+            search.player_scope,
+            Some(PlayerFilter::DeclaredPlayers { group })
+        );
+        assert_eq!(search.sub_link, SubAbilityLink::SequentialSibling);
+        assert!(matches!(
+            search.effect.as_ref(),
+            Effect::SearchLibrary {
+                count: QuantityExpr::Fixed { value: 1 },
+                reveal: false,
+                target_player: None,
+                ..
+            }
+        ));
+        let shuffle = search.sub_ability.as_deref().expect("shuffle");
+        assert_eq!(shuffle.player_scope, search.player_scope);
+        assert_eq!(shuffle.sub_link, SubAbilityLink::ContinuationStep);
+        assert!(matches!(
+            shuffle.effect.as_ref(),
+            Effect::Shuffle {
+                target: TargetFilter::Controller
+            }
+        ));
+        let placement = shuffle.sub_ability.as_deref().expect("placement");
+        assert_eq!(placement.player_scope, search.player_scope);
+        assert_eq!(placement.sub_link, SubAbilityLink::ContinuationStep);
+        assert!(matches!(
+            placement.effect.as_ref(),
+            Effect::PutAtLibraryPosition {
+                target: TargetFilter::Any,
+                count: QuantityExpr::Fixed { value: 1 },
+                position: LibraryPosition::Top,
+                arranger: None,
+            }
+        ));
+        assert!(placement.sub_ability.is_none());
+    }
+}
+
+#[test]
+fn each_of_them_binding_preserves_adjacent_target_shapes() {
+    let parse =
+        |text, name, card_type: &str| parse_oracle_text(text, name, &[], &[card_type.into()], &[]);
+
+    let hope = parse(
+        "Untap two target creatures. Each of them gets +1/+1 until end of turn.",
+        "Hope and Glory",
+        "Instant",
+    );
+    let head = &hope.abilities[0];
+    assert_eq!(head.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+    let pump = head
+        .sub_ability
+        .as_deref()
+        .expect("targeted creatures get +1/+1");
+    assert!(matches!(
+        pump.effect.as_ref(),
+        Effect::Pump {
+            target: TargetFilter::ParentTarget,
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+        }
+    ));
+
+    let huddle = parse_oracle_text(
+        "Assist (Another player can pay up to {2} of this spell's cost.)\nTwo target players each draw a card.",
+        "Huddle Up", &["Assist".into()], &["Sorcery".into()], &[],
+    );
+    let draw = &huddle.abilities[0];
+    assert_eq!(draw.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
+    assert!(matches!(
+        draw.effect.as_ref(),
+        Effect::Draw {
+            target: TargetFilter::Player,
+            count: QuantityExpr::Fixed { value: 1 },
+        }
+    ));
+
+    let wheel = parse(
+        "Any number of target opponents each discard their hands, then draw seven cards.\nDraw a card.",
+        "Wheel and Deal", "Instant",
+    );
+    let discard = &wheel.abilities[0];
+    assert_eq!(discard.multi_target, Some(MultiTargetSpec::unlimited(0)));
+    assert!(matches!(discard.effect.as_ref(), Effect::Discard { .. }));
+    let redraw = discard.sub_ability.as_deref().expect("opponents redraw");
+    assert!(matches!(
+        redraw.effect.as_ref(),
+        Effect::Draw {
+            target: TargetFilter::ScopedPlayer,
+            count: QuantityExpr::Fixed { value: 7 },
+        }
+    ));
+    assert!(matches!(
+        redraw
+            .sub_ability
+            .as_deref()
+            .expect("controller draw")
+            .effect
+            .as_ref(),
+        Effect::Draw {
+            target: TargetFilter::Controller,
+            count: QuantityExpr::Fixed { value: 1 }
+        }
+    ));
+
+    let varragoth = parse_oracle_text(
+        "Deathtouch\nBoast — {1}{B}: Target player searches their library for a card, then shuffles and puts that card on top. (Activate only if this creature attacked this turn and only once each turn.)",
+        "Varragoth, Bloodsky Sire", &["Boast".into(), "Deathtouch".into()], &["Creature".into()], &["Demon".into(), "Rogue".into()],
+    );
+    assert!(matches!(
+        varragoth.abilities[0].effect.as_ref(),
+        Effect::SearchLibrary {
+            target_player: Some(TargetFilter::Player),
+            ..
+        }
+    ));
+
+    let kaboom = parse(
+        "Choose any number of target players or planeswalkers. For each of them, reveal cards from the top of your library until you reveal a nonland card, Kaboom! deals damage equal to that card's mana value to that player or planeswalker, then you put the revealed cards on the bottom of your library in any order.",
+        "Kaboom!", "Sorcery",
+    );
+    // The printed repeat includes players and planeswalkers. The current
+    // parser has a separate gap in that reading, but must not bind it as a
+    // plural-player subject.
+    assert_eq!(
+        kaboom.abilities[0].multi_target,
+        Some(MultiTargetSpec::unlimited(0))
+    );
+
+    for card in [hope, huddle, wheel, varragoth, kaboom] {
+        for root in &card.abilities {
+            let mut node = Some(root);
+            while let Some(ability) = node {
+                assert!(!matches!(
+                    ability.player_scope,
+                    Some(PlayerFilter::DeclaredPlayers { .. })
+                ));
+                node = ability.sub_ability.as_deref();
+            }
+        }
+    }
 }

@@ -626,9 +626,9 @@ fn each_players_window_is_their_own() {
 
         let p1_hand = hand_size(&runner, P1);
         let first = activate_strongbox_pinned(&mut runner, P1, p1_first, L);
-        // Only the won flip's draw is asserted: Strongbox's "draw three cards"
-        // currently lowers outside the win branch (pre-existing), so a lost
-        // flip also draws and must not be pinned here.
+        // CR 705.2 + CR 608.2c: "draw three cards" belongs to the win outcome, so
+        // a lost flip draws nothing (ruling: "If you lose the flip, nothing
+        // happens.").
         let drawn_by_first = hand_size(&runner, P1) - p1_hand;
         let second = activate_strongbox_pinned(&mut runner, P1, p1_second, L);
         if with_edgar {
@@ -646,6 +646,7 @@ fn each_players_window_is_their_own() {
                 "control: no static, no fix"
             );
             assert_eq!(runner.state().objects[&p1_first].zone, Zone::Battlefield);
+            assert_eq!(drawn_by_first, 0, "a lost flip draws nothing");
         }
         assert_eq!(flips(&second.events), vec![(P1, L)], "edgar={with_edgar}");
         assert_eq!(runner.state().objects[&p1_second].zone, Zone::Battlefield);
