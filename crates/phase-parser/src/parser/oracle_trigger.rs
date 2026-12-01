@@ -23429,6 +23429,8 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             if let Some(constraint) = turn_constraint {
                 def.constraint = Some(constraint);
             }
+            // CR 108.3 + CR 601.2a: the caster controls the spell independently
+            // of who owns it.
             if spell_not_owned_by_caster {
                 def.valid_target = Some(TargetFilter::TriggeringPlayer);
             }
@@ -23466,7 +23468,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             if let Some(base_tf) = parse_spell_chosen_number_quality(spell_clause) {
                 let filter = with_spell_designation(TargetFilter::Typed(base_tf), designation);
                 let filter = if spell_not_owned_by_caster {
-                    with_owner_scope(filter, ControllerRef::Opponent)
+                    conjoin_filter_property(filter, FilterProp::ControlledByNonOwner)
                 } else {
                     filter
                 };
@@ -23485,7 +23487,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                     designation,
                 );
                 let filter = if spell_not_owned_by_caster {
-                    with_owner_scope(filter, ControllerRef::Opponent)
+                    conjoin_filter_property(filter, FilterProp::ControlledByNonOwner)
                 } else {
                     filter
                 };
@@ -23499,7 +23501,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                     _ => false,
                 };
                 let filter = if spell_not_owned_by_caster {
-                    with_owner_scope(filter, ControllerRef::Opponent)
+                    conjoin_filter_property(filter, FilterProp::ControlledByNonOwner)
                 } else {
                     filter
                 };

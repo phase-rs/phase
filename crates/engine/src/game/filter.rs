@@ -336,6 +336,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::WithoutKeywordKind { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -891,6 +892,7 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
         // object it is on), and layer 2 rewrites that (CR 613.1b). An immutable
         // right operand does not make the relation immutable.
         | FilterProp::CastThisTurn { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         // CR 302.6: reads the `summoning_sick` continuity flag, which layer 2
         // re-arms for every permanent whose controller changed (CR 613.1b).
@@ -1193,6 +1195,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::WithoutKeywordKind { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -3221,6 +3224,7 @@ fn filter_prop_contains_input(
             | FilterProp::ManaValueParity { .. }
             | FilterProp::ManaCostIn { .. }
             | FilterProp::InZone { .. }
+            | FilterProp::ControlledByNonOwner
             | FilterProp::Owned { .. }
             | FilterProp::Foretold
             | FilterProp::HasAdventure
@@ -4090,6 +4094,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::IsCommander
         | FilterProp::SharesCreatureTypeWithCommander
         | FilterProp::PrepareSpell
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Other { .. } => None,
     }
 }
@@ -4612,6 +4617,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -9790,7 +9796,7 @@ fn spell_object_matches_filter_inner(
             type_filters.iter().all(|type_filter| {
                 spell_record_matches_type_filter(record, type_filter, all_creature_types)
             }) && properties.iter().all(|prop| {
-                spell_object_matches_property(record, zone, prop, all_creature_types, context)
+                spell_object_matches_property(record, zone, caster, prop, all_creature_types, context)
             })
         }
         TargetFilter::Or { filters } => filters.iter().any(|inner| {
@@ -9929,6 +9935,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::ManaValueParity { .. }
             | FilterProp::ManaCostIn { .. }
             | FilterProp::InZone { .. }
+            | FilterProp::ControlledByNonOwner
             | FilterProp::Owned { .. }
             | FilterProp::Foretold
             | FilterProp::HasAdventure
@@ -10069,6 +10076,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
 fn spell_object_matches_property(
     record: &SpellCastRecord,
     zone: Zone,
+    caster: PlayerId,
     prop: &FilterProp,
     all_creature_types: &[String],
     context: Option<SpellFilterContext<'_>>,
@@ -10125,10 +10133,10 @@ fn spell_object_matches_property(
         // CR 601.2a + CR 400.11: Recurse through this cast-origin evaluator so
         // `Not(InZone(Hand))` also admits casts from outside the game.
         FilterProp::Not { prop: inner } => {
-            !spell_object_matches_property(record, zone, inner, all_creature_types, context)
+            !spell_object_matches_property(record, zone, caster, inner, all_creature_types, context)
         }
         FilterProp::AnyOf { props } => props.iter().any(|inner| {
-            spell_object_matches_property(record, zone, inner, all_creature_types, context)
+            spell_object_matches_property(record, zone, caster, inner, all_creature_types, context)
         }),
         FilterProp::Cmc { comparator, value } => {
             let threshold = match value {
@@ -10254,6 +10262,12 @@ fn spell_object_matches_property(
                 .objects
                 .get(&spell_id)
                 .is_some_and(|obj| !obj.kickers_paid.is_empty())
+        }),
+        // CR 601.2a: the proposed caster controls the spell on the stack.
+        FilterProp::ControlledByNonOwner => context.is_some_and(|ctx| {
+            ctx.spell_object_id
+                .and_then(|id| ctx.state.objects.get(&id))
+                .is_some_and(|spell| spell.owner != caster)
         }),
         // CR 109.5 + CR 400.3: The spell's owner identifies whose hand it
         // came from, relative to the controller of the static ability's source.
@@ -10484,6 +10498,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         | FilterProp::Untapped
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::Counters { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::EnchantedBy
@@ -12118,6 +12133,10 @@ fn matches_filter_prop(
         }
         FilterProp::InZone { zone } => obj.zone == *zone,
         FilterProp::Owned { controller } => owned_axis_admits(state, source, controller, obj.owner),
+        // CR 109.4: compare objects on the stack or battlefield.
+        FilterProp::ControlledByNonOwner => {
+            matches!(obj.zone, Zone::Stack | Zone::Battlefield) && obj.owner != obj.controller
+        }
         // CR 303.4 + CR 301.5f: `EnchantedBy` is source-relative when the
         // source is an Aura ("enchanted creature gets +1/+1"). When the source
         // is NOT an Aura (e.g. Hateful Eidolon's "whenever an enchanted creature
@@ -13082,6 +13101,8 @@ fn zone_change_record_matches_property(
         // which cannot match any specific origin zone — correct for triggers
         // like "from the graveyard" that must not fire on tokens.
         FilterProp::InZone { zone } => record.from_zone == Some(*zone),
+        // Evaluating this relation needs the event-specific snapshot side.
+        FilterProp::ControlledByNonOwner => false,
         // CR 109.5: Ownership relative to the source's controller.
         FilterProp::Owned { controller } => {
             owned_axis_admits(state, source, controller, record.arrival.owner)
@@ -18980,6 +19001,92 @@ mod tests {
             !super::matches_target_filter(&state, hit_them, &to_you, &ctx),
             "a creature that damaged the sacrificing opponent must NOT be eligible"
         );
+    }
+
+    fn controlled_by_nonowner_filter() -> TargetFilter {
+        TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::ControlledByNonOwner]),
+        )
+    }
+
+    #[test]
+    fn controlled_by_nonowner_live_requires_a_controlled_zone() {
+        let mut state = GameState::new_two_player(42);
+        let owner = PlayerId(0);
+        let controller = PlayerId(1);
+        let card = crate::game::zones::create_object(
+            &mut state,
+            crate::types::identifiers::CardId(1),
+            owner,
+            "Lightning Bolt".into(),
+            Zone::Exile,
+        );
+        state.objects.get_mut(&card).unwrap().controller = controller;
+        let ctx = FilterContext::from_source_with_controller(card, owner);
+        let filter = controlled_by_nonowner_filter();
+        assert!(!super::matches_target_filter(&state, card, &filter, &ctx));
+        state.objects.get_mut(&card).unwrap().zone = Zone::Stack;
+        assert!(super::matches_target_filter(&state, card, &filter, &ctx));
+    }
+
+    #[test]
+    fn controlled_by_nonowner_projection_uses_the_prospective_caster() {
+        let mut state = GameState::new_two_player(42);
+        let owner = PlayerId(0);
+        let other = PlayerId(1);
+        let card = crate::game::zones::create_object(
+            &mut state,
+            crate::types::identifiers::CardId(1),
+            owner,
+            "Lightning Bolt".into(),
+            Zone::Exile,
+        );
+        let staged = &state.objects[&card];
+        assert_eq!(staged.controller, owner);
+        let filter = controlled_by_nonowner_filter();
+        let matches = |caster| {
+            spell_object_matches_filter_from_state_for(
+                &state,
+                staged,
+                Zone::Exile,
+                caster,
+                &filter,
+                card,
+                &[],
+                false,
+            )
+        };
+        assert!(matches(other));
+        assert!(!matches(owner));
+    }
+
+    #[test]
+    fn controlled_by_nonowner_declines_history_and_zone_change_records() {
+        let mut state = GameState::new_two_player(42);
+        let owner = PlayerId(0);
+        let caster = PlayerId(1);
+        let card = crate::game::zones::create_object(
+            &mut state,
+            crate::types::identifiers::CardId(1),
+            owner,
+            "Lightning Bolt".into(),
+            Zone::Stack,
+        );
+        let object = state.objects.get_mut(&card).unwrap();
+        object.controller = caster;
+        let snapshot = object.snapshot_for_zone_change(card, Some(Zone::Stack), Zone::Graveyard);
+        let filter = controlled_by_nonowner_filter();
+        let ctx = FilterContext::from_source_with_controller(card, caster);
+        assert!(super::matches_target_filter(&state, card, &filter, &ctx));
+        assert!(!matches_target_filter_on_zone_change_record(
+            &state, &snapshot, &filter, &ctx,
+        ));
+        assert!(!spell_record_matches_filter(
+            &SpellCastRecord::default(),
+            &filter,
+            caster,
+            &[],
+        ));
     }
 
     #[test]
@@ -29854,6 +29961,7 @@ mod characteristic_read_classification_tests {
             FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::ProtectorMatches { .. }
+            | FilterProp::ControlledByNonOwner
             | FilterProp::Owned { .. }
             | FilterProp::HasAttachment { .. }
             | FilterProp::HasAnyAttachmentOf { .. }

@@ -2723,6 +2723,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy
@@ -3063,6 +3064,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy
@@ -4535,6 +4537,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
         | FilterProp::Owned { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy

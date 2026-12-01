@@ -389,6 +389,7 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy

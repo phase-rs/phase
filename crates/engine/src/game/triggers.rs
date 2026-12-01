@@ -17554,6 +17554,7 @@ fn latched_property_kind(
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
         | FilterProp::Owned { .. }
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy
@@ -20211,6 +20212,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::Untapped
         | FilterProp::FaceDown
         | FilterProp::Transformed
+        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         // CR 722.3d: live per-object prepare-spell marker plus zone, scanned
         // identically on both legs.

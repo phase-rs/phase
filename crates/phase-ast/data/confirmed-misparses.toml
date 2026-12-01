@@ -893,7 +893,7 @@ face = [
   { key = "gomazoa", class = "wrong_object", clauses = ["{T}: Put this creature and each creature it's blocking on top of their owners' libraries, then those players shuffle."] },
   { key = "gond gate", class = "dropped_qualifier", clauses = ["Gates you control enter untapped.", "{T}: Add one mana of any color that a Gate you control could produce."] },
   { key = "gonti, canny acquisitor", class = "dropped_qualifier", clauses = ["Spells you cast but don't own cost {1} less to cast.", "Whenever one or more creatures you control deal combat damage to a player, look at the top card of that player's library, then exile it face down."] },
-  { key = "gonti, night minister", class = "condition_wrong", clauses = ["Whenever a player casts a spell they don't own, that player creates a Treasure token.", "Whenever a creature deals combat damage to one of your opponents, its controller looks at the top card of that opponent's library and exiles it face down."] },
+  { key = "gonti, night minister", class = "condition_wrong", clauses = ["Whenever a creature deals combat damage to one of your opponents, its controller looks at the top card of that opponent's library and exiles it face down."] },
   { key = "gorbag of minas morgul", class = "cost_wrong", clauses = ["When you do, choose one —"] },
   { key = "gorma, the gullet", class = "wrong_object", clauses = ["Nontoken creatures you control enter with an additional +1/+1 counter on them for each creature that died under your control this turn."] },
   { key = "govern the guildless", class = "cost_wrong", clauses = ["Forecast — {1}{U}, Reveal this card from your hand:"] },

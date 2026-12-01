@@ -66,7 +66,12 @@ fn sages_reverie_counts_aura_attachments_for_draw_and_live_pump() {
         .from_oracle_text_with_keywords(&["enchant"], REVERIE)
         .id();
     let removal = scenario
-        .add_spell_to_hand_from_oracle(P0, "Disenchant", true, "Destroy target enchantment.")
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Disenchant",
+            true,
+            "Destroy target artifact or enchantment.",
+        )
         .with_mana_cost(ManaCost::generic(0))
         .id();
 
