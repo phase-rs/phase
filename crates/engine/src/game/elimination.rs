@@ -2304,8 +2304,19 @@ fn do_eliminate(
                     *current_player = None;
                 }
             }
-            crate::types::game_state::ScopedLibrarySearchPhase::Delivering { search_keys } => {
+            crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+                search_keys,
+                placement,
+            } => {
                 search_keys.retain(|searcher| *searcher != player);
+                if let Some(placement) = placement {
+                    // CR 800.4a: Drop the departed searcher's placement. A
+                    // remaining searcher can still place a live card they found
+                    // in the shared pile.
+                    placement
+                        .survivors
+                        .retain(|(searcher, _)| *searcher != player);
+                }
             }
         }
     }
@@ -4556,8 +4567,10 @@ mod tests {
         );
         state.pending_scoped_library_search =
             Some(crate::types::game_state::PendingScopedLibrarySearch {
+                completion: Default::default(),
                 ability: Box::new(ability),
                 phase: crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+                    placement: None,
                     search_keys: vec![PlayerId(0), PlayerId(1), PlayerId(2)],
                 },
                 after_scope: None,
@@ -4584,9 +4597,9 @@ mod tests {
         );
 
         let phase_keys = match &state.pending_scoped_library_search.as_ref().unwrap().phase {
-            crate::types::game_state::ScopedLibrarySearchPhase::Delivering { search_keys } => {
-                search_keys
-            }
+            crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+                search_keys, ..
+            } => search_keys,
             _ => panic!("delivery phase must remain parked"),
         };
         assert_eq!(phase_keys, &vec![PlayerId(0), PlayerId(2)]);
@@ -4604,6 +4617,133 @@ mod tests {
             _ => panic!("scoped completion must remain parked"),
         };
         assert_eq!(resume_keys, &vec![PlayerId(0), PlayerId(2)]);
+    }
+
+    #[test]
+    fn scoped_shuffle_placement_prunes_departed_survivor_before_resume() {
+        use crate::game::game_object::ObjectIncarnationRefExt;
+        use crate::types::ability::LibraryPosition;
+        use crate::types::events::PlayerActionKind;
+        use crate::types::game_state::{
+            BatchCompletion, LibrarySearchDeliveryResume, PendingScopedLibrarySearch,
+            ScopedLibrarySearchCompletion, ScopedLibrarySearchPhase, ScopedShufflePlacement,
+        };
+        use crate::types::identifiers::{CardId, ObjectIncarnationRef};
+
+        let mut state = setup_three_player();
+        let search_keys = vec![PlayerId(1), PlayerId(2)];
+        let survivors: Vec<_> = search_keys
+            .iter()
+            .map(|&searcher| {
+                crate::game::zones::create_object(
+                    &mut state,
+                    CardId(1),
+                    searcher,
+                    "Other card".into(),
+                    Zone::Library,
+                );
+                let found = crate::game::zones::create_object(
+                    &mut state,
+                    CardId(2),
+                    searcher,
+                    "Found card".into(),
+                    Zone::Library,
+                );
+                (
+                    searcher,
+                    ObjectIncarnationRef::from_object(&state.objects[&found]),
+                )
+            })
+            .collect();
+        let source_id = ObjectId(902);
+        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            ability: Box::new(ResolvedAbility::new(
+                Effect::Shuffle {
+                    target: crate::types::ability::TargetFilter::Controller,
+                },
+                Vec::new(),
+                source_id,
+                PlayerId(0),
+            )),
+            completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
+                position: LibraryPosition::Top,
+            },
+            phase: ScopedLibrarySearchPhase::Delivering {
+                search_keys: search_keys.clone(),
+                placement: Some(ScopedShufflePlacement {
+                    position: LibraryPosition::Top,
+                    survivors: survivors.clone(),
+                }),
+            },
+            after_scope: None,
+        });
+        let mut batch = pending_search_found_zone_delivery(ObjectId(77));
+        batch.completion = Some(BatchCompletion::LibrarySearchDeliverySettled {
+            resume: LibrarySearchDeliveryResume::Scoped {
+                player: PlayerId(0),
+                source_id,
+                search_keys,
+                grants: Vec::new(),
+                after_scope: None,
+            },
+        });
+        state.push_batch_delivery(batch);
+
+        eliminate_player(
+            &mut state,
+            PlayerId(2),
+            LossReason::Conceded,
+            &mut Vec::new(),
+        );
+
+        let ScopedLibrarySearchPhase::Delivering {
+            search_keys,
+            placement: Some(placement),
+        } = &state.pending_scoped_library_search.as_ref().unwrap().phase
+        else {
+            panic!("scoped placement must remain parked");
+        };
+        assert_eq!(search_keys, &[PlayerId(1)]);
+        assert_eq!(placement.survivors, survivors[..1]);
+        let completion = state
+            .take_active_batch_delivery()
+            .unwrap()
+            .unwrap()
+            .completion
+            .unwrap();
+        assert!(matches!(
+            &completion,
+            BatchCompletion::LibrarySearchDeliverySettled {
+                resume: LibrarySearchDeliveryResume::Scoped { search_keys, .. }
+            } if search_keys == &[PlayerId(1)]
+        ));
+
+        let mut events = Vec::new();
+        assert!(matches!(
+            crate::game::engine_resolution_choices::run_batch_completion(
+                &mut state,
+                completion,
+                &mut events
+            ),
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        ));
+        let shuffles: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::PlayerPerformedAction {
+                    player_id,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                } => Some(*player_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shuffles, vec![PlayerId(1)]);
+        assert_eq!(
+            state.library_of(PlayerId(1)).front(),
+            Some(&survivors[0].1.object_id)
+        );
+        assert!(state.pending_scoped_library_search.is_none());
     }
 
     // --- 2-player elimination (immediate GameOver) ---

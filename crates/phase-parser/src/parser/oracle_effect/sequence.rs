@@ -2149,10 +2149,12 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         // "If you win the flip, copy that spell, and you may choose
                         // new targets for the copy" must reach coin-flip branch
                         // parsing as one chunk so the CopyMayRetarget continuation
-                        // absorbs the retarget grant. Only suppress when the ` and `
-                        // immediately follows a comma inside a prefix clause — bare
-                        // ` and ` without a comma (Chain cycle, many copies) must still
-                        // split so the retarget grant reaches followup absorption.
+                        // absorbs the retarget grant. Suppress when the ` and `
+                        // immediately follows a comma inside a prefix clause. Inside
+                        // other prefix clauses a bare ` and ` without a comma (Chain
+                        // cycle, many copies) must still split so the retarget grant
+                        // reaches followup absorption; a coin-flip outcome body is
+                        // held whole by `coin_flip_outcome_body` below.
                         let trimmed_before = before_lower.trim_end();
                         let inside_prefix_comma_and_continuation = trimmed_before.ends_with(',')
                             && starts_prefix_clause(
@@ -2226,6 +2228,27 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                     remainder_lower_for_loses.as_str(),
                                 )
                                 .is_ok();
+                        // CR 705.2 + CR 608.2c: an inline coin-flip outcome ("If you
+                        // win/lose the flip, <body>") governs its whole sentence, so
+                        // each " and " conjunct of the body belongs to that outcome
+                        // (Frenetic Sliver: "exile this permanent and return it …";
+                        // Goblin Archaeologist: "destroy target artifact and untap
+                        // this creature"; Sorcerer's Strongbox: "sacrifice this
+                        // artifact and draw three cards"). Keep the sentence whole:
+                        // the chunk-loop coin fold (`try_parse_coin_flip_branch`)
+                        // parses the body as its own chain, which splits the
+                        // conjuncts inside the outcome. The terminal "repeat this
+                        // process" directive is the exception: "this process" is the
+                        // whole ability, so it stays a chain-level chunk for
+                        // `try_parse_repeat_process_directive` (Crooked Scales).
+                        let coin_flip_outcome_body = super::conditions::parse_coin_flip_branch_head(
+                            before_lower.trim_start(),
+                        )
+                        .is_ok()
+                            && parse_terminal_repeat_process_directive(
+                                remainder_lower_for_loses.as_str(),
+                            )
+                            .is_err();
                         let suppress = (nom_primitives::scan_contains(&before_lower, "from among")
                         && !sacrifice_rest_remainder)
                         || is_inside_temporal_prefix(&before_lower)
@@ -2249,6 +2272,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         || loses_all_other_card_types_continuation
                         || shared_equal_to_quantity_conjunct
                         || inside_prefix_comma_and_continuation
+                        || coin_flip_outcome_body
                         || spellbook_draft_continuation;
                         if !suppress
                             && (starts_bare_and_clause(remainder_trimmed)
@@ -4041,6 +4065,22 @@ fn starts_up_to_target_combat_clause_lower(s: &str) -> OracleResult<'_, ()> {
     Ok((rest, ()))
 }
 
+/// CR 608.2c: The bare terminal "repeat this process" directive, anchored to the
+/// end of its segment (an optional period, then end of input).
+///
+/// "This process" is a back-reference to the whole ability (Crooked Scales), so
+/// the directive always stays a chain-level chunk: the bare-and splitter splits
+/// it off, and the coin-outcome guard in `split_clause_sequence` never keeps it
+/// inside an outcome body. The counted, "for <kind>" and "any number of times"
+/// shapes do not match.
+fn parse_terminal_repeat_process_directive(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        terminated(tag("repeat this process"), (opt(tag(".")), eof)),
+    )
+    .parse(input)
+}
+
 /// Inner implementation operating on pre-lowercased input.
 fn starts_bare_and_clause_lower(s: &str) -> bool {
     // CR 118.14 + CR 609.4b: "<cast grant> and they may spend mana as though it
@@ -4095,10 +4135,7 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // terminal bare directive (anchored to the end of the segment) so
     // "... and repeat this process for first strike" and the counted / "any
     // number of times" shapes are not newly split.
-    .or(value(
-        (),
-        terminated(tag("repeat this process"), (opt(tag(".")), eof)),
-    ))
+    .or(parse_terminal_repeat_process_directive)
     .or(value((), tag("cloak ")))
     .or(value((), tag("convert ")))
     // CR 701.34a + CR 608.2c: "draw a card and proliferate" is two
@@ -7797,6 +7834,26 @@ pub(super) fn apply_clause_continuation(
             // controller over the union of exiled cards.
             let d = &mut defs[bound_index];
             super::lift_distributive_exile_top_scope(&mut d.effect, &mut d.player_scope);
+            // CR 406.3: "instructed to look at a card and then exile it face
+            // down" — the looking player keeps the look. The rewrite above
+            // erased the Dig look step, so chain the conceal that re-binds it
+            // to the just-published exiled set; without it visibility redacts
+            // the cards from their own controller. Scope: look access only.
+            // Whether a trailing "cast from among them" can select and cast
+            // during resolution (CR 608.2g) is a separate, still-open engine
+            // defect, not claimed here. Face-up exile needs nothing (public).
+            // The grantee is the recorded exiler — the controller in the
+            // usual shape, the performing subject when one is named (Vulcan
+            // Mind-Meld's "Target opponent looks … then exiles it").
+            if face_down {
+                append_conceal_sub_ability(
+                    d,
+                    PermissionGrantee::ObjectExiler,
+                    TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                );
+            }
         }
         // CR 702.75a + CR 406.3: "exile <N> of them face down" patches the
         // preceding private `Dig` into the Hideaway shape — the controller
@@ -7857,7 +7914,11 @@ pub(super) fn apply_clause_continuation(
                 _ => unreachable!(),
             }
             // CR 406.3 + CR 608.2c: the looking player, the ability's controller, keeps the look.
-            append_conceal_sub_ability(previous, PermissionGrantee::AbilityController);
+            append_conceal_sub_ability(
+                previous,
+                PermissionGrantee::AbilityController,
+                TargetFilter::ParentTarget,
+            );
             // CR 122.1: a "... face down with a <type> counter on it" rider (The
             // Dragon-Kami Reborn) places the counters on the CHOSEN dug card.
             // Append after the conceal so each `PutCounter { ParentTarget }`
@@ -7883,17 +7944,24 @@ pub(super) fn apply_clause_continuation(
     }
 }
 
-/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card
-/// face down and binds its look to `grantee`.
-fn append_conceal_sub_ability(dig: &mut AbilityDefinition, grantee: PermissionGrantee) {
+/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card(s)
+/// face down and binds their look to `grantee`. `target` names the exiled cards:
+/// `ParentTarget` for the Dig-choice flow (the chosen card), the just-published
+/// set sentinel for the look-then-exile-all rewrite (ExileTop publishes a set
+/// but binds no targets).
+fn append_conceal_sub_ability(
+    previous: &mut AbilityDefinition,
+    grantee: PermissionGrantee,
+    target: TargetFilter,
+) {
     let conceal = Box::new(AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::HideawayConceal {
-            target: TargetFilter::ParentTarget,
+            target,
             grantee: Some(grantee),
         },
     ));
-    let mut cursor = dig;
+    let mut cursor = previous;
     while cursor.sub_ability.is_some() {
         cursor = cursor
             .sub_ability
@@ -14464,17 +14532,93 @@ mod tests {
     // --- CR 707.10c: copy-retarget clause recognition ---
 
     /// CR 707.10c: Bare ` and ` (no comma) inside an `if` clause must still split.
+    /// Chain of Vapor's printed sentence: the retarget grant reaches followup
+    /// absorption as its own chunk.
     #[test]
     fn if_clause_bare_and_copy_retarget_splits() {
-        let text = "if you win the flip, copy that spell and may choose new targets for the copy";
+        let text =
+            "If the player does, they may copy this spell and may choose a new target for that copy";
         let chunks = clause_texts(text);
         assert_eq!(
             chunks,
             vec![
-                "if you win the flip, copy that spell",
-                "may choose new targets for the copy"
+                "If the player does, they may copy this spell",
+                "may choose a new target for that copy"
             ]
         );
+    }
+
+    /// CR 705.2 + CR 608.2c: an inline coin-flip outcome owns its whole sentence,
+    /// so a bare " and " inside the outcome body never splits it (printed ability
+    /// bodies, cost stripped).
+    #[test]
+    fn coin_flip_outcome_sentence_stays_one_chunk() {
+        let frenetic_sliver = clause_texts(
+            "If this permanent is on the battlefield, flip a coin. If you win the flip, exile \
+             this permanent and return it to the battlefield under its owner's control at the \
+             beginning of the next end step. If you lose the flip, sacrifice it.",
+        );
+        assert_eq!(
+            frenetic_sliver.len(),
+            3,
+            "Frenetic Sliver: the gated flip and its two outcomes, got {frenetic_sliver:?}"
+        );
+        assert_eq!(
+            frenetic_sliver[1],
+            "If you win the flip, exile this permanent and return it to the battlefield under \
+             its owner's control at the beginning of the next end step"
+        );
+
+        let goblin_archaeologist = clause_texts(
+            "Flip a coin. If you win the flip, destroy target artifact and untap this creature. \
+             If you lose the flip, sacrifice this creature.",
+        );
+        assert_eq!(
+            goblin_archaeologist.len(),
+            3,
+            "Goblin Archaeologist: the flip and its two outcomes, got {goblin_archaeologist:?}"
+        );
+        assert_eq!(
+            goblin_archaeologist[1],
+            "If you win the flip, destroy target artifact and untap this creature"
+        );
+
+        let sorcerers_strongbox = clause_texts(
+            "Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.",
+        );
+        assert_eq!(
+            sorcerers_strongbox.len(),
+            2,
+            "Sorcerer's Strongbox: the flip and its won outcome, got {sorcerers_strongbox:?}"
+        );
+        assert_eq!(
+            sorcerers_strongbox[1],
+            "If you win the flip, sacrifice this artifact and draw three cards"
+        );
+    }
+
+    /// CR 608.2c: "this process" names the whole ability (Crooked Scales), so the
+    /// terminal "repeat this process" directive still splits off a coin-flip
+    /// outcome and stays a chain-level chunk.
+    #[test]
+    fn coin_flip_outcome_keeps_terminal_repeat_directive_at_chain_level() {
+        let chunks = clause_texts(
+            "Flip a coin. If you win the flip, destroy target creature an opponent controls. If \
+             you lose the flip, destroy target creature you control unless you pay {3} and \
+             repeat this process.",
+        );
+        assert_eq!(chunks.len(), 4, "got {chunks:?}");
+        // Reach guard: the lose chunk opens with a coin-flip outcome head, so the
+        // outcome guard saw it and the directive exclusion is what split it.
+        let lose_lower = chunks[2].to_ascii_lowercase();
+        let (body, result) = super::super::conditions::parse_coin_flip_branch_head(&lose_lower)
+            .expect("the lose chunk opens with its outcome head");
+        assert_eq!(result, crate::types::ability::CoinFlipResult::Lost);
+        assert_eq!(
+            body,
+            "destroy target creature you control unless you pay {3}"
+        );
+        assert_eq!(chunks[3], "repeat this process");
     }
 
     /// CR 705 + CR 707.10c: Krark, the Thumbless — coin-flip win branch must not
@@ -15537,6 +15681,57 @@ mod tests {
             "the intervening def must be left untouched, got {:?}",
             defs[1].effect
         );
+    }
+
+    /// CR 406.3: a face-down look-then-exile-all fold keeps the controller's
+    /// look via a conceal on the just-published set; face-up exile (public)
+    /// chains no conceal.
+    #[test]
+    fn exile_looked_at_card_face_down_chains_conceal_on_published_set() {
+        for face_down in [true, false] {
+            let mut defs = vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                make_dig_effect(),
+            )];
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                ContinuationAst::ExileLookedAtCard {
+                    player: TargetFilter::Controller,
+                    count: QuantityExpr::Fixed { value: 3 },
+                    face_down,
+                },
+                AbilityKind::Spell,
+                &env,
+            );
+            assert!(
+                matches!(
+                    &*defs[0].effect,
+                    Effect::ExileTop {
+                        face_down: rewritten,
+                        ..
+                    } if *rewritten == face_down
+                ),
+                "the Dig must rewrite into an ExileTop carrying face_down={face_down}"
+            );
+            let conceal = defs[0].sub_ability.as_deref();
+            if face_down {
+                let conceal = conceal.expect("face-down fold must chain a conceal");
+                assert!(
+                    matches!(
+                        &*conceal.effect,
+                        Effect::HideawayConceal {
+                            target: TargetFilter::TrackedSet { id },
+                            grantee: Some(PermissionGrantee::ObjectExiler),
+                        } if id.0 == 0
+                    ),
+                    "conceal binds the just-published set, got {:?}",
+                    conceal.effect
+                );
+            } else {
+                assert!(conceal.is_none(), "face-up fold chains no conceal");
+            }
+        }
     }
 
     #[test]

@@ -4049,9 +4049,16 @@ pub fn candidate_actions_broad_with_probe(
             proposer,
             schema,
             declaration,
+            certificate,
             period,
             ..
         } => {
+            let unprovable = schema.headroom
+                == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+                && certificate.per_cycle.is_none()
+                && period.is_empty()
+                && schema.iteration_count
+                    != crate::analysis::decision_template::IterationCount::WithoutEnd;
             // Emit only the quantity choices the offer can actually take. A bounded offer gets
             // `Fixed` at the published capacity below when its pin set permits a
             // `template: None` declaration; where neither applies, `DeclineShortcut` really is
@@ -4107,7 +4114,8 @@ pub fn candidate_actions_broad_with_probe(
                 crate::analysis::decision_template::IterationCount::WithoutEnd => None,
             };
             if let Some(n) = suggested.filter(|_| {
-                schema.is_bounded()
+                !unprovable
+                    && schema.is_bounded()
                     && (schema.points.is_empty() || declaration.is_some() || !period.is_empty())
             }) {
                 v.push(candidate(
@@ -10542,6 +10550,7 @@ mod tests {
         // scoped flag differs, so a green here cannot come from anything else.
         let (mut scoped, ids) = single_card_search_state();
         scoped.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Draw {
                     count: QuantityExpr::Fixed { value: 1 },
@@ -11001,6 +11010,7 @@ mod tests {
                 iteration_count: IterationCount::Fixed(5),
                 repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
                 deliverable_capacity: 5,
+                headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                 points: vec![DecisionPoint {
                     slot: DecisionSlot::first(d6n_source(), ChoicePoint::AnnouncedTarget),
                     kind: DecisionPointKind::Targets {
