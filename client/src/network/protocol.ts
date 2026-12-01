@@ -112,10 +112,12 @@ export function legalActionsFromWire(wire: LegalActionsWire): LegalActionsResult
  * Registry history: `protocol/changes/aa76d51e-f680-4177-b2d5-bda243c9e8bb.json`
  * selects wire only. P2P action/interaction requests and their state_update,
  * state_withheld, action_noop, action_rejected and action_failed completions
- * carry requestId, echoed only to the submitting session. Id-less publications
- * cannot settle a stamped submission. Exact-match first contact rejects older
- * peers that cannot echo requestId. Current versions are registry-generated;
- * the numbered introductions below are historical, not new bump allocations.
+ * carry requestId, echoed only to the submitting session. Later state frames
+ * carry completedRequestId for payload-free recovery; state_ack echoes the
+ * received completion id separately from its applied revision. Id-less
+ * publications cannot settle a stamped submission. Exact-match first contact
+ * rejects older peers. The existing unreleased wire record covers this
+ * contract; versions are registry-generated, not manually allocated below.
  *
  * Historical introductions:
  *  141 — game_setup and state_update carry GameState whose effects carry
@@ -795,6 +797,8 @@ export type P2PMessage = P2PAuthorityWire & (
       type: "state_update";
       /** Echoed only to the session whose command this publication answers. */
       requestId?: number;
+      /** An older command applied; its empty completion does not own this frame's events/logs. */
+      completedRequestId?: number;
       revision?: number;
       state: GameState;
       events: GameEvent[];
@@ -804,11 +808,12 @@ export type P2PMessage = P2PAuthorityWire & (
    * host ledger recording transmission cannot otherwise observe. Sent from
    * every arm that accepts a state-bearing frame, and from the stale-drop
    * branch of `state_update` — where it reports the newer revision the guest
-   * already holds, not the stale one it discarded. */
-  | { type: "state_ack"; revision: number }
+   * already holds, not the stale one it discarded. A completion id confirms
+   * receipt of that command's answer, independently of state progress. */
+  | { type: "state_ack"; revision: number; completedRequestId?: number }
   /** Host → guest: the host applied this revision for the recipient but could
    * not send it; it answers a pending action as applied. */
-  | { type: "state_withheld"; revision: number; requestId?: number }
+  | { type: "state_withheld"; revision: number; requestId?: number; completedRequestId?: number }
   | { type: "action_rejected"; rejection: ActionRejection; requestId?: number }
   | { type: "action_failed"; message: string; requestId?: number }
   | { type: "action_noop"; requestId?: number }

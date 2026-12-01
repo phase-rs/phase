@@ -1750,8 +1750,8 @@ export class P2PHostAdapter implements EngineAdapter {
   private guestAckedRevisions = new Map<PlayerId, number>();
   /** Registered before submitting: native reports can arrive before the await returns. */
   private settlementIngress = new Map<PlayerId, SettlementIngress>();
-  /** Retained until the submitting session acknowledges the answering revision.
-   * A failed send must not strip the echo from the redelivery that heals it. */
+  /** Retained until the submitting session acknowledges the completion id.
+   * State acknowledgement alone does not prove receipt of that completion. */
   private settlementEchoes = new Map<PlayerId, SettlementEcho>();
   /** Exact recipient statements issued so a receipt can be checked even if it
    * arrives while the host's send promise is still settling. */
@@ -3842,10 +3842,9 @@ export class P2PHostAdapter implements EngineAdapter {
           // The seat was handed a notice at this revision: its final view must precede the statement.
           const snapshot: EngineSnapshot = { state: terminalState, legalResult: EMPTY_LEGAL_ACTIONS, seq: nextSnapshotSeq() };
           this.recordNativeSeatOutcome(playerId, revision, { kind: "view", update: { snapshot, events: [], revision } });
-          const delivered = await this.send(session, {
+          const delivered = await this.sendStatePublication(playerId, session, {
             type: "state_update",
             revision,
-            requestId: this.settlementEchoId(playerId, session, revision),
             state: terminalState,
             events: [],
             ...legalActionsToWire(EMPTY_LEGAL_ACTIONS),
@@ -4059,27 +4058,23 @@ export class P2PHostAdapter implements EngineAdapter {
     this.settlementEchoes.set(ingress.pid, { ...ingress, revision });
   }
 
-  private settlementEchoId(pid: PlayerId, session: PeerSession, revision: number): number | undefined {
-    const echo = this.settlementEchoes.get(pid);
-    if (!echo || echo.session !== session || revision < echo.revision) return undefined;
-    return echo.requestId;
-  }
-
-  /** Only the answering transition owns an event-bearing completion. Recover
-   * an older applied command without borrowing this publication's payload. */
-  private async sendStatePublication(
+  /** Keep completion receipt atomic with the state ACK that can retire it.
+   * Only the answering transition owns an event-bearing completion. */
+  private sendStatePublication(
     pid: PlayerId,
     session: PeerSession,
     message: Extract<P2PMessage, { type: "state_update" | "state_withheld" }> & { revision: number },
   ): Promise<boolean> {
-    const requestId = this.settlementEchoId(pid, session, message.revision);
-    if (requestId !== undefined && this.settlementEchoes.get(pid)?.revision !== message.revision) {
-      // Keep this before the state ACK that retires the echo. If the channel
-      // refuses the recovery, leave the seat behind for payload-free resync.
-      if (!(await this.send(session, { type: "action_noop", requestId }))) return false;
+    const echo = this.settlementEchoes.get(pid);
+    if (!echo || echo.session !== session || message.revision < echo.revision) {
       return this.send(session, message);
     }
-    return this.send(session, { ...message, requestId });
+    return this.send(session, {
+      ...message,
+      ...(message.revision === echo.revision
+        ? { requestId: echo.requestId }
+        : { completedRequestId: echo.requestId }),
+    });
   }
   /**
    * Fan out a state update to every connected guest. Each guest gets its own
@@ -4224,7 +4219,7 @@ export class P2PHostAdapter implements EngineAdapter {
    * an incarnation, and `Math.min` can only LOWER a recorded ack — costing at
    * most an extra redelivery, never a suppressed one.
    */
-  private recordGuestAck(pid: PlayerId, revision: number): void {
+  private recordGuestAck(pid: PlayerId, revision: number, completedRequestId?: number): void {
     if (!Number.isInteger(revision)) return;
     const capped = Math.min(revision, this.authoritativeRevision);
     const prior = this.guestAckedRevisions.get(pid);
@@ -4233,7 +4228,12 @@ export class P2PHostAdapter implements EngineAdapter {
       this.guestAckedRevisions.set(pid, capped);
     }
     const echo = this.settlementEchoes.get(pid);
-    if (echo && capped >= echo.revision) this.settlementEchoes.delete(pid);
+    if (
+      echo
+      && echo.session === this.guestSessions.get(pid)
+      && capped >= echo.revision
+      && completedRequestId === echo.requestId
+    ) this.settlementEchoes.delete(pid);
   }
 
   private scheduleTerminalReconnectCompletion(pid: PlayerId, session: PeerSession): void {
@@ -4315,6 +4315,8 @@ export class P2PHostAdapter implements EngineAdapter {
   private shouldRedeliver(pid: PlayerId): boolean {
     const acked = this.guestAckedRevisions.get(pid);
     if (acked === undefined) return false;
+    const echo = this.settlementEchoes.get(pid);
+    if (echo && echo.session === this.guestSessions.get(pid)) return true;
     if (acked < this.authoritativeRevision) return true;
     return this.terminalResult !== null && !this.terminalResultReceipts.has(pid);
   }
@@ -4403,18 +4405,16 @@ export class P2PHostAdapter implements EngineAdapter {
       const withheld = this.nativeWithheldSeats.get(pid);
       if (withheld) {
         // A lost notice heals into the notice, never into the seat's older board.
-        await this.send(session, {
+        await this.sendStatePublication(pid, session, {
           type: "state_withheld",
           revision: withheld.revision,
-          requestId: this.settlementEchoId(pid, session, withheld.revision),
         });
         return;
       }
       const handoff = await this.reconnectHandoff(pid);
-      const accepted = await this.send(session, {
+      const accepted = await this.sendStatePublication(pid, session, {
         type: "state_update",
         revision: handoff.revision,
-        requestId: this.settlementEchoId(pid, session, handoff.revision),
         state: handoff.snapshot.state,
         events: [],
         ...legalActionsToWire(handoff.snapshot.legalResult),
@@ -5007,7 +5007,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private handleGuestStateAck(sourceSession: PeerSession, msg: Extract<P2PMessage, { type: "state_ack" }>): void {
     if (this.handlePendingTerminalReconnectFrame(sourceSession, msg)) return;
     const pid = this.authenticatedGuestPlayerId(sourceSession, msg);
-    if (pid !== null) this.recordGuestAck(pid, msg.revision);
+    if (pid !== null) this.recordGuestAck(pid, msg.revision, msg.completedRequestId);
   }
 
   private async handleGuestMessage(
@@ -6325,17 +6325,10 @@ export class P2PGuestAdapter implements EngineAdapter {
    *  is still the NEWER revision the guest already holds, not the stale one it
    *  just discarded, so the ack additionally reports being ahead of a resend.
    *
-   *  Placement is NOT uniform and rests on no single criterion. `emit` does
-   *  not wrap its listeners in try/catch (unlike `peer.ts`, which wraps each
-   *  handler), so an ack sitting after an `emit` is suppressed by a throwing
-   *  subscriber — and whether that suppression is WANTED differs by arm.
-   *   - `state_update`: ack right after `cacheSnapshot`, before the emit. The
-   *     guest holds the state and serves `getState()` from there, so the ack
-   *     reports what the guest HAS, not what its UI has rendered. Acking after
-   *     the emit would be worse than merely late: a resent EQUAL revision is
-   *     not `<` the cached one, so it re-enters this same arm and throws
-   *     again, and since the host drives redelivery off these acks that is a
-   *     resend loop rather than a heal.
+   *  Settle any matching completion AFTER caching state and BEFORE acknowledging
+   *  it. The ACK identifies the completion received on this frame; a bare state
+   *  revision cannot retire an unseen completion. Both precede subscriber emits,
+   *  which can throw without undoing application or leaving the command parked.
    *   - `game_setup` / `reconnect_ack`: ack AFTER `settleGameSetup`. Until
    *     that promise settles `initializeGame()` has not resolved and the guest
    *     cannot act at all, so here suppression is the wanted outcome: an
@@ -6371,9 +6364,13 @@ export class P2PGuestAdapter implements EngineAdapter {
    *  — conditionally, but the host stamps every outbound frame — so this is
    *  not believed reachable.
    */
-  private sendStateAck(): void {
+  private sendStateAck(completedRequestId?: number): void {
     if (this.cachedRevision === null) return;
-    this.send({ type: "state_ack", revision: this.cachedRevision });
+    this.send({
+      type: "state_ack",
+      revision: this.cachedRevision,
+      ...(completedRequestId !== undefined ? { completedRequestId } : {}),
+    });
   }
 
   /** A delivered state ends the withheld condition. */
@@ -6654,39 +6651,36 @@ export class P2PGuestAdapter implements EngineAdapter {
       }
       case "state_update": {
         if (this.authenticatedSession !== session) return;
-        // PeerJS normally preserves message order, but state resync after a
-        // reconnect can race a previously queued delivery. Never let that old
-        // view overwrite a newer authority revision: it can leave two peers
-        // each waiting for the other to act.
-        //
-        // The STRICT `<` is load-bearing, not stylistic: the host's redelivery
-        // sweep resends at its OWN `authoritativeRevision`, which equals this
-        // guest's cached revision whenever the terminal clause alone nominated
-        // the seat (a seat current on state but still owing a statement), and
-        // is strictly higher in the lag case. That equal-revision frame must
-        // fall through to settle the request-id-matched submission and produce a fresh
-        // ack. Widening this to `<=` would drop exactly the frame that breaks
-        // a stalled submission — silently reintroducing the deadlock the
-        // acceptance ledger exists to end.
+        const completedRequestId = msg.completedRequestId ?? msg.requestId;
+        // Duplicate/stale views still carry completion receipts, but must not
+        // replay events or logs. A Full replacement for a withheld revision is
+        // not a duplicate: the guest has never received that revision's board.
         if (
           msg.revision !== undefined
           && this.cachedRevision !== null
-          && msg.revision < this.cachedRevision
+          && (msg.revision < this.cachedRevision
+            || (msg.revision === this.cachedRevision && this.withheldState === null))
         ) {
-          // Ack the revision the guest HOLDS, not the one it just dropped, so
-          // the host learns this seat is ahead of what it resent.
-          this.sendStateAck();
+          this.settlePendingSubmission({
+            kind: "resolve",
+            result: { events: [], log_entries: [] },
+          }, completedRequestId);
+          // Report the newer revision held, with only this frame's completion.
+          this.sendStateAck(completedRequestId);
           return;
         }
         this.cachedRevision = msg.revision ?? null;
         const updateSnapshot = this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
-        this.sendStateAck();
-        this.settleWithheld();
         const settled = this.settlePendingSubmission({
           kind: "resolve",
-          result: { events: msg.events, log_entries: msg.logEntries },
-        }, msg.requestId);
-        if (!settled) {
+          result: msg.completedRequestId !== undefined
+            ? { events: [], log_entries: [] }
+            : { events: msg.events, log_entries: msg.logEntries },
+        }, completedRequestId);
+        this.sendStateAck(completedRequestId);
+        this.settleWithheld();
+        // Recovery settles the old command, not this transition's payload.
+        if (!settled || msg.completedRequestId !== undefined) {
           this.emit({
             type: "stateChanged",
             snapshot: updateSnapshot,
@@ -6697,17 +6691,18 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "state_withheld": {
-        // A stale notice cannot be attributed to the parked submission: answer it like a stale `state_update`.
-        if (this.cachedRevision !== null && msg.revision < this.cachedRevision) {
-          this.sendStateAck();
+        const completedRequestId = msg.completedRequestId ?? msg.requestId;
+        if (this.cachedRevision !== null && msg.revision <= this.cachedRevision) {
+          this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
+          this.sendStateAck(completedRequestId);
           return;
         }
         this.cachedRevision = msg.revision;
-        this.sendStateAck();
         this.withheldState = { revision: msg.revision, reason: i18n.t("multiplayer:p2pStateWithheld") };
+        // Withheld means applied: settle before ACK or any subscriber emit.
+        this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
+        this.sendStateAck(completedRequestId);
         this.emit({ type: "stateDelivery", withheld: this.withheldState });
-        // Withheld means applied: the parked action committed.
-        this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, msg.requestId);
         break;
       }
       case "action_rejected": {
