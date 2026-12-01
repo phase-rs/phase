@@ -4949,10 +4949,11 @@ impl<'a> TargetingProtectionSource<'a> {
                 }
             };
             (characteristics, None, Some(controller))
-        } else if let Some(incarnation) = context
-            .ability
-            .and_then(|ability| ability.announced_source_incarnation)
-        {
+        } else if let Some((ability, incarnation)) = context.ability.and_then(|ability| {
+            ability
+                .announced_source_incarnation
+                .map(|incarnation| (ability, incarnation))
+        }) {
             // CR 400.7: a hidden-zone source has no exit LKI here; read the
             // live object (or latest exit record), as on base. The pre-payment
             // activation record is not present on a stacked ability and is not
@@ -4962,7 +4963,9 @@ impl<'a> TargetingProtectionSource<'a> {
                     ProtectionSourceRef::NameOnly => read_unpinned(),
                     source => (source, None),
                 };
-            (characteristics, name, Some(controller))
+            // CR 602.2a + CR 702.16k: a relative filter may override the
+            // enumeration controller, but protection still reads the activator.
+            (characteristics, name, Some(ability.controller))
         } else {
             let (characteristics, name) = read_unpinned();
             (characteristics, name, None)

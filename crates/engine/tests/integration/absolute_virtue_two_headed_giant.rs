@@ -11,15 +11,18 @@
 //! fixture, and the tapped Forest is a plain basic land.
 
 use engine::game::combat::AttackTarget;
+use engine::game::engine::EngineError;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{ControllerRef, Effect, TargetRef};
+use engine::types::ability::{
+    AbilityKind, ControllerRef, Effect, PlayerFilter, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::ProtectionTarget;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -159,6 +162,310 @@ fn settle(runner: &mut GameRunner) {
         }
     }
     panic!("the stack did not settle");
+}
+
+/// Verbatim Scandalmonger Oracle text (Scryfall, MMQ 158).
+const SCANDALMONGER: &str = "{2}: Target player discards a card. Any player may activate this ability but only as a sorcery.";
+
+fn scandalmonger_board(
+    player_count: u8,
+    activator: PlayerId,
+) -> (GameRunner, ObjectId, [ObjectId; 2]) {
+    let mut sc = GameScenario::new_n_player(player_count, 11479);
+    sc.at_phase(Phase::PreCombatMain);
+    absolute_virtue(&mut sc, P0);
+    let monger = sc
+        .add_creature(P0, "Scandalmonger", 3, 3)
+        .with_subtypes(vec!["Boar", "Monger"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 3,
+        })
+        .from_oracle_text(SCANDALMONGER)
+        .id();
+    let cards = [
+        sc.add_card_to_hand(activator, "Forest"),
+        sc.add_card_to_hand(activator, "Island"),
+    ];
+    for seat in 0..player_count {
+        let player = PlayerId(seat);
+        if player != activator {
+            sc.add_card_to_hand(player, "Mountain");
+        }
+    }
+    sc.with_mana_pool(
+        activator,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 2],
+    );
+    let mut runner = build_layered(sc);
+    // Scandalmonger's sorcery restriction requires the activator's own turn,
+    // not merely priority during Alice's main phase.
+    runner.state_mut().active_player = activator;
+    runner.state_mut().priority_player = activator;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: activator };
+    let abilities = &runner.state().objects[&monger].abilities;
+    assert_eq!(abilities.len(), 1);
+    let ability = &abilities[0];
+    // CR 602.1b: the printed permission and timing are activation instructions.
+    assert_eq!(ability.kind, AbilityKind::Activated);
+    assert_eq!(ability.activator_filter, Some(PlayerFilter::All));
+    assert!(ability.is_sorcery_speed());
+    assert!(matches!(
+        ability.effect.as_ref(),
+        Effect::Discard {
+            target: TargetFilter::Player,
+            ..
+        }
+    ));
+    assert!(ability.sub_ability.is_none());
+    assert!(ability.else_ability.is_none());
+    (runner, monger, cards)
+}
+
+fn assert_scandalmonger_options(runner: &GameRunner, activator: PlayerId, expected: &[PlayerId]) {
+    let WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Scandalmonger target selection");
+    };
+    // CR 601.2c + CR 602.2a + CR 702.16k: declare a mandatory legal target
+    // using the activator's authority, before any cost is paid.
+    assert_eq!(*player, activator);
+    assert_eq!(pending_cast.ability.controller, activator);
+    assert_eq!(
+        pending_cast.ability.announced_source_incarnation,
+        Some(runner.state().objects[&pending_cast.object_id].incarnation)
+    );
+    assert_eq!(target_slots.len(), 1);
+    assert!(!target_slots[0].optional);
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    let expected: Vec<_> = expected.iter().map(|p| TargetRef::Player(*p)).collect();
+    for offered in [
+        &target_slots[0].legal_targets,
+        &selection.current_legal_targets,
+    ] {
+        assert_eq!(offered.len(), expected.len());
+        for target in &expected {
+            assert!(offered.contains(target), "missing {target:?}: {offered:?}");
+        }
+    }
+}
+
+fn finish_scandalmonger_discard(
+    runner: &mut GameRunner,
+    monger: ObjectId,
+    activator: PlayerId,
+    cards: [ObjectId; 2],
+) {
+    // CR 601.2c + CR 601.2h + CR 602.2b: target declaration precedes payment.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player, .. } if player == activator
+    ));
+    let actor = activator.0 as usize;
+    assert_eq!(runner.state().players[actor].mana_pool.total(), 2);
+    assert!(runner.state().stack.is_empty());
+    let pending = runner
+        .state()
+        .pending_cast
+        .as_ref()
+        .expect("pending activation");
+    let incarnation = runner.state().objects[&monger].incarnation;
+    assert_eq!(pending.object_id, monger);
+    assert_eq!(pending.ability.controller, activator);
+    assert_eq!(pending.ability.targets, vec![TargetRef::Player(activator)]);
+    assert_eq!(
+        pending.ability.announced_source_incarnation,
+        Some(incarnation)
+    );
+    assert!(pending.ability.trigger_source.is_none());
+    let other_hands: Vec<_> = runner
+        .state()
+        .players
+        .iter()
+        .filter(|player| player.id != activator)
+        .map(|player| (player.id, player.hand.clone()))
+        .collect();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pay Scandalmonger's {2}");
+    assert_eq!(runner.state().players[actor].mana_pool.total(), 0);
+    assert_eq!(runner.state().objects[&monger].controller, P0);
+    assert_eq!(runner.state().stack.len(), 1);
+    let entry = &runner.state().stack[0];
+    assert_eq!(entry.controller, activator);
+    let StackEntryKind::ActivatedAbility { source_id, ability } = &entry.kind else {
+        panic!("Scandalmonger must put an activated ability on the stack");
+    };
+    assert_eq!(*source_id, monger);
+    assert_eq!(ability.controller, activator);
+    assert_eq!(ability.targets, vec![TargetRef::Player(activator)]);
+    assert_eq!(ability.announced_source_incarnation, Some(incarnation));
+    // CR 117.3c + CR 117.4: the activator receives priority, then all players
+    // pass to resolve the ability. Do not default-answer the discard prompt.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: activator }
+    );
+    for _ in 0..runner.state().players.len() {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to resolve the discard");
+    }
+    let WaitingFor::DiscardChoice {
+        player,
+        count,
+        cards: offered,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("Scandalmonger must request a discard, not fail its target recheck");
+    };
+    // CR 701.9a + CR 701.9b: the targeted player chooses which hand card goes
+    // to their graveyard. Two cards force the actual public choice round-trip.
+    assert_eq!(*player, activator);
+    assert_eq!(*count, 1);
+    assert_eq!(offered.len(), 2);
+    assert!(offered.contains(&cards[0]));
+    assert!(offered.contains(&cards[1]));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![cards[1]],
+        })
+        .expect("discard Island, retaining Forest");
+    assert_eq!(runner.state().objects[&cards[1]].zone, Zone::Graveyard);
+    assert!(runner.state().players[actor].graveyard.contains(&cards[1]));
+    assert_eq!(runner.state().objects[&cards[0]].zone, Zone::Hand);
+    assert_eq!(
+        runner.state().players[actor]
+            .hand
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![cards[0]]
+    );
+    for (player, hand) in other_hands {
+        assert_eq!(runner.state().players[player.0 as usize].hand, hand);
+    }
+    assert_eq!(runner.state().players[actor].mana_pool.total(), 0);
+    assert_eq!(runner.state().objects[&monger].controller, P0);
+    assert!(runner.state().stack.is_empty());
+    // CR 117.3b: after resolution the active player receives priority.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: activator }
+    );
+}
+
+/// CR 602.2a + CR 702.16k: Bob's activation of Alice's Scandalmonger cannot
+/// target Alice through Absolute Virtue. Bob is the sole legal target.
+#[test]
+fn scandalmonger_noncontroller_auto_targets_self_and_resolves_discard() {
+    let (mut runner, monger, cards) = scandalmonger_board(2, P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: monger,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("Bob may activate Scandalmonger on his main phase");
+    finish_scandalmonger_discard(&mut runner, monger, P1, cards);
+}
+
+/// CR 601.2c + CR 602.2a + CR 702.16k: both public target APIs reject Alice
+/// before costs and accept Bob; Charlie keeps this on the interactive branch.
+#[test]
+fn scandalmonger_noncontroller_offers_and_validates_only_unprotected_players() {
+    for bulk in [false, true] {
+        let (mut runner, monger, cards) = scandalmonger_board(3, P1);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: monger,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .expect("Bob announces Alice's Scandalmonger");
+        assert_scandalmonger_options(&runner, P1, &[P1, P2]);
+        let actions = engine::ai_support::legal_actions(runner.state());
+        for player in [P1, P2] {
+            assert!(actions.contains(&GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(player)),
+            }));
+        }
+        assert!(!actions.contains(&GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        }));
+        let before = runner.state().waiting_for.clone();
+        let hands: Vec<_> = runner
+            .state()
+            .players
+            .iter()
+            .map(|p| p.hand.clone())
+            .collect();
+        let choose = |player| {
+            if bulk {
+                GameAction::SelectTargets {
+                    targets: vec![TargetRef::Player(player)],
+                }
+            } else {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(player)),
+                }
+            }
+        };
+        let error = runner
+            .act(choose(P0))
+            .expect_err("Alice is not a legal target");
+        assert!(matches!(error, EngineError::InvalidAction(_)));
+        if !bulk {
+            let error = runner
+                .act(GameAction::ChooseTarget { target: None })
+                .expect_err("Scandalmonger's target is mandatory");
+            assert!(matches!(error, EngineError::InvalidAction(_)));
+        }
+        assert_eq!(runner.state().waiting_for, before);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().players[1].mana_pool.total(), 2);
+        for (player, hand) in runner.state().players.iter().zip(&hands) {
+            assert_eq!(&player.hand, hand);
+            assert!(player.graveyard.is_empty());
+        }
+        runner
+            .act(choose(P1))
+            .expect("Bob remains a valid self-target");
+        finish_scandalmonger_discard(&mut runner, monger, P1, cards);
+    }
+}
+
+/// CR 602.2a + CR 702.16k: Absolute Virtue does not protect Alice from her
+/// own Scandalmonger ability. Preserve both player options and actual discard.
+#[test]
+fn scandalmonger_controller_can_target_self_through_absolute_virtue() {
+    let (mut runner, monger, cards) = scandalmonger_board(2, P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: monger,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("Alice activates her own Scandalmonger");
+    assert_scandalmonger_options(&runner, P0, &[P0, P1]);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("Alice may target herself");
+    finish_scandalmonger_discard(&mut runner, monger, P0, cards);
 }
 
 /// Reach guard: the card's printed statics parsed as typed abilities, so a

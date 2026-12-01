@@ -6543,11 +6543,14 @@ fn union_over_declared_slot_candidates(
 }
 
 /// CR 201.5a + CR 601.2c: a slot is enumerated with its ability in scope when the
-/// filter needs it or the ability carries a granter stamp.
+/// filter needs it or the ability carries granter, trigger, or announcement provenance.
+/// CR 602.2a + CR 702.16k: even a context-free filter needs the announced
+/// activator, not the permanent's controller, for controller-sensitive protection.
 fn slot_needs_ability_context(filter: &TargetFilter, ability: &ResolvedAbility) -> bool {
     target_filter_needs_ability_context(filter)
         || ability.context.granting_object.is_some()
         || ability.trigger_source.is_some()
+        || ability.announced_source_incarnation.is_some()
 }
 
 fn target_filter_needs_ability_context(filter: &TargetFilter) -> bool {
@@ -14097,6 +14100,147 @@ mod tests {
     use crate::types::ability::{BlockPairDirection, CombatRelation, CombatRelationSubject};
     use crate::types::game_state::DistributionUnit;
     use crate::types::phase::Phase;
+
+    /// CR 102.3 + CR 602.2a + CR 702.16k: filter scope may be a teammate of
+    /// Absolute Virtue's controller while the activated ability belongs to an opponent.
+    #[test]
+    fn announced_activation_relative_selection_keeps_activator_for_protection() {
+        use crate::types::actions::GameAction;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{CastPaymentMode, WaitingFor};
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let bob = PlayerId(2);
+        let dana = PlayerId(3);
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 11479);
+        sc.at_phase(Phase::PreCombatMain);
+        sc.add_creature(P0, "Absolute Virtue", 8, 8)
+            .as_legendary()
+            .with_subtypes(vec!["Avatar", "Warrior"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White, ManaCostShard::Blue],
+                generic: 6,
+            })
+            .from_oracle_text_with_keywords(
+                &["Flying"],
+                "This spell can't be countered.\nFlying\nYou have protection from each of your opponents. (You can't be dealt damage, enchanted, or targeted by anything controlled by your opponents.)",
+            );
+        // Verbatim Land's Edge Oracle text, also in integration_cards/l.jsonl.
+        let edge = sc
+            .add_enchantment_from_oracle(
+                P0,
+                "Land's Edge",
+                "Discard a card: If the discarded card was a land card, this enchantment deals 2 damage to target player or planeswalker. Any player may activate this ability.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 1,
+            })
+            .id();
+        sc.add_card_to_hand(bob, "Forest");
+        sc.add_card_to_hand(bob, "Island");
+        let mut runner = sc.build();
+        runner.state_mut().active_player = bob;
+        runner.state_mut().priority_player = bob;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: bob };
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let definition = &runner.state().objects[&edge].abilities[0];
+        assert_eq!(definition.kind, AbilityKind::Activated);
+        assert_eq!(definition.activator_filter, Some(PlayerFilter::All));
+        let mixed = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Player,
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+            ],
+        };
+        assert!(matches!(
+            definition.effect.as_ref(),
+            Effect::DealDamage { target, .. } if *target == mixed
+        ));
+        let incarnation = runner.state().objects[&edge].incarnation;
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: edge,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .expect("Bob announces Alice's Land's Edge before paying its discard cost");
+        let WaitingFor::TargetSelection {
+            player,
+            pending_cast,
+            target_slots,
+            selection,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("Land's Edge must reach target selection");
+        };
+        let expected = vec![
+            TargetRef::Player(P1),
+            TargetRef::Player(bob),
+            TargetRef::Player(dana),
+        ];
+        let assert_players = |targets: &[TargetRef]| {
+            assert_eq!(targets.len(), expected.len());
+            for target in &expected {
+                assert!(targets.contains(target), "missing {target:?}: {targets:?}");
+            }
+        };
+        assert_eq!(*player, bob);
+        assert_eq!(target_slots.len(), 1);
+        assert_players(&target_slots[0].legal_targets);
+        assert_players(&selection.current_legal_targets);
+        assert_eq!(pending_cast.ability.controller, bob);
+        assert_eq!(pending_cast.ability.source_id, edge);
+        assert_eq!(
+            pending_cast.ability.announced_source_incarnation,
+            Some(incarnation)
+        );
+        assert!(pending_cast.ability.trigger_source.is_none());
+        assert_eq!(runner.state().objects[&edge].controller, P0);
+        assert_eq!(runner.state().players[2].hand.len(), 2);
+        assert!(runner.state().stack.is_empty());
+
+        // Synthetic structural coverage, NOT Land's Edge's printed effect:
+        // no available printed non-controller activation has this companion shape.
+        // Land's Edge is the nearest printed mixed player/planeswalker witness.
+        // Retain its public announcement's provenance; change only the effect.
+        let mut relative = (*pending_cast.ability).clone();
+        relative.effect = Effect::TargetOnly {
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Planeswalker)
+                            .controller(ControllerRef::TargetPlayer),
+                    ),
+                ],
+            },
+        };
+        let TargetSlotBuildOutcome::Slots(slots) =
+            build_target_slots_for_announcement(runner.state(), &relative)
+                .expect("relative announcement slots")
+        else {
+            panic!("this topology has no unresolved X");
+        };
+        assert_eq!(slots.len(), 2, "companion player and mixed primary slot");
+        assert!(!slots[1].optional);
+        assert!(slots[0].legal_targets.contains(&TargetRef::Player(P1)));
+        let progress = build_target_selection_progress_for_ability(
+            runner.state(),
+            &relative,
+            &slots,
+            &[],
+            1,
+            vec![Some(TargetRef::Player(P1))],
+        )
+        .expect("Charlie's companion choice has a legal second-slot completion");
+        assert_eq!(progress.current_slot, 1);
+        assert_eq!(progress.selected_slots, vec![Some(TargetRef::Player(P1))]);
+        // CR 602.2a + CR 702.16k: Bob controls the ability even while Charlie
+        // supplies the filter scope. Replacing Bob with Charlie would admit Alice.
+        assert_players(&progress.current_legal_targets);
+    }
 
     #[test]
     fn inherit_result_branch_source_identity_follows_the_carrier_policy() {
