@@ -2,10 +2,8 @@ import { useMemo, useState } from "react";
 
 import type { GameObject, ObjectId } from "../../../adapter/types.ts";
 import {
-  filterCards,
-  filterCardsByName,
   groupCards,
-  orderCards,
+  organizeCards,
   type FilterKey,
   type GroupKey,
   type SortKey,
@@ -70,9 +68,8 @@ function useControllableAxis<K>(
 
 /**
  * Single client-side mechanism for organizing a list of card objects for DISPLAY
- * ONLY — shared by card-choice surfaces and the player's hand. Composes the
- * pure `filterCards` → `filterCardsByName` → `orderCards` → `groupCards`
- * building blocks and owns (or proxies, per axis) the sort/group/filter state.
+ * ONLY — shared by card-choice surfaces and the player's hand. Uses the pure
+ * `organizeCards` pipeline and owns (or proxies, per axis) the organizing state.
  * It never mutates input, reorders `player.hand`, or touches the engine:
  * organizing is a view concern.
  */
@@ -90,21 +87,16 @@ export function useCardOrganizer({
   const [filter, setFilter] = useControllableAxis<FilterKey>(filterBinding, "none");
   const [query, setQuery] = useControllableAxis<string>(queryBinding, "");
 
-  const filtered = useMemo(
-    () => filterCards(cards, objects, filter, playableIds),
-    [cards, objects, filter, playableIds],
+  // Group-only edits must retain the ordered array: the selectable grid uses
+  // its identity to reset shift-selection anchors when the order changes.
+  const organized = useMemo(
+    () => organizeCards(cards, objects, { sort, filter, query, group: "none", playableIds }),
+    [cards, objects, sort, filter, query, playableIds],
   );
-  const matched = useMemo(
-    () => filterCardsByName(filtered, objects, query),
-    [filtered, objects, query],
-  );
-  const ordered = useMemo(
-    () => orderCards(matched, objects, sort),
-    [matched, objects, sort],
-  );
+  const { filtered, matched, ordered } = organized;
   const groups = useMemo(
-    () => groupCards(ordered, objects, group),
-    [ordered, objects, group],
+    () => group === "none" ? organized.groups : groupCards(ordered, objects, group),
+    [organized, ordered, objects, group],
   );
 
   return {

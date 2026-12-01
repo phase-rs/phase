@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Spieler — {{life}} Leben)",
     "playerTargetProjected": "{{name}} (Spieler — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Spieler — {{life}} → {{projectedLife}} · Tödlich)",
+    "hordeTarget": "{{name}} (Horde — {{library}} Karten)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Schlacht)",
     "you": "Du",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
     "libraryLabel": "KARTEN",
-    "libraryTooltip": "Die Horde hat keine Lebenspunkte. Schaden und Lebensverlust lassen sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen – sie ist besiegt, wenn ihre Bibliothek leer ist. Diese Zahl ist ihre echte Uhr."
+    "libraryTooltip": "Die Horde hat keine Lebenspunkte — Schaden lässt sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen. Die Horde verliert, wenn ihre Bibliotheken leer sind und sie keine Kreaturen kontrolliert (dieses Deck: {{library}} Karten, {{creatures}} Kreaturen).",
+    "creaturesLeft_one": "{{count}} Kreatur übrig",
+    "creaturesLeft_few": "{{count}} Kreaturen übrig",
+    "creaturesLeft_many": "{{count}} Kreaturen übrig",
+    "creaturesLeft_other": "{{count}} Kreaturen übrig"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
@@ -1561,9 +1566,11 @@
       "badgeTop": "Oben {{order}}",
       "badgeBottom": "Unten",
       "hintSplit": "Zum Umsortieren ziehen · grüne Karten kommen nach oben (ganz links zuoberst), graue nach unten",
-      "moveEarlier": "{{card}} nach vorne verschieben",
-      "moveLater": "{{card}} nach hinten verschieben",
       "hintSplitOrderOnly": "Ziehen oder die Pfeiltasten nutzen, um innerhalb jedes Stapels umzusortieren · welche Karten nach oben kommen, hat ein anderer Spieler gewählt"
+    },
+    "reorder": {
+      "moveEarlier": "{{card}} an Position {{position}} nach vorne verschieben",
+      "moveLater": "{{card}} an Position {{position}} nach hinten verschieben"
     },
     "surveil": {
       "title": "Überwachen",
@@ -1975,9 +1982,15 @@
       "title": "Die restlichen Karten unter die Bibliothek legen",
       "subtitle_one": "{{count}} aufgedeckte Karte unter deine Bibliothek legen",
       "subtitle_other": "Lege {{count}} aufgedeckte Karten in beliebiger Reihenfolge unter deine Bibliothek",
-      "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel",
-      "moveLeft": "Nach links verschieben",
-      "moveRight": "Nach rechts verschieben"
+      "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel"
+    },
+    "libraryArrangement": {
+      "title": "Bibliothekskarten anordnen",
+      "subtitle": "Verschiebe Karten zwischen den Stapeln und ordne jeden Stapel von der ersten bis zur letzten Karte.",
+      "library": "Bibliothek von {{player}}",
+      "moveEarlier": "Nach vorne",
+      "moveToTop": "Nach oben legen",
+      "moveToBottom": "Nach unten legen"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2182,6 +2195,10 @@
   "entryController": {
     "title": "Kontrolleur beim Eintreten wählen",
     "subtitle": "Wähle, welcher Gegner diese bleibende Karte beim Eintreten kontrolliert."
+  },
+  "drawStepOrder": {
+    "title": "Ziehreihenfolge wählen",
+    "subtitle": "Wähle, welches Teammitglied in diesem Ziehsegment als Nächstes zieht."
   },
   "replacementDecisionOrder": {
     "title": "Wähle die erste Entscheidung",

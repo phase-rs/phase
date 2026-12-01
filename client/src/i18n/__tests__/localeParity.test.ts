@@ -171,6 +171,7 @@ const WORKSPACE_SHELL_KEYS = [
 const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "game.json", stem: "distributeAmong.assignRemainingTo" },
   { ns: "game.json", stem: "stack.moreTargets" },
+  { ns: "game.json", stem: "lifeTotal.creaturesLeft" },
   { ns: "draft.json", stem: "intro.quantity.packsOpened" },
   { ns: "draft.json", stem: "intro.quantity.cardsContained" },
   { ns: "draft.json", stem: "intro.quantity.packSizeEntry" },

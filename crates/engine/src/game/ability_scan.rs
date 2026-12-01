@@ -2323,7 +2323,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::VentureIntoDungeon => Axes::NONE,
         Effect::VentureInto { dungeon: _ } => Axes::NONE,
         Effect::TakeTheInitiative => Axes::NONE,
-        Effect::ArrangePlanarDeckTop { .. } => Axes::NONE,
+        Effect::ArrangeLibraryTop { count, holder } => {
+            scan_quantity_expr(count, mode).or(scan_target_filter(holder, target_ctx, mode))
+        }
+        Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
+            scan_quantity_expr(count, mode).or(scan_quantity_expr(keep_on_top, mode))
+        }
         Effect::Planeswalk => Axes::NONE,
         Effect::AbandonScheme => Axes::NONE,
         // CR 701.32b: re-firing reads only the event-context scheme referent
@@ -6813,7 +6818,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             .fold(Axes::NONE, |acc, f| acc.or(scan_player_filter(f, mode))),
         // CR 115.1: a declared-target read, the same read as
         // `ControllerRef::TargetPlayer` (`scan_controller_ref`).
-        PlayerFilter::TargetPlayer => Axes::NONE,
+        PlayerFilter::TargetPlayer | PlayerFilter::DeclaredPlayers { group: _ } => Axes::NONE,
         PlayerFilter::HighestSpeed => Axes::NONE,
         PlayerFilter::ZoneChangedThisWay => Axes::NONE,
         PlayerFilter::PerformedActionThisWay {
@@ -7120,7 +7125,9 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             acc
         }
         ReplacementCondition::ClassLevelGE { level: _ } => Axes::NONE,
-        ReplacementCondition::DuringUntapStep => Axes::NONE,
+        ReplacementCondition::DuringUntapStep { step_owner } => {
+            step_owner.as_ref().map_or(Axes::NONE, scan_player_scope)
+        }
         ReplacementCondition::DuringDrawStep { .. } => Axes::NONE,
         ReplacementCondition::ControllerControlsSource {
             source: _,
@@ -7490,6 +7497,7 @@ pub(crate) fn ability_reads_event_target(ability: &ResolvedAbility) -> bool {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -9280,6 +9288,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountersCantBeRemoved { .. }
         | StaticMode::CountsAsNamed { .. }
@@ -9937,6 +9946,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::SetSchemeInMotion { .. }
         // Susan Foreman reorders the PLANAR DECK top (Planechase),
         // not a battlefield population ⇒ not a live-board census (relax).
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::OpenAttractions { .. }
         | Effect::RollToVisitAttractions
@@ -10368,6 +10378,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::SetSchemeInMotion { .. }
         // Susan Foreman reorders the PLANAR DECK top (Planechase),
         // not a battlefield population ⇒ not a live-board census (relax).
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::OpenAttractions { .. }
         | Effect::RollToVisitAttractions
@@ -13729,6 +13740,40 @@ mod tests {
             effect_census_role(&effect),
             CensusRole::Relax(RelaxReason::BoundedOrNoPopulation)
         );
+    }
+
+    #[test]
+    fn arrangement_scan_reads_counts_and_library_holder_independently() {
+        let fixed = QuantityExpr::Fixed { value: 1 };
+        let life = QuantityRef::LifeTotal {
+            player: PlayerScope::Controller,
+        };
+        let dynamic = QuantityExpr::Ref { qty: life.clone() };
+        let matching = TargetFilter::PlayerMatching {
+            player: Box::new(PlayerFilter::PlayerAttribute {
+                relation: crate::types::ability::PlayerRelation::All,
+                attr: Box::new(life),
+                comparator: Comparator::GT,
+                value: Box::new(fixed.clone()),
+            }),
+        };
+        let library = |count, holder| Effect::ArrangeLibraryTop { count, holder };
+        let planar = |count, keep_on_top| Effect::ArrangePlanarDeckTop { count, keep_on_top };
+
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            for effect in [
+                library(dynamic.clone(), TargetFilter::Controller),
+                library(fixed.clone(), matching.clone()),
+                planar(dynamic.clone(), fixed.clone()),
+                planar(fixed.clone(), dynamic.clone()),
+            ] {
+                assert!(scan_effect(&effect, mode).projected, "{effect:?}");
+            }
+            assert!(
+                !scan_effect(&library(fixed.clone(), TargetFilter::Controller), mode).projected
+            );
+            assert!(!scan_effect(&planar(fixed.clone(), fixed.clone()), mode).projected);
+        }
     }
 
     // ---- Axis 3: projected-resource readers (must classify TRUE) ----

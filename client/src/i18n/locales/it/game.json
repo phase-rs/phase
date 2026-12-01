@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Giocatore — {{life}} punti vita)",
     "playerTargetProjected": "{{name}} (Giocatore — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Giocatore — {{life}} → {{projectedLife}} · Letale)",
+    "hordeTarget": "{{name}} (Orda — {{library}} carte)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Battaglia)",
     "you": "Tu",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
     "libraryLabel": "CARTE",
-    "libraryTooltip": "L'Orda non ha punti vita. I danni e la perdita di punti vita le fanno invece macinare carte dal grimorio: è sconfitta quando il suo grimorio finisce, quindi questo numero è il suo vero orologio."
+    "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
+    "creaturesLeft_one": "{{count}} creatura rimasta",
+    "creaturesLeft_few": "{{count}} creature rimaste",
+    "creaturesLeft_many": "{{count}} creature rimaste",
+    "creaturesLeft_other": "{{count}} creature rimaste"
   },
   "phaseStop": {
     "untapLabel": "Passo di STAP",
@@ -1561,9 +1566,11 @@
       "badgeTop": "Cima {{order}}",
       "badgeBottom": "Fondo",
       "hintSplit": "Trascina per riordinare · le verdi vanno in cima (la prima è la più alta), le grigie in fondo",
-      "moveEarlier": "Sposta {{card}} prima",
-      "moveLater": "Sposta {{card}} dopo",
       "hintSplitOrderOnly": "Trascina o usa le frecce per riordinare all’interno di ogni pila · un altro giocatore ha scelto quali carte vanno in cima"
+    },
+    "reorder": {
+      "moveEarlier": "Sposta {{card}} in posizione {{position}} prima",
+      "moveLater": "Sposta {{card}} in posizione {{position}} dopo"
     },
     "surveil": {
       "title": "Sorvegliare",
@@ -1975,9 +1982,15 @@
       "title": "Metti il resto in fondo",
       "subtitle_one": "Metti {{count}} carta rivelata in fondo al tuo grimorio",
       "subtitle_other": "Metti {{count}} carte rivelate in fondo al tuo grimorio in qualsiasi ordine",
-      "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila",
-      "moveLeft": "Sposta a sinistra",
-      "moveRight": "Sposta a destra"
+      "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila"
+    },
+    "libraryArrangement": {
+      "title": "Ordina le carte del grimorio",
+      "subtitle": "Sposta le carte tra le pile e ordina ogni pila dalla prima all'ultima.",
+      "library": "Grimorio di {{player}}",
+      "moveEarlier": "Sposta prima",
+      "moveToTop": "Metti in cima",
+      "moveToBottom": "Metti in fondo"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2182,6 +2195,10 @@
   "entryController": {
     "title": "Scegli il controllore all'entrata",
     "subtitle": "Scegli quale avversario controlla questo permanente mentre entra."
+  },
+  "drawStepOrder": {
+    "title": "Scegli l'ordine di pescata",
+    "subtitle": "Scegli quale compagno di squadra pesca per prossimo durante questa sottofase di acquisizione."
   },
   "replacementDecisionOrder": {
     "title": "Scegli quale decisione prendere prima",
