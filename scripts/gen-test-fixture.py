@@ -32,6 +32,7 @@ loads through the identical `CardDatabase::from_export` path.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
@@ -138,25 +139,73 @@ def corpus_card_keys(export: dict[str, object]) -> set[str]:
     return keys
 
 
-def main() -> int:
-    args = sys.argv[1:]
-    export_path = EXPORT_PATH
-    if "--export-path" in args:
-        flag = args.index("--export-path")
-        if flag + 1 >= len(args):
-            sys.exit("error: --export-path requires a path argument")
-        export_path = Path(args[flag + 1])
+# Fields every card-export record carries, in full and sets-less exports
+# alike. Sets-derived fields (rarities, metadata) are absent from sets-less
+# exports, so they cannot be part of the shape check.
+CARD_EXPORT_RECORD_KEYS = ("name", "mana_cost", "card_type")
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify the committed shards against the export without writing",
+    )
+    parser.add_argument(
+        "--coverage-only",
+        action="store_true",
+        help="implies --check; stop after the coverage checks without value comparison",
+    )
+    parser.add_argument(
+        "--export-path",
+        type=Path,
+        default=None,
+        help="card-data export to check against (check modes only; "
+        "default: client/public/card-data.json)",
+    )
+    return parser.parse_args(argv)
+
+
+def load_export(export_path: Path) -> dict[str, object]:
     if not export_path.exists():
         try:
-            shown = export_path.resolve().relative_to(REPO_ROOT)
+            shown: object = export_path.resolve().relative_to(REPO_ROOT)
         except ValueError:
             shown = export_path
         sys.exit(
             f"error: {shown} not found — run the "
             "card-data pipeline first (Tilt `card-data` resource)."
         )
+    export = json.loads(export_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(export, dict)
+        or not export
+        or any(
+            not isinstance(value, dict)
+            or any(key not in value for key in CARD_EXPORT_RECORD_KEYS)
+            for value in export.values()
+        )
+    ):
+        sys.exit(
+            f"error: {export_path} is not a card-data export "
+            "(expected a non-empty object mapping card names to card records)"
+        )
+    return export
 
-    export: dict[str, object] = json.loads(export_path.read_text(encoding="utf-8"))
+
+def main() -> int:
+    args = parse_args(sys.argv[1:])
+    check = args.check or args.coverage_only
+    if args.export_path is not None and not check:
+        sys.exit(
+            "error: --export-path is only for check modes "
+            "(--check, --coverage-only); regeneration always reads the full local export"
+        )
+    export_path = args.export_path if args.export_path is not None else EXPORT_PATH
+    export = load_export(export_path)
 
     referenced = referenced_card_keys(export) | corpus_card_keys(export)
     export_referenced = referenced - PARSER_BACKED_FIXTURE_CARDS
@@ -183,8 +232,7 @@ def main() -> int:
     # `--coverage-only` (implies `--check`) stops after the coverage checks: the
     # scan-set axis without value comparison, for exports that lack
     # sets-derived fields (CI's card-data-gate export).
-    check = "--check" in args or "--coverage-only" in args
-    coverage_only = "--coverage-only" in args
+    coverage_only = args.coverage_only
     if check:
         if not FIXTURE_DIR.is_dir():
             sys.exit("error: fixture missing — run `python3 scripts/gen-test-fixture.py`")
