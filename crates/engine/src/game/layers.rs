@@ -40,9 +40,9 @@ use crate::types::ability::{
     ActivationRestriction, AttachmentKind, AttachmentReferent, AttackedYouScope, BasicLandType,
     CardTypeSetSource, CastingPermission, ChosenSubtypeKind, CommanderOwnership,
     ContinuousModification, CopiableValues, DefinitionOrigin, Designation, Duration, Effect,
-    FilterProp, ManaContribution, ManaProduction, PlayerFilter, PlayerScope, QuantityExpr,
-    QuantityRef, StaticCondition, StaticDefinition, TargetFilter, TriggerGrantProducerKey,
-    TriggerProducerOrigin, TypedFilter,
+    FilterProp, ManaContribution, ManaProduction, PlayFromExileProvenance, PlayerFilter,
+    PlayerScope, QuantityExpr, QuantityRef, StaticCondition, StaticDefinition, TargetFilter,
+    TriggerGrantProducerKey, TriggerProducerOrigin, TypedFilter,
 };
 use crate::types::ability_visit::{
     each_granter_symbol, granter_symbols_mut, names_unbound_granter, own_fields_name_granter,
@@ -620,11 +620,8 @@ impl PermissionSeam {
 /// forever. That is the same shape of hole this change closes for
 /// `UntilNextStepOf { step: Untap }`.
 ///
-/// `UntilEndOfNextTurnOf` is NOT answered here, and deliberately: it is ARMED
-/// rather than selected, and `prune_untap_step_casting_permissions` arms it for
-/// `PlayerScope::Controller` alone — stricter than keyability, which would also
-/// admit `AnyTurn` and `SpecificPlayer`. That arm asks the arming condition
-/// directly.
+/// `UntilEndOfNextTurnOf` is armed separately, for `PlayerScope::Controller`
+/// alone. Keyability would also admit `AnyTurn` and `SpecificPlayer`.
 ///
 /// The three `true` scopes name a player a turn boundary can resolve.
 /// `Controller` and `AnyTurn` are the two
@@ -708,10 +705,8 @@ fn permission_duration_expires_at(
             seam == PermissionSeam::TurnStart
                 && permission_scope_selects(player, keyed, active_player)
         }
-        // CR 514.2: "until the end of your next turn" is ARMED at the untap
-        // step that begins the grantee's turn, never an added one (rewritten to `UntilEndOfTurn` by
-        // `prune_untap_step_casting_permissions`) and ended by the cleanup arm
-        // above. It never expires directly, at any seam.
+        // CR 514.2: arming "until the end of your next turn" rewrites it to
+        // `UntilEndOfTurn`, so the cleanup arm above expires it.
         Duration::UntilEndOfNextTurnOf { .. } => false,
         // CR 611.2a: the granted-turn window is never a seam expiry; the
         // bound turn's end and both skip sites retire it (`turns.rs`).
@@ -774,15 +769,9 @@ pub(crate) fn casting_permission_duration_is_enforceable(
         // `permission_duration_expires_at` already consumes, asked here too so
         // a scope cannot be unselectable at the table and enforceable here.
         Duration::UntilNextTurnOf { player } => permission_scope_is_keyable(player),
-        // CR 514.2: this shape is ARMED rather than expired — rewritten to
-        // `UntilEndOfTurn` at the untap step that begins a turn, which is why the expiry table
-        // answers `false` for it at every seam. The arming in
-        // `prune_untap_step_casting_permissions` matches
-        // `PlayerScope::Controller` alone, so any other scope is never armed
-        // and never ends: nothing would revoke the permission.
-        Duration::UntilEndOfNextTurnOf { player } => {
-            matches!(player, PlayerScope::Controller)
-        }
+        // CR 514.2: the arming step rewrites this shape to `UntilEndOfTurn`.
+        // Both arming paths match `PlayerScope::Controller` alone.
+        Duration::UntilEndOfNextTurnOf { .. } => is_grantee_next_turn_marker(duration),
         // CR 611.2b: enforceable ONLY on an exile-resident grant, and this is
         // the one arm where residency decides.
         //
@@ -889,9 +878,8 @@ pub fn prune_end_of_turn_casting_permissions(state: &mut GameState) {
 /// Two jobs, in order:
 ///
 /// 1. **Arm** `UntilEndOfNextTurnOf { Controller }` grants keyed on
-///    `active_player` by rewriting them to `UntilEndOfTurn`, so the cleanup
-///    prune ends them at the end of THIS turn (CR 514.2) rather than at its
-///    beginning.
+///    `active_player` by rewriting them to `UntilEndOfTurn` for cleanup
+///    (CR 514.2). Graveyard Adventure grants arm at the committed turn boundary.
 /// 2. **Expire** every permission whose duration ends here:
 ///    `UntilNextTurnOf` ("until your next turn", `PermissionSeam::TurnStart`)
 ///    and `UntilNextStepOf { step: Untap }` ("until the next untap step" /
@@ -913,37 +901,88 @@ pub fn prune_untap_step_casting_permissions(state: &mut GameState, active_player
     prune_casting_permissions_at(state, PermissionSeam::UntapStep, Some(active_player));
 }
 
-/// Rewrites every casting permission that lasts "until the end of the
-/// grantee's next turn" and was granted to `active_player` so that it ends at
-/// the end of the turn now beginning. This is the arming step of
-/// `prune_untap_step_casting_permissions`, its only caller. Objects holding no
-/// casting permission are not written, so they stay shared with clones of the
-/// state.
+/// CR 500.11 + CR 614.10a + CR 805.4a: arm graveyard Adventure grants when
+/// the grantee's own or shared turn actually begins, even if untap is skipped.
+/// The grantee stays the same seat for casting. Only the duration is rewritten.
+pub(super) fn arm_graveyard_adventure_next_turn_permissions(
+    state: &mut GameState,
+    active: PlayerId,
+) {
+    let active_key = super::topology::normalize_shared_turn_recipient(state, active);
+    let grantees: Vec<_> = state
+        .players
+        .iter()
+        .map(|player| player.id)
+        .filter(|&player| {
+            super::topology::normalize_shared_turn_recipient(state, player) == active_key
+        })
+        .collect();
+    let should_arm = |permission: &CastingPermission| {
+        matches!(
+            permission,
+            CastingPermission::PlayFromExile {
+                provenance: PlayFromExileProvenance::GraveyardAdventure,
+                granted_to,
+                duration,
+                ..
+            } if grantees.contains(granted_to) && is_grantee_next_turn_marker(duration)
+        )
+    };
+
+    state.objects.update_where(
+        |_, obj| obj.zone == Zone::Graveyard && obj.casting_permissions.iter().any(should_arm),
+        |_, obj| {
+            for permission in &mut obj.casting_permissions {
+                if should_arm(permission) {
+                    arm_grantee_next_turn_duration(permission.lifetime_mut().0);
+                }
+            }
+        },
+    );
+}
+
+/// Arm grants keyed to the exact active seat on the opening untap step.
 fn arm_grantee_next_turn_casting_permissions(state: &mut GameState, active_player: PlayerId) {
     state.objects.update_where(
         |_, obj| !obj.casting_permissions.is_empty(),
         |_, obj| {
             for p in obj.casting_permissions.iter_mut() {
+                if matches!(
+                    p,
+                    CastingPermission::PlayFromExile {
+                        provenance: PlayFromExileProvenance::GraveyardAdventure,
+                        ..
+                    }
+                ) {
+                    continue;
+                }
                 // CR 514.2: arming keys on the GRANTEE — "until the end of THEIR
                 // next turn" names the player the grant was made to, not the player
                 // a `PlayerScope::Controller` deadline resolves "your" against. See
                 // `CastingPermission::lifetime_mut` for why the two differ and what
                 // collapsing them costs (Suspend Aggression).
-                let (Some(duration), grantee) = p.lifetime_mut() else {
-                    continue;
-                };
-                if matches!(
-                    duration,
-                    Duration::UntilEndOfNextTurnOf {
-                        player: PlayerScope::Controller
-                    }
-                ) && grantee == Some(active_player)
-                {
-                    *duration = Duration::UntilEndOfTurn;
+                let (duration, grantee) = p.lifetime_mut();
+                if grantee == Some(active_player) {
+                    arm_grantee_next_turn_duration(duration);
                 }
             }
         },
     );
+}
+
+fn is_grantee_next_turn_marker(duration: &Duration) -> bool {
+    matches!(
+        duration,
+        Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller
+        }
+    )
+}
+
+fn arm_grantee_next_turn_duration(duration: Option<&mut Duration>) {
+    if let Some(duration) = duration.filter(|duration| is_grantee_next_turn_marker(duration)) {
+        *duration = Duration::UntilEndOfTurn;
+    }
 }
 
 /// CR 500.4 + CR 500.8 + CR 500.9 + CR 500.10: the casting-permission seam

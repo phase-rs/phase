@@ -2090,9 +2090,10 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
 
     // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
     // gates returned above). Arm "until the end of that player's next turn"
-    // prohibitions now, not at the untap step: a skipped untap step (Stasis,
+    // prohibitions and graveyard Adventure grants here: a skipped untap step (Stasis,
     // SkipNextStep) still begins this turn. Idempotent.
     arm_next_turn_restrictions(state, state.active_player);
+    super::layers::arm_graveyard_adventure_next_turn_permissions(state, state.active_player);
 
     // CR 500: Track per-player turn count for "your Nth turn of the game" conditions.
     state.players[state.active_player.0 as usize].turns_taken += 1;

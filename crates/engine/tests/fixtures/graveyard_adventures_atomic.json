@@ -133,6 +133,83 @@
           "scryfallOracleId": "6df03db9-e4b3-4931-94e3-c582d2b04110"
         }
       }
+    ],
+    "Beluna Grandsquall // Seek Thrills": [
+      {
+        "name": "Beluna Grandsquall // Seek Thrills",
+        "faceName": "Beluna Grandsquall",
+        "layout": "adventure",
+        "side": "a",
+        "type": "Legendary Creature — Giant Noble",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Giant",
+          "Noble"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{G}{U}{R}",
+        "manaValue": 3.0,
+        "faceManaValue": 3.0,
+        "power": "4",
+        "toughness": "4",
+        "text": "Trample\nPermanent spells you cast that have an Adventure cost {1} less to cast.",
+        "colors": [
+          "U",
+          "R",
+          "G"
+        ],
+        "colorIdentity": [
+          "G",
+          "R",
+          "U"
+        ],
+        "keywords": [
+          "Mill",
+          "Trample"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "06374e6d-62fa-4833-81cd-b4d0a35e7365"
+        }
+      },
+      {
+        "name": "Beluna Grandsquall // Seek Thrills",
+        "faceName": "Seek Thrills",
+        "layout": "adventure",
+        "side": "b",
+        "type": "Instant — Adventure",
+        "types": [
+          "Instant"
+        ],
+        "subtypes": [
+          "Adventure"
+        ],
+        "supertypes": [],
+        "manaCost": "{2}{G}{U}{R}",
+        "manaValue": 3.0,
+        "faceManaValue": 5.0,
+        "text": "Mill seven cards. Then put all cards that have an Adventure from among the milled cards into your hand.",
+        "colors": [
+          "U",
+          "R",
+          "G"
+        ],
+        "colorIdentity": [
+          "G",
+          "R",
+          "U"
+        ],
+        "keywords": [
+          "Mill",
+          "Trample"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "06374e6d-62fa-4833-81cd-b4d0a35e7365"
+        }
+      }
     ]
   }
 }

@@ -23693,6 +23693,18 @@ pub fn can_cast_adventure_face_now(
     object_id: ObjectId,
     creature: bool,
 ) -> bool {
+    if creature
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| graveyard_adventure_face_offered(state, obj, player))
+    {
+        // CR 715.2a + CR 601.2f: The front still has an Adventure, so its
+        // cost must be determined with the original back-face data present.
+        return castable_spell_verdict(state, player, object_id, None, PrintedFaceFallback::Skip)
+            .is_some();
+    }
+
     if !creature
         && state
             .objects
@@ -23855,13 +23867,34 @@ fn castable_spell_verdict_with_probe(
     object_id: ObjectId,
     probe: Option<&PriorityCastProbe>,
 ) -> Option<CastableSpellVerdict> {
+    castable_spell_verdict(state, player, object_id, probe, PrintedFaceFallback::Allow)
+}
+
+enum PrintedFaceFallback {
+    Allow,
+    Skip,
+}
+
+fn castable_spell_verdict(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    probe: Option<&PriorityCastProbe>,
+    printed_face_fallback: PrintedFaceFallback,
+) -> Option<CastableSpellVerdict> {
     // CR 702.61a: While a spell with split second is on the stack, players can't
     // cast spells (mana abilities are exempt per CR 702.61b, but spells are not).
     if super::keywords::stack_has_split_second(state) {
         return None;
     }
     let Ok(prepared) = prepare_spell_cast(state, player, object_id) else {
-        if let Some(verdict) = castable_alternative_spell_face_verdict(state, player, object_id) {
+        let alternative_face = match printed_face_fallback {
+            PrintedFaceFallback::Allow => {
+                castable_alternative_spell_face_verdict(state, player, object_id)
+            }
+            PrintedFaceFallback::Skip => None,
+        };
+        if let Some(verdict) = alternative_face {
             return Some(verdict);
         }
         // CR 708.4 + CR 702.37c / CR 702.168b: a morph/megamorph/disguise card whose
@@ -23922,6 +23955,9 @@ fn castable_spell_verdict_with_probe(
     }
     // CR 715.3a + CR 712.11c + CR 709.3a: a permitted alternative face can
     // be affordable even when the normal face prepares but cannot be paid for.
+    if matches!(printed_face_fallback, PrintedFaceFallback::Skip) {
+        return None;
+    }
     state.objects.get(&object_id).filter(|obj| {
         obj.zone == Zone::Library || graveyard_adventure_face_offered(state, obj, player)
     })?;

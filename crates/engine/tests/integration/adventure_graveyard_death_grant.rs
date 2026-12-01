@@ -8,12 +8,14 @@ use engine::game::casting::{
     has_potentially_authorizing_object_cast_permission,
     StructurallySelectableAlternateSpellPayload,
 };
+use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{CastingPermission, PlayFromExileProvenance};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, CastingVariant, PayCostKind, PersistedGameState,
     PersistedRestoreFinalization, StackEntryKind, WaitingFor,
@@ -61,13 +63,17 @@ fn printed_support_cards() -> &'static CardDatabase {
 }
 
 fn pay_feeder_sacrifice(runner: &mut GameRunner, feeder: ObjectId, card: ObjectId) {
-    runner
-        .act(GameAction::ActivateAbility {
+    let controller = runner.state().objects[&feeder].controller;
+    apply(
+        runner.state_mut(),
+        controller,
+        GameAction::ActivateAbility {
             source_id: feeder,
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("activate Carrion Feeder");
+        },
+    )
+    .expect("activate Carrion Feeder");
     assert!(matches!(
         &runner.state().waiting_for,
         WaitingFor::PayCost { kind: PayCostKind::Sacrifice, choices, .. } if choices.contains(&card)
@@ -161,29 +167,39 @@ fn exile_and_return(
 }
 
 fn advance_to_main(runner: &mut GameRunner, turn: u32, active_player: PlayerId) {
+    advance_to_turn_phase(runner, turn, active_player, Phase::PreCombatMain);
+    assert!(runner.state().stack.is_empty());
+}
+
+fn advance_to_turn_phase(
+    runner: &mut GameRunner,
+    turn: u32,
+    active_player: PlayerId,
+    phase: Phase,
+) {
     for _ in 0..64 {
         let state = runner.state();
         if state.turn_number == turn
             && state.active_player == active_player
-            && state.phase == Phase::PreCombatMain
-            && state.stack.is_empty()
+            && state.phase == phase
             && matches!(state.waiting_for, WaitingFor::Priority { player } if player == active_player)
         {
             return;
         }
         let action = match state.waiting_for {
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::DeclareAttackers { player, .. } if player == state.active_player => {
-                GameAction::DeclareAttackers {
-                    attacks: vec![],
-                    bands: vec![],
-                }
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("pass priority");
+                continue;
             }
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
             ref other => panic!("unexpected prompt while advancing to turn {turn}: {other:?}"),
         };
         runner.act(action).expect("advance an ordinary turn");
     }
-    panic!("never reached turn {turn} with {active_player:?} in the main phase");
+    panic!("never reached turn {turn} with {active_player:?} in {phase:?}");
 }
 
 fn offers_cast(runner: &GameRunner, card: ObjectId) -> bool {
@@ -510,6 +526,141 @@ fn hildibrand_manderville_graveyard_adventure() {
 }
 
 #[test]
+fn hildibrands_permission_expires_after_a_turn_with_no_untap_step() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["Swamp"; 6]);
+    }
+    let card = scenario.add_real_card(P0, "Hildibrand Manderville", Zone::Battlefield, cards());
+    let support = printed_support_cards();
+    let feeder = scenario.add_real_card(P0, "Carrion Feeder", Zone::Battlefield, support);
+    let stasis = scenario.add_real_card(P0, "Stasis", Zone::Battlefield, support);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let marker = scenario.add_basic_land(P0, ManaColor::Blue);
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&marker).unwrap().tapped = true;
+    let grant_turn = runner.state().turn_number;
+
+    assert!(!sacrifice_and_resolve(&mut runner, feeder, card));
+    assert!(offers_cast(&runner, card));
+    advance_to_main(&mut runner, grant_turn + 1, P1);
+    advance_to_turn_phase(&mut runner, grant_turn + 2, P0, Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().turn_number, grant_turn + 2);
+    assert!(
+        runner.state().objects[&marker].tapped,
+        "Stasis skipped untap"
+    );
+    assert!(matches!(
+        runner.state().stack.last().unwrap().kind,
+        StackEntryKind::TriggeredAbility { source_id, .. } if source_id == stasis
+    ));
+    pass_priority_round(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::UnlessPayment { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::PayUnlessCost { pay: false })
+        .expect("decline Stasis upkeep payment");
+    assert_eq!(runner.state().objects[&stasis].zone, Zone::Graveyard);
+
+    advance_to_main(&mut runner, grant_turn + 2, P0);
+    assert!(
+        offers_cast(&runner, card),
+        "the grant is live on the next own turn"
+    );
+    advance_to_main(&mut runner, grant_turn + 3, P1);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 gains priority");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(
+        !offers_cast(&runner, card),
+        "the grant expired at that turn's cleanup"
+    );
+    let action = cast_action(&runner, card);
+    assert!(runner.act(action).is_err());
+}
+
+#[test]
+fn hildibrands_permission_expires_after_the_grantees_shared_turn() {
+    let opposing_team = PlayerId(2);
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, opposing_team, PlayerId(3)] {
+        scenario.with_library_top(player, &["Swamp"; 6]);
+    }
+    for player in [P0, P1] {
+        for _ in 0..3 {
+            scenario.add_basic_land(player, ManaColor::Black);
+        }
+    }
+    let card = scenario.add_real_card(P1, "Hildibrand Manderville", Zone::Battlefield, cards());
+    let feeder = scenario.add_real_card(
+        P1,
+        "Carrion Feeder",
+        Zone::Battlefield,
+        printed_support_cards(),
+    );
+    let mut runner = scenario.build();
+    let grant_turn = runner.state().turn_number;
+    assert_eq!(runner.state().active_player, P0);
+    let trigger = sacrifice(&mut runner, feeder, card);
+    assert_eq!(runner.state().stack.last().unwrap().controller, P1);
+    runner.pass_holding_team().expect("grantee's team passes");
+    assert_eq!(runner.state().stack.last().unwrap().id, trigger);
+    let resolution = runner.pass_holding_team().expect("the other team passes");
+    assert!(resolution.iter().any(|event| matches!(
+        event, GameEvent::StackResolved { object_id } if *object_id == trigger
+    )));
+    for _ in 0..2 {
+        runner
+            .pass_holding_team()
+            .expect("resolve the Feeder activation");
+    }
+    assert!(runner.state().stack.is_empty());
+
+    advance_to_main(&mut runner, grant_turn + 2, P0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let action = cast_action(&runner, card);
+    let mut teammate = runner.state().clone();
+    assert!(apply(&mut teammate, P0, action.clone()).is_err());
+    let mut during_turn = runner.state().clone();
+    apply(&mut during_turn, P1, action).expect("P1 can cast on the next shared turn");
+    assert!(matches!(
+        during_turn.waiting_for,
+        WaitingFor::CastOffer {
+            player: P1,
+            kind: CastOfferKind::Adventure { object_id, .. },
+        } if object_id == card
+    ));
+
+    advance_to_main(&mut runner, grant_turn + 3, opposing_team);
+    runner
+        .pass_holding_team()
+        .expect("the grantee's team gains priority");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let action = cast_action(&runner, card);
+    assert!(
+        apply(runner.state_mut(), P1, action).is_err(),
+        "the grant expired at the shared turn's cleanup"
+    );
+}
+
+#[test]
 fn a_stolen_hildibrand_gives_neither_player_a_graveyard_adventure() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -715,6 +866,67 @@ fn choosing_mosswoods_creature_face_keeps_the_permission_election() {
     assert!(!state
         .graveyard_cast_permissions_used_per_type
         .contains(&(muldrotha, CoreType::Creature)));
+}
+
+/// CR 715.2a + CR 601.2f: Beluna reduces the selected permanent spell
+/// because it still has an Adventure while using its own characteristics.
+#[test]
+fn mosswoods_discounted_creature_face_keeps_its_adventure_characteristics() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Swamp"; 4]);
+    let mosswood = scenario.add_real_card(P0, "Mosswood Dreadknight", Zone::Battlefield, cards());
+    scenario.add_real_card(P0, "Beluna Grandsquall", Zone::Battlefield, cards());
+    let support = printed_support_cards();
+    let feeder = scenario.add_real_card(P0, "Carrion Feeder", Zone::Battlefield, support);
+    let lurrus = scenario.add_real_card(P0, "Lurrus of the Dream-Den", Zone::Battlefield, support);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+
+    assert!(!sacrifice_and_resolve(&mut runner, feeder, mosswood));
+    assert!(offers_cast(&runner, mosswood));
+    assert_eq!(
+        display_spell_cost(runner.state(), P0, mosswood),
+        Some(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        })
+    );
+
+    let waiting = runner
+        .act(cast_action(&runner, mosswood))
+        .expect("offer the discounted Mosswood creature cast")
+        .waiting_for;
+    assert!(matches!(
+        waiting,
+        WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::Adventure { object_id, .. },
+        } if object_id == mosswood
+    ));
+    assert_eq!(
+        legal_actions(runner.state()),
+        vec![GameAction::ChooseAdventureFace { creature: true }]
+    );
+    let cast = runner
+        .act(GameAction::ChooseAdventureFace { creature: true })
+        .expect("cast the creature through Lurrus using the single Forest");
+    assert!(cast.events.iter().any(|event| matches!(
+        event, GameEvent::SpellCast { object_id, .. } if *object_id == mosswood
+    )));
+    let state = runner.state();
+    let spell = state.stack.last().expect("paid creature on stack");
+    assert_eq!(spell.id, mosswood);
+    assert_eq!(state.objects[&mosswood].name, "Mosswood Dreadknight");
+    assert!(matches!(
+        spell.kind,
+        StackEntryKind::Spell {
+            actual_mana_spent: 1,
+            ..
+        }
+    ));
+    assert!(state.objects[&forest].tapped);
+    assert!(state.graveyard_cast_permissions_used.contains(&lurrus));
 }
 
 #[test]
