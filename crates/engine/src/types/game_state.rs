@@ -19864,7 +19864,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                 *damage_source = Some(expected);
                 // CR 608.2h + CR 120.2b: v0.138.0 saves for Champion of the Path and
                 // Pyrotechnic Performer serialized both `damage_source: None` and
-                // `Power { scope: SelfRef }`. Upgrade the stale self-power scope to
+                // `Power { scope: Source }`. Upgrade the stale self-power scope to
                 // `EventSource` alongside `damage_source` so restored triggers read
                 // the triggering creature's power rather than the host's.
                 if matches!(
@@ -78968,7 +78968,7 @@ mod legacy_damage_each_player_source_restore_tests {
 
     /// CR 608.2h + CR 120.2b: A v0.138.0-shaped persisted save carrying a queued
     /// Pyrotechnic Performer (3/2) trigger with `damage_source: None` AND stale
-    /// `Power { scope: SelfRef }` for a turned-up 4/5 Glacial Stalker must recover
+    /// `Power { scope: Source }` for a turned-up 4/5 Glacial Stalker must recover
     /// BOTH `damage_source: Some(TriggeringSource)` and `Power { EventSource }`,
     /// so resolving the restored trigger deals 4 damage attributed to the Stalker
     /// (not 3 from Pyrotechnic Performer).

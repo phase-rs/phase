@@ -4834,19 +4834,68 @@ fn resolve_all_portions(
             return Ok(DamageTail::Caller);
         }
     };
+    // CR 120.1 + CR 400.7 + CR 608.2c: When `damage_source` overrides the
+    // dealer (Chandra's Ignition, Arcbond, Mount Keralia), rebind `Another`
+    // ("each other creature") to the exact damage-source incarnation:
+    // - If the live object at `ctx.source_id` still matches `ctx.source_incarnation`,
+    //   use `from_ability_with_recipient(ability, ctx.source_id)` so `Another`
+    //   excludes that live object.
+    // - If the damage source has departed (or left and returned as a new CR 400.7
+    //   incarnation at the same `ObjectId`, e.g., Cloudshift before Arcbond's
+    //   delayed trigger resolves), attach the departed incarnation's exact
+    //   `TriggerSourceContext` (keeping `recipient_id = None`) so
+    //   `source_is_current_object` observes `TriggerSourceRead::Departed` and
+    //   does NOT wrongly exclude the newly returned object.
+    let live_matches_damage_source = state.objects.get(&ctx.source_id).is_some_and(|obj| {
+        ctx.source_incarnation
+            .is_none_or(|inc| obj.incarnation == inc)
+    });
+    let fallback_departed_source =
+        (damage_source.is_some() && !live_matches_damage_source).then(|| {
+            state
+                .zone_changes_this_turn
+                .iter()
+                .rev()
+                .find_map(|rec| {
+                    rec.trigger_source_context().filter(|tsc| {
+                        tsc.identity.reference.object_id == ctx.source_id
+                            && ctx
+                                .source_incarnation
+                                .is_none_or(|inc| tsc.identity.reference.incarnation == inc)
+                    })
+                })
+                .cloned()
+                .unwrap_or_else(|| {
+                    let mut departed =
+                        crate::types::game_state::TriggerSourceContext::counters_only_projection(
+                            std::collections::HashMap::new(),
+                        );
+                    departed.identity.reference = crate::types::ObjectIncarnationRef::of(
+                        ctx.source_id,
+                        ctx.source_incarnation.unwrap_or(0),
+                    );
+                    departed
+                })
+        });
     let filter_ctx = if damage_source.is_some() {
-        let mut fc = filter::FilterContext::from_ability_with_recipient(ability, ctx.source_id);
-        fc.source_id = ctx.source_id;
-        // CR 120.1 + CR 608.2c: an overridden damage source (Chandra's Ignition,
-        // Arcbond, Mount Keralia) must not inherit the host ability's latched
-        // `trigger_source` when the damage source is a different object.
-        if fc
-            .trigger_source
-            .is_some_and(|ts| ts.identity.reference.object_id != ctx.source_id)
-        {
-            fc.trigger_source = None;
+        if live_matches_damage_source {
+            let mut fc = filter::FilterContext::from_ability_with_recipient(ability, ctx.source_id);
+            fc.source_id = ctx.source_id;
+            if fc.trigger_source.is_some_and(|ts| {
+                ts.identity.reference.object_id != ctx.source_id
+                    || ctx
+                        .source_incarnation
+                        .is_some_and(|inc| ts.identity.reference.incarnation != inc)
+            }) {
+                fc.trigger_source = None;
+            }
+            fc
+        } else {
+            let mut fc = filter::FilterContext::from_ability(ability);
+            fc.source_id = ctx.source_id;
+            fc.trigger_source = fallback_departed_source.as_ref();
+            fc
         }
-        fc
     } else {
         filter::FilterContext::from_ability(ability)
     };

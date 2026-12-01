@@ -2719,3 +2719,121 @@ fn arcbond_attributes_damage_to_damaged_creature_and_excludes_self_from_another(
         "every Arcbond hit must attribute to Nighthawk, deal 2, and never hit Nighthawk itself: {arcbond_hits:?}"
     );
 }
+
+/// CR 400.7 + CR 608.2h + CR 120.1: If the Arcbonded creature (**Vampire Nighthawk**,
+/// 2/3 deathtouch lifelink) is dealt 2 damage by **Shock** and then flickered with
+/// **Cloudshift** BEFORE Arcbond's delayed trigger resolves, the returned Nighthawk
+/// is a brand-new object (new incarnation, CR 400.7):
+/// - `FilterProp::Another` ("each other creature") must NOT exclude the returned
+///   new incarnation of Nighthawk.
+/// - Departed Nighthawk's LKI deals 2 noncombat deathtouch+lifelink damage to
+///   **Grizzly Bears**, the **returned Nighthawk**, **P0**, and **P1** (4 hits total,
+///   +8 lifelink life -> P0 = 20 - 2 + 8 = 26; P1 = 18; both Bears and the returned
+///   Nighthawk die to deathtouch damage).
+#[test]
+fn arcbond_flickered_creature_is_new_object_and_takes_damage_from_departed_incarnation() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let nighthawk = s.add_real_card(P0, "Vampire Nighthawk", Zone::Battlefield, db);
+    let bears = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let arcbond = s.add_real_card(P0, "Arcbond", Zone::Hand, db);
+    let shock = s.add_real_card(P0, "Shock", Zone::Hand, db);
+    let cloudshift = s.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    s.with_mana_pool(
+        P0,
+        mana_units(&[
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::White,
+        ]),
+    );
+
+    let mut runner = s.build();
+    let old_incarnation = runner.state().objects[&nighthawk].incarnation;
+
+    runner.cast(arcbond).target_object(nighthawk).resolve();
+    assert_settled(&runner, "Arcbond resolution");
+
+    // Cast Shock on Nighthawk; let ONLY Shock resolve so Arcbond's delayed trigger
+    // sits on the stack while P0 holds priority.
+    runner.cast(shock).target_object(nighthawk).commit();
+    resolve_top_entry_collecting_events(&mut runner);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach-guard: Arcbond's delayed trigger must be pending on the stack before Cloudshift"
+    );
+
+    // Respond with Cloudshift targeting Nighthawk; let Cloudshift resolve so
+    // Nighthawk returns as a brand-new CR 400.7 incarnation BEFORE Arcbond resolves.
+    runner.cast(cloudshift).target_object(nighthawk).commit();
+    resolve_top_entry_collecting_events(&mut runner);
+    let new_incarnation = runner.state().objects[&nighthawk].incarnation;
+    assert_ne!(
+        new_incarnation, old_incarnation,
+        "CR 400.7: Cloudshift must create a new incarnation for Nighthawk"
+    );
+    assert_eq!(
+        runner.state().objects[&nighthawk].zone,
+        Zone::Battlefield,
+        "returned Nighthawk is on the battlefield when Arcbond's trigger resolves"
+    );
+
+    // Now resolve ONLY the pending Arcbond delayed trigger from Shock.
+    // (Using `resolve_top_entry_collecting_events` isolates `DamageAll`'s CR 400.7
+    // `FilterProp::Another` exclusion from the pre-existing `CreateDelayedTrigger`
+    // `SpecificObject` bare-ID matching when the returned creature takes damage.)
+    let events = resolve_top_entry_collecting_events(&mut runner);
+
+    let arcbond_hits: Vec<(ObjectId, TargetRef, u32)> = events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } => Some((*source_id, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        arcbond_hits.len(),
+        4,
+        "CR 400.7: departed Nighthawk must hit Bears, the NEW returned Nighthawk, P0, and P1 (4 hits), got {arcbond_hits:?}"
+    );
+    assert!(
+        arcbond_hits
+            .iter()
+            .any(|(src, target, amt)| *src == nighthawk
+                && *target == TargetRef::Object(nighthawk)
+                && *amt == 2),
+        "CR 400.7: returned Nighthawk is a distinct 'other creature' and must be dealt 2 damage: {arcbond_hits:?}"
+    );
+    assert!(
+        arcbond_hits
+            .iter()
+            .all(|(src, _, amt)| *src == nighthawk && *amt == 2),
+        "every Arcbond hit must attribute to departed Nighthawk for 2 damage: {arcbond_hits:?}"
+    );
+    assert_eq!(
+        runner.state().objects[&nighthawk].zone,
+        Zone::Graveyard,
+        "returned Nighthawk dies to 2 deathtouch damage from departed Nighthawk's LKI"
+    );
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "Grizzly Bears dies to 2 damage from departed Nighthawk's LKI"
+    );
+    assert_eq!(runner.life(P1), 18, "P1 takes 2 damage");
+    assert_eq!(
+        runner.life(P0),
+        26,
+        "CR 400.7 + CR 702.15c: P0 takes 2 and gains +8 lifelink from departed Nighthawk LKI (Bears + returned Nighthawk + P0 + P1)"
+    );
+}
