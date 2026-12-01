@@ -723,7 +723,7 @@ fn klaw_any_type_concession_pays_colorless_cost() {
     let klaw = add_klaw(&mut scenario);
     scenario.add_card_to_library_top(P1, "P1 Deep Card");
     let gray = {
-        let mut spell = scenario.add_spell_to_library_top(P1, "Green Instant", true);
+        let mut spell = scenario.add_spell_to_library_top(P1, "Gray Instant", true);
         spell.with_mana_cost(colorless_sorcery_cost());
         spell.from_oracle_text("You gain 3 life.");
         spell.id()
