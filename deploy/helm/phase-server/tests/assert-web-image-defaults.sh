@@ -230,15 +230,30 @@ jwt() {
     console.log([b64url(JSON.stringify({ alg: "HS256", typ: "JWT" })), b64url(process.argv[1]), "c2lnbmF0dXJl"].join("."));
   ' "$1"
 }
-# Three payload lengths in a row cover every base64url padding case.
-for ref in a ab abc; do
-  anon_jwt=$(jwt "{\"iss\":\"supabase\",\"ref\":\"$ref\",\"role\":\"anon\"}")
-  supabase_case "anon JWT key (ref $ref)" "supabaseUrl=$supabase_url supabaseAnonKey=$anon_jwt" no \
+# Three payload lengths in a row cover every base64url padding case, and the
+# last payload encodes to both base64url-only characters, - and _.
+anon_payloads=(
+  '{"iss":"supabase","ref":"a","role":"anon"}'
+  '{"iss":"supabase","ref":"ab","role":"anon"}'
+  '{"iss":"supabase","ref":"abc","role":"anon"}'
+  '{"role":"anon","x":"???~~~>>>"}'
+)
+anon_jwt=$(jwt "${anon_payloads[3]}")
+[[ ${anon_jwt%.*} == *-* && ${anon_jwt%.*} == *_* ]] ||
+  fail "the fixture meant to carry - and _ no longer does: $anon_jwt"
+for payload in "${anon_payloads[@]}"; do
+  anon_jwt=$(jwt "$payload")
+  supabase_case "anon JWT key $payload" "supabaseUrl=$supabase_url supabaseAnonKey=$anon_jwt" no \
     "PHASE_SUPABASE_URL=$supabase_url" "PHASE_SUPABASE_ANON_KEY=$anon_jwt"
 done
-for secret in sb_secret_example \
-  "$(jwt '{"iss":"supabase","ref":"abc","role":"service_role"}')" \
-  not-a-supabase-key; do
+service_role_jwt=$(jwt '{"iss":"supabase","ref":"abc","role":"service_role"}')
+# A refused value is one key that is not for browsers, or a browser key with a
+# second key (or an env file's inline comment) after it.
+for secret in sb_secret_example "$service_role_jwt" not-a-supabase-key \
+  "$supabase_key sb_secret_example" "${supabase_key}sb_secret_example" \
+  "${supabase_key}.sb_secret_example" "${supabase_key}$service_role_jwt" \
+  "$service_role_jwt$supabase_key" "$supabase_key # the browser key" \
+  "$anon_jwt $service_role_jwt" "$anon_jwt.$service_role_jwt"; do
   supabase_case "refused key $secret" "supabaseUrl=$supabase_url" yes \
     "PHASE_SUPABASE_URL=$supabase_url" "PHASE_SUPABASE_ANON_KEY=$secret"
   grep -qF "$refused_warning" <<<"$warnings" || fail "refused key $secret: dropped without saying why"

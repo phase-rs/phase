@@ -675,8 +675,9 @@ design, as Row-Level Security is the access control. Because `/config.js` is
 served to every visitor, the container writes `PHASE_SUPABASE_ANON_KEY` only
 when it is recognizably a browser key: a publishable key (`sb_publishable_…`)
 or a legacy JWT key whose role is `anon`. A secret key (`sb_secret_…`), the
-`service_role` JWT or anything else is left out, with an error in the start
-log, and the client keeps its build-time project.
+`service_role` JWT or anything else, including a value holding more than one
+key, is left out with a start-log line naming the variable, and the client
+keeps its build-time project.
 
 The [version rule](#serving-the-web-client) applies here too: run the web image
 of the same release as the server it points at.

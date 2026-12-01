@@ -47,9 +47,12 @@ js_string() {
 
 # Succeeds when $1 is a Supabase key meant for browsers. A guard against an
 # operator's mistake, not against a forged token: it reads the JWT's role claim
-# without checking the signature, which only Supabase can do.
+# without checking the signature, which only Supabase can do. The value must be
+# one key and nothing else, so a second key pasted after the first (or an env
+# file's inline comment) cannot ride along into the public file.
 public_supabase_key() {
   case $1 in
+    *[!A-Za-z0-9._-]* | *.*.*.* | *sb_secret_* | sb_publishable_*.*) return 1 ;;
     sb_publishable_*) return 0 ;;
     *.*.*)
       claims=$(jwt_payload "$1") &&
@@ -59,8 +62,8 @@ public_supabase_key() {
   esac
 }
 
-# The decoded payload (second segment) of JWT $1, failing unless it decodes
-# cleanly. base64url has no padding and uses -_ for +/, which BusyBox base64
+# The decoded payload (second segment) of JWT $1, failing when base64 reports
+# an error. base64url has no padding and uses -_ for +/, which BusyBox base64
 # does not accept as is: unpadded, it silently drops the last bytes.
 jwt_payload() {
   payload=${1#*.}
