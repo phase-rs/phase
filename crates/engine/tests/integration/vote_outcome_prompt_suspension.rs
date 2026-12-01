@@ -488,7 +488,7 @@ fn sail_into_the_west_return_asks_each_player_then_exiles_itself() {
             sorted(yards[i][returned..].to_vec())
         );
     }
-    // CR 608.2m: "then you exile Sail into the West" — it never reaches the
+    // CR 608.2c: "then you exile Sail into the West" — it never reaches the
     // graveyard.
     assert_eq!(runner.state().objects[&sail].zone, Zone::Exile);
     assert_resolved_and_turn_advances(&mut runner, P1);
@@ -580,9 +580,10 @@ fn grudge_keeper_triggers_on_stack(runner: &GameRunner, keeper: ObjectId) -> usi
         .count()
 }
 
-/// "Whenever players finish voting" waits for Sail into the West to finish
-/// resolving (CR 603.3; ruling: "they won't go on the stack until the current
-/// spell or ability finishes resolving"), and then triggers exactly once.
+/// "Whenever players finish voting" triggers when the vote ends (CR 603.2) but
+/// is put on the stack only after Sail into the West finishes resolving
+/// (CR 603.3; ruling: "they won't go on the stack until the current spell or
+/// ability finishes resolving"), exactly once.
 #[test]
 fn finish_voting_trigger_waits_for_every_embark_choice_then_triggers_once() {
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -813,7 +814,7 @@ fn sail_into_the_west_a_conceding_return_chooser_passes_the_choice_on() {
 
     assert_eq!(sorted(hand(&runner, P0)), sorted(yards[0][..2].to_vec()));
     assert_eq!(sorted(hand(&runner, P2)), sorted(yards[2][..1].to_vec()));
-    // CR 608.2m: "then you exile Sail into the West".
+    // CR 608.2c: "then you exile Sail into the West".
     assert_eq!(runner.state().objects[&sail].zone, Zone::Exile);
     assert_no_object_on_stack(&runner);
     assert_resolved_and_turn_advances(&mut runner, P2);
@@ -934,7 +935,7 @@ fn sail_into_the_west_its_caster_conceding_as_the_last_embark_chooser_finishes_t
 
 /// The last return chooser concedes while their graveyard choice is open: the
 /// cards they could choose left with them, so they return nothing, and "then you
-/// exile Sail into the West" runs at once (CR 800.4a + CR 608.2m).
+/// exile Sail into the West" runs at once (CR 800.4a + CR 608.2c).
 #[test]
 fn sail_into_the_west_the_last_return_chooser_conceding_finishes_the_spell() {
     let (mut runner, sail) = sail_board(3, P0, 0, 3);

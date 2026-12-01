@@ -836,7 +836,9 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     }
     let event_start = events.len();
     // CR 608.2d: the departed seat's "may" is answered as declined; the handler
-    // gives priority to a living seat and drains the rest of the walk.
+    // drains the rest of the walk for the living seats. Its temporary priority
+    // state is internal: no player has priority while the spell is still
+    // resolving (CR 117.2e).
     super::engine_payment_choices::handle_optional_effect_choice(state, false, events)?;
     if departure_triggers == DepartureTriggers::CollectedByDeparture {
         super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
@@ -2605,7 +2607,9 @@ struct VoteRoundState {
 /// same voter's next vote (CR 701.38d), the next voter (CR 101.4), or — once
 /// every voter has voted — fans out the per-choice sub-effects via
 /// `vote::resolve_tally_step`. When an outcome parked a player's choice (the
-/// tally is `Waiting`), that choice is returned; otherwise priority is granted
+/// tally is `Waiting`), the choice still live after dispatch is returned (a
+/// later outcome in the same tally can still replace an earlier outcome's
+/// unanswered prompt, as with Capital Punishment); otherwise priority is granted
 /// and the post-vote continuation drains. On either arm the tally action's
 /// observer triggers are parked once when the action does not end at priority.
 ///
