@@ -175,7 +175,11 @@ fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
                 }
                 runner.act(GameAction::PassPriority).expect("pass priority");
             }
-            WaitingFor::OptionalEffectChoice { .. } => {
+            WaitingFor::OptionalEffectChoice {
+                player, source_id, ..
+            } => {
+                assert_eq!(player, P0, "the offer goes to Scarlet's controller");
+                assert_eq!(source_id, scarlet, "the offer comes from Scarlet Witch");
                 accepted += 1;
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
@@ -185,6 +189,14 @@ fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
         }
     }
     assert_eq!(accepted, 1, "the optional cast was offered exactly once");
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution returns to an empty stack"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "resolution returns to priority after acceptance"
+    );
 
     let state = runner.state();
     for id in [bolt, shock] {
@@ -204,11 +216,14 @@ fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
                 .any(|permission| matches!(
                     permission,
                     CastingPermission::ExileWithAltCost {
+                        cost,
                         cost_provenance: ExileGrantCostProvenance::Alternative,
                         granted_to: Some(grantee),
                         source_id: Some(source),
                         ..
-                    } if *grantee == P0 && *source == scarlet
+                    } if *grantee == P0
+                        && *source == scarlet
+                        && *cost == engine::types::mana::ManaCost::zero()
                 )),
             "the existing lingering driver receives this first-hit candidate"
         );

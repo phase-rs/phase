@@ -1900,6 +1900,7 @@ face = [
   { key = "scampire", class = "dropped_qualifier", clauses = ["{3}{B}: Return target creature card with a sticker on it from your graveyard to the battlefield."] },
   { key = "scarab of the unseen", class = "trigger_wrong", clauses = ["Draw a card at the beginning of the next turn's upkeep."] },
   { key = "scarlet spider, kaine", class = "wrong_object", clauses = ["If you do, put a +1/+1 counter on him."] },
+  { key = "scarlet witch, chaotic avenger", class = "missing_effect", clauses = ["Then you may cast a Hero or noncreature spell from among cards exiled with Scarlet Witch without paying its mana cost."] },
   { key = "scars of the veteran", class = "wrong_count", clauses = ["If it's a creature, put a +0/+1 counter on it for each 1 damage prevented this way at the beginning of the next end step."] },
   { key = "scattering stroke", class = "trigger_wrong", clauses = ["If you win, at the beginning of your next main phase, you may add an amount of {C} equal to that spell's mana value."] },
   { key = "scent of brine", class = "dropped_qualifier", clauses = ["Reveal any number of blue cards in your hand."] },
