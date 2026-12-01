@@ -24333,10 +24333,11 @@ fn optional_target_detector_declines_effects_without_a_declined_target_represent
         Some(MultiTargetSpec::fixed(0, 1))
     );
 
-    // `Effect::MoveCounters` reads only `ability.optional_targeting` in its
-    // engine arms, so the stamped spec would be dropped and a declined target
-    // still demanded (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft
-    // Surgeon; Host of the Hereafter).
+    // `Effect::MoveCounters` stamps its own spec via the counter AST (all
+    // recipient-quantifier shapes, not just the up-to/any-number text scan),
+    // so the generic text fixup declines it to keep one stamping authority
+    // (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft Surgeon; Host of
+    // the Hereafter). The engine arms honor `targeting_is_optional()`.
     let move_text = "put its counters on up to one target creature you control";
     let move_counters = parse_effect(move_text);
     assert!(
@@ -24899,14 +24900,12 @@ fn razorgrass_invoker_subject_pump_keeps_base_behavior() {
 }
 
 #[test]
-fn heroic_sacrifice_compound_head_move_counters_keeps_base_behavior() {
-    // Residual (labelled, not a spec claim): `Effect::MoveCounters` has no
-    // representation for a declined optional target — its engine arms
-    // (`game/ability_utils.rs`) read only `ability.optional_targeting`, so a
-    // stamped min-0 spec would be dropped and the engine would still demand a
-    // target. The detector therefore excludes the effect and the compound head
-    // keeps base behavior (no announced count). Follow-up: move the
-    // MoveCounters arms to `targeting_is_optional()`, then lift the exclusion.
+fn heroic_sacrifice_compound_head_move_counters_announces_zero_inclusive_slot() {
+    // CR 115.6: "up to one target creature you control" announces a
+    // zero-inclusive recipient slot. The counter AST carries the spec (all
+    // recipient-quantifier shapes) and the engine arms honor
+    // `targeting_is_optional()`, so the delayed trigger resolves — and draws
+    // — with no other creature on the battlefield.
     let clause = parse_effect_clause(
         "put its counters on up to one target creature you control and draw a card",
         &mut ParseContext::default(),
@@ -24916,7 +24915,12 @@ fn heroic_sacrifice_compound_head_move_counters_keeps_base_behavior() {
         "{:?}",
         clause.effect
     );
-    assert_eq!(clause.multi_target, None, "{:?}", clause.multi_target);
+    assert_eq!(
+        clause.multi_target,
+        Some(MultiTargetSpec::fixed(0, 1)),
+        "{:?}",
+        clause.multi_target
+    );
     assert!(!clause.optional_targeting);
 }
 
