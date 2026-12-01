@@ -1080,7 +1080,7 @@ fn braids_frightful_return_iii_binds_one_declining_target_opponent() {
         !card_face_gaps(face)
             .iter()
             .any(|gap| gap.starts_with("Misparse:")),
-        "the face is claimed after chapter III binds the announced opponent"
+        "the face carries no Misparse marker after chapter III binds the announced opponent"
     );
     let (mut runner, saga) = braids_three_player_board(db);
     let before = lives(&runner);
@@ -2364,7 +2364,7 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
             !card_face_gaps(face)
                 .iter()
                 .any(|gap| gap.starts_with("Misparse:")),
-            "{name}: no misparse gap is reported for a claimed face"
+            "{name}: the face carries no Misparse marker"
         );
     }
 }

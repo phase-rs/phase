@@ -18,10 +18,13 @@
 //! settlement helper then places that cast's observers above both spells and
 //! hands the active player priority (CR 117.3b + CR 117.5). The first row
 //! proves the active player keeps priority; the second proves the batch is
-//! placed before that priority window opens. The `!resolution_live` exclusion
-//! at the `OpponentMayChoice` call site is discriminated separately, on the
-//! concession path, by the cascade row in
-//! `departure_completed_announcement_settlement`.
+//! placed before that priority window opens. The resolution-owned exclusion in
+//! `casting::priority_announcement_in_flight_recipient`, which the
+//! `OpponentMayChoice` call site reads, is discriminated by the two nonactive
+//! Ripple rows: without it ordinary announcement settlement returns priority to
+//! the non-active caster instead of the active player. The cascade row in
+//! `departure_completed_announcement_settlement` exercises the shared
+//! exclusion through a different caller (the concession path).
 //!
 //! The `ChooseManaColor` `ResolvingEffect` arm of `engine.rs` has no row here:
 //! a cast payment never reaches it with a `Priority` wait. Automatic payment

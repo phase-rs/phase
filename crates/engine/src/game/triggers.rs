@@ -17150,7 +17150,9 @@ pub(super) fn is_settlement_continuation_prompt(
 /// cannot outlive the hand-out. `GameOver` is left to
 /// `retire_finished_game_triggers`. The re-point itself is the engine's CR
 /// 117.3c continuation (`priority_recipient_after_departure`); CR 800.4a
-/// supplies only the removal of the leaver's objects.
+/// supplies the removal of the leaver's objects and the priority handoff when
+/// the leaver *held* priority, whereas this carrier covers a grant still *owed*
+/// to the leaver.
 pub(crate) fn finish_departed_settlement_seat(state: &mut GameState) {
     let Some(recipient) = state.pending_trigger_construction_priority_recipient else {
         return;
