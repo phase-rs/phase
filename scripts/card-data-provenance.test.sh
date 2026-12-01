@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The matrix imports checkout Python modules and must leave no trace there:
+# CPython would otherwise write __pycache__ bytecode beside them (invisible
+# to git status via .gitignore) that the exit trap cannot remove. Scoped to
+# this script's children only.
+export PYTHONDONTWRITEBYTECODE=1
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORACLE_GEN_BIN="${ORACLE_GEN_BIN:-$ROOT_DIR/target/tool/oracle-gen}"
 COVERAGE_REPORT_BIN="${COVERAGE_REPORT_BIN:-$ROOT_DIR/target/tool/coverage-report}"
@@ -213,15 +219,21 @@ grep -Fq 'attest an unfiltered export' "$tmpdir/stripped/checker.err"
 # Q-S share one miniature repository layout staged from the checked-in
 # MTGJSON test corpus, so they run with no downloaded data: the corpus is
 # held constant while the real CLI distinguishes green, a named missing
-# row, and an export digest mismatch. Nothing outside $tmpdir is read for
-# inputs or written at any point, so interrupting the test cannot touch
-# the checkout; the per-call PHASE_TEST_REPO_ROOT prefix keeps the
-# redirect scoped to these three invocations.
+# row, and an export digest mismatch. The CLI and its shared module are
+# staged into the miniature repo (mirroring fixture_shards_tests.py) and
+# the staged copy is invoked, so the checker's script-relative root
+# resolves inside the miniature layout with no test-only redirect in the
+# script itself. Nothing outside $tmpdir is read for inputs or written at
+# any point, so interrupting the test cannot touch the checkout.
 mkdir -p "$tmpdir/mini/data/mtgjson" "$tmpdir/mini/out"
 mkdir -p "$tmpdir/mini/crates/engine/tests" "$tmpdir/mini/crates/engine/src"
 mkdir -p "$tmpdir/mini/crates/phase-parser/src" "$tmpdir/mini/crates/phase-ai/src"
 mkdir -p "$tmpdir/mini/crates/engine/tests/fixtures/integration_cards"
+mkdir -p "$tmpdir/mini/scripts/lib"
 cp "$FIXTURE" "$tmpdir/mini/data/mtgjson/AtomicCards.json"
+cp "$ROOT_DIR/scripts/gen-test-fixture.py" "$tmpdir/mini/scripts/"
+cp "$ROOT_DIR/scripts/lib/fixture_shards.py" "$tmpdir/mini/scripts/lib/"
+MINI_CHECKER="$tmpdir/mini/scripts/gen-test-fixture.py"
 "$ORACLE_GEN_BIN" "$tmpdir/mini/data" \
   --output "$tmpdir/mini/out/card-data.json" \
   --provenance-out "$tmpdir/mini/out/card-data.provenance.json" >/dev/null
@@ -269,7 +281,7 @@ fixture_unchanged() {
 }
 
 # Q: a matching complete export greens, writing nothing.
-PHASE_TEST_REPO_ROOT="$tmpdir/mini" python3 "$ROOT_DIR/scripts/gen-test-fixture.py" \
+python3 "$MINI_CHECKER" \
   --coverage-only --export-path "$tmpdir/mini/out/card-data.json" \
   >"$tmpdir/mini/checker.out" 2>"$tmpdir/mini/checker.err"
 grep -Fq 'covers all ' "$tmpdir/mini/checker.out"
@@ -288,7 +300,7 @@ cat "$tmpdir/mini-s.jsonl" \
   >"$tmpdir/mini/crates/engine/tests/fixtures/integration_cards/s.jsonl"
 fixture_snapshot "$tmpdir/mini-fixture-stale.sha"
 set +e
-PHASE_TEST_REPO_ROOT="$tmpdir/mini" python3 "$ROOT_DIR/scripts/gen-test-fixture.py" \
+python3 "$MINI_CHECKER" \
   --coverage-only --export-path "$tmpdir/mini/out/card-data.json" \
   >"$tmpdir/mini/stale.out" 2>"$tmpdir/mini/stale.err"
 stale_code=$?
@@ -319,7 +331,7 @@ export["lightning bolt"]["mana_cost"] = "flipped"
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(export, handle)
 EOF
-if PHASE_TEST_REPO_ROOT="$tmpdir/mini" python3 "$ROOT_DIR/scripts/gen-test-fixture.py" \
+if python3 "$MINI_CHECKER" \
   --coverage-only --export-path "$tmpdir/mini-flipped/card-data.json" \
   >"$tmpdir/mini-flipped/checker.out" 2>"$tmpdir/mini-flipped/checker.err"; then
   echo "expected coverage-only to reject flipped export bytes" >&2
