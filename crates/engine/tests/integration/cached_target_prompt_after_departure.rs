@@ -4,9 +4,9 @@
 //! through P2's Control Magic. Ranger's Guile ("target creature you control")
 //! therefore offers two legal targets when its prompt opens; P2 conceding ends
 //! its control effect, the third Bear reverts to its owner P0, and the live
-//! prompt must be rebuilt to offer it. At head the stale prompt still lists only
-//! the two original targets and rejects the returned Bear ("Illegal target
-//! selected").
+//! prompt must be rebuilt to offer it. Before this fix the stale prompt listed
+//! only the two original targets and rejected the returned Bear ("Illegal
+//! target selected").
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;

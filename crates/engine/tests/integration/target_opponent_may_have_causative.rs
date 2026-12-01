@@ -1903,6 +1903,105 @@ fn rakdos_end_step_picker_departure_declines() {
     }
 }
 
+#[test]
+fn rakdos_end_step_picker_departure_republishes_a_payable_pool() {
+    let db = shared_card_db().expect("curated printed cards");
+    let mut scenario = three_players();
+    add_islands(&mut scenario, 10);
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    scenario.add_basic_land(P0, ManaColor::Red);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let rakdos = scenario.add_real_card(P0, "Rakdos, Patron of Chaos", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let bears: [_; 2] =
+        std::array::from_fn(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+    let control = scenario.add_real_card(P2, "Control Magic", Zone::Hand, db);
+    let pendants: [_; 2] = std::array::from_fn(|_| {
+        scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db)
+    });
+    let mut runner = scenario.build();
+    advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
+    runner
+        .cast(control)
+        .target_object(bears[1])
+        .try_resolve()
+        .expect("P2 casts Control Magic on P1's second Bear");
+    assert_gift(&runner, bears[1], P1, P2);
+    for pendant in pendants {
+        give_pendant(&mut runner, pendant, P1);
+    }
+    advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
+    announce_cast(&mut runner, rakdos);
+    return_to_cast_priority(&mut runner, P0);
+    reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
+    accept_picker(&mut runner, P1, 2, &[bears[0], pendants[0], pendants[1]]);
+    assert_negative_picker_root(&runner, rakdos);
+    let p0_hand = hand_len(&runner, P0);
+
+    sacrifice_picker_concession(&mut runner, &pendants, &bears);
+    assert_gift(&runner, bears[0], P1, P1);
+    assert_gift(&runner, bears[1], P1, P1);
+    let state = runner.state();
+    let WaitingFor::EffectZoneChoice {
+        player: P1,
+        count: 2,
+        cards,
+        effect_kind: EffectKind::Sacrifice,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("the exact-two picker must remain open after concession");
+    };
+    let mut offered = cards.clone();
+    offered.sort_unstable();
+    assert_eq!(state.priority_player, P1);
+    assert!(state.player_actions_this_way.contains(&ACCEPTED_SACRIFICE));
+
+    // Revert: disable only republication. The cached picker rejects the
+    // returning Bear, even though the two Bears can pay the cost.
+    let answer = runner
+        .act(GameAction::SelectCards {
+            cards: bears.to_vec(),
+        })
+        .expect("the refreshed picker accepts both Bears");
+    let mut expected = bears;
+    expected.sort_unstable();
+    assert_eq!(offered, expected, "only the two live Bears were offered");
+    for bear in bears {
+        assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+        assert_eq!(
+            answer
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event, GameEvent::PermanentSacrificed { player_id: P1, object_id }
+                        if *object_id == bear
+                ))
+                .count(),
+            1,
+        );
+    }
+    assert_eq!(hand_len(&runner, P0), p0_hand, "Rakdos did not draw");
+    let state = runner.state();
+    assert!(state.stack.is_empty() && state.resolving_stack_entry.is_none());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(state.priority_player, P0);
+
+    // Accepted facts remain readable by the resolution tail and are reset
+    // by the next ordinary top-level chain, not by picker republication.
+    runner
+        .cast(bolt)
+        .target_player(P1)
+        .try_resolve()
+        .expect("resolve a subsequent ordinary effect to cross the ledger reset");
+    assert_picker_completed(&runner);
+}
+
 fn assert_picker_non_interference(runner: &GameRunner, before: &WaitingFor) {
     let state = runner.state();
     assert_eq!(

@@ -440,7 +440,7 @@ fn parked_optional_sacrifice_tail_matches(
     }
 }
 
-fn short_direct_optional_sacrifice_root(state: &GameState) -> Option<&ResolvedAbility> {
+fn admitted_direct_optional_sacrifice_root(state: &GameState) -> Option<&ResolvedAbility> {
     use std::borrow::Cow;
 
     use crate::types::ability::SubAbilityLink;
@@ -529,12 +529,10 @@ fn short_direct_optional_sacrifice_root(state: &GameState) -> Option<&ResolvedAb
         return None;
     }
 
-    // CR 800.4a + CR 118.3 + CR 118.12: after departing objects leave, an
-    // exact cost that cannot be paid in full takes the ordinary decline.
-    effects::sacrifice::optional_sacrifice_is_infeasible(state, root).then_some(root)
+    Some(root)
 }
 
-fn try_decline_short_direct_optional_sacrifice(
+fn reconcile_direct_optional_sacrifice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
@@ -543,9 +541,24 @@ fn try_decline_short_direct_optional_sacrifice(
     use crate::types::game_state::ResolvingTriggerContext;
     use crate::types::resolution::OptionalEffectFrame;
 
-    let Some(root) = short_direct_optional_sacrifice_root(state) else {
+    let Some(root) = admitted_direct_optional_sacrifice_root(state) else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    // CR 800.4a + CR 608.2d: departure can both remove and restore legal
+    // options. If the cost is still payable, refresh the offer, not the
+    // decision: even a pool of exactly the required size needs an answer.
+    if !effects::sacrifice::optional_sacrifice_is_infeasible(state, root) {
+        if let Some(live) = refreshed_direct_optional_sacrifice_cards(state, root) {
+            if let WaitingFor::EffectZoneChoice { player, cards, .. } = &mut state.waiting_for {
+                *cards = live;
+                state.priority_player = *player;
+            }
+        }
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    // CR 118.3 + CR 118.12: a cost that cannot be paid in full takes the
+    // ordinary decline.
     let ability = Box::new(root.clone());
     let Some(frame) = state
         .take_active_ability_continuation()
@@ -607,6 +620,32 @@ fn try_decline_short_direct_optional_sacrifice(
     Ok(DepartureSettlement::Settled)
 }
 
+fn refreshed_direct_optional_sacrifice_cards(
+    state: &GameState,
+    root: &ResolvedAbility,
+) -> Option<Vec<ObjectId>> {
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &state.waiting_for else {
+        return None;
+    };
+    let Effect::Sacrifice { target, .. } = &root.effect else {
+        return None;
+    };
+    // Admission binds the original chooser and a typed population, so
+    // neither a tracked-set sentinel nor a scoped-player rebind can apply.
+    let live: Vec<_> =
+        effects::sacrifice::sacrifice_candidates(state, root, target, *player).collect();
+    if *cards == live {
+        return None;
+    }
+    if cards.len() == live.len() {
+        let mut members: HashSet<_> = live.iter().copied().collect();
+        if cards.iter().all(|id| members.remove(id)) {
+            return None;
+        }
+    }
+    Some(live)
+}
+
 /// CR 800.4a + CR 101.4 + CR 608.2m: after a player leaves, continue an open
 /// player-scope sacrifice with the players and objects still in the game:
 /// republish the current chooser's prompt, settle it through this handler, or
@@ -618,7 +657,11 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
     if state.pending_player_scope_sacrifice_choice.is_none() {
-        return try_decline_short_direct_optional_sacrifice(state, events, departure_triggers);
+        return reconcile_direct_optional_sacrifice_after_departure(
+            state,
+            events,
+            departure_triggers,
+        );
     }
     match effects::reconcile_player_scope_sacrifice(state) {
         effects::PlayerScopeSacrificeReconciliation::Unchanged
@@ -13302,7 +13345,8 @@ mod tests {
             NonTrigger,
             UpTo,
             Repeat,
-            Payable,
+            PayableSameSet,
+            PayableChanged,
         }
 
         for leg in [
@@ -13323,7 +13367,8 @@ mod tests {
             Leg::NonTrigger,
             Leg::UpTo,
             Leg::Repeat,
-            Leg::Payable,
+            Leg::PayableSameSet,
+            Leg::PayableChanged,
         ] {
             let departed = PlayerId(2);
             let mut scenario = GameScenario::new_n_player(4, 42);
@@ -13387,14 +13432,21 @@ mod tests {
                 WaitingFor::EffectZoneChoice { player: P1, count: 1, cards, .. }
                     if cards.len() == 2 && cards.contains(&first) && cards.contains(&second)
             ));
-            state.priority_player = P1;
+            state.priority_player = P0;
             state.players[departed.0 as usize].is_eliminated = true;
-            state
-                .battlefield
-                .retain(|&id| id != second && (matches!(leg, Leg::Payable) || id != first));
-            state.objects.remove(&second);
-            if !matches!(leg, Leg::Payable) {
-                state.objects.remove(&first);
+            if matches!(leg, Leg::PayableSameSet) {
+                let WaitingFor::EffectZoneChoice { cards, .. } = &mut state.waiting_for else {
+                    unreachable!();
+                };
+                cards.reverse();
+            } else {
+                state.battlefield.retain(|&id| {
+                    id != second && (matches!(leg, Leg::PayableChanged) || id != first)
+                });
+                state.objects.remove(&second);
+                if !matches!(leg, Leg::PayableChanged) {
+                    state.objects.remove(&first);
+                }
             }
             state
                 .player_actions_this_way
@@ -13470,7 +13522,12 @@ mod tests {
                     }
                 }
                 Leg::Repeat => root.repeat_for = Some(QuantityExpr::Fixed { value: 2 }),
-                Leg::Live | Leg::WrongTail | Leg::ExtraFrame | Leg::NonTrigger | Leg::Payable => {}
+                Leg::Live
+                | Leg::WrongTail
+                | Leg::ExtraFrame
+                | Leg::NonTrigger
+                | Leg::PayableSameSet
+                | Leg::PayableChanged => {}
             }
 
             let mut parked = decline.clone();
@@ -13522,12 +13579,21 @@ mod tests {
                 object_id: ObjectId(999),
             });
 
-            let before_wait = state.waiting_for.clone();
-            let before_priority = state.priority_player;
+            let mut expected_wait = state.waiting_for.clone();
+            let expected_priority = if matches!(leg, Leg::PayableChanged) {
+                let WaitingFor::EffectZoneChoice { cards, .. } = &mut expected_wait else {
+                    unreachable!();
+                };
+                *cards = vec![first];
+                P1
+            } else {
+                state.priority_player
+            };
             let before_ledger = state.player_actions_this_way.clone();
             let before_carrier = state.pending_player_scope_sacrifice_choice.clone();
             let before_frames = state.resolution_stack.clone();
             let before_entry = state.resolving_stack_entry.clone();
+            let before_firing = state.resolving_trigger_firing;
             let before_events = events.clone();
             let settlement = settle_player_scope_sacrifice_after_departure(
                 &mut state,
@@ -13556,8 +13622,11 @@ mod tests {
                 ));
             } else {
                 assert_eq!(settlement, DepartureSettlement::NotSettled, "{leg:?}");
-                assert_eq!(state.waiting_for, before_wait, "{leg:?}: prompt");
-                assert_eq!(state.priority_player, before_priority, "{leg:?}: priority");
+                assert_eq!(state.waiting_for, expected_wait, "{leg:?}: prompt");
+                assert_eq!(
+                    state.priority_player, expected_priority,
+                    "{leg:?}: priority"
+                );
                 assert_eq!(
                     state.player_actions_this_way, before_ledger,
                     "{leg:?}: acceptance ledger"
@@ -13573,6 +13642,10 @@ mod tests {
                 assert_eq!(
                     state.resolving_stack_entry, before_entry,
                     "{leg:?}: trigger"
+                );
+                assert_eq!(
+                    state.resolving_trigger_firing, before_firing,
+                    "{leg:?}: firing"
                 );
                 assert_eq!(events, before_events, "{leg:?}: events");
             }
