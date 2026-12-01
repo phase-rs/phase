@@ -1980,7 +1980,6 @@ face = [
   { key = "shard convergence", class = "extra_effect", clauses = ["Reveal those cards, put them into your hand, then shuffle."] },
   { key = "shark shredder, killer clone", class = "dropped_qualifier", clauses = ["Whenever Shark Shredder deals combat damage to a player, put up to one target creature card from that player's graveyard onto the battlefield under your control.", "It enters tapped and attacking that player."] },
   { key = "shay cormac", class = "missing_effect", clauses = ["{1}: Permanents your opponents control lose hexproof, indestructible, protection, shroud, and ward until end of turn."] },
-  { key = "she-hulk, wallbreaker", class = "wrong_count", clauses = ["Whenever a Hero you control becomes blocked, put a +1/+1 counter on that Hero for each creature blocking it."] },
   { key = "shellshock", class = "wrong_player", clauses = ["For each opponent, choose up to one target creature that player controls."] },
   { key = "sheoldred's terror", class = "dropped_qualifier", clauses = ["Destroy target creature not originally printed in an Argentum expansion."] },
   { key = "shield broker", class = "target_wrong", clauses = ["When this creature enters, put a shield counter on target noncommander creature you don't control."] },

@@ -11125,7 +11125,11 @@ fn announced_target_incarnation(
 /// object target an earlier instruction announced ("one of those creatures",
 /// Triton Tactics; a singular "it"/"that creature" has one), each by the
 /// incarnation pinned when it was chosen, so a member that left and returned is
-/// a new object whose blocks do not count (CR 400.7).
+/// a new object whose blocks do not count (CR 400.7). `EventParentTarget`
+/// names the object the current trigger event binds to the `ParentTarget`
+/// anaphor (the narrowed blocked attacker), pinned to its live battlefield
+/// incarnation — a departed subject yields nothing (its sibling effect target
+/// is gone with it, so the count is moot).
 fn combat_relation_subject_refs(
     state: &GameState,
     subject: CombatRelationSubject,
@@ -11168,6 +11172,25 @@ fn combat_relation_subject_refs(
                     .collect()
             })
             .unwrap_or_default(),
+        // CR 509.1g + CR 608.2c: the unannounced event narrowing, read through
+        // the same `blocked_attacker_from_event` authority the effect target
+        // uses, so a count and its sibling target can never diverge
+        // (She-Hulk, Wallbreaker). Yields nothing outside a trigger
+        // resolution or for a non-block event.
+        CombatRelationSubject::EventParentTarget => state
+            .current_trigger_event
+            .as_ref()
+            .and_then(|event| crate::game::targeting::blocked_attacker_from_event(event, source.id))
+            .and_then(|id| {
+                live_incarnation(state, id).filter(|_| {
+                    state
+                        .objects
+                        .get(&id)
+                        .is_some_and(|object| object.zone == Zone::Battlefield)
+                })
+            })
+            .into_iter()
+            .collect(),
     }
 }
 
