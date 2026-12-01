@@ -41012,6 +41012,9 @@ pub enum AbilityCondition {
         filter: TargetFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<crate::types::zones::Zone>,
+        /// CR 110.2: when present, test a directly forwarded entry's recorded controller.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arrival_controller: Option<ControllerRef>,
     },
     /// CR 117.1 + CR 400.7j + CR 608.2k: "if you sacrificed/exiled/discarded a
     /// [filter] this way" checks the object paid as a cost for this resolving

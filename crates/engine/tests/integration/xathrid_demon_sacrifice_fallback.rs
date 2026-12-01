@@ -221,6 +221,7 @@ fn this_way_life_gate() -> AbilityDefinition {
     gate.condition = Some(AbilityCondition::ZoneChangedThisWay {
         filter: TargetFilter::Any,
         destination: None,
+        arrival_controller: None,
     });
     gate
 }
