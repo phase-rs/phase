@@ -38383,6 +38383,29 @@ fn stamp_zone_move_actor(effect: &mut Effect, subject: &TargetFilter) {
     }
 }
 
+/// CR 608.2c: whether a subject-predicate clause acts on the subject's own
+/// library ("their library" / "their libraries"). Within one clause the
+/// possessive anaphor corefers with the clause subject by grammar, so the
+/// subject performs as the library's owner (the `LibraryPlayer` reading).
+/// The typed filters cannot see this: at subject-injection time the owner is
+/// still the unbound `ParentTarget` the scope pass has not yet rewritten,
+/// which is indistinguishable from a genuinely third-party owner (Gonti's
+/// "that opponent's library"). Word-boundary anchored on both sides.
+fn clause_names_subject_own_library(original_clause: &str) -> bool {
+    let lower = original_clause.to_lowercase();
+    nom_primitives::scan_at_word_boundaries(lower.as_str(), |i| {
+        let (i, _) = tag::<_, _, OracleError<'_>>("their librar").parse(i)?;
+        let (i, _) = alt((tag("y"), tag("ies"))).parse(i)?;
+        peek(alt((
+            value((), eof),
+            value((), satisfy(|c: char| !c.is_alphanumeric())),
+        )))
+        .parse(i)?;
+        Ok((i, ()))
+    })
+    .is_some()
+}
+
 fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, original_clause: &str) {
     // Issue #6965: no bound subject and no target means there is nothing to
     // rebind — return rather than fabricate a filter.
@@ -38497,19 +38520,27 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         {
             *flipper = subject_filter;
         }
-        // CR 608.2c + CR 115.1: "Target opponent looks at the top card of YOUR
-        // library, then exiles it face down" (Vulcan Mind-Meld) — the subject
-        // is not the library's owner, so it is the player who performs the
-        // exile. A subject acting on its own library ("their") keeps the
-        // library-owner reading; only "your library" under a player subject
-        // reaches this arm.
+        // CR 608.2c + CR 115.1: a named subject that is neither the
+        // controller nor the library's owner performs the exile — "Target
+        // opponent looks at the top card of YOUR library, then exiles it face
+        // down" (Vulcan Mind-Meld), and "its controller looks at the top card
+        // of that opponent's library and exiles it face down" in a damage
+        // trigger (Gonti, Night Minister). A subject acting on its own
+        // library keeps the library-owner reading instead. That is the
+        // spelled-out owner (`subject == player`) — plus the possessive
+        // anaphor "their library", which no filter shape can see: at
+        // injection time it is still the unbound `ParentTarget` (Audacious
+        // Swap's "the owner … shuffles it into their library, then exiles
+        // the top card of their library" — subject and owner corefer by
+        // grammar, so stamping the subject would misattribute the exile).
         Effect::ExileTop {
             player,
             actor: actor @ crate::types::ability::LibraryInstructionActor::Controller,
             ..
         } if subject_names_player
-            && *player == TargetFilter::Controller
-            && subject_filter != TargetFilter::Controller =>
+            && subject_filter != TargetFilter::Controller
+            && subject_filter != *player
+            && !clause_names_subject_own_library(original_clause) =>
         {
             *actor = crate::types::ability::LibraryInstructionActor::Player {
                 player: subject_filter,

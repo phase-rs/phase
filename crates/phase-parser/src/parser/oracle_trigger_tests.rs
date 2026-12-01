@@ -2419,6 +2419,119 @@ fn glory_of_battle_trigger_gates_on_creature_recipient() {
     }
 }
 
+/// CR 608.2c + CR 115.1 + CR 603.2 + CR 109.4 (Gonti, Night Minister,
+/// verbatim): in a damage trigger, "its controller looks at the top card of
+/// that opponent's library and exiles it face down" names a subject that is
+/// neither the controller nor the library's owner. The subject stamps as the
+/// exile performer, then rebinds to the controller of the object that caused
+/// the trigger — `ParentTargetController` would read the trigger's bound
+/// targets first (the damaged player), so the recorded exiler (and the CR
+/// 406.3 look) is the damaging creature's controller, not Gonti's. The "they
+/// may play" tail follows the same rebind.
+#[test]
+fn gonti_damage_trigger_exile_actor_is_the_damaging_creatures_controller() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Whenever a creature deals combat damage to one of your opponents, its controller looks \
+         at the top card of that opponent's library and exiles it face down. They may play that \
+         card for as long as it remains exiled. Mana of any type can be spent to cast a spell \
+         this way.",
+        "Gonti, Night Minister",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| matches!(t.mode, TriggerMode::DamageDone))
+        .expect("DamageDone trigger");
+    let exile = trigger.execute.as_deref().expect("trigger execute");
+    match exile.effect.as_ref() {
+        Effect::ExileTop { player, actor, .. } => {
+            assert_eq!(
+                *player,
+                TargetFilter::TriggeringPlayer,
+                "the library is the damaged opponent's, got {player:?}"
+            );
+            assert_eq!(
+                *actor,
+                crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::TriggeringSourceController,
+                },
+                "the damaging creature's controller performs the exile, got {actor:?}"
+            );
+        }
+        other => panic!("expected ExileTop execute, got {other:?}"),
+    }
+    let conceal = exile
+        .sub_ability
+        .as_deref()
+        .expect("conceal chained under the exile");
+    assert!(
+        matches!(
+            conceal.effect.as_ref(),
+            Effect::HideawayConceal {
+                grantee: Some(crate::types::ability::PermissionGrantee::ObjectExiler),
+                ..
+            }
+        ),
+        "the look binds the recorded exiler, got {:?}",
+        conceal.effect
+    );
+    let grant = conceal
+        .sub_ability
+        .as_deref()
+        .expect("play grant chained under the conceal");
+    assert!(
+        matches!(
+            grant.effect.as_ref(),
+            Effect::GrantCastingPermission {
+                grantee: crate::types::ability::PermissionGrantee::TriggeringSourceController,
+                ..
+            }
+        ),
+        "the play grant names the same anaphoric subject, got {:?}",
+        grant.effect
+    );
+}
+
+/// CR 608.2c: the dealer-anaphor rebind stops at a player-chosen object
+/// target — past that boundary, "its controller" denotes the chosen object,
+/// not the triggering source, so `ParentTargetController` stays.
+#[test]
+fn dealer_anaphor_rebind_stops_at_chosen_object_target() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Whenever a creature deals combat damage to a player, destroy target artifact. Its \
+         controller looks at the top card of that player's library and exiles it face down.",
+        "Dealer Anaphor Boundary Probe",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| matches!(t.mode, TriggerMode::DamageDone))
+        .expect("DamageDone trigger");
+    let destroy = trigger.execute.as_deref().expect("trigger execute");
+    let exile = destroy
+        .sub_ability
+        .as_deref()
+        .expect("exile chained after the destroy");
+    match exile.effect.as_ref() {
+        Effect::ExileTop { actor, .. } => {
+            assert_eq!(
+                *actor,
+                crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::ParentTargetController,
+                },
+                "past a chosen object target the anaphor keeps its parent reading, got {actor:?}"
+            );
+        }
+        other => panic!("expected ExileTop execute, got {other:?}"),
+    }
+}
+
 #[test]
 fn damage_done_recipient_gates_on_blocking_creature() {
     // CR 509.1g + CR 120.3 (issue #5951): "Whenever equipped creature deals
