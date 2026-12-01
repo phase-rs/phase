@@ -77342,6 +77342,7 @@ fn effect_filter_has_chosen_color(effect: &Effect) -> bool {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -83580,43 +83581,6 @@ fn assert_untargeted_any_number_placement_shape(placement: &AbilityDefinition) {
     assert_eq!(*draw_target, TargetFilter::Controller);
 }
 
-/// The B-5 shape assertions shared by rows 4 and 5: a pronoun partition keeps
-/// its base placement shape.
-fn assert_pronoun_partition_keeps_base_shape(
-    placement: &AbilityDefinition,
-    expected_position: LibraryPosition,
-) {
-    let Effect::PutAtLibraryPosition {
-        target,
-        count,
-        position,
-        arranger,
-    } = placement.effect.as_ref()
-    else {
-        panic!(
-            "reach guard: expected PutAtLibraryPosition, got {:?}",
-            placement.effect
-        );
-    };
-    assert_eq!(
-        *arranger, None,
-        "a pronoun partition is not an announced target set, so it names no arranger"
-    );
-    assert_eq!(
-        *count,
-        QuantityExpr::Fixed { value: 1 },
-        "\"any number of them\" is a deterministic anaphor, not a population, so the \
-         untargeted any-number arm must not rewrite its count"
-    );
-    assert_eq!(*target, TargetFilter::ParentTarget);
-    assert_eq!(*position, expected_position);
-    assert!(
-        placement.multi_target.is_none(),
-        "reach guard: no announced target set, got {:?}",
-        placement.multi_target
-    );
-}
-
 /// B-4 helper half and precedence. The helper recognizes an untargeted
 /// "any number of" as `AnyNumber`, but only AFTER the target-set authority
 /// (`strip_optional_target_prefix`) has declined, so "any number of target …"
@@ -83912,38 +83876,32 @@ fn target_opponent_puts_up_to_three_target_cards_keeps_inner_target_set() {
     );
 }
 
-/// B-5 — Ransack's "put any number of THEM on the bottom" is a pronoun
-/// partition of the Dig continuation: its recipient is the deterministic
-/// anaphor `ParentTarget`, not a population, so the untargeted any-number arm
-/// must leave its base shape alone.
-///
-/// GREEN AT BASE. Its pairing is mutation MP-GUARD (the arm's guard forced to
-/// `true`), which must turn it red.
 #[test]
-fn ransack_pronoun_partition_placement_keeps_base_shape() {
-    let parsed = parse_oracle_text(
-        "Look at the top five cards of target player's library. Put any number of them on the \
-         bottom of that library in any order and the rest on top of the library in any order.",
-        "Ransack",
-        &[],
-        &["Sorcery".to_string()],
-        &[],
-    );
-    let nodes = collect_library_placement_nodes(&parsed.abilities);
-    assert_eq!(
-        nodes.len(),
-        1,
-        "reach guard: Ransack lowers to exactly one placement node, got {nodes:?}"
-    );
-    assert_pronoun_partition_keeps_base_shape(nodes[0], LibraryPosition::Top);
+fn ransack_pronoun_partition_claims_both_sentences() {
+    for referent in ["them", "those cards"] {
+        let text = format!(
+            "Look at the top five cards of target player's library. Put any number of {referent} on the \
+             bottom of that library in any order and the rest on top of the library in any order."
+        );
+        let parsed = parse_oracle_text(&text, "Ransack", &[], &["Sorcery".to_string()], &[]);
+        let [node] = parsed.abilities.as_slice() else {
+            panic!("expected one spell ability");
+        };
+        assert!(matches!(
+            node.effect.as_ref(),
+            Effect::ArrangeLibraryTop {
+                count: QuantityExpr::Fixed { value: 5 },
+                holder: TargetFilter::Player,
+            }
+        ));
+        assert_eq!(node.effect.target_filter(), Some(&TargetFilter::Player));
+        assert!(node.sub_ability.is_none());
+        assert!(collect_library_placement_nodes(&parsed.abilities).is_empty());
+    }
 }
 
-/// B-5 — Inzerva, Master of Insights's −2 "put any number of THEM on the bottom"
-/// is the same pronoun partition as Ransack, and keeps its base shape.
-///
-/// GREEN AT BASE. Its pairing is mutation MP-GUARD, which must turn it red.
 #[test]
-fn inzerva_pronoun_partition_placement_keeps_base_shape() {
+fn inzerva_pronoun_partition_preserves_the_once_only_scry_tail() {
     let parsed = parse_oracle_text(
         "[+2]: Draw two cards, then discard a card.\n\
          [−2]: Look at the top two cards of each other player's library, then put any number of \
@@ -83955,24 +83913,51 @@ fn inzerva_pronoun_partition_placement_keeps_base_shape() {
         &["Legendary".to_string(), "Planeswalker".to_string()],
         &[],
     );
-    let nodes = collect_library_placement_nodes(&parsed.abilities);
+    let node = parsed
+        .abilities
+        .iter()
+        .find(|ability| matches!(ability.effect.as_ref(), Effect::ArrangeLibraryTop { .. }))
+        .expect("the minus-two ability opens an arrangement");
+    let Effect::ArrangeLibraryTop {
+        count: QuantityExpr::Fixed { value: 2 },
+        holder: TargetFilter::PlayerMatching { player },
+    } = node.effect.as_ref()
+    else {
+        panic!("expected an untargeted look at two cards in each other library");
+    };
     assert_eq!(
-        nodes.len(),
-        1,
-        "reach guard: Inzerva lowers to exactly one placement node, got {nodes:?}"
+        **player,
+        PlayerFilter::AllExcept {
+            relation: PlayerRelation::All,
+            exclude: Box::new(PlayerFilter::Controller),
+        }
     );
-    assert_pronoun_partition_keeps_base_shape(nodes[0], LibraryPosition::Bottom);
-    assert!(
-        matches!(
-            nodes[0]
-                .sub_ability
-                .as_deref()
-                .map(|sub| sub.effect.as_ref()),
-            Some(Effect::Scry { .. })
-        ),
-        "reach guard: the placement chains into Scry 2, got {:?}",
-        nodes[0].sub_ability
+    assert!(node.effect.target_filter().is_none());
+    assert!(node.player_scope.is_none());
+    assert!(matches!(
+        node.sub_ability.as_deref().map(|sub| sub.effect.as_ref()),
+        Some(Effect::Scry {
+            count: QuantityExpr::Fixed { value: 2 },
+            ..
+        })
+    ));
+    assert!(collect_library_placement_nodes(&parsed.abilities).is_empty());
+}
+
+#[test]
+fn library_arrangement_accepts_a_restricted_announced_holder() {
+    let parsed = parse_effect_chain(
+        "Look at the top card of target opponent's library, then put any number of them on the bottom of that library and the rest on top in any order.",
+        AbilityKind::Spell,
     );
+    assert!(matches!(
+        parsed.effect.as_ref(),
+        Effect::ArrangeLibraryTop {
+            count: QuantityExpr::Fixed { value: 1 },
+            ..
+        }
+    ));
+    assert!(parsed.effect.target_filter().is_some());
 }
 
 /// B-5 carrier — the bare pronoun clause "put any number of them on the bottom of
