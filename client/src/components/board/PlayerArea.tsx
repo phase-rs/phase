@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -25,6 +25,7 @@ import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 import { ColumnEdgeHandle } from "../flexlayout/ColumnEdgeHandle.tsx";
 import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
+import { groupCardScale } from "./groupRenderMode.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -141,6 +142,42 @@ function MiddleRowCell({
   );
 }
 
+/** Observe both the viewport and its intrinsic content: either can change
+ * overflow without a window resize (cards, Card Size, or the row cap). */
+function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: string }) {
+  const { t } = useTranslation("game");
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [overflows, setOverflows] = useState(false);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const content = contentRef.current;
+    if (!viewport || !content) return;
+    const measure = () => setOverflows(viewport.scrollHeight > viewport.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div
+      ref={viewportRef}
+      data-opponent-rows-scroller
+      role={overflows ? "region" : undefined}
+      tabIndex={overflows ? 0 : -1}
+      aria-label={overflows ? t("cardReport.zone.Battlefield") : undefined}
+      className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
+    >
+      <div ref={contentRef} className={`flex flex-col ${gap}`}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export type PlayerAreaMode = "full" | "focused" | "compact";
 
 interface PlayerAreaProps {
@@ -171,6 +208,8 @@ export function PlayerArea({
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const isCompactHeight = useIsCompactHeight();
+  const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
+  const tapRotation = usePreferencesStore((s) => s.tapRotation);
   // Lands↔support split (lands' share of the middle row). One global ratio,
   // applied symmetrically to every player area; absent ⇒ even halves.
   const landSupportRatio =
@@ -220,6 +259,23 @@ export function PlayerArea({
   // the same visual treatment as elimination for consistency.
   const isPhasedOut = player?.status?.type === "PhasedOut";
   const isMirrored = mode === "focused";
+  const constrainOpponentRows = isMirrored && !splitOverview;
+  // PermanentCard rotates about its center by 12°, 17°, or 90°. Reserve
+  // (w sin(a) + h cos(a) - h) / 2 at BOTH scroll-content edges, using each
+  // row's own CSS dimensions rather than a fixed pixel gutter.
+  const angle = (isCompactHeight ? 12 : tapRotation === "mtga" ? 17 : 90) * Math.PI / 180;
+  const faceVar = battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card";
+  const tapClearance = `max(0px, calc(var(${faceVar}-w) * ${Math.sin(angle) / 2} - var(${faceVar}-h) * ${(1 - Math.cos(angle)) / 2}))`;
+  const tapInlineClearance = `max(0px, calc(var(${faceVar}-h) * ${Math.sin(angle) / 2} - var(${faceVar}-w) * ${(1 - Math.cos(angle)) / 2}))`;
+  const tapPadding = (groups: GroupedPermanent[]): CSSProperties => {
+    const scale = groups.reduce((largest, group) => Math.max(largest, groupCardScale(group)), 1);
+    return {
+      paddingBlock: `calc(${tapClearance} * ${scale})`,
+      // The scroller clips horizontally too. Keep the old lands gutter as a
+      // floor, and include oversized melded faces in both rotation envelopes.
+      paddingInline: `max(0.5rem, calc(${tapInlineClearance} * ${scale}))`,
+    };
+  };
   // The viewer's own area (mode "full"). Only this area exposes the lands↔support
   // boundary markers so the editor grabs a single, predictable divider — the
   // ratio it sets is global, so every area reflows in step.
@@ -267,7 +323,10 @@ export function PlayerArea({
       // `flexGrow` overrides `flex-1`'s grow so the lands/support boundary sits
       // at the stored ratio; shrink/basis from `flex-1` are unchanged.
       className: `z-10 flex min-w-0 basis-0 flex-1 gap-2 pl-2 ${landAlignClass}`,
-      style: { ...landStyle, flexGrow: landSupportRatio },
+      style: {
+        ...landStyle, flexGrow: landSupportRatio,
+        ...(constrainOpponentRows && landCount > 0 ? tapPadding(partitioned?.lands ?? []) : {}),
+      },
       debugLabel: "Lands",
       flexZone: isOwnArea ? "lands-col" : undefined,
       labelKey: "battlefieldOverflow.lands.label",
@@ -291,7 +350,10 @@ export function PlayerArea({
     // the two sub-clusters without stacking them onto a second row.
     support: {
       className: `z-10 flex min-w-0 basis-0 flex-1 gap-2 ${supportAlignClass}`,
-      style: { ...supportStyle, flexGrow: 1 - landSupportRatio },
+      style: {
+        ...supportStyle, flexGrow: 1 - landSupportRatio,
+        ...(constrainOpponentRows && supportCount > 0 ? tapPadding(supportGroups) : {}),
+      },
       debugLabel: "Support",
       flexZone: isOwnArea ? "support-col" : undefined,
       labelKey: "battlefieldOverflow.support.label",
@@ -343,7 +405,6 @@ export function PlayerArea({
   const middleRowGap = "gap-2";
   // Focused opponents keep preference-sized cards in one bounded viewport for
   // every row above creatures. The HUD remains outside the scroller.
-  const constrainOpponentRows = isMirrored && !splitOverview;
   const middleRowClass = `flex min-h-0 min-w-0 items-stretch justify-between ${middleRowGap}`;
   // Drag-to-reorder is enabled only in the viewer's own area while editing; the
   // resulting order persists globally and applies to every area (incl. plain
@@ -452,18 +513,14 @@ export function PlayerArea({
             {!constrainOpponentRows && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />}
             <div className={`relative ${constrainOpponentRows ? `flex min-h-0 flex-col ${isCompactHeight ? "max-h-[40%]" : "max-h-[50%]"}` : isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {constrainOpponentRows ? (
-                <div
-                  data-opponent-rows-scroller
-                  role="region"
-                  tabIndex={0}
-                  aria-label={t("cardReport.zone.Battlefield")}
-                  className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
-                >
-                  <div className={`flex flex-col ${areaGap}`}>
-                    <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
-                    {middleRow}
-                  </div>
-                </div>
+                <OpponentRowsScroller gap={areaGap}>
+                  {(partitioned?.other.length ?? 0) > 0 && (
+                    <div style={tapPadding(partitioned?.other ?? [])}>
+                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+                    </div>
+                  )}
+                  {middleRow}
+                </OpponentRowsScroller>
               ) : middleRow}
               {hudBand}
             </div>

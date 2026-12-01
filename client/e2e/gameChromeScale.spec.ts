@@ -36,7 +36,7 @@ const battle = gameObjectFactory.named("Invasion of Kamigawa").onBattlefield().w
 });
 const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, index) =>
   forest.inLibrary().ownedBy(seat).withId(200 + seat * 20 + index).params({ card_id: 1 }).build()));
-type ReviewScene = "stack" | "combat" | "access";
+type ReviewScene = "stack" | "combat" | "access" | "tapped" | "empty";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -59,23 +59,25 @@ const invasionTrigger = {
 };
 
 function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene) {
-  const opponents = Array.from({ length: seats - 1 }, (_, index) => index + 1);
+  const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
   const state = {
     ...nativeDefaults,
     ...gameStateFactory.withPlayers(...libraries.slice(0, seats).map((library, id) => ({
       id, library: library.map((object) => object.id), hand: id === 0 ? [1] : [],
     }))).withObjects(
       forest.inHand().ownedBy(0).withId(1).build(),
-      ...Array.from({ length: seats }, (_, seat) => bear.ownedBy(seat).withId(101 + seat).params({
+      ...Array.from({ length: scene === "empty" ? 1 : seats }, (_, seat) => bear.ownedBy(seat).withId(101 + seat).params({
         card_id: 2,
         ...(scene ? { entered_battlefield_turn: 0 } : {}),
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
         ...(scene === "combat" && seat === 1 ? { tapped: true } : {}),
       }).build()),
-      ...opponents.map((seat) => forest.onBattlefield().ownedBy(seat).withId(110 + seat).params({ card_id: 1 }).build()),
-      ...opponents.map((seat) => needle.ownedBy(seat).withId(120 + seat).params({
-        card_id: 3, ...(scene ? { chosen_attributes: [{ type: "CardName" as const, value: "Forest" }] } : {}),
+      ...opponents.map((seat) => forest.onBattlefield().ownedBy(seat).withId(110 + seat).params({
+        card_id: 1, ...(scene === "tapped" ? { tapped: true } : {}),
       }).build()),
+      ...(scene === "tapped" && !withBattle ? [] : opponents.map((seat) => needle.ownedBy(seat).withId(120 + seat).params({
+        card_id: 3, ...(scene ? { chosen_attributes: [{ type: "CardName" as const, value: "Forest" }] } : {}),
+      }).build())),
       ...(withBattle ? opponents.map((seat) => battle.ownedBy(seat).withId(130 + seat).params({
         card_id: 4, ...(scene ? { chosen_attributes: [{ type: "Player" as const, value: 0 }] } : {}),
       }).build()) : []),
@@ -145,28 +147,30 @@ const database = {
 
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
+  display = "full_card", tapRotation = "mtga",
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
+  display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic";
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", cardSize, multiplayerBoardLayout: layout,
         multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
-        battlefieldCardDisplay: "full_card",
+        battlefieldCardDisplay: display, tapRotation,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
         ...(scene ? { priorityPassingMode: "FullControl" } : {}),
         ...(bands ? { flexLayout: { gridBands: bands } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene });
+  }, { layout, cardSize, bands, scene, display, tapRotation });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene)));
@@ -400,6 +404,64 @@ test("2 seats, compact height: focused opponent bounds Battle/support and preser
   await expect.poll(() => rows.evaluate((element) => element.scrollTop)).toBeGreaterThan(battleScrollTop);
 });
 
+for (const display of ["art_crop", "full_card"] as const) {
+  for (const tapRotation of ["mtga", "classic"] as const) {
+    test(`4K ${display}, ${tapRotation}: the first tapped Forest fits at scroll origin and support stays reachable`, async ({ page }) => {
+      await page.setViewportSize({ width: 3840, height: 2160 });
+      await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation });
+      const area = page.getByTestId("player-area-1");
+      const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
+      const land = area.locator('[data-permanent-card="111"]');
+      const support = area.locator('[data-permanent-card="121"]');
+      // No support or Battle above/beside the first land. Forest's printed
+      // mana ability has left it tapped; local priority holds the snapshot.
+      await expect(support).toHaveCount(0);
+      await expect(area.locator('[data-permanent-card="131"]')).toHaveCount(0);
+      await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "17" : "90");
+      await rows.evaluate((element) => { element.scrollTop = 0; });
+      await expect.poll(() => land.evaluate((element) => {
+        const transform = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+        return Math.atan2(transform.b, transform.a) * 180 / Math.PI;
+      })).toBeCloseTo(tapRotation === "mtga" ? 17 : 90, 1);
+      const premise = await land.evaluate((element) => {
+        if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
+        return { width: element.offsetWidth, height: element.offsetHeight };
+      });
+      expect(premise.width).toBeGreaterThan(display === "art_crop" ? 200 : 150);
+      expect(premise.height).toBeGreaterThan(180);
+      await expect.poll(async () => {
+        const card = (await land.boundingBox())!;
+        const band = (await rows.boundingBox())!;
+        return Math.max(
+          band.y - card.y, card.y + card.height - band.y - band.height,
+          band.x - card.x, card.x + card.width - band.x - band.width,
+        );
+      }).toBeLessThan(0.6);
+      expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
+
+      // Restore the constrained support/Battle scene through the same shipped
+      // UI and WASM, not injected DOM geometry. Compact tapping uses 12°.
+      await page.setViewportSize({ width: 844, height: 330 });
+      await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation, withBattle: true });
+      await expect(land).toHaveAttribute("data-tap-angle", "12");
+      await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(1);
+      await rows.evaluate((element) => { element.scrollTop = 0; });
+      await expect.poll(async () => {
+        const g = await targetGeometry(support);
+        return g.bottom - g.bandBottom;
+      }).toBeGreaterThan(1);
+      await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+      await expect.poll(() => rows.evaluate((element) => element.scrollTop)).toBeGreaterThan(1);
+      await expect.poll(() => supportIsPainted(support)).toBe(true);
+      await expect.poll(async () => {
+        const rowBox = (await rows.boundingBox())!;
+        const areaBox = (await area.boundingBox())!;
+        return rowBox.height - areaBox.height * 0.4;
+      }).toBeLessThan(0.6);
+    });
+  }
+}
+
 // Measure the real clipping ancestor by the pre-existing row structure, not the
 // new data attribute: at the reviewed head the premises must still be reached.
 async function targetGeometry(target: Locator) {
@@ -521,6 +583,48 @@ async function supportIsPainted(target: Locator) {
     return element.contains(document.elementFromPoint(card.left + card.width / 2, (top + bottom) / 2));
   });
 }
+
+test("Tab skips empty opponent rows, then enters populated overflowing rows and reveals support", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  const options = {
+    seats: 2 as const, cardSize: "large" as const,
+    bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
+  };
+  await loadBoard(page, { ...options, scene: "empty" });
+  const area = page.getByTestId("player-area-1");
+  const rows = area.locator("[data-opponent-rows-scroller]");
+  await expect(area.locator("[data-permanent-card]")).toHaveCount(0);
+  expect(await rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+  await expect(rows).toHaveAttribute("tabindex", "-1");
+  await expect(rows).not.toHaveAttribute("role", "region");
+  // Focus is allowed programmatically at -1, but returning through sequential
+  // navigation must skip it. At the reviewed head Tab returns to this empty div.
+  await rows.evaluate((element) => { if (element instanceof HTMLElement) element.focus(); });
+  await expect(rows).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(rows).not.toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(rows).not.toBeFocused();
+
+  await loadBoard(page, { ...options, scene: "access", withBattle: true });
+  const support = rows.locator('[data-permanent-card="121"]');
+  await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  await rows.evaluate((element) => { element.scrollTop = 0; });
+  await expect.poll(() => supportIsPainted(support)).toBe(false);
+  await expect(rows).toHaveAttribute("tabindex", "0");
+  await expect(rows).toHaveRole("region");
+  await expect(rows).toHaveAccessibleName("Battlefield");
+  for (let tabs = 0; tabs < 80; tabs++) {
+    await page.keyboard.press("Tab");
+    if (await rows.evaluate((element) => element === document.activeElement)) break;
+  }
+  await expect(rows).toBeFocused();
+  await page.keyboard.press("End");
+  await expect.poll(() => rows.evaluate((element) =>
+    Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
+  )).toBeLessThan(1);
+  await expect.poll(() => supportIsPainted(support)).toBe(true);
+});
 
 test.describe("compact opponent scroll-region input", () => {
   test.use({ hasTouch: true });
