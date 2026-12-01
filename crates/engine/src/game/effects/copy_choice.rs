@@ -461,10 +461,11 @@ pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
         } => Some(player),
         _ => None,
     };
-    let Some(copies) = state
-        .active_repeat_for_mut()
-        .and_then(|frame| frame.staged_copies.as_mut())
-    else {
+    let Some(frame) = state.active_repeat_for_mut() else {
+        return false;
+    };
+    frame.recover_staged_spell_copy_sources();
+    let Some(copies) = frame.staged_copies.as_mut() else {
         return false;
     };
     copies.retain(|copy| !leaving.contains(&copy.entry.controller));

@@ -841,14 +841,7 @@ fn commandeered_display(
     let db = crate::support::shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new_n_player(player_count, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let display = spell(
-        &mut scenario,
-        "Display of Power",
-        true,
-        DISPLAY,
-        1,
-        vec![ManaCostShard::Red; 2],
-    );
+    let display = scenario.add_real_card(P0, "Display of Power", Zone::Hand, db);
     let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
     let bolt = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
     let shock = scenario.add_real_card(P2, "Shock", Zone::Hand, db);
@@ -973,6 +966,103 @@ fn commandeered_display_resumes_its_copy_batch_under_the_restored_controller() {
     );
     assert!(state.resolution_stack.is_empty());
     // CR 117.3b: the active player receives priority after Display resolves.
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+#[test]
+fn commandeered_display_copies_departed_bolt_after_the_temporary_copier_concedes() {
+    const P2: PlayerId = PlayerId(2);
+    const P3: PlayerId = PlayerId(3);
+    let (mut runner, display, bolt, _) = commandeered_display(None, 4, false);
+    let WaitingFor::CopyRetarget {
+        player: P1,
+        copy_id: abandoned_copy,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected P1 to retarget the Bolt copy");
+    };
+
+    let mut events = runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("Bolt's owner concedes")
+        .events;
+    assert!(!runner.state().stack.iter().any(|entry| entry.id == bolt));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P1, copy_id, .. } if copy_id == abandoned_copy
+    ));
+
+    let saved = save(runner.state());
+    let mut malformed = saved.clone();
+    let sources = malformed["state"]["resolution_frames"]["frames"]
+        .as_array_mut()
+        .expect("serialized resolution frames")
+        .iter_mut()
+        .find_map(|frame| frame["data"]["spell_copy_sources"].as_array_mut())
+        .expect("serialized spell-copy source snapshots");
+    let snapshot = sources
+        .iter_mut()
+        .find(|snapshot| snapshot["entry"]["id"] == serde_json::json!(bolt))
+        .expect("Bolt snapshot");
+    snapshot["object"]["id"] = serde_json::json!(display);
+    let Err(error) = serde_json::from_value::<PersistedGameState>(malformed) else {
+        panic!("reject the mismatched Bolt snapshot while decoding the save");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("invalid staged spell-copy source snapshot"),
+        "{error}"
+    );
+
+    let mut runner = GameRunner::from_state(try_restore(saved).expect("restore P1's retarget"));
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("Display's temporary controller concedes at the same prompt")
+            .events,
+    );
+    assert_eq!(runner.state().objects[&display].controller, P0);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: bolt_copy,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected P0 to retarget a fresh copy of the departed Bolt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_ne!(bolt_copy, abandoned_copy);
+    events.extend(retarget(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P3)),
+        },
+    ));
+
+    assert_eq!(published_spell_copies(&events), [(P0, bolt_copy, bolt)]);
+    assert!(!events.iter().any(|event| matches!(
+        event, GameEvent::StackPushed { object_id } if *object_id == abandoned_copy
+    )));
+    let state = runner.state();
+    assert!(!state.objects.contains_key(&abandoned_copy));
+    assert_eq!(state.objects[&bolt_copy].owner, P0);
+    assert_eq!(state.objects[&display].zone, Zone::Graveyard);
+    assert_eq!(
+        state.stack.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [bolt_copy]
+    );
+    assert_eq!(
+        copies(&runner),
+        [("Lightning Bolt", vec![TargetRef::Player(P3)])]
+    );
+    assert!(state.resolution_stack.is_empty());
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }

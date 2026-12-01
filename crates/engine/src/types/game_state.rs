@@ -4651,10 +4651,30 @@ pub struct PendingRepeatIteration {
     /// CR 608.2f + CR 707.10c: ordered copies awaiting simultaneous publication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_copies: Option<Vec<StagedSpellCopy>>,
+    /// CR 608.2h: original spell choices survive the provisional copies that
+    /// first read them, including when the resolving spell changes controller.
+    /// Snapshots are sorted by their unique stack entry IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spell_copy_sources: Vec<DepartedStackSpell>,
     /// Base repetitions per eligible spell before copy-count replacements.
     /// Older saves without base counts only carry the adjusted iterations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
+}
+
+impl PendingRepeatIteration {
+    // Older saves carried source snapshots on the provisional copies.
+    pub(crate) fn recover_staged_spell_copy_sources(&mut self) {
+        for copy in self.staged_copies.iter_mut().flatten() {
+            if let Some(snapshot) = copy.source_snapshot.take() {
+                DepartedStackSpell::insert_source_if_absent(
+                    &mut self.spell_copy_sources,
+                    snapshot.entry.id,
+                    || *snapshot,
+                );
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4663,7 +4683,7 @@ pub struct StagedSpellCopy {
     pub(crate) object: Option<Box<GameObject>>,
     pub(crate) original_id: ObjectId,
     pub(crate) copied_trigger_firing: Option<TriggerFiring>,
-    /// CR 608.2h: the source's original spell choices, before any copy retargeting.
+    /// Legacy save field for the original spell choices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_snapshot: Option<Box<DepartedStackSpell>>,
 }
@@ -22471,12 +22491,10 @@ impl GameState {
                         .object
                         .as_ref()
                         .is_some_and(|object| object.id != copy_id)
-                    || copy.source_snapshot.as_ref().is_some_and(|snapshot| {
-                        snapshot.entry.id != copy.original_id
-                            || snapshot.object.id != copy.original_id
-                            || snapshot.object.zone != Zone::Stack
-                            || !matches!(snapshot.entry.kind, StackEntryKind::Spell { .. })
-                    })
+                    || copy
+                        .source_snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| !snapshot.matches_stack_spell(copy.original_id))
                 {
                     return Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id });
                 }
@@ -28841,6 +28859,32 @@ impl StackEntry {
 pub struct DepartedStackSpell {
     pub entry: StackEntry,
     pub object: Box<GameObject>,
+}
+
+impl DepartedStackSpell {
+    pub(crate) fn find_source(sources: &[Self], spell: ObjectId) -> Option<&Self> {
+        sources
+            .binary_search_by_key(&spell, |snapshot| snapshot.entry.id)
+            .ok()
+            .map(|index| &sources[index])
+    }
+
+    pub(crate) fn insert_source_if_absent(
+        sources: &mut Vec<Self>,
+        spell: ObjectId,
+        snapshot: impl FnOnce() -> Self,
+    ) {
+        if let Err(index) = sources.binary_search_by_key(&spell, |snapshot| snapshot.entry.id) {
+            sources.insert(index, snapshot());
+        }
+    }
+
+    pub(crate) fn matches_stack_spell(&self, spell: ObjectId) -> bool {
+        self.entry.id == spell
+            && self.object.id == spell
+            && self.object.zone == Zone::Stack
+            && matches!(self.entry.kind, StackEntryKind::Spell { .. })
+    }
 }
 
 impl PartialEq for DepartedStackSpell {
@@ -76654,6 +76698,7 @@ mod restored_exact_attack_authority_tests {
                     total_iterations: 1,
                     order_fixed: None,
                     staged_copies: None,
+                    spell_copy_sources: Default::default(),
                     spell_copy_base_counts: None,
                 }),
                 1 => ResolutionFrame::RepeatUntil(PendingRepeatUntil {

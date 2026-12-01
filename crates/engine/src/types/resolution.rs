@@ -5801,6 +5801,23 @@ impl ResolutionStack {
                         message: "invalid staged spell-copy batch cursor or template".into(),
                     });
                 }
+                if !repeat.spell_copy_sources.is_empty()
+                    && (repeat.staged_copies.is_none()
+                        || repeat
+                            .spell_copy_sources
+                            .windows(2)
+                            .any(|pair| pair[0].entry.id >= pair[1].entry.id)
+                        || repeat.spell_copy_sources.iter().any(|snapshot| {
+                            let spell = snapshot.entry.id;
+                            !repeat.tracked_members.contains(&spell)
+                                || !snapshot.matches_stack_spell(spell)
+                        }))
+                {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy source snapshot".into(),
+                    });
+                }
                 if let (Some(base_counts), Some(copies)) =
                     (&repeat.spell_copy_base_counts, &repeat.staged_copies)
                 {
@@ -12272,6 +12289,7 @@ mod tests {
                 total_iterations: 0,
                 order_fixed: None,
                 staged_copies: None,
+                spell_copy_sources: Default::default(),
                 spell_copy_base_counts: None,
             },
         ));

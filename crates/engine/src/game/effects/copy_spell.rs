@@ -96,21 +96,21 @@ fn prepare(
             ));
         }
     };
-    prepare_from_source(state, ability, *top_entry, false)
+    prepare_from_source(state, ability, *top_entry, None)
 }
 
 pub(super) fn prepare_batch_copy(
     state: &mut GameState,
     ability: &ResolvedAbility,
     spell: ObjectId,
-    staged: &[StagedSpellCopy],
+    sources: &mut Vec<DepartedStackSpell>,
 ) -> Result<Option<StagedSpellCopy>, EffectError> {
     if ability.pinned_object_targets_all_stale(state) {
         return Ok(None);
     }
     let source = if let Some(entry) = state.stack.iter().find(|entry| entry.id == spell) {
         CopySource::on_stack(entry.clone())
-    } else if let Some(snapshot) = staged_source_snapshot(staged, spell) {
+    } else if let Some(snapshot) = DepartedStackSpell::find_source(sources, spell) {
         CopySource {
             entry: snapshot.entry.clone(),
             departed_object: Some(snapshot.object.clone()),
@@ -118,24 +118,14 @@ pub(super) fn prepare_batch_copy(
     } else {
         return Ok(None);
     };
-    prepare_from_source(state, ability, source, true)
-}
-
-pub(super) fn staged_source_snapshot(
-    staged: &[StagedSpellCopy],
-    spell: ObjectId,
-) -> Option<&DepartedStackSpell> {
-    staged
-        .iter()
-        .filter(|copy| copy.original_id == spell)
-        .find_map(|copy| copy.source_snapshot.as_deref())
+    prepare_from_source(state, ability, source, Some(sources))
 }
 
 fn prepare_from_source(
     state: &mut GameState,
     ability: &ResolvedAbility,
     top_entry: CopySource,
-    remember_source: bool,
+    batch_sources: Option<&mut Vec<DepartedStackSpell>>,
 ) -> Result<Option<StagedSpellCopy>, EffectError> {
     // CR 608.2h: once the copy source has departed the stack, its object is the
     // departed record's — never a live object that merely reuses the same
@@ -322,20 +312,22 @@ fn prepare_from_source(
         }
     }
 
-    let source_snapshot = source_object
-        .filter(|_| remember_source && matches!(top_entry.entry.kind, StackEntryKind::Spell { .. }))
-        .map(|object| {
-            Box::new(DepartedStackSpell {
+    if let (Some(sources), Some(object), StackEntryKind::Spell { .. }) =
+        (batch_sources, source_object, &top_entry.entry.kind)
+    {
+        DepartedStackSpell::insert_source_if_absent(sources, top_entry.entry.id, || {
+            DepartedStackSpell {
                 entry: top_entry.entry.clone(),
                 object: Box::new(object.clone()),
-            })
+            }
         });
+    }
 
     Ok(Some(StagedSpellCopy {
         entry,
         object,
         original_id: top_entry.entry.id,
-        source_snapshot,
+        source_snapshot: None,
         copied_trigger_firing: state
             .stack_trigger_firings
             .get(&top_entry.entry.id)
