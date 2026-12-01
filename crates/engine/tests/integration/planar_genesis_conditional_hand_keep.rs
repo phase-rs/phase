@@ -73,7 +73,7 @@ fn assert_priority_empty(runner: &GameRunner) {
     );
 }
 
-/// CR 608.2c + CR 608.2d + CR 701.20e + CR 401.4: taking the land puts it onto
+/// CR 608.2c + CR 608.2d + CR 701.20e: taking the land puts it onto
 /// the battlefield tapped, the other 3 are bottomed (as a set — random
 /// order), and the halt is Priority-empty with the hand untouched (the fenced
 /// sibling no-ops). THE REGRESSION ASSERTION is the halt: pre-fix a phantom
