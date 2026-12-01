@@ -5,7 +5,7 @@ import { formatMetadata } from "../../data/formatRegistry";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { decodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
-import { p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
+import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 
 function gate() {
   let resolve!: () => void;
@@ -60,11 +60,54 @@ type GuestReport = {
   requestId?: number;
   acceptedTerminals: P2PTerminalResult[];
   receipts: P2PTerminalResult[];
+  completions: number;
 };
 
 function callGuest<T = void>(method: string, args: unknown[] = []): Promise<T> {
   const call = Reflect.get(globalThis, "callSettlementGuest") as (method: string, args: unknown[]) => Promise<T>;
   return call(method, args);
+}
+
+type GuestPreferencePoint = "guest-queued-preference" | "guest-persist-preference" | "guest-persist-preference-lost-terminal";
+
+/** Hold a real IndexedDB lock, not a replacement persistence implementation.
+ * The host's terminal read queues behind it only after the closing check and
+ * hash have run. All reads/writes proceed normally when the lock is released. */
+async function holdTerminalPersistence() {
+  const name = "phase-p2p-terminal";
+  const database = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open(name);
+    open.onupgradeneeded = () => open.result.createObjectStore(name);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  const lock = database.transaction(name, "readwrite");
+  let holding = true;
+  const finished = new Promise<void>((resolve, reject) => {
+    lock.oncomplete = () => resolve();
+    lock.onabort = () => reject(lock.error);
+    lock.onerror = () => reject(lock.error);
+  });
+  const keepAlive = () => {
+    if (holding) lock.objectStore(name).get("settlement-proof-lock").onsuccess = keepAlive;
+  };
+  keepAlive();
+  const entered = gate();
+  const original = IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction = function (this: IDBDatabase, storeNames: string | string[], mode?: IDBTransactionMode, options?: IDBTransactionOptions) {
+    const transaction = original.call(this, storeNames, mode, options);
+    if (this !== database && this.name === name) entered.resolve();
+    return transaction;
+  };
+  return {
+    entered: entered.promise,
+    release: async () => {
+      holding = false;
+      IDBDatabase.prototype.transaction = original;
+      await finished;
+      database.close();
+    },
+  };
 }
 
 Reflect.set(globalThis, "initializeSettlementGuest", async () => {
@@ -75,6 +118,20 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
   const order: string[] = [];
   const outcome = { status: "pending", error: "", events: [] as GameEvent[] };
   let submission: Promise<void> | null = null;
+  let completions = 0;
+  const startSubmission = (action: GameAction, actor: number) => {
+    channel.sent.length = 0;
+    submission = guest.submitAction(action, actor).then((result) => {
+      completions += 1;
+      outcome.status = "resolved";
+      outcome.events = result.events;
+      order.push("resolved");
+    }, (error: unknown) => {
+      outcome.status = "rejected";
+      outcome.error = error instanceof Error ? error.message : String(error);
+      order.push("rejected");
+    });
+  };
   guest.onEvent((event) => {
     if (event.type === "terminalResult") {
       acceptedTerminals.push(event.result);
@@ -87,18 +144,8 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
   Reflect.set(globalThis, "settlementGuest", {
     initializeGame: () => guest.initializeGame(),
     submitAction: (action: GameAction, actor: number) => guest.submitAction(action, actor),
-    startPass: () => {
-      channel.sent.length = 0;
-      submission = guest.submitAction({ type: "PassPriority" }, 1).then((result) => {
-        outcome.status = "resolved";
-        outcome.events = result.events;
-        order.push("resolved");
-      }, (error: unknown) => {
-        outcome.status = "rejected";
-        outcome.error = error instanceof Error ? error.message : String(error);
-        order.push("rejected");
-      });
-    },
+    startPass: () => startSubmission({ type: "PassPriority" }, 1),
+    startPreference: (stops: PhaseStop[]) => startSubmission({ type: "SetPhaseStops", data: { stops } }, 1),
     waitSubmission: async () => {
       await submission;
       await channel.getSentMessages();
@@ -106,12 +153,15 @@ Reflect.set(globalThis, "initializeSettlementGuest", async () => {
     waitTerminal: () => terminal.promise,
     waitTerminalAttempt: () => terminalAttempt.promise,
     finalBoardCommitment: async () => p2pFinalStateCommitment(await guest.getState()),
+    phaseStops: async () => (await guest.getState()).phase_stops?.[1] ?? [],
+    retainedTerminal: (key: P2PTerminalResult["key"]) => loadP2PTerminalResult(key),
+    drain: async () => { await channel.getSentMessages(); },
     report: (): GuestReport => {
       const request = (channel.sent as P2PMessage[]).find((frame) => frame.type === "action");
       const receipts = (channel.sent as P2PMessage[])
         .filter((frame) => frame.type === "terminal_result_receipt")
         .map((frame) => frame.result);
-      return { outcome, order, acceptedTerminals, receipts, requestId: request?.type === "action" ? request.requestId : undefined };
+      return { outcome, order, acceptedTerminals, receipts, completions, requestId: request?.type === "action" ? request.requestId : undefined };
     },
     dispose: () => guest.dispose(),
   });
@@ -251,7 +301,184 @@ async function runQueuedPreferenceProof(
   }
 }
 
-async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass") {
+/** The guest owns the preference, while the host owns the lethal pass. That
+ * leaves the guest's production receive FIFO free to admit the preference. */
+async function runGuestPreferenceProof(
+  host: P2PHostAdapter,
+  wasm: WasmAdapter,
+  hostChannel: BinaryConnection,
+  oracleText: string,
+  point: GuestPreferencePoint,
+) {
+  const delivery = host as unknown as {
+    deliveryQueue: Promise<void>;
+    redeliveryTimer: number | null;
+    queueLaggingRedeliveries(): void;
+    terminalResultReceipts: Set<number>;
+    gameRunState: string;
+    terminalResult: P2PTerminalResult | null;
+  };
+  window.clearInterval(delivery.redeliveryTimer ?? undefined);
+  delivery.redeliveryTimer = null;
+  const queued = point === "guest-queued-preference";
+  const dropTerminal = point !== "guest-persist-preference";
+  const originalSnapshot = wasm.getSnapshot.bind(wasm);
+  const closingReadEntered = gate();
+  const releaseClosingRead = gate();
+  const persistence = queued ? null : await holdTerminalPersistence();
+  let holdClosingRead = queued;
+  wasm.getSnapshot = async () => {
+    if (holdClosingRead) {
+      holdClosingRead = false;
+      closingReadEntered.resolve();
+      await releaseClosingRead.promise;
+    }
+    return originalSnapshot();
+  };
+  try {
+    const before = (await originalSnapshot()).state;
+    requirePremise(before.waiting_for.type === "Priority" && before.waiting_for.data.player === 0, "the host has the final priority pass");
+    requirePremise(before.players[0].life === 3 && before.stack.length === 1, "the host faces the guest's unresolved lethal Bolt");
+    await hostChannel.getSentMessages();
+    hostChannel.sent.length = 0;
+    let ambient: Promise<SubmitResult> | null = null;
+    let ambientBoardBeforeBarrier: { life: number; stack: number; waiting: unknown } | null = null;
+    if (queued) {
+      ambient = host.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 0);
+      void ambient.catch(() => {});
+      await closingReadEntered.promise;
+      // Fan-out precedes the closing read. Verify/drain that pre-lethal board
+      // before measuring the two publications blocked behind this gate.
+      const ambientFrames = ((await hostChannel.getSentMessages()) as P2PMessage[])
+        .filter((frame) => frame.type === "state_update" || frame.type === "terminal_result");
+      const ambientPublication = ambientFrames[0];
+      requirePremise(ambientFrames.length === 1 && ambientPublication?.type === "state_update", "the earlier preference published only its nonterminal board before the closing-read barrier");
+      const ambientState = ambientPublication.state;
+      requirePremise(ambientState.waiting_for.type === "Priority" && ambientState.waiting_for.data.player === 0 && ambientState.players[0].life === 3 && ambientState.stack.length === 1, "the ambient board still has host priority and the unresolved lethal Bolt");
+      requirePremise(await callGuest<string>("finalBoardCommitment") === await p2pFinalStateCommitment(ambientState), "the guest cached the ambient board before the lethal pass was queued");
+      ambientBoardBeforeBarrier = { life: ambientState.players[0].life, stack: ambientState.stack.length, waiting: ambientState.waiting_for };
+      hostChannel.sent.length = 0;
+    }
+    const earlierQueue = delivery.deliveryQueue;
+    const hostPass = host.submitAction({ type: "PassPriority" }, 0);
+    void hostPass.catch(() => {});
+    if (queued) await until(() => delivery.deliveryQueue !== earlierQueue);
+    else await persistence!.entered;
+    const finishingQueue = delivery.deliveryQueue;
+    const finished = (await wasm.getViewerSnapshot(1)).state;
+    requirePremise(finished.waiting_for.type === "GameOver" && finished.waiting_for.data.winner === 1, "the host's real pass resolved the guest's lethal Bolt");
+    requirePremise(finished.players[0].life === 0 && finished.stack.length === 0, "Bolt dealt exactly 3 damage and left the stack");
+    const stopsBefore = finished.phase_stops?.[1] ?? [];
+    const cachedStopsBefore = await callGuest<PhaseStop[]>("phaseStops");
+    const framesBeforePreference = (await hostChannel.getSentMessages()) as P2PMessage[];
+    const boardsBeforePreference = framesBeforePreference.filter((frame) => frame.type === "state_update");
+    const cachedBoardBeforePreference = await callGuest<string>("finalBoardCommitment");
+    if (!queued) {
+      requirePremise(boardsBeforePreference.length === 1 && boardsBeforePreference[0].state.waiting_for.type === "GameOver", "the final board was published before terminal persistence blocked");
+      requirePremise(cachedBoardBeforePreference === await p2pFinalStateCommitment(boardsBeforePreference[0].state), "the guest actually cached the final board before changing its preference");
+      requirePremise(JSON.stringify(cachedStopsBefore) === JSON.stringify(stopsBefore), "the published guest view has the old guest-owned preference");
+    }
+    requirePremise(delivery.gameRunState === "running" && delivery.terminalResult === null, "the host still admits commands while final publication/persistence is held");
+    const stops: PhaseStop[] = stopsBefore.length === 0 ? [{ phase: "End", scope: "AllTurns" }] : [];
+    await callGuest("startPreference", [stops]);
+    await until(() => delivery.deliveryQueue !== finishingQueue);
+    const afterPreference = (await wasm.getViewerSnapshot(1)).state;
+    const stopsAfter = afterPreference.phase_stops?.[1] ?? [];
+    requirePremise(JSON.stringify(stopsAfter) === JSON.stringify(stops) && JSON.stringify(stopsAfter) !== JSON.stringify(stopsBefore), "the guest-owned preference applied and queued behind the finishing publication");
+    requirePremise(afterPreference.waiting_for.type === "GameOver" && afterPreference.players[0].life === 0 && afterPreference.stack.length === 0, "the guest preference leaves the lethal resolution intact");
+    const hostStateWhenApplied = delivery.gameRunState;
+    requirePremise(hostStateWhenApplied === "running" && delivery.terminalResult === null, "the preference applied before durable terminal commitment");
+    const liveCommitmentAfterPreference = await p2pFinalStateCommitment(afterPreference);
+    if (!queued) {
+      requirePremise(liveCommitmentAfterPreference !== cachedBoardBeforePreference, "the guest's new preference changes its filtered view after the final board was cached");
+    }
+    const publicationsBeforeRelease = ((await hostChannel.getSentMessages()) as P2PMessage[])
+      .filter((frame) => frame.type === "state_update" || frame.type === "terminal_result").length;
+    requirePremise(publicationsBeforeRelease === (queued ? 0 : 1), "the preference publication is still queued, not published");
+    const statusBeforeFinalPublication = (await callGuest<GuestReport>("report")).outcome.status;
+    requirePremise(statusBeforeFinalPublication === "pending", "the applied preference awaits its own completion");
+    hostChannel.dropNextTerminal = dropTerminal;
+    releaseClosingRead.resolve();
+    await persistence?.release();
+    const [, pass] = await Promise.all([ambient, hostPass]);
+    await delivery.deliveryQueue;
+    const beforeRecovery = [...await hostChannel.getSentMessages()] as P2PMessage[];
+    // Drain guest ACK/receipt relays without waiting on its submission promise:
+    // the reviewed code can leave that promise pending after a rejected terminal.
+    await callGuest("drain");
+    const settled = await callGuest<GuestReport>("report");
+    const statusBeforeRecovery = settled.outcome.status;
+    const orderBeforeRecovery = [...settled.order];
+    const finalBoardCommitment = await callGuest<string>("finalBoardCommitment");
+    if (dropTerminal) {
+      delivery.queueLaggingRedeliveries();
+      await delivery.deliveryQueue;
+    }
+    const frames = (await hostChannel.getSentMessages()) as P2PMessage[];
+    const statements = frames.filter((frame) => frame.type === "terminal_result");
+    if (statements.length > (dropTerminal ? 1 : 0)) await callGuest("waitTerminalAttempt");
+    await callGuest("drain");
+    const { outcome, order, requestId, acceptedTerminals, receipts, completions } = await callGuest<GuestReport>("report");
+    requirePremise(requestId !== undefined, "the guest preference has a production request ID");
+    const answer = frames.find((frame) => frame.type === "state_update");
+    const initialBoardCommitment = answer?.type === "state_update" ? await p2pFinalStateCommitment(answer.state) : null;
+    const issuedTerminal = statements[0]?.result ?? null;
+    const retainedTerminal = issuedTerminal ? await callGuest<P2PTerminalResult | null>("retainedTerminal", [issuedTerminal.key]) : null;
+    const recoveryBoards = frames.slice(beforeRecovery.length).filter((frame) => frame.type === "state_update");
+    return {
+      oracleText,
+      before: { life: before.players[0].life, stack: before.stack.length, waiting: before.waiting_for },
+      finished: { life: finished.players[0].life, stack: finished.stack.length, waiting: finished.waiting_for },
+      passEvents: pass.events,
+      laterPreference: null,
+      recovery: null,
+      prematureTerminals: 0,
+      statusBeforeFinalPublication,
+      zeroCountResults: [],
+      zeroCountPublications: 0,
+      outcome,
+      order,
+      answerRevision: answer?.type === "state_update" ? answer.revision : null,
+      answerWaiting: answer?.type === "state_update" ? answer.state.waiting_for : null,
+      answerCommitment: initialBoardCommitment,
+      terminalCommitments: statements.map((frame) => frame.result.finalStateCommitment),
+      terminalRevisions: statements.map((frame) => frame.result.revision),
+      answerIndex: frames.indexOf(answer!),
+      terminalIndex: frames.findIndex((frame) => frame.type === "terminal_result"),
+      guestPreference: {
+        ambientBoardBeforeBarrier,
+        stopsBefore,
+        stopsAfter,
+        cachedStopsBefore,
+        hostStateWhenApplied,
+        persistenceBlocked: persistence !== null,
+        publicationsBeforeRelease,
+        liveCommitmentAfterPreference,
+        cachedBoardBeforePreference,
+        finalBoardCommitment,
+        statusBeforeRecovery,
+        orderBeforeRecovery,
+        completions,
+        completionFrames: frames.filter((frame) => frame.type === "state_update" && (frame.requestId === requestId || frame.completedRequestId === requestId)).length,
+        publishedRevisions: frames.filter((frame) => frame.type === "state_update").map((frame) => frame.revision),
+        recoveryRevisions: recoveryBoards.map((frame) => frame.revision),
+        recoveryCommitments: await Promise.all(recoveryBoards.map((frame) => p2pFinalStateCommitment(frame.state))),
+        droppedTerminals: hostChannel.droppedTerminals,
+        issuedTerminal,
+        retainedTerminal,
+        acceptedTerminals,
+        receipts,
+        hostAcknowledged: delivery.terminalResultReceipts.has(1),
+      },
+    };
+  } finally {
+    releaseClosingRead.resolve();
+    await persistence?.release();
+    wasm.getSnapshot = originalSnapshot;
+  }
+}
+
+async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | GuestPreferencePoint) {
   const hostChannel = channel;
   const guest = {
     submitAction: (action: GameAction, actor: number) => callGuest<SubmitResult>("submitAction", [action, actor]),
@@ -295,32 +522,40 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       }
     }
     requirePremise((await host.getState()).waiting_for.type === "Priority", "opening decisions reached priority");
-    await host.submitAction({ type: "Debug", data: { type: "SetPhase", data: { phase: "PreCombatMain", active_player: 0 } } }, 0);
-    await host.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: 1, life: 3 } } }, 0);
+    const guestPreference = point === "guest-queued-preference" || point === "guest-persist-preference" || point === "guest-persist-preference-lost-terminal";
+    const caster = guestPreference ? 1 : 0;
+    const target = guestPreference ? 0 : 1;
+    const castingAdapter = guestPreference ? guest : host;
+    await host.submitAction({ type: "Debug", data: { type: "SetPhase", data: { phase: "PreCombatMain", active_player: caster } } }, 0);
+    await host.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: target, life: 3 } } }, 0);
     await host.submitAction({ type: "Debug", data: { type: "CreateCard", data: {
-      card_name: "Lightning Bolt", owner: 0, zone: "Hand", run_etb: false,
+      card_name: "Lightning Bolt", owner: caster, zone: "Hand", run_etb: false,
       nonlegendary: false, creation_kind: "Card", count: 1,
     } } }, 0);
-    await host.submitAction({ type: "Debug", data: { type: "AddMana", data: { player_id: 0, mana: ["Red"] } } }, 0);
+    await host.submitAction({ type: "Debug", data: { type: "AddMana", data: { player_id: caster, mana: ["Red"] } } }, 0);
     const face = await wasm.getCardFaceData("Lightning Bolt") as { oracle_text: string };
     requirePremise(face.oracle_text === "Lightning Bolt deals 3 damage to any target.", "the loaded card has Lightning Bolt's printed text");
-    const bolt = Object.values((await host.getState()).objects).find((object) => object.name === "Lightning Bolt" && object.zone === "Hand");
-    requirePremise(bolt, "Lightning Bolt is in the host's hand");
-    await host.submitAction({ type: "CastSpell", data: {
+    const bolt = Object.values((await wasm.getViewerSnapshot(caster)).state.objects).find((object) => object.name === "Lightning Bolt" && object.zone === "Hand");
+    requirePremise(bolt, "Lightning Bolt is in the caster's hand");
+    await castingAdapter.submitAction({ type: "CastSpell", data: {
       object_id: bolt.id, card_id: bolt.card_id, targets: [], payment_mode: { type: "Auto" },
-    } }, 0);
+    } }, caster);
     requirePremise((await host.getState()).waiting_for.type === "TargetSelection", "Bolt asks for its real target");
-    await host.submitAction({ type: "SelectTargets", data: { targets: [{ Player: 1 }] } }, 0);
+    await castingAdapter.submitAction({ type: "SelectTargets", data: { targets: [{ Player: target }] } }, caster);
     const payment = (await host.getState()).waiting_for;
     if (payment.type === "ManaPayment") {
-      requirePremise(payment.data.player === 0, "the host pays for its Bolt");
+      requirePremise(payment.data.player === caster, "the caster pays for its Bolt");
       // Same confirmation action as ManaPaymentUI.handlePay; PayMana is a
       // Phyrexian shard choice, not a GameAction.
-      await host.submitAction({ type: "PassPriority" }, 0);
+      await castingAdapter.submitAction({ type: "PassPriority" }, caster);
     }
     const cast = await host.getState();
-    requirePremise(cast.waiting_for.type === "Priority" && cast.waiting_for.data.player === 0, "host holds priority after casting");
+    requirePremise(cast.waiting_for.type === "Priority" && cast.waiting_for.data.player === caster, "the caster holds priority after casting");
     requirePremise(cast.stack.length === 1 && cast.stack[0].source_id === bolt.id, "Bolt is the only spell on the stack");
+    if (point === "guest-queued-preference" || point === "guest-persist-preference" || point === "guest-persist-preference-lost-terminal") {
+      await guest.submitAction({ type: "PassPriority" }, 1);
+      return await runGuestPreferenceProof(host, wasm, hostChannel, face.oracle_text, point);
+    }
     if (point === "queued-after-pass") {
       return await runQueuedPreferenceProof(host, wasm, hostChannel, face.oracle_text);
     }

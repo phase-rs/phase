@@ -49,6 +49,31 @@ type SettlementReport = {
     receipts: unknown[];
     hostAcknowledged: boolean;
   };
+  guestPreference?: {
+    ambientBoardBeforeBarrier: { life: number; stack: number; waiting: unknown } | null;
+    stopsBefore: unknown;
+    stopsAfter: unknown;
+    cachedStopsBefore: unknown;
+    hostStateWhenApplied: string;
+    persistenceBlocked: boolean;
+    publicationsBeforeRelease: number;
+    liveCommitmentAfterPreference: string;
+    cachedBoardBeforePreference: string;
+    finalBoardCommitment: string;
+    statusBeforeRecovery: string;
+    orderBeforeRecovery: string[];
+    completions: number;
+    completionFrames: number;
+    publishedRevisions: number[];
+    recoveryRevisions: number[];
+    recoveryCommitments: string[];
+    droppedTerminals: number;
+    issuedTerminal: unknown;
+    retainedTerminal: unknown;
+    acceptedTerminals: unknown[];
+    receipts: unknown[];
+    hostAcknowledged: boolean;
+  };
   prematureTerminals: number;
   statusBeforeFinalPublication: string;
   zeroCountResults: Array<{ kind: string; events: number; logEntries: number }>;
@@ -64,12 +89,15 @@ type SettlementReport = {
   terminalIndex: number;
 };
 
-for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass"] as const) {
-  test(point === "zero-count"
-    ? "zero-count debug creates cannot suppress the lethal guest pass's terminal publication"
-    : point === "queued-after-pass"
-      ? "a preference queued behind the lethal pass cannot strand recovery after the first terminal is lost"
-      : `a lethal guest pass settles before terminal teardown when SetPhaseStops overlaps its ${point}`, async ({ page, browser }) => {
+for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass", "guest-queued-preference", "guest-persist-preference", "guest-persist-preference-lost-terminal"] as const) {
+  const guestPreference = point === "guest-queued-preference" || point === "guest-persist-preference" || point === "guest-persist-preference-lost-terminal";
+  test(guestPreference
+    ? `a guest-owned preference settles against the committed final snapshot: ${point}`
+    : point === "zero-count"
+      ? "zero-count debug creates cannot suppress the lethal guest pass's terminal publication"
+      : point === "queued-after-pass"
+        ? "a preference queued behind the lethal pass cannot strand recovery after the first terminal is lost"
+        : `a lethal guest pass settles before terminal teardown when SetPhaseStops overlaps its ${point}`, async ({ page, browser }) => {
     // Separate storage is essential: each real tab retains its own recipient
     // terminal. A single-context proof would fail on an IndexedDB collision.
     const guestContext = await browser.newContext({ serviceWorkers: "block" });
@@ -113,16 +141,61 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
     })();
 
     // The premise is not a synthetic terminal or a concession: a real Bolt
-    // waits on the stack at 3 life, and the guest's final pass resolves it.
+    // waits on the stack at 3 life, and the target's final pass resolves it.
     expect(report.oracleText).toBe(BOLT_TEXT);
-    expect(report.before).toEqual({ life: 3, stack: 1, waiting: { type: "Priority", data: { player: 1 } } });
-    expect(report.finished).toEqual({ life: 0, stack: 0, waiting: { type: "GameOver", data: { winner: 0 } } });
+    const target = guestPreference ? 0 : 1;
+    const winner = guestPreference ? 1 : 0;
+    expect(report.before).toEqual({ life: 3, stack: 1, waiting: { type: "Priority", data: { player: target } } });
+    expect(report.finished).toEqual({ life: 0, stack: 0, waiting: { type: "GameOver", data: { winner } } });
     expect(report.passEvents.filter((event) => event.type === "GameOver")).toEqual([
-      { type: "GameOver", data: { winner: 0 } },
+      { type: "GameOver", data: { winner } },
     ]);
     expect(report.passEvents.filter((event) => event.type === "DamageDealt")).toEqual([
-      expect.objectContaining({ data: expect.objectContaining({ target: { Player: 1 }, amount: 3 }) }),
+      expect.objectContaining({ data: expect.objectContaining({ target: { Player: target }, amount: 3 }) }),
     ]);
+    if (guestPreference) {
+      const preference = report.guestPreference!;
+      const queued = point === "guest-queued-preference";
+      const lostTerminal = point !== "guest-persist-preference";
+      expect(preference).toBeDefined();
+      expect(preference.hostStateWhenApplied).toBe("running");
+      expect(preference.persistenceBlocked).toBe(!queued);
+      expect(preference.ambientBoardBeforeBarrier).toEqual(queued ? report.before : null);
+      expect(preference.stopsAfter).not.toEqual(preference.stopsBefore);
+      expect(preference.publicationsBeforeRelease).toBe(queued ? 0 : 1);
+      expect(report.statusBeforeFinalPublication).toBe("pending");
+      if (!queued) {
+        // The guest actually held the old preference at R, and the accepted
+        // guest mutation changed its live filtered view during persistence.
+        expect(preference.cachedStopsBefore).toEqual(preference.stopsBefore);
+        expect(preference.cachedBoardBeforePreference).toBe(report.answerCommitment);
+        expect(preference.liveCommitmentAfterPreference).not.toBe(report.answerCommitment);
+      }
+      expect(report.answerRevision).toEqual(expect.any(Number));
+      expect(report.answerCommitment).toEqual(expect.stringMatching(/^sha256:/));
+      // Check binding first: on REVIEWED_HEAD the persistence schedules issue
+      // a commitment to the changed live view, not the board cached at R.
+      expect(report.terminalRevisions).toEqual(Array(lostTerminal ? 2 : 1).fill(report.answerRevision));
+      expect(report.terminalCommitments).toEqual(Array(lostTerminal ? 2 : 1).fill(report.answerCommitment));
+      expect(report.outcome.status, report.outcome.error).toBe("resolved");
+      expect(report.outcome.events).toEqual([]);
+      expect(preference.completions, "the applied guest preference completes successfully exactly once").toBe(1);
+      expect(preference.completionFrames, "completion must travel through a correlated production state frame").toBeGreaterThanOrEqual(1);
+      expect(preference.statusBeforeRecovery).toBe("resolved");
+      expect(preference.orderBeforeRecovery).toEqual(lostTerminal ? ["resolved"] : ["resolved", "terminal"]);
+      expect(preference.publishedRevisions).toEqual(Array(preference.publishedRevisions.length).fill(report.answerRevision));
+      expect(report.order).toEqual(["resolved", "terminal"]);
+      expect(preference.droppedTerminals).toBe(lostTerminal ? 1 : 0);
+      expect(preference.finalBoardCommitment).toBe(report.answerCommitment);
+      expect(preference.recoveryRevisions).toEqual(lostTerminal ? [report.answerRevision] : []);
+      expect(preference.recoveryCommitments).toEqual(lostTerminal ? [report.answerCommitment] : []);
+      expect(preference.acceptedTerminals).toEqual([preference.issuedTerminal]);
+      expect(preference.receipts).toEqual([preference.issuedTerminal]);
+      expect(preference.retainedTerminal, "the receipt follows the guest's actual IndexedDB terminal commit").toEqual(preference.issuedTerminal);
+      expect(preference.hostAcknowledged).toBe(true);
+      expect(report.terminalIndex).toBeGreaterThan(report.answerIndex);
+      return;
+    }
     if (point === "after-pass") {
       expect(report.laterPreference).not.toBeNull();
       expect(report.laterPreference!.stopsAfter).not.toEqual(report.laterPreference!.stopsBefore);

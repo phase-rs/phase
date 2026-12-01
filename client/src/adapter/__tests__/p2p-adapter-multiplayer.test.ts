@@ -9659,7 +9659,7 @@ describe("P2PHostAdapter — native withheld delivery", () => {
  *       between it and the terminal clause.
  *   P4  leave `redeliverGuestState`'s own re-check on the lag-only inline
  *       form                                  → the two terminal-clause tests
- *       red ("heals a seat whose terminal-close viewer read rejected" and
+ *       red ("heals a seat whose final projection and terminal handoff reads rejected" and
  *       "re-sends a terminal statement whose bytes never reached the
  *       channel"): the seat is nominated and then returns before sending.
  *   P5  restore TRANSMISSION semantics on the state fan-out (advance the
@@ -9716,24 +9716,6 @@ describe("P2PHostAdapter — per-guest eventual state delivery", () => {
     }).mockImplementationOnce(async () => {
       reached = true;
       throw new Error("viewer snapshot failed");
-    });
-    return { consumed: () => reached };
-  }
-
-  /** Rejects the SECOND per-recipient viewer read: the first belongs to the
-   * state fan-out in `broadcastStateUpdateInner`, the second to the terminal
-   * close in `commitTerminalIfComplete` — the last per-seat read the fan-out
-   * isolation did not cover. */
-  function failTerminalViewerRead(): { consumed: () => boolean } {
-    let reached = false;
-    const m = mockGetViewerSnapshot as unknown as {
-      getMockImplementation: () => ((pid: number) => Promise<unknown>) | undefined;
-      mockImplementationOnce: (implementation: (pid: number) => Promise<unknown>) => void;
-    };
-    m.mockImplementationOnce(m.getMockImplementation()!);
-    m.mockImplementationOnce(async () => {
-      reached = true;
-      throw new Error("terminal viewer read failed");
     });
     return { consumed: () => reached };
   }
@@ -10202,21 +10184,12 @@ describe("P2PHostAdapter — per-guest eventual state delivery", () => {
     adapter.dispose();
   });
 
-  // The terminal close reads a viewer snapshot PER RECIPIENT, and that read was
-  // the last per-seat read outside any `try`. One rejection there rejected the
-  // whole `Promise.all`, which cost three different things at once:
-  //   1. the seat never got its `terminal_result`,
-  //   2. no sweep ever nominated it — the state fan-out had already recorded
-  //      the seat at this revision, so the ledger called it current,
-  //   3. the host's own `terminalResult` emit never ran, which costs the prompt
-  //      overlay cleanup, the resumable save and the closing reason line. (The
-  //      board itself already reads GameOver from the published snapshot, so
-  //      the host does reach its result screen.)
-  // A retry is also impossible: `commitTerminalIfComplete` returns early once
-  // `this.terminalResult` is set. This pins all three victims.
-  it("heals a seat whose terminal-close viewer read rejected, and still closes the host", async () => {
+  // A seat with no final publication still needs a terminal handoff read.
+  // Failed projection AND handoff reads must neither abort the host's close nor
+  // prevent the sweep from delivering a bound final board and terminal later.
+  it("heals a seat whose final projection and terminal handoff reads rejected, and still closes the host", async () => {
     const { adapter, emitConnection } = makeHost(2, 5_000);
-    const events: unknown[] = [];
+    const events: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => events.push(event));
     await adapter.initialize();
     const guest = await joinGuest(emitConnection, {
@@ -10239,9 +10212,8 @@ describe("P2PHostAdapter — per-guest eventual state delivery", () => {
       actions: [],
       autoPassRecommended: false,
     }));
-    // Scripted AFTER the game-over implementation, so the pass-through arm
-    // replays that one and not the pre-game default.
-    const injection = failTerminalViewerRead();
+    const projectionFailure = failNextViewerSnapshot();
+    const handoffFailure = failNextViewerSnapshot();
 
     await guest.simulateData({
       type: "action",
@@ -10250,12 +10222,12 @@ describe("P2PHostAdapter — per-guest eventual state delivery", () => {
     });
     await flushPromises();
 
-    expect(injection.consumed()).toBe(true);
-    // Victim 3: the host closes regardless of one seat's failed read.
-    expect(events.filter((e) => (e as { type?: string }).type === "terminalResult")).toHaveLength(1);
-    // Victims 1 and 2: the seat holds the final board but no statement yet.
+    expect(projectionFailure.consumed()).toBe(true);
+    expect(handoffFailure.consumed()).toBe(true);
+    expect(events.filter((event) => event.type === "terminalResult")).toHaveLength(1);
+    // Neither final read succeeded, so the seat still needs both payloads.
     const immediate = (await guest.getSentMessages()).slice(before);
-    expect(statesSentTo(immediate)).toHaveLength(1);
+    expect(statesSentTo(immediate)).toHaveLength(0);
     expect(immediate.filter((m) => (m as { type?: string }).type === "terminal_result")).toHaveLength(0);
 
     await sweepAndWaitFor(async () => {

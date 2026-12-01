@@ -1725,6 +1725,9 @@ export class P2PHostAdapter implements EngineAdapter {
   /** The engine's finishing transition owns terminal delivery until its
    * correlated fan-out starts; later preferences cannot steal that close. */
   private pendingBrowserTerminalTransition: BrowserTransition | null = null;
+  /** Latest browser views bound to their published revision. Terminal delivery
+   * and recovery must not reread preferences accepted during persistence. */
+  private browserPublishedViews = new Map<PlayerId, { revision: number; snapshot: EngineSnapshot }>();
   /**
    * How far along each guest seat is, on two different signals — because the
    * two failure directions are not symmetric:
@@ -3758,13 +3761,11 @@ export class P2PHostAdapter implements EngineAdapter {
    * the state commitment lets a guest reject a plausible-looking terminal
    * result that belongs to another final position or host incarnation.
    *
-   * Per recipient this reads a viewer snapshot of its own, so it carries the
-   * same rejection source as the state fan-out and is isolated the same way.
-   * Unisolated, one rejected read cost the seat its statement, with no way
-   * back — this function returns early once `this.terminalResult` is set; it
-   * cost that seat its sweep nomination too, whenever the seat had ACKED the
-   * state fan-out's frame at this revision, which leaves the lag clause false
-   * and missing a durable receipt the only thing that can nominate it; and it cost
+   * Browser recipients use the exact view published at the closing revision;
+   * native recipients use their retained Full final view. A missing browser
+   * view is captured once by the handoff path. Per-seat failures remain isolated
+   * and retryable by the sweep even when the seat already ACKED the final board
+   * but has not durably retained its terminal statement. A failed delivery must not cost
    * the host its own `terminalResult` emit, which clears the prompt overlay,
    * drops the resumable save and supplies the closing reason (the board
    * already reads GameOver from the published snapshot). A failed seat never
@@ -3853,7 +3854,7 @@ export class P2PHostAdapter implements EngineAdapter {
       try {
         const terminalState = this.nativeBridge
           ? finalViews?.get(playerId)
-          : (await this.wasm.getViewerSnapshot(playerId)).state;
+          : (await this.reconnectHandoff(playerId)).snapshot.state;
         if (!terminalState) throw new Error(`Full terminal view is missing for seat ${playerId}`);
         if (this.nativeWithheldSeats.get(playerId)?.revision === revision) {
           // The seat was handed a notice at this revision: its final view must precede the statement.
@@ -4001,6 +4002,10 @@ export class P2PHostAdapter implements EngineAdapter {
     session: PeerSession,
     result: P2PTerminalResult,
   ): Promise<boolean> {
+    // A browser command admitted before persistence finished can still owe its
+    // publication in the delivery FIFO. Let that entry claim/send its completion
+    // before this session can tear down; the sweep retries the terminal.
+    if (!this.nativeBridge && this.settlementIngress.get(recipient)?.session === session) return false;
     this.terminalReceiptSessions.set(session, recipient);
     const accepted = await this.send(session, { type: "terminal_result", result });
     if (!accepted && !this.terminalResultReceipts.has(recipient)) {
@@ -4129,7 +4134,16 @@ export class P2PHostAdapter implements EngineAdapter {
     // committed may already be queued behind its finishing publication.
     // Advancing here would orphan the issued terminal at its final revision;
     // reconnect and redelivery must keep replaying that same authority.
-    if (this.terminalResult !== null) return;
+    if (this.terminalResult !== null) {
+      // The action applied before commitment, but its publication was queued
+      // behind the finisher. Complete it against the frozen final authority,
+      // through the same session-bound receipt path used by ordinary recovery.
+      if (answered && this.guestSessions.get(answered.pid) === answered.session) {
+        this.claimSettlementEcho(answered, this.terminalResult.revision);
+        await this.redeliverGuestState(answered.pid);
+      }
+      return;
+    }
     const finishing = this.pendingBrowserTerminalTransition === transition;
     // Consume ownership inside the delivery FIFO, after any earlier ambient
     // publication and before claiming/sending the finishing command's answer.
@@ -4148,6 +4162,14 @@ export class P2PHostAdapter implements EngineAdapter {
           transition.result.events,
           transition.generation,
         );
+        this.browserPublishedViews.set(pid, {
+          revision,
+          snapshot: {
+            state: projected.snapshot.state,
+            legalResult: projected.snapshot,
+            seq: nextSnapshotSeq(),
+          },
+        });
         sends.push(this.sendStatePublication(pid, session, {
           type: "state_update",
           revision,
@@ -4900,6 +4922,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.settlementIngress.clear();
     this.settlementEchoes.clear();
     this.pendingBrowserTerminalTransition = null;
+    this.browserPublishedViews.clear();
     this.pendingRedeliveries.clear();
     this.issuedTerminalResults.clear();
     this.terminalResultReceipts.clear();
@@ -5669,11 +5692,19 @@ export class P2PHostAdapter implements EngineAdapter {
       if (!delivered) throw new AdapterError("P2P_ERROR", `No delivered native snapshot for seat ${pid}`, true);
       return delivered;
     }
+    if (this.terminalResult !== null) {
+      const retained = this.browserPublishedViews.get(pid);
+      if (retained?.revision === this.terminalResult.revision) return retained;
+    }
     while (this.ownsAuthority()) {
       const revision = this.authoritativeRevision;
       const viewer = await this.wasm.getViewerSnapshot(pid);
       if (revision === this.authoritativeRevision) {
-        return { revision, snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() } };
+        const handoff = { revision, snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() } };
+        // A seat whose final projection failed (or which was disconnected) has
+        // no published view to bind. Capture its first terminal handoff once.
+        if (this.terminalResult !== null) this.browserPublishedViews.set(pid, handoff);
+        return handoff;
       }
     }
     throw new AdapterError("P2P_ERROR", "Host session superseded", true);
