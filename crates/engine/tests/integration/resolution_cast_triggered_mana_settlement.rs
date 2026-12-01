@@ -42,7 +42,8 @@
 //! card.
 //!
 //! Printed cards use fixture faces verified against MTGJSON `AtomicCards.json`.
-//! The observers are synthetic and labelled as such.
+//! Mogg Sentry is the printed cast observer; only the opponent-may mana
+//! observer is synthetic.
 
 use engine::database::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -61,10 +62,6 @@ use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
-
-/// Synthetic: a targetless cast observer. Its trigger is the witness for
-/// whether the free cast's triggers were placed by the settlement wrapper.
-const CAST_OBSERVER_ORACLE: &str = "Whenever an opponent casts a spell, you gain 1 life.";
 
 /// Synthetic: a mana-added observer whose optional body belongs to the
 /// opponent (`optional_for`), so its pause is an `OpponentMayChoice`.
@@ -128,7 +125,7 @@ fn ripple_payment_scenario(caster: PlayerId) -> GameScenario {
 fn resolution_cast_paused_on_opponent_may(db: &'static CardDatabase) -> GameRunner {
     let mut scenario = ripple_payment_scenario(P0);
     scenario.add_real_card(P1, "Thalia, Guardian of Thraben", Zone::Battlefield, db);
-    scenario.add_enchantment_from_oracle(P1, "Synthetic Cast Observer", CAST_OBSERVER_ORACLE);
+    scenario.add_real_card(P1, "Mogg Sentry", Zone::Battlefield, db);
     scenario.add_basic_land(P0, ManaColor::Red);
     let observer = add_opponent_may_observer(&mut scenario, P0);
     let spell = scenario.add_real_card(P0, "Surging Flame", Zone::Hand, db);
@@ -163,8 +160,8 @@ fn drive_ripple_cast_to_payment(runner: &mut GameRunner, spell: ObjectId, target
         })
         .expect("cast Surging Flame from hand");
     choose_player_target_if_pending(runner, target);
-    // CR 117.4: pass in turn to resolve Ripple. On the timing board the
-    // cast observer's trigger resolves before Ripple.
+    // CR 117.4: pass in turn to resolve Ripple. On the timing board,
+    // Mogg Sentry's trigger resolves before Ripple.
     for _ in 0..8 {
         if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
             break;
@@ -493,13 +490,13 @@ fn nonactive_ripple_cast_declined_mana_body_returns_active_priority() {
 }
 
 /// CR 117.5 + CR 603.3b: every ability that triggered since the last priority
-/// (the active player's observers, then the opponent's cast observer, in APNAP
+/// (the Ripple hit's own cast trigger, then Mogg Sentry's trigger, in APNAP
 /// order) is placed on the stack above both spells BEFORE the active player
 /// receives priority (CR 117.3b). The exact stack length (two spells plus two
 /// triggers) rejects a duplicate collection of the free cast's `SpellCast`.
 #[test]
 fn resolution_cast_triggers_are_placed_above_the_spells_before_priority() {
-    let db = shared_card_db().expect("printed Surging Flame, Thalia, and Mountain fixtures");
+    let db = shared_card_db().expect("printed Surging Flame, Thalia, and Mogg Sentry fixtures");
     let mut runner = resolution_cast_paused_on_opponent_may(db);
     answer_opponent_may(&mut runner);
 

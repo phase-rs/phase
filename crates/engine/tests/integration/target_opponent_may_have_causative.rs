@@ -1377,7 +1377,8 @@ fn rakdos_end_step_one_permanent_pool_gets_no_prompt_and_draws_two() {
 /// the game and leaves P1 a one-permanent pool. P1's accepted "sacrifice two"
 /// can no longer be paid in full (CR 118.3 + CR 608.2d), so the answer resolves
 /// as a decline (CR 118.12): Bear A stays on the battlefield, no sacrifice
-/// selection opens, and the "If they don't" rider draws P0 two cards.
+/// selection opens, and the "If they don't" rider draws P0 two cards before
+/// P0 regains priority with an empty stack.
 #[test]
 fn rakdos_end_step_stale_acceptance_after_a_concession_sacrifices_nothing_and_draws_two() {
     let Some(db) = shared_card_db() else {
@@ -1486,6 +1487,12 @@ fn rakdos_end_step_stale_acceptance_after_a_concession_sacrifices_nothing_and_dr
         "no sacrifice selection opens: {:?}",
         state.waiting_for
     );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+        "P0 regains priority after the Rakdos trigger resolves: {:?}",
+        state.waiting_for
+    );
+    assert!(state.stack.is_empty(), "the Rakdos trigger has resolved");
     assert_eq!(
         state.objects[&bear_a].zone,
         Zone::Battlefield,
