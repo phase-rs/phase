@@ -22316,11 +22316,12 @@ impl GameState {
     ///   metadata is never read.
     /// - A resolving spell whose card has already left `Zone::Stack` is not
     ///   restorable to the terminal stack, so the metadata is never read.
-    /// - In a duel (`players.len() <= 2`) with a non-empty `state.stack`, the
-    ///   resolving entry's position relative to the remaining entries (below
-    ///   per CR 405.5 vs above per CR 608.2g) is unrecoverable -> refuse.
-    /// - In a duel with an empty `state.stack`, `stack_index` is uniquely `0`,
-    ///   and paid facts are reconstructed from the spell entry + stack object
+    /// - In a duel (`players.len() <= 2`), `stack_index` is recovered only when
+    ///   every remaining entry on `state.stack` is provably either below the
+    ///   resolving entry (CR 405.2 / CR 603.3) or cast during its resolution
+    ///   (CR 608.2g) in a monotone `[Below*, Above*]` partition; any unproved
+    ///   or contradictory entry is refused explicitly.
+    /// - Paid facts are reconstructed from the spell entry + stack object
     ///   whenever no unpersisted cost flag could be lost.
     fn recover_or_refuse_legacy_resolving_stack_metadata(
         &mut self,
@@ -22337,9 +22338,9 @@ impl GameState {
         if !crate::game::elimination::resolving_entry_is_restorable_to_stack(self, entry) {
             return Ok(());
         }
-        if !self.stack.is_empty() {
-            return Err(PersistedRestoreError::MissingResolutionMetadata);
-        }
+        let stack_index = self
+            .recover_legacy_resolving_stack_index(entry)
+            .ok_or(PersistedRestoreError::MissingResolutionMetadata)?;
 
         let (paid_facts, trigger_event_batch) = match &entry.kind {
             StackEntryKind::Spell {
@@ -22425,11 +22426,121 @@ impl GameState {
         };
 
         self.resolving_stack_metadata = Some(ResolvingStackMetadata {
-            stack_index: 0,
+            stack_index,
             paid_facts,
             trigger_event_batch,
         });
         Ok(())
+    }
+
+    /// CR 500.2: Return the per-turn zone-change index of a non-token spell's
+    /// current entry onto `Zone::Stack`, only when its final recorded zone
+    /// change this turn was into `Zone::Stack`.
+    fn current_stack_zone_change_index(&self, object_id: ObjectId) -> Option<usize> {
+        let obj = self.objects.get(&object_id)?;
+        if obj.zone != Zone::Stack || obj.is_token {
+            return None;
+        }
+        let last = self
+            .zone_changes_this_turn
+            .iter()
+            .rev()
+            .find(|record| record.object_id == object_id)?;
+        (last.to_zone == Zone::Stack && last.recorded_turn_number == self.turn_number)
+            .then_some(last.turn_zone_change_index)
+    }
+
+    /// CR 405.2 + CR 405.5 + CR 603.3 + CR 608.1 + CR 608.2g: Recover the exact
+    /// pre-resolution stack index of `resolving` in a legacy duel save when the
+    /// persisted turn records uniquely prove whether each entry on `self.stack`
+    /// sat below `resolving` or was placed on the stack during its resolution.
+    fn recover_legacy_resolving_stack_index(&self, resolving: &StackEntry) -> Option<usize> {
+        if self.stack.is_empty() {
+            return Some(0);
+        }
+
+        let resolving_zc = match resolving.kind {
+            StackEntryKind::Spell { .. } => self.current_stack_zone_change_index(resolving.id),
+            _ => None,
+        };
+
+        // CR 603.3: a trigger caused by casting `trigger_spell_id` went on the
+        // stack strictly above that spell (and thus above every entry below it).
+        let (trigger_spell_idx, trigger_spell_zc) = match &resolving.kind {
+            StackEntryKind::TriggeredAbility {
+                trigger_event: Some(GameEvent::SpellCast { object_id, .. }),
+                ..
+            } if !self.last_zone_changed_ids.contains(object_id) => {
+                let idx = self.stack.iter().position(|entry| {
+                    entry.id == *object_id && matches!(entry.kind, StackEntryKind::Spell { .. })
+                });
+                let zc = idx.and_then(|_| self.current_stack_zone_change_index(*object_id));
+                (idx, zc)
+            }
+            _ => (None, None),
+        };
+
+        // `resolve_ability_chain` clears `last_zone_changed_ids` at depth 0
+        // before any triggered or activated ability can pause for a prompt or
+        // cast a spell during resolution, so while an ability is paused mid-
+        // resolution (not sitting at `Priority`), any non-token spell currently
+        // in `Zone::Stack` whose id is in `last_zone_changed_ids` entered the
+        // stack during this resolution (CR 608.2g).
+        let ability_cleared_zone_ledger =
+            matches!(
+                resolving.kind,
+                StackEntryKind::TriggeredAbility { .. } | StackEntryKind::ActivatedAbility { .. }
+            ) && !matches!(self.waiting_for, WaitingFor::Priority { .. });
+
+        let mut split_index = 0usize;
+        let mut seen_above = false;
+
+        for (idx, entry) in self.stack.iter().enumerate() {
+            let mut below = false;
+            let mut above = false;
+
+            if trigger_spell_idx.is_some_and(|t_idx| idx <= t_idx) {
+                below = true;
+            }
+
+            if matches!(entry.kind, StackEntryKind::Spell { .. }) {
+                if let Some(e_zc) = self.current_stack_zone_change_index(entry.id) {
+                    if let Some(r_zc) = resolving_zc {
+                        // CR 405.2 + CR 405.5 + CR 608.1: because `resolving`
+                        // was the topmost stack object when it popped, any
+                        // still-stacked spell cast before it sits below it, and
+                        // any still-stacked spell cast after it was cast during
+                        // its resolution (CR 608.2g).
+                        if e_zc < r_zc {
+                            below = true;
+                        } else if e_zc > r_zc {
+                            above = true;
+                        }
+                    }
+                    if ability_cleared_zone_ledger
+                        && self.last_zone_changed_ids.contains(&entry.id)
+                        && trigger_spell_zc.is_none_or(|t_zc| e_zc > t_zc)
+                    {
+                        above = true;
+                    }
+                }
+            }
+
+            match (below, above) {
+                (true, false) => {
+                    if seen_above {
+                        return None;
+                    }
+                    split_index += 1;
+                }
+                (false, true) => {
+                    seen_above = true;
+                }
+                _ => return None,
+            }
+        }
+
+        Some(split_index)
     }
 
     /// A `Dispatching` replacement drain has no synchronous dispatch handle at

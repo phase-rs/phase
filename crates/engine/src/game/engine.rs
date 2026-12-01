@@ -9562,11 +9562,15 @@ pub(super) fn settle_resolving_stack_entry_before_trigger_selection(state: &mut 
     settle_finished_resolving_stack_entry(state);
 }
 
-/// CR 608.2n: an instant or sorcery whose final part is still owed is still
-/// resolving; its carrier may settle only after `run_spell_final_part_if_due`,
-/// which owns the event stream, has run that part.
+/// CR 608.2n + CR 104.1: an instant or sorcery whose final part is still owed
+/// is still resolving; its carrier may settle only after
+/// `run_spell_final_part_if_due`, which owns the event stream, has run that
+/// part, and never after the game has ended (`retire_finished_game_resolution`
+/// is the sole terminal settlement authority).
 fn resolving_stack_entry_can_settle(state: &GameState) -> bool {
-    resolution_instructions_are_done(state) && !super::stack::resolving_spell_owes_final_part(state)
+    state.game_end.is_none()
+        && resolution_instructions_are_done(state)
+        && !super::stack::resolving_spell_owes_final_part(state)
 }
 
 /// CR 608.2c + CR 608.2m: An object that has left the stack keeps resolving
@@ -9730,7 +9734,8 @@ pub(super) fn run_spell_final_part_if_due(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    if !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    if state.game_end.is_some()
+        || !matches!(state.waiting_for, WaitingFor::Priority { .. })
         || !super::stack::resolving_spell_owes_final_part(state)
         || !resolution_instructions_are_done(state)
     {

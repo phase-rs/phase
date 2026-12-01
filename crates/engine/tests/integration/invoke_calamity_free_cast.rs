@@ -1031,12 +1031,15 @@ fn strip_resolving_stack_metadata_as_v0137(
 
 /// CR 405.2 + CR 608.2g + CR 107.3a: A v0.137.0 save captured at Invoke
 /// Calamity's second free-cast offer (after free-casting Divination onto
-/// `state.stack`) lacks `resolving_stack_metadata`. Because `state.stack` is
-/// non-empty in a duel, the engine cannot recover Invoke Calamity's stack
-/// position relative to Divination and refuses restore explicitly.
+/// `state.stack`) lacks `resolving_stack_metadata`. Because `zone_changes_this_turn`
+/// records Invoke Calamity entering `Zone::Stack` before Divination, checked
+/// restore proves `stack_index = 0` and reconstructs Invoke Calamity's paid
+/// facts; resuming and conceding then produces `[Invoke Calamity, Divination]`
+/// with the original paid facts in both engine state and board projection.
 #[test]
-fn legacy_v0137_invoke_calamity_save_with_nonempty_stack_is_refused_at_restore() {
-    let (mut runner, _invoke, divination, opt, _paid) = setup_invoke_calamity_free_cast_window(2);
+fn legacy_v0137_invoke_calamity_save_with_nonempty_stack_recovers_stack_order_and_paid_facts() {
+    let (mut runner, invoke, divination, opt, invoke_paid_before) =
+        setup_invoke_calamity_free_cast_window(2);
     runner
         .act(GameAction::FreeCastWindowChoice {
             selection: Some(divination),
@@ -1056,9 +1059,197 @@ fn legacy_v0137_invoke_calamity_save_with_nonempty_stack_is_refused_at_restore()
     assert_eq!(runner.state().stack.len(), 1);
 
     let legacy_persisted = strip_resolving_stack_metadata_as_v0137(runner.state());
+    let restored = legacy_persisted
+        .into_game_state()
+        .expect("v0.137.0 Invoke Calamity save with zone-change history must recover cleanly");
+
+    let mut resumed = engine::game::scenario::GameRunner::from_state(restored);
+    resumed
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes after legacy restore");
+
+    let state = resumed.state();
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(
+        state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![invoke, divination],
+        "CR 405.2 + CR 608.2g: restored v0.137.0 save must place Divination above Invoke Calamity"
+    );
+    assert_eq!(
+        state.stack_paid_facts.get(&invoke),
+        Some(&invoke_paid_before),
+        "restored v0.137.0 save must retain Invoke Calamity's original paid snapshot"
+    );
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(
+        views
+            .stack_display_groups
+            .iter()
+            .map(|g| g.representative)
+            .collect::<Vec<_>>(),
+        vec![invoke, divination]
+    );
+    assert!(views.stack_entry_details[&invoke].paid.iter().any(|fact| {
+        matches!(
+            fact,
+            engine::game::derived_views::StackPaidFactView::ManaSpent { amount: 1 }
+        )
+    }));
+}
+
+/// CR 405.2 + CR 405.5 + CR 608.2g: A v0.137.0 save where Invoke Calamity was
+/// cast in response to an opponent's spell (below) AND free-cast Divination
+/// during resolution (above) recovers the exact `[Below, Resolving, Above]`
+/// split (`stack_index = 1`) from `zone_changes_this_turn`.
+#[test]
+fn legacy_v0137_invoke_calamity_between_prior_spell_and_free_cast_recovers_exact_split() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let p1_opt = scenario
+        .add_spell_to_hand(P1, "Opt", true)
+        .with_mana_cost(ManaCost::generic(1))
+        .from_oracle_text(
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.) Draw a card.",
+        )
+        .id();
+    let invoke = scenario
+        .add_spell_to_hand_from_oracle(P0, "Invoke Calamity", true, INVOKE_CALAMITY_TEXT)
+        .with_mana_cost(ManaCost::generic(1))
+        .id();
+    let divination = scenario
+        .add_spell_to_graveyard(P0, "Divination", false)
+        .with_mana_cost(ManaCost::generic(3))
+        .from_oracle_text("Draw two cards.")
+        .id();
+    let p0_opt = scenario
+        .add_spell_to_hand(P0, "Opt", true)
+        .with_mana_cost(ManaCost::generic(1))
+        .from_oracle_text(
+            "Scry 1. (Look at the top card of your library. You may put that card on the bottom.) Draw a card.",
+        )
+        .id();
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+    }
+    let p1_opt_card_id = runner.state().objects[&p1_opt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: p1_opt,
+            card_id: p1_opt_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts Opt");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority to P0");
+    let invoke_card_id = runner.state().objects[&invoke].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: invoke,
+            card_id: invoke_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 responds with Invoke Calamity");
+    let invoke_paid_before = runner.state().stack_paid_facts[&invoke].clone();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("P0 free-casts Divination");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            kind: CastOfferKind::FreeCastWindow { ref candidates, .. },
+            ..
+        } if candidates.contains(&p0_opt)
+    ));
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![p1_opt, divination]
+    );
+
+    let legacy_persisted = strip_resolving_stack_metadata_as_v0137(runner.state());
+    let restored = legacy_persisted
+        .into_game_state()
+        .expect("v0.137.0 save with [Below, Above] zone-change split must recover");
+
+    let mut resumed = engine::game::scenario::GameRunner::from_state(restored);
+    resumed
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes after legacy restore");
+
+    let state = resumed.state();
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(
+        state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![p1_opt, invoke, divination],
+        "CR 405.2 + CR 608.2g: Opt stays below Invoke Calamity and Divination stays above it"
+    );
+    assert_eq!(
+        state.stack_paid_facts.get(&invoke),
+        Some(&invoke_paid_before)
+    );
+}
+
+/// CR 405.2 + CR 608.2g: When a legacy duel save lacks `resolving_stack_metadata`
+/// AND its persisted turn records do not prove the resolving entry's position
+/// relative to remaining stack entries, checked restore refuses explicitly
+/// instead of guessing a stack order.
+#[test]
+fn legacy_v0137_duel_save_with_unprovable_stack_order_is_refused_at_restore() {
+    let (mut runner, _invoke, divination, _opt, _paid) = setup_invoke_calamity_free_cast_window(2);
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("P0 free-casts Divination");
+    assert_eq!(runner.state().stack.len(), 1);
+
+    // Strip both `resolving_stack_metadata` and `zone_changes_this_turn` to
+    // represent a legacy save whose persisted record cannot prove whether
+    // Divination sat below or above Invoke Calamity.
+    let mut state_without_provenance = runner.state().clone();
+    state_without_provenance.zone_changes_this_turn.clear();
+    let legacy_persisted = strip_resolving_stack_metadata_as_v0137(&state_without_provenance);
     let err = legacy_persisted
         .into_game_state()
-        .expect_err("v0.137.0 duel save with non-empty stack and missing metadata must be refused");
+        .expect_err("legacy duel save with unprovable stack order must be refused");
     assert!(
         matches!(
             err,
