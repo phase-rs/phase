@@ -56,7 +56,7 @@ The per-player target announcement covers the initial instruction of Demonic Jun
 The Curse of Fenric chapter I, and Unexplained Absence. Their follow-up clauses
 still have separate gaps:
 
-- Demonic Junker’s condition needs to identify whether the triggered ability's controller (“you”) controlled a creature when this instruction destroyed it.
+- Demonic Junker’s condition needs to identify a creature the triggered ability's controller controlled when this instruction destroyed it.
 - The Curse of Fenric must create each Mutant token for the former controller of the corresponding destroyed creature.
 - Unexplained Absence’s per-permanent cloak clause remains unrecognized.
 
