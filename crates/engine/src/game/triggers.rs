@@ -1292,6 +1292,12 @@ pub fn install_delayed_trigger(
     mut trigger: DelayedTrigger,
     _events: &mut Vec<GameEvent>,
 ) {
+    // CR 603.7 + CR 608.2c: a delayed triggered ability resolves as its own ability, so a
+    // player action the creating resolution performed ("this way") must never satisfy a
+    // guard in the delayed body. The payload is normally built from a fresh definition
+    // context; this clear is the single install boundary that also covers a caller which
+    // cloned a resolving ability into the payload.
+    trigger.ability.context.performed_actions_this_way.clear();
     // CR 603.7a: a caller that did not stamp the origin is identified by what it installs.
     if trigger.ability.delayed_origin.is_none() {
         trigger.ability.delayed_origin = delayed_ability_origin(
@@ -14435,6 +14441,7 @@ pub(crate) fn seed_event_referent_pins(
                 | Effect::VentureIntoDungeon
                 | Effect::VentureInto { .. }
                 | Effect::TakeTheInitiative
+                | Effect::ArrangeLibraryTop { .. }
                 | Effect::ArrangePlanarDeckTop { .. }
                 | Effect::Planeswalk
                 | Effect::AbandonScheme

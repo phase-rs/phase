@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WaitingFor } from "../../../adapter/types.ts";
@@ -25,6 +25,10 @@ function orderTriggersPrompt(
 
 describe("TriggerOrderModal", () => {
   afterEach(() => {
+    // Unmount first: resetting the store under a mounted dialog schedules a
+    // redraw that can run after the test environment is torn down
+    // ("ReferenceError: window is not defined").
+    cleanup();
     useGameStore.setState({
       waitingFor: null,
       dispatch: vi.fn().mockResolvedValue([]),

@@ -2605,6 +2605,7 @@ fn optional_decline_exile_origin(
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -4910,10 +4911,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // because the alternative (pass-through) can only ADD mis-attachments. Reopen with a card
     // whose installer carries an absorbed rider AND a following continuation; the fix is to
     // resolve the absorb target before the fold, not to widen the disposition gate.
-    // Deferred — coin/die consolidation is top-level only. Goblin Kites, Fickle
-    // Efreet, and Frenetic Sliver keep their flip and branch on opposite sides of
-    // the payload boundary. Reopen when they share a payload, a fourth row appears,
-    // or a double-flip report arrives; a payload-descending pass needs review.
+    // Deferred — coin/die consolidation is top-level only. Goblin Kites and Fickle
+    // Efreet keep their flip and branch on opposite sides of the payload boundary.
+    // Reopen when they share a payload, a third row appears, or a double-flip
+    // report arrives for either; a payload-descending pass needs review.
     // Deferred — payload-`sub_ability`-invisible anaphor rewrite: the effect-space
     // recursion below delayed-trigger payloads cannot rewrite a continuation's
     // LastCreated binding. Reopen on T-ROW5, a wider Elemental Appeal consumer

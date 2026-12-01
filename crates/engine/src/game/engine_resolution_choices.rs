@@ -1987,6 +1987,7 @@ pub(super) fn handles(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
             | WaitingFor::ScryChoice { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
@@ -2461,6 +2462,47 @@ fn validate_keep_on_top_selection(
                 "keep-on-top selection contains a duplicate card".to_string(),
             ));
         }
+    }
+    Ok(())
+}
+
+/// Validate the complete answer before applying any one library's arrangement.
+pub(crate) fn validate_library_top_arrangement(
+    state: &GameState,
+    sets: &[crate::types::game_state::LibraryTopSet],
+    arrangements: &[crate::types::actions::LibraryTopArrangement],
+) -> Result<(), EngineError> {
+    let invalid = || EngineError::InvalidAction("invalid or stale library arrangement".to_string());
+    if sets.len() != arrangements.len() {
+        return Err(invalid());
+    }
+    let mut holders = std::collections::HashSet::new();
+    for arrangement in arrangements {
+        if !holders.insert(arrangement.holder) {
+            return Err(invalid());
+        }
+        let set = sets
+            .iter()
+            .find(|set| set.holder == arrangement.holder)
+            .ok_or_else(invalid)?;
+        if !state
+            .library_of(set.holder)
+            .iter()
+            .take(set.cards.len())
+            .eq(set.cards.iter())
+        {
+            return Err(invalid());
+        }
+        let ids: Vec<_> = arrangement
+            .top
+            .iter()
+            .chain(&arrangement.bottom)
+            .copied()
+            .collect();
+        if ids.len() != set.cards.len() {
+            return Err(invalid());
+        }
+        validate_keep_on_top_selection(&ids, &set.cards)?;
     }
     Ok(())
 }
@@ -3194,6 +3236,42 @@ pub(super) fn handle_resolution_choice(
             } else {
                 ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
             }
+        }
+        (
+            WaitingFor::LibraryTopArrangement { chooser, sets },
+            GameAction::ArrangeLibraryTop { arrangements },
+        ) => {
+            validate_library_top_arrangement(state, &sets, &arrangements)?;
+            let audience = super::turn_control::decision_audience_for_player(state, chooser);
+            for arrangement in arrangements {
+                let looked_at: Vec<_> = arrangement
+                    .top
+                    .iter()
+                    .chain(&arrangement.bottom)
+                    .copied()
+                    .collect();
+                let desired: Vec<_> = arrangement
+                    .top
+                    .iter()
+                    .chain(
+                        state
+                            .library_of(arrangement.holder)
+                            .iter()
+                            .skip(looked_at.len()),
+                    )
+                    .chain(&arrangement.bottom)
+                    .copied()
+                    .collect();
+                // CR 401.4 + CR 101.1: The instruction's "in any order" wording
+                // gives the looking player both pile orders, overriding the owner choice.
+                // CR 701.20d: Settle both ordered piles as one in-library placement.
+                zones::settle_library_arrangement(state, arrangement.holder, &desired, &looked_at);
+                state.remember_card_identities(audience.iter().copied(), &looked_at);
+            }
+            let resumed_events_start = events.len();
+            let waiting_for = finish_with_continuation(state, chooser, events);
+            super::triggers::park_observer_triggers_if_paused(state, events, resumed_events_start);
+            ResolutionChoiceOutcome::WaitingFor(waiting_for)
         }
         (
             WaitingFor::ScryChoice { player, cards },
