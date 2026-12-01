@@ -19,6 +19,13 @@ Re-run after adding a test that references a new card:
 
     python3 scripts/gen-test-fixture.py
 
+CI enforces the scan-set axis with a coverage-only check against its own
+sets-less export (see the card-data-gate job in .github/workflows/ci.yml).
+Value comparison is skipped there because CI's export lacks sets-derived
+fields (rarities, metadata) that a full local export stamps:
+
+    python3 scripts/gen-test-fixture.py --check --coverage-only --export-path data/card-data.json
+
 The fixture is a strict subset of the export (same key/value shape). The Rust loader
 (`database::integration_fixture`) joins the shards back into one JSON object, so it
 loads through the identical `CardDatabase::from_export` path.
@@ -132,13 +139,24 @@ def corpus_card_keys(export: dict[str, object]) -> set[str]:
 
 
 def main() -> int:
-    if not EXPORT_PATH.exists():
+    args = sys.argv[1:]
+    export_path = EXPORT_PATH
+    if "--export-path" in args:
+        flag = args.index("--export-path")
+        if flag + 1 >= len(args):
+            sys.exit("error: --export-path requires a path argument")
+        export_path = Path(args[flag + 1])
+    if not export_path.exists():
+        try:
+            shown = export_path.resolve().relative_to(REPO_ROOT)
+        except ValueError:
+            shown = export_path
         sys.exit(
-            f"error: {EXPORT_PATH.relative_to(REPO_ROOT)} not found — run the "
+            f"error: {shown} not found — run the "
             "card-data pipeline first (Tilt `card-data` resource)."
         )
 
-    export: dict[str, object] = json.loads(EXPORT_PATH.read_text(encoding="utf-8"))
+    export: dict[str, object] = json.loads(export_path.read_text(encoding="utf-8"))
 
     referenced = referenced_card_keys(export) | corpus_card_keys(export)
     export_referenced = referenced - PARSER_BACKED_FIXTURE_CARDS
@@ -162,7 +180,12 @@ def main() -> int:
 
     # `--check`: parse the committed shards and validate the semantic subset, then
     # prove the shard set is exactly what the writer produces (same files, same bytes).
-    if "--check" in sys.argv:
+    # `--coverage-only` (implies `--check`) stops after the coverage checks: the
+    # scan-set axis without value comparison, for exports that lack
+    # sets-derived fields (CI's card-data-gate export).
+    check = "--check" in args or "--coverage-only" in args
+    coverage_only = "--coverage-only" in args
+    if check:
         if not FIXTURE_DIR.is_dir():
             sys.exit("error: fixture missing — run `python3 scripts/gen-test-fixture.py`")
         current_shards = fixture_shards.read_shards(FIXTURE_DIR)
@@ -185,6 +208,12 @@ def main() -> int:
                 "error: parser-backed cards leaked into the export fixture:\n  "
                 f"{listed}\nregenerate with `python3 scripts/gen-test-fixture.py`"
             )
+        if coverage_only:
+            print(
+                f"ok: fixture covers all {len(selected)} referenced cards "
+                f"(coverage-only; value comparison skipped)"
+            )
+            return 0
         if current != fixture:
             sys.exit(
                 "error: fixture semantic values are stale — regenerate with "
