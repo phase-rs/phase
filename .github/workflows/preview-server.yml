@@ -65,7 +65,7 @@ concurrency:
 jobs:
   build:
     uses: ./.github/workflows/preview-server-build.yml
-    with: &server_inputs
+    with:
       fingerprint: ${{ inputs.fingerprint }}
       commit: ${{ inputs.commit }}
       card_data_sha256: ${{ inputs.card_data_sha256 }}
@@ -76,7 +76,14 @@ jobs:
   publish:
     needs: build
     uses: ./.github/workflows/preview-server-publish.yml
-    with: *server_inputs
+    with:
+      already_published: ${{ needs.build.outputs.already_published == 'true' }}
+      fingerprint: ${{ inputs.fingerprint }}
+      commit: ${{ inputs.commit }}
+      card_data_sha256: ${{ inputs.card_data_sha256 }}
+      card_data_hash16: ${{ inputs.card_data_hash16 }}
+      draft_pools_sha256: ${{ inputs.draft_pools_sha256 }}
+      draft_pools_hash16: ${{ inputs.draft_pools_hash16 }}
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

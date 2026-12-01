@@ -656,7 +656,7 @@ jobs:
     name: Build Preview Server
     needs: [deploy-gate, preview-inputs]
     uses: ./.github/workflows/preview-server-build.yml
-    with: &preview_server_inputs
+    with:
       fingerprint: ${{ needs.preview-inputs.outputs.engine_fingerprint }}
       commit: ${{ github.event.workflow_run.head_sha || github.sha }}
       card_data_sha256: ${{ needs.preview-inputs.outputs.card_data_sha256 }}
@@ -668,7 +668,14 @@ jobs:
     name: Publish Preview Server
     needs: [preview-inputs, build-preview-server, card-data]
     uses: ./.github/workflows/preview-server-publish.yml
-    with: *preview_server_inputs
+    with:
+      already_published: ${{ needs.build-preview-server.outputs.already_published == 'true' }}
+      fingerprint: ${{ needs.preview-inputs.outputs.engine_fingerprint }}
+      commit: ${{ github.event.workflow_run.head_sha || github.sha }}
+      card_data_sha256: ${{ needs.preview-inputs.outputs.card_data_sha256 }}
+      card_data_hash16: ${{ needs.preview-inputs.outputs.card_data_hash16 }}
+      draft_pools_sha256: ${{ needs.preview-inputs.outputs.draft_pools_sha256 }}
+      draft_pools_hash16: ${{ needs.preview-inputs.outputs.draft_pools_hash16 }}
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -2,6 +2,10 @@ name: Build Preview Server Artifacts
 
 on:
   workflow_call:
+    outputs:
+      already_published:
+        description: The manifest already contains this fingerprint
+        value: ${{ jobs.gate.outputs.already_published }}
     inputs:
       fingerprint:
         required: true

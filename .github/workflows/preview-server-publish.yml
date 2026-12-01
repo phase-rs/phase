@@ -10,6 +10,9 @@ on:
       SERVER_ARTIFACT_MINISIGN_PRIVATE_KEY:
         required: true
     inputs:
+      already_published:
+        required: true
+        type: boolean
       fingerprint:
         required: true
         type: string
@@ -40,7 +43,16 @@ env:
   DATA_POLL_SECONDS: 30
 
 jobs:
+  # A cache hit completes successfully for consumers without competing for the
+  # manifest lock, whose single pending slot may hold a new publication.
+  already-published:
+    if: inputs.already_published
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "The build found the preview fingerprint in the published manifest."
+
   publish:
+    if: ${{ !inputs.already_published }}
     name: Sign, publish, and retain preview servers
     runs-on: ubuntu-latest
     timeout-minutes: 46

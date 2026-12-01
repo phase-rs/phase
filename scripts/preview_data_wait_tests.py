@@ -424,17 +424,35 @@ class PublishWiringTests(unittest.TestCase):
         self.assertEqual(needs("build-preview-server"), {"deploy-gate", "preview-inputs"})
         self.assertEqual(needs("preview-server"), {"preview-inputs", "build-preview-server", "card-data"})
         self.assertNotIn("if", jobs["preview-server"])
-        self.assertIn("preview-server", needs("build-pages"))
+        for consumer in ("build-pages", "push-server-image"):
+            self.assertIn("preview-server", needs(consumer))
+            self.assertNotIn("if", jobs[consumer])
 
-        for build, publish in (
-            (jobs["build-preview-server"], jobs["preview-server"]),
-            (self.manual["jobs"]["build"], self.manual["jobs"]["publish"]),
+        for caller, build_id, publish_id in (
+            (jobs, "build-preview-server", "preview-server"),
+            (self.manual["jobs"], "build", "publish"),
         ):
+            build, publish = caller[build_id], caller[publish_id]
             self.assertEqual(build["uses"], f"./.github/workflows/{BUILD_WORKFLOW.name}")
             self.assertEqual(publish["uses"], f"./.github/workflows/{PUBLISH_WORKFLOW.name}")
-            self.assertEqual(build["with"], publish["with"])
+            self.assertEqual(publish["with"], {
+                **build["with"],
+                "already_published": "${{ needs." + build_id + ".outputs.already_published == 'true' }}",
+            })
             self.assertNotIn("secrets", build)
         self.assertEqual(self.manual["jobs"]["publish"]["needs"], "build")
+
+    def test_published_fingerprint_completes_without_entering_the_manifest_lock(self) -> None:
+        # PyYAML reads the unquoted workflow key "on" as True.
+        output = self.build[True]["workflow_call"]["outputs"]["already_published"]
+        self.assertEqual(output["value"], "${{ jobs.gate.outputs.already_published }}")
+        hit = self.publication["jobs"]["already-published"]
+        sign = self.publication["jobs"]["publish"]
+        self.assertEqual(hit["if"], "inputs.already_published")
+        self.assertNotIn("concurrency", hit)
+        self.assertNotIn("concurrency", self.publication)
+        self.assertEqual(sign["if"], "${{ !inputs.already_published }}")
+        self.assertEqual(sign["concurrency"]["group"], "preview-server-manifest")
 
 
 if __name__ == "__main__":
