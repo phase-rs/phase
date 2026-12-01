@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -49,7 +50,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import fixture_shards  # noqa: E402
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+# Tests redirect the whole layout at once (card-data-provenance.test.sh
+# blocks Q-S stage a miniature repository): every path below derives from
+# this root, so one variable suffices. Unset in production use.
+REPO_ROOT = Path(
+    os.environ.get("PHASE_TEST_REPO_ROOT") or Path(__file__).resolve().parent.parent
+)
 EXPORT_PATH = REPO_ROOT / "client/public/card-data.json"
 TESTS_DIR = REPO_ROOT / "crates/engine/tests"
 SRC_DIR = REPO_ROOT / "crates/engine/src"

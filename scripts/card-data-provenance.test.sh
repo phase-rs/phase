@@ -210,86 +210,124 @@ fi
 grep -Fq 'CARD_DATA_PROVENANCE_MISMATCH' "$tmpdir/stripped/checker.err"
 grep -Fq 'attest an unfiltered export' "$tmpdir/stripped/checker.err"
 
-# Q-S share one complete export generated from the local corpus, so the
-# corpus is held constant while the CLI distinguishes green, a named
-# missing row, and an export digest mismatch. The fixture must stay
-# byte-identical throughout: coverage-only never writes.
-if [[ -f "$ROOT_DIR/data/mtgjson/AtomicCards.json" ]]; then
-  mkdir -p "$tmpdir/complete"
-  "$ORACLE_GEN_BIN" "$ROOT_DIR/data" \
-    --output "$tmpdir/complete/card-data.json" \
-    --provenance-out "$tmpdir/complete/card-data.provenance.json" >/dev/null
-  [[ "$(jq -r '.unfiltered' "$tmpdir/complete/card-data.provenance.json")" == "true" ]]
-  fixture_snapshot() {
-    (cd "$ROOT_DIR" && find crates/engine/tests/fixtures/integration_cards \
-      -type f -exec shasum -a 256 {} + | sort) >"$1"
-  }
-  fixture_snapshot "$tmpdir/fixture.sha"
-  fixture_unchanged() {
-    fixture_snapshot "$tmpdir/fixture.now"
-    cmp -s "$tmpdir/fixture.sha" "$tmpdir/fixture.now"
-  }
+# Q-S share one miniature repository layout staged from the checked-in
+# MTGJSON test corpus, so they run with no downloaded data: the corpus is
+# held constant while the real CLI distinguishes green, a named missing
+# row, and an export digest mismatch. Nothing outside $tmpdir is read for
+# inputs or written at any point, so interrupting the test cannot touch
+# the checkout; the per-call PHASE_TEST_REPO_ROOT prefix keeps the
+# redirect scoped to these three invocations.
+mkdir -p "$tmpdir/mini/data/mtgjson" "$tmpdir/mini/out"
+mkdir -p "$tmpdir/mini/crates/engine/tests" "$tmpdir/mini/crates/engine/src"
+mkdir -p "$tmpdir/mini/crates/phase-parser/src" "$tmpdir/mini/crates/phase-ai/src"
+mkdir -p "$tmpdir/mini/crates/engine/tests/fixtures/integration_cards"
+cp "$FIXTURE" "$tmpdir/mini/data/mtgjson/AtomicCards.json"
+"$ORACLE_GEN_BIN" "$tmpdir/mini/data" \
+  --output "$tmpdir/mini/out/card-data.json" \
+  --provenance-out "$tmpdir/mini/out/card-data.provenance.json" >/dev/null
+[[ "$(jq -r '.unfiltered' "$tmpdir/mini/out/card-data.provenance.json")" == "true" ]]
+[[ "$(jq -r '.source_corpus_sha256' "$tmpdir/mini/out/card-data.provenance.json")" \
+  == "$(sha256 "$tmpdir/mini/data/mtgjson/AtomicCards.json")" ]]
+cat >"$tmpdir/mini/crates/engine/tests/tiny_scan.rs" <<'EOF'
+fn tiny_scan() {
+    let _bolt = "Lightning Bolt";
+    let _shock = "Shock";
+    let _decoy = "not a real card name";
+}
+EOF
+touch "$tmpdir/mini/crates/phase-ai/src/search.rs"
+python3 - "$tmpdir/mini" "$ROOT_DIR" <<'EOF'
+import json
+import sys
+from pathlib import Path
 
-  # Q: a matching complete export greens.
-  python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
-    --export-path "$tmpdir/complete/card-data.json" \
-    >"$tmpdir/complete/checker.out" 2>"$tmpdir/complete/checker.err"
-  grep -Fq 'covers all ' "$tmpdir/complete/checker.out"
-  fixture_unchanged \
-    || { echo "coverage-only green run modified the fixture" >&2; exit 1; }
+mini, repo = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(repo / "scripts" / "lib"))
+import fixture_shards
 
-  # R: removing one exported referenced row names it without writing shards.
-  cp -r "$ROOT_DIR/crates/engine/tests/fixtures/integration_cards" \
-    "$tmpdir/fixture-backup"
-  grep -v -F '{"key":"proud wildbonder"' \
-    "$ROOT_DIR/crates/engine/tests/fixtures/integration_cards/p.jsonl" \
-    >"$tmpdir/p.jsonl"
-  cat "$tmpdir/p.jsonl" \
-    >"$ROOT_DIR/crates/engine/tests/fixtures/integration_cards/p.jsonl"
-  set +e
-  python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
-    --export-path "$tmpdir/complete/card-data.json" \
-    >"$tmpdir/complete/stale.out" 2>"$tmpdir/complete/stale.err"
-  stale_code=$?
-  set -e
-  cp "$tmpdir/fixture-backup/p.jsonl" \
-    "$ROOT_DIR/crates/engine/tests/fixtures/integration_cards/p.jsonl"
-  fixture_unchanged \
-    || { echo "coverage-only stale run modified the fixture" >&2; exit 1; }
-  [[ "$stale_code" != 0 ]] \
-    || { echo "expected coverage-only to name the removed row" >&2; exit 1; }
-  grep -Fq 'proud wildbonder' "$tmpdir/complete/stale.err"
+export = json.loads((mini / "out" / "card-data.json").read_text(encoding="utf-8"))
+for key in ("lightning bolt", "shock"):
+    assert key in export, f"tiny export lacks {key}"
+# Mirror the checker's PARSER_BACKED_FIXTURE_CARDS: those rows must stay
+# out of the staged fixture (the checker errors if they leak in).
+fixture = {k: v for k, v in export.items()
+           if k not in ("witherbloom apprentice", "sakashima of a thousand faces")}
+fixture_shards.write_shards(
+    mini / "crates" / "engine" / "tests" / "fixtures" / "integration_cards",
+    fixture_shards.render_shards(fixture),
+)
+print(f"staged {len(fixture)} fixture rows", file=sys.stderr)
+EOF
+fixture_snapshot() {
+  (cd "$tmpdir/mini" && find crates/engine/tests/fixtures/integration_cards \
+    -type f -exec shasum -a 256 {} + | sort) >"$1"
+}
+fixture_snapshot "$tmpdir/mini-fixture.sha"
+fixture_unchanged() {
+  fixture_snapshot "$tmpdir/mini-fixture.now"
+  cmp -s "$tmpdir/mini-fixture.sha" "$tmpdir/mini-fixture.now"
+}
 
-  # S: changed export bytes with the same sidecar are a digest mismatch,
-  # not a silent acceptance. The digest is checked after the corpus, so
-  # this outcome also proves the corpus matched.
-  mkdir -p "$tmpdir/flipped"
-  cp "$tmpdir/complete/card-data.json" "$tmpdir/flipped/card-data.json"
-  cp "$tmpdir/complete/card-data.provenance.json" \
-    "$tmpdir/flipped/card-data.provenance.json"
-  python3 - "$tmpdir/flipped/card-data.json" <<'EOF'
+# Q: a matching complete export greens, writing nothing.
+PHASE_TEST_REPO_ROOT="$tmpdir/mini" python3 "$ROOT_DIR/scripts/gen-test-fixture.py" \
+  --coverage-only --export-path "$tmpdir/mini/out/card-data.json" \
+  >"$tmpdir/mini/checker.out" 2>"$tmpdir/mini/checker.err"
+grep -Fq 'covers all ' "$tmpdir/mini/checker.out"
+fixture_unchanged \
+  || { echo "coverage-only green run modified the fixture" >&2; exit 1; }
+
+# R: removing one selected row names it, and the checker leaves the
+# deliberately stale tree byte-identical (compared before and after the
+# invocation, with no restore in between).
+cp -r "$tmpdir/mini/crates/engine/tests/fixtures/integration_cards" \
+  "$tmpdir/mini-fixture-backup"
+grep -v -F '{"key":"shock"' \
+  "$tmpdir/mini/crates/engine/tests/fixtures/integration_cards/s.jsonl" \
+  >"$tmpdir/mini-s.jsonl"
+cat "$tmpdir/mini-s.jsonl" \
+  >"$tmpdir/mini/crates/engine/tests/fixtures/integration_cards/s.jsonl"
+fixture_snapshot "$tmpdir/mini-fixture-stale.sha"
+set +e
+PHASE_TEST_REPO_ROOT="$tmpdir/mini" python3 "$ROOT_DIR/scripts/gen-test-fixture.py" \
+  --coverage-only --export-path "$tmpdir/mini/out/card-data.json" \
+  >"$tmpdir/mini/stale.out" 2>"$tmpdir/mini/stale.err"
+stale_code=$?
+set -e
+fixture_snapshot "$tmpdir/mini-fixture.now"
+cmp -s "$tmpdir/mini-fixture-stale.sha" "$tmpdir/mini-fixture.now" \
+  || { echo "coverage-only stale run modified the fixture" >&2; exit 1; }
+[[ "$stale_code" != 0 ]] \
+  || { echo "expected coverage-only to name the removed row" >&2; exit 1; }
+grep -Fq 'shock' "$tmpdir/mini/stale.err"
+cp "$tmpdir/mini-fixture-backup/s.jsonl" \
+  "$tmpdir/mini/crates/engine/tests/fixtures/integration_cards/s.jsonl"
+
+# S: changed export bytes with the same sidecar are a digest mismatch,
+# not a silent acceptance. The digest is checked after the corpus, so
+# this outcome also proves the corpus matched.
+mkdir -p "$tmpdir/mini-flipped"
+cp "$tmpdir/mini/out/card-data.json" "$tmpdir/mini-flipped/card-data.json"
+cp "$tmpdir/mini/out/card-data.provenance.json" \
+  "$tmpdir/mini-flipped/card-data.provenance.json"
+python3 - "$tmpdir/mini-flipped/card-data.json" <<'EOF'
 import json
 import sys
 path = sys.argv[1]
 with open(path, encoding="utf-8") as handle:
     export = json.load(handle)
-key = next(iter(export))
-export[key]["mana_cost"] = "flipped"
+export["lightning bolt"]["mana_cost"] = "flipped"
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(export, handle)
 EOF
-  if python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
-    --export-path "$tmpdir/flipped/card-data.json" \
-    >"$tmpdir/flipped/checker.out" 2>"$tmpdir/flipped/checker.err"; then
-    echo "expected coverage-only to reject flipped export bytes" >&2
-    exit 1
-  fi
-  grep -Fq 'CARD_DATA_PROVENANCE_MISMATCH' "$tmpdir/flipped/checker.err"
-  grep -Fq 'exact card-data.json bytes' "$tmpdir/flipped/checker.err"
-  fixture_unchanged \
-    || { echo "coverage-only mismatch run modified the fixture" >&2; exit 1; }
-else
-  echo "note: skipping blocks Q-S (no data/mtgjson/AtomicCards.json to generate from)"
+if PHASE_TEST_REPO_ROOT="$tmpdir/mini" python3 "$ROOT_DIR/scripts/gen-test-fixture.py" \
+  --coverage-only --export-path "$tmpdir/mini-flipped/card-data.json" \
+  >"$tmpdir/mini-flipped/checker.out" 2>"$tmpdir/mini-flipped/checker.err"; then
+  echo "expected coverage-only to reject flipped export bytes" >&2
+  exit 1
 fi
+grep -Fq 'CARD_DATA_PROVENANCE_MISMATCH' "$tmpdir/mini-flipped/checker.err"
+grep -Fq 'exact card-data.json bytes' "$tmpdir/mini-flipped/checker.err"
+fixture_unchanged \
+  || { echo "coverage-only mismatch run modified the fixture" >&2; exit 1; }
 
 echo "card-data provenance H-S matrix: ok"
