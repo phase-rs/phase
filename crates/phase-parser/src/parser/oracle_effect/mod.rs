@@ -30531,11 +30531,20 @@ fn has_player_anaphoric_reference(lower: &str) -> bool {
     .is_some()
 }
 
-/// CR 608.2c: the possessive "their library" — a library-owner anaphor that a
-/// preceding player declaration can bind.
+/// CR 608.2c: the possessive "their library" / "their libraries" — a
+/// library-owner anaphor that a preceding player declaration can bind. The
+/// singular and plural spell the same anaphor (Mindslaver: "while they're
+/// searching their libraries"); both anchor at word boundaries on each side.
 fn has_their_library_possessive(lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(lower, |input| {
-        tag::<_, _, OracleError<'_>>("their library").parse(input)
+        let (input, _) = tag::<_, _, OracleError<'_>>("their librar").parse(input)?;
+        let (input, _) = alt((tag("y"), tag("ies"))).parse(input)?;
+        peek(alt((
+            value((), eof),
+            value((), satisfy(|c: char| !c.is_alphanumeric())),
+        )))
+        .parse(input)?;
+        Ok((input, ()))
     })
     .is_some()
 }
@@ -38383,29 +38392,6 @@ fn stamp_zone_move_actor(effect: &mut Effect, subject: &TargetFilter) {
     }
 }
 
-/// CR 608.2c: whether a subject-predicate clause acts on the subject's own
-/// library ("their library" / "their libraries"). Within one clause the
-/// possessive anaphor corefers with the clause subject by grammar, so the
-/// subject performs as the library's owner (the `LibraryPlayer` reading).
-/// The typed filters cannot see this: at subject-injection time the owner is
-/// still the unbound `ParentTarget` the scope pass has not yet rewritten,
-/// which is indistinguishable from a genuinely third-party owner (Gonti's
-/// "that opponent's library"). Word-boundary anchored on both sides.
-fn clause_names_subject_own_library(original_clause: &str) -> bool {
-    let lower = original_clause.to_lowercase();
-    nom_primitives::scan_at_word_boundaries(lower.as_str(), |i| {
-        let (i, _) = tag::<_, _, OracleError<'_>>("their librar").parse(i)?;
-        let (i, _) = alt((tag("y"), tag("ies"))).parse(i)?;
-        peek(alt((
-            value((), eof),
-            value((), satisfy(|c: char| !c.is_alphanumeric())),
-        )))
-        .parse(i)?;
-        Ok((i, ()))
-    })
-    .is_some()
-}
-
 fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, original_clause: &str) {
     // Issue #6965: no bound subject and no target means there is nothing to
     // rebind — return rather than fabricate a filter.
@@ -38533,6 +38519,8 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         // Swap's "the owner … shuffles it into their library, then exiles
         // the top card of their library" — subject and owner corefer by
         // grammar, so stamping the subject would misattribute the exile).
+        // The possessive read goes through the shared
+        // `has_their_library_possessive` recognizer.
         Effect::ExileTop {
             player,
             actor: actor @ crate::types::ability::LibraryInstructionActor::Controller,
@@ -38540,7 +38528,7 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         } if subject_names_player
             && subject_filter != TargetFilter::Controller
             && subject_filter != *player
-            && !clause_names_subject_own_library(original_clause) =>
+            && !has_their_library_possessive(&original_clause.to_lowercase()) =>
         {
             *actor = crate::types::ability::LibraryInstructionActor::Player {
                 player: subject_filter,

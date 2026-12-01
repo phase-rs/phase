@@ -25447,6 +25447,38 @@ fn gonti_night_minister_look_and_exile_face_down_fuses_to_exile_top() {
     );
 }
 
+/// CR 608.2c: Audacious Swap (verbatim) — "The owner of target
+/// nonenchantment permanent shuffles it into their library, then exiles the
+/// top card of their library." The subject acts on its OWN library ("their"),
+/// so no `Player` actor is stamped: the shared possessive recognizer keeps
+/// the library-owner reading even though the owner filter is still the
+/// unbound `ParentTarget` at injection time. Companion to the Night Minister
+/// (third-party owner, stamped) and Vulcan Mind-Meld (your library, stamped)
+/// readings.
+#[test]
+fn audacious_swap_subject_owned_library_keeps_controller_actor() {
+    let def = parse_effect_chain(
+        "Casualty 2 (As you cast this spell, you may sacrifice a creature with power 2 or greater. When you do, copy this spell and you may choose a new target for the copy.)\nThe owner of target nonenchantment permanent shuffles it into their library, then exiles the top card of their library. If it's a land card, they put it onto the battlefield. Otherwise, they may cast it without paying its mana cost.",
+        AbilityKind::Spell,
+    );
+    let exiles: Vec<_> = collect_chain_effects(&def)
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::ExileTop { .. }))
+        .collect();
+    assert_eq!(exiles.len(), 1, "one exile step, got {exiles:?}");
+    assert!(
+        matches!(
+            exiles[0],
+            Effect::ExileTop {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                ..
+            }
+        ),
+        "subject-owned library keeps the default actor, got {:?}",
+        exiles[0]
+    );
+}
+
 #[test]
 fn look_at_top_then_exile_it_face_down_rewrites_dig_to_exile_top() {
     let def = parse_effect_chain(

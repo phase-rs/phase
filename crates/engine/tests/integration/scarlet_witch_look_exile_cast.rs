@@ -12,7 +12,9 @@
 //! resolution, CR 608.2g) is a separate pre-existing defect, still open.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
+use engine::types::ability::{CastingPermission, ExileGrantCostProvenance};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{ExileLinkKind, WaitingFor};
 use engine::types::phase::Phase;
@@ -20,6 +22,7 @@ use engine::types::zones::Zone;
 use engine::types::ObjectId;
 
 use super::rules::run_combat;
+use crate::support::shared_card_db;
 
 const SCARLET_ORACLE: &str = "Flying\nWhenever Scarlet Witch deals combat damage to a player, look at the top two cards of your library, then exile them face down. Then you may cast a Hero or noncreature spell from among cards exiled with Scarlet Witch without paying its mana cost.";
 
@@ -112,6 +115,102 @@ fn scarlet_witch_exile_keeps_controller_look_but_hides_from_opponent() {
         assert!(
             !opponent_view.objects[id].display_visible_to_viewer,
             "opponent cannot examine the exiled cards"
+        );
+    }
+}
+
+/// F1: on Scarlet Witch's FIRST unblocked hit the two just-exiled spells must
+/// reach the accepted cast path through the conceal step, even though the
+/// linked pile starts empty.
+///
+/// CR 406.3b: "A player may cast such a spell only if they are allowed to
+/// look at the face-down card in exile and if the resulting spell has the
+/// specified qualities." Real Lightning Bolt + Shock (noncreature spells)
+/// sit atop the controller's library. Under the standing
+/// `PER_OBJECT_LINGERING` driver (F2, still open) "reach" means the accept
+/// writes the without-paying grant on each of them — this test accepts and
+/// asserts both grants, not a resolution-time selection (which F2 covers).
+/// Concealment emits no zone moves, so a fix that only preserves the ledger
+/// or the pile read — but not the current resolution's exile batch — leaves
+/// both grants missing and fails here.
+#[test]
+fn scarlet_witch_first_hit_accept_grants_both_exiled_spells() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Library, db);
+    let scarlet = scenario
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Precondition: first hit — nothing exiled with Scarlet Witch yet.
+    assert!(
+        runner
+            .state()
+            .exile_links
+            .iter()
+            .all(|link| link.source_id != scarlet),
+        "the linked pile starts empty on the first hit"
+    );
+
+    run_combat(&mut runner, vec![scarlet], vec![]);
+    let mut accepted = 0;
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order: Vec<usize> = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("order triggers");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                accepted += 1;
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the cast");
+            }
+            other => panic!("unexpected prompt while driving Scarlet's trigger: {other:?}"),
+        }
+    }
+    assert_eq!(accepted, 1, "the optional cast was offered exactly once");
+
+    let state = runner.state();
+    for id in [bolt, shock] {
+        assert_eq!(
+            state.objects[&id].zone,
+            Zone::Exile,
+            "both top cards are exiled"
+        );
+        assert!(
+            state.objects[&id].face_down,
+            "exiled cards are face down (CR 406.3)"
+        );
+        assert!(
+            state.objects[&id]
+                .casting_permissions
+                .iter()
+                .any(|permission| matches!(
+                    permission,
+                    CastingPermission::ExileWithAltCost {
+                        cost_provenance: ExileGrantCostProvenance::Alternative,
+                        granted_to: Some(grantee),
+                        source_id: Some(source),
+                        ..
+                    } if *grantee == P0 && *source == scarlet
+                )),
+            "the accepted cast grants the without-paying permission (CR 406.3b)"
         );
     }
 }

@@ -2498,6 +2498,13 @@ fn gonti_damage_trigger_exile_actor_is_the_damaging_creatures_controller() {
 /// CR 608.2c: the dealer-anaphor rebind stops at a player-chosen object
 /// target — past that boundary, "its controller" denotes the chosen object,
 /// not the triggering source, so `ParentTargetController` stays.
+///
+/// Synthetic combination (no printed card pairs a damage trigger, an object
+/// removal, and a look-and-exile tail): the target boundary mirrors Aberrant
+/// ("Whenever this creature deals combat damage to a player, destroy target
+/// artifact or enchantment that player controls") and the look-and-exile
+/// clause mirrors Night Minister ("its controller looks at the top card of
+/// that opponent's library and exiles it face down").
 #[test]
 fn dealer_anaphor_rebind_stops_at_chosen_object_target() {
     let parsed = crate::parser::oracle::parse_oracle_text(
