@@ -1042,6 +1042,34 @@ fn copied_cloak_trigger_uses_copy_controller_and_may_keep_original_target() {
                 target: (!keep_original).then_some(TargetRef::Player(P0)),
             })
             .expect("retarget to Alice or keep Dana");
+        // CR 707.10c: Keep preserves Dana even when she is illegal for Bob.
+        // Inspect stored declarations before either trigger can resolve.
+        let copied_entry = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.id == copy)
+            .unwrap();
+        let StackEntryKind::TriggeredAbility { ability, .. } = &copied_entry.kind else {
+            panic!("copy must remain a triggered ability");
+        };
+        assert_eq!(
+            engine::game::ability_utils::declared_targets_in_chain(ability).first(),
+            Some(&TargetRef::Player(if keep_original { dana } else { P0 })),
+        );
+        let original_entry = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.id == original)
+            .unwrap();
+        let StackEntryKind::TriggeredAbility { ability, .. } = &original_entry.kind else {
+            panic!("original must remain a triggered ability");
+        };
+        assert_eq!(
+            engine::game::ability_utils::declared_targets_in_chain(ability).first(),
+            Some(&TargetRef::Player(dana)),
+        );
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
@@ -1086,6 +1114,318 @@ fn copied_cloak_trigger_uses_copy_controller_and_may_keep_original_target() {
         assert_settled(&runner);
         assert_eq!(zone_of(&runner, cloak), Zone::Battlefield);
     }
+}
+
+#[test]
+fn copied_cloak_trigger_retargets_reveal_and_hand_exile_in_free_for_all() {
+    let dana = PlayerId(2);
+    // Fresh games: interactive accept, automatic accept, decline, empty hand,
+    // and Keep. Dana remains a legal opponent of Bob in every game.
+    for (alice_cards, accept, keep_original) in [
+        (2, true, false),
+        (1, true, false),
+        (2, false, false),
+        (0, true, false),
+        (2, false, true),
+    ] {
+        let db = shared_card_db().expect("the committed integration card fixture is required");
+        let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 11479);
+        scenario.at_phase(Phase::PreCombatMain);
+        fund_protection_board(&mut scenario, &[P0, P1, dana]);
+        let cloak = scenario.add_real_card(P0, "Cloak and Dagger, Entwined", Zone::Hand, db);
+        let favor = scenario.add_real_card(P1, "Return the Favor", Zone::Hand, db);
+        let alice_hand: Vec<_> = (0..alice_cards)
+            .map(|_| scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db))
+            .collect();
+        // In the empty case the hand is genuinely empty, not merely land-only.
+        let land = (alice_cards != 0).then(|| scenario.add_real_card(P0, "Plains", Zone::Hand, db));
+        let dana_hand = scenario.add_real_card(dana, "Lightning Bolt", Zone::Hand, db);
+        let bob_hand = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+        let mut runner = scenario.build();
+        let execute = runner.state().objects[&cloak]
+            .trigger_definitions
+            .iter_all()
+            .next()
+            .expect("loaded Cloak ETB")
+            .definition
+            .execute
+            .as_deref()
+            .expect("loaded Cloak ETB execute");
+        assert_definition_supported(execute);
+        announce_cloak(&mut runner, cloak, P0);
+        omit_cloak_creature(&mut runner, dana);
+        let original = runner.state().stack.last().expect("original ETB").id;
+        let original_ability = runner.state().stack.last().unwrap().ability().unwrap();
+        assert_eq!(original_ability.targets, vec![TargetRef::Player(dana)]);
+        assert_eq!(
+            original_ability.sub_ability.as_deref().unwrap().targets,
+            vec![TargetRef::Player(dana)],
+        );
+        cast_copy_mode(&mut runner, favor, original, P1);
+        let WaitingFor::CopyRetarget {
+            player,
+            copy_id,
+            target_slots,
+            current_slot,
+            can_keep_rest,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected copy retarget");
+        };
+        assert_eq!(*player, P1);
+        assert_eq!(*current_slot, 0);
+        assert_eq!(target_slots.len(), 1);
+        assert_eq!(target_slots[0].current, Some(TargetRef::Player(dana)));
+        assert!(target_slots[0].address.is_some());
+        assert!(target_slots[0].can_keep && *can_keep_rest);
+        assert!(target_slots[0]
+            .legal_alternatives
+            .contains(&TargetRef::Player(P0)));
+        assert!(engine::game::players::is_opponent(runner.state(), P1, dana));
+        assert!(engine::game::players::is_opponent(runner.state(), P1, P0));
+        let copy = *copy_id;
+        runner
+            .act(GameAction::ChooseTarget {
+                target: (!keep_original).then_some(TargetRef::Player(P0)),
+            })
+            .expect("retarget to Alice or keep Dana");
+        let expected_player = if keep_original { dana } else { P0 };
+        for (id, controller, head) in [(copy, P1, expected_player), (original, P0, dana)] {
+            let entry = runner
+                .state()
+                .stack
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap();
+            assert_eq!(entry.source_id, cloak);
+            assert_eq!(entry.controller, controller);
+            let StackEntryKind::TriggeredAbility { ability, .. } = &entry.kind else {
+                panic!("Cloak carrier must be a trigger");
+            };
+            assert_eq!(ability.controller, controller);
+            assert_eq!(
+                engine::game::ability_utils::declared_targets_in_chain(ability).first(),
+                Some(&TargetRef::Player(head)),
+            );
+            // Deliberately preserve the hostile stale companion, not a repaired vector.
+            assert_eq!(
+                ability.sub_ability.as_deref().unwrap().targets,
+                vec![TargetRef::Player(dana)],
+            );
+        }
+        let expected_hand: Vec<_> = runner
+            .state()
+            .players
+            .iter()
+            .find(|player| player.id == expected_player)
+            .unwrap()
+            .hand
+            .iter()
+            .copied()
+            .collect();
+        let mut copy_events = Vec::new();
+        for _ in 0..32 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+                || !runner.state().stack.iter().any(|entry| entry.id == copy)
+            {
+                break;
+            }
+            copy_events.extend(runner.pass_holding_team().expect("resolve copied trigger"));
+        }
+        let reveals: Vec<_> = copy_events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CardsRevealed {
+                    player, card_ids, ..
+                } => Some((*player, card_ids.clone())),
+                _ => None,
+            })
+            .collect();
+        // CR 707.10c + CR 608.2c: the copy reads its decided opponent,
+        // never the still-legal copied companion or another same-source entry.
+        if expected_hand.is_empty() {
+            assert!(reveals.is_empty());
+        } else {
+            assert_eq!(reveals, vec![(expected_player, expected_hand.clone())]);
+            for viewer in [P0, P1, dana] {
+                let view =
+                    engine::game::visibility::filter_state_for_viewer(runner.state(), viewer);
+                for id in &expected_hand {
+                    assert_eq!(view.objects[id].name, runner.state().objects[id].name);
+                }
+            }
+        }
+        assert!(runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == original));
+        if !keep_original {
+            assert!(!runner.state().public_revealed_cards.contains(&dana_hand));
+        }
+        assert!(!runner.state().public_revealed_cards.contains(&bob_hand));
+
+        if expected_hand.is_empty() {
+            // Empty feasibility may skip the optional prompt. If offered, it
+            // must still complete without finding Dana's nonempty hand.
+            match runner.state().waiting_for {
+                WaitingFor::OptionalEffectChoice { player, .. } => {
+                    assert_eq!(player, P1);
+                    runner
+                        .act(GameAction::DecideOptionalEffect { accept: true })
+                        .unwrap();
+                }
+                WaitingFor::Priority { .. } => {}
+                ref other => panic!("unexpected empty-hand state: {other:?}"),
+            }
+        } else {
+            let WaitingFor::OptionalEffectChoice { player, .. } = runner.state().waiting_for else {
+                panic!(
+                    "copy must offer its optional exile: {:?}",
+                    runner.state().waiting_for
+                );
+            };
+            assert_eq!(player, P1);
+            runner
+                .act(GameAction::DecideOptionalEffect { accept })
+                .unwrap();
+            if accept {
+                if alice_cards == 2 {
+                    let WaitingFor::EffectZoneChoice {
+                        player,
+                        cards,
+                        destination,
+                        duration,
+                        ..
+                    } = &runner.state().waiting_for
+                    else {
+                        panic!("two Alice Bolts must require a card choice");
+                    };
+                    assert_eq!(*player, P1);
+                    assert_eq!(*destination, Some(Zone::Exile));
+                    assert_eq!(*duration, Some(Duration::UntilHostLeavesPlay));
+                    let mut actual = cards.clone();
+                    let mut expected = alice_hand.clone();
+                    actual.sort();
+                    expected.sort();
+                    assert_eq!(actual, expected, "only Alice's two nonland occurrences");
+                    let before = runner.state().waiting_for.clone();
+                    assert!(runner
+                        .act(GameAction::SelectCards {
+                            cards: vec![dana_hand]
+                        })
+                        .is_err());
+                    assert_eq!(runner.state().waiting_for, before);
+                    runner
+                        .act(GameAction::SelectCards {
+                            cards: vec![alice_hand[0]],
+                        })
+                        .unwrap();
+                }
+                assert_eq!(zone_of(&runner, alice_hand[0]), Zone::Exile);
+                assert!(runner.state().exile_links.iter().any(|link| {
+                    link.exiled_id == alice_hand[0]
+                        && link.source_id == cloak
+                        && link.kind
+                            == ExileLinkKind::UntilSourceLeaves {
+                                return_zone: Zone::Hand,
+                            }
+                }));
+            }
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(!runner.state().stack.iter().any(|entry| entry.id == copy));
+        assert!(runner.state().active_ability_continuation().is_none());
+        for (index, id) in alice_hand.iter().enumerate() {
+            let exiled = accept && !keep_original && index == 0;
+            assert_eq!(
+                zone_of(&runner, *id),
+                if exiled { Zone::Exile } else { Zone::Hand }
+            );
+        }
+        if let Some(land) = land {
+            assert_eq!(zone_of(&runner, land), Zone::Hand);
+        }
+        assert_eq!(zone_of(&runner, dana_hand), Zone::Hand);
+        assert_eq!(zone_of(&runner, bob_hand), Zone::Hand);
+
+        // Positive later Dana reveal proves the earlier negative's boundary.
+        let mut original_events = Vec::new();
+        for _ in 0..32 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            original_events.extend(
+                runner
+                    .pass_holding_team()
+                    .expect("resolve original trigger"),
+            );
+        }
+        let original_reveals: Vec<_> = original_events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CardsRevealed {
+                    player, card_ids, ..
+                } => Some((*player, card_ids.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(original_reveals, vec![(dana, vec![dana_hand])]);
+        let WaitingFor::OptionalEffectChoice { player, .. } = runner.state().waiting_for else {
+            panic!("original must offer Dana's exile");
+        };
+        assert_eq!(player, P0);
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .unwrap();
+        assert_settled(&runner);
+        assert!(runner.state().active_ability_continuation().is_none());
+        assert_eq!(zone_of(&runner, dana_hand), Zone::Hand);
+    }
+}
+
+#[test]
+fn full_card_empty_hand_still_exiles_and_returns_the_chosen_creature() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund_protection_board(&mut scenario, &[P0, P1]);
+    let cloak = scenario.add_real_card(P0, "Cloak and Dagger, Entwined", Zone::Hand, db);
+    let bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    let mut runner = scenario.build();
+    assert!(runner.state().players[1].hand.is_empty());
+    runner
+        .cast(cloak)
+        .target_player(P1)
+        .target_object(bear)
+        .accept_optional()
+        .resolve();
+    // CR 608.2c: the chosen-creature alternative does not depend on a nonempty hand.
+    assert_eq!(zone_of(&runner, bear), Zone::Exile);
+    assert!(runner.state().exile_links.iter().any(|link| {
+        link.source_id == cloak
+            && link.exiled_id == bear
+            && link.kind
+                == ExileLinkKind::UntilSourceLeaves {
+                    return_zone: Zone::Battlefield,
+                }
+    }));
+    assert_settled(&runner);
+    runner.cast(murder).target_object(cloak).resolve();
+    assert_eq!(zone_of(&runner, cloak), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, bear), Zone::Battlefield);
+    assert!(!runner
+        .state()
+        .exile_links
+        .iter()
+        .any(|link| link.exiled_id == bear));
+    assert_settled(&runner);
+    assert!(runner.state().active_ability_continuation().is_none());
 }
 
 #[test]
