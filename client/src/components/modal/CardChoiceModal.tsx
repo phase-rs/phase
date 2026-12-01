@@ -71,6 +71,7 @@ import {
   RevealUntilBottomOrderModal,
   ScryModal,
   ArrangePlanarDeckTopModal,
+  LibraryTopArrangementModal,
   SurveilModal,
 } from "./cardChoice/libraryModals.tsx";
 import {
@@ -183,6 +184,14 @@ export function CardChoiceModal() {
   if (!waitingFor) return null;
 
   switch (waitingFor.type) {
+    case "LibraryTopArrangement":
+      if (!canActForWaitingState) return null;
+      return (
+        <LibraryTopArrangementModal
+          key={JSON.stringify(waitingFor.data)}
+          data={waitingFor.data}
+        />
+      );
     case "ScryChoice":
       if (!canActForWaitingState) return null;
       return (
