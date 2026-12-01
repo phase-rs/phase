@@ -223,8 +223,9 @@ grep -Fq 'attest an unfiltered export' "$tmpdir/stripped/checker.err"
 # staged into the miniature repo (mirroring fixture_shards_tests.py) and
 # the staged copy is invoked, so the checker's script-relative root
 # resolves inside the miniature layout with no test-only redirect in the
-# script itself. Nothing outside $tmpdir is read for inputs or written at
-# any point, so interrupting the test cannot touch the checkout.
+# script itself. Q-S stage checked-in inputs (the CLI and its shared module)
+# from the checkout and keep every fixture write inside the temporary layout,
+# so interrupting the test cannot touch the checkout.
 mkdir -p "$tmpdir/mini/data/mtgjson" "$tmpdir/mini/out"
 mkdir -p "$tmpdir/mini/crates/engine/tests" "$tmpdir/mini/crates/engine/src"
 mkdir -p "$tmpdir/mini/crates/phase-parser/src" "$tmpdir/mini/crates/phase-ai/src"
