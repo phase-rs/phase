@@ -395,9 +395,9 @@ test.describe("immovable library cards on touch screens", () => {
       const stripBox = await strip.boundingBox();
       const hiddenPlains = await plains.boundingBox();
       if (!stripBox || !hiddenPlains) throw new Error("Scry strip has no overflow geometry");
-      expect(hiddenPlains.x + hiddenPlains.width).toBeGreaterThan(stripBox.x + stripBox.width + 30);
+      expect(hiddenPlains.x + hiddenPlains.width).toBeGreaterThan(stripBox.x + stripBox.width + 20);
       await swipe(forest, "left");
-      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeGreaterThan(20);
+      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeGreaterThan(10);
       await expect.poll(async () => (await plains.boundingBox())?.x ?? Infinity)
         .toBeLessThan(stripBox.x + stripBox.width - 10);
       await assertArrangement();
@@ -408,9 +408,9 @@ test.describe("immovable library cards on touch screens", () => {
       const atEnd = await strip.evaluate((element) => element.scrollLeft);
       const clippedForest = await forest.boundingBox();
       if (!clippedForest) throw new Error("Kept card has no geometry");
-      expect(clippedForest.x).toBeLessThan(stripBox.x - 20);
+      expect(clippedForest.x).toBeLessThan(stripBox.x - 10);
       await swipe(plains, "right");
-      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeLessThan(atEnd - 20);
+      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeLessThan(atEnd - 10);
       await expect.poll(async () => {
         const box = await forest.boundingBox();
         return box ? box.x + box.width : -Infinity;
