@@ -255,9 +255,7 @@ describe("DamageAssignmentModal", () => {
           expect(screen.getByText(/Remaining: 1/)).toBeInTheDocument();
         }
         fireEvent.click(screen.getByRole("radio", { name: modeLabels.AsThoughUnblocked }));
-        if (board === "lastBlockerGone") {
-          expect(screen.getByRole("heading", { name: "Assign 2 Combat Damage" })).toBeInTheDocument();
-        }
+        expect(screen.getByRole("heading", { name: "Assign Damage" })).toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "+" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: lethalFirstTitle })).not.toBeInTheDocument();
         expect(screen.queryByText(/Remaining:/)).not.toBeInTheDocument();
@@ -360,9 +358,36 @@ describe("DamageAssignmentModal", () => {
       expect(screen.getByRole("heading", { name: "No Combat Damage to Assign" })).toBeInTheDocument();
       expect(button("Assign Damage")).toBeEnabled();
       fireEvent.click(screen.getByRole("radio", { name: modeLabels.AsThoughUnblocked }));
-      expect(screen.getByRole("heading", { name: "Assign 2 Combat Damage" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Assign Damage" })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("radio", { name: modeLabels.Normal }));
       confirmDamage([]);
+    });
+
+    it("offers a quantity-neutral bypass when the attacked planeswalker leaves combat", () => {
+      setObjects([creature(10, "Lone Wolf", 2, 2), creature(20, "Beast", 3, 3)], 2);
+      render(<DamageAssignmentModal data={{
+        player: 0,
+        attacker_id: 10,
+        total_damage: 2,
+        blockers: [{ blocker_id: 20, lethal_minimum: 3 }],
+        assignment_modes: ["Normal", "AsThoughUnblocked"],
+        trample: null,
+        defending_player: 1,
+        attack_target: planeswalkerTarget,
+      }} />);
+
+      expect(screen.getByRole("heading", { name: "Assign 2 Combat Damage" })).toBeInTheDocument();
+      expect(button("Assign Damage")).toBeDisabled();
+      fireEvent.click(button("Assign the remaining 2 damage to Beast"));
+      expect(button("Assign Damage")).toBeEnabled();
+
+      fireEvent.click(screen.getByRole("radio", { name: modeLabels.AsThoughUnblocked }));
+      expect(screen.getByRole("heading", { name: "Assign Damage" })).toBeInTheDocument();
+      fireEvent.click(button("Assign Damage"));
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
+        type: "AssignCombatDamage",
+        data: { mode: "AsThoughUnblocked", assignments: [], trample_damage: 0, controller_damage: 0 },
+      });
     });
 
     it("requires the engine's total to confirm an ordinary split", () => {

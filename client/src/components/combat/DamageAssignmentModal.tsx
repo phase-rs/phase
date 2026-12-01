@@ -150,7 +150,6 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
       ? t("combat.attackTargetTrample", { name: getName(attackTarget.data) })
       : t("combat.defendingPlayerTrample");
   const controllerLabel = t("combat.pwControllerTrample");
-  const modeTotal = mode === "AsThoughUnblocked" ? data.total_damage : normalTotal;
 
   const setAmount = useCallback((index: number, value: number) => {
     setAmounts((prev) => {
@@ -182,9 +181,9 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
     <ChoiceOverlay
       title={mode === "Normal" && normalTotal === 0
         ? t("combat.noDamageToAssignTitle")
-        : modeTotal === undefined
+        : mode === "AsThoughUnblocked" || normalTotal === undefined
           ? t("combat.assignDamageButton")
-          : t("combat.assignDamageTitle", { amount: modeTotal })}
+          : t("combat.assignDamageTitle", { amount: normalTotal })}
       subtitle={showSplit
         ? t("combat.assignDamageSubtitle", { name: getName(data.attacker_id), remaining })
         : getName(data.attacker_id)}
