@@ -319,6 +319,21 @@ fn death_trigger_grants_adventure(creature: &str, adventure: &str, instant: bool
     assert!(!offers_cast(&runner, same_name));
     assert_eq!(runner.state().objects[&card].trigger_definitions.len(), 1);
     let trigger_id = sacrifice(&mut runner, feeder, card);
+    if instant {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert!(offers_cast(&runner, stack_test));
+        assert!(
+            !offers_cast(&runner, card),
+            "{creature}'s Adventure should be unavailable while its death trigger is on the stack"
+        );
+        let mut before_resolution = GameRunner::from_state(runner.state().clone());
+        assert!(before_resolution
+            .act(cast_action(&before_resolution, card))
+            .is_err());
+    }
     let mut moved_before_grant = GameRunner::from_state(runner.state().clone());
     let prompted_before_fix = resolve_death_trigger(&mut runner, card, trigger_id);
     assert!(
