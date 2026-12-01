@@ -305,6 +305,7 @@ mod god_pharaohs_gift_second_instance_2350;
 mod golbez_artifact_count_scope_8751;
 mod gollum_scheming_guide_card_predicate_guess;
 mod gonti_lord_of_luxury_exiles_dug_card;
+mod gonti_night_minister_exiler;
 mod good_king_mog_xii_chapter_iv_588;
 mod goreclaw_power_gated_cost_reduction;
 mod gourmands_talent_turn_scoped_food_grant;

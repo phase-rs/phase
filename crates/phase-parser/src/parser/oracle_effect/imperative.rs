@@ -20021,6 +20021,28 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.multi_target = Some(multi_target);
             clause
         }
+        // CR 406.3: the fused subject look-then-exile ("Target opponent looks
+        // at the top card of your library, then exiles it face down", Vulcan
+        // Mind-Meld) keeps the looker's look via a conceal on the
+        // just-published set, mirroring the Dig-rewrite path. The grantee is
+        // the recorded exiler (the named subject here).
+        ImperativeFamilyAst::Structured(ImperativeAst::SearchCreation(
+            ast @ SearchCreationImperativeAst::ExileTopLookedAt {
+                face_down: true, ..
+            },
+        )) => {
+            let mut clause = parsed_clause(lower_search_and_creation_ast(ast));
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::HideawayConceal {
+                    target: TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                    grantee: Some(crate::types::ability::PermissionGrantee::ObjectExiler),
+                },
+            )));
+            clause
+        }
         // All other arms produce a bare Effect with no sub_ability chain.
         other => parsed_clause(lower_imperative_family_effect(other)),
     }

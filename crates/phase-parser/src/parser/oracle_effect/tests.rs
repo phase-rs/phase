@@ -25383,6 +25383,9 @@ fn exile_top_target_players_library_singular() {
 /// `Effect::ExileTop` so the card actually leaves the library (issue #1316).
 /// Building-block coverage independent of any trigger context — a bare chain
 /// resolves "that player's library" to `ParentTarget`.
+/// CR 608.2c: the named subject ("its controller") is neither the controller
+/// nor the library's owner, so it performs the exile — the actor is the
+/// subject, not the controller default.
 #[test]
 fn gonti_night_minister_look_and_exile_face_down_fuses_to_exile_top() {
     let def = parse_effect_chain(
@@ -25397,16 +25400,33 @@ fn gonti_night_minister_look_and_exile_face_down_fuses_to_exile_top() {
                 count: QuantityExpr::Fixed { value: 1 },
                 position: LibraryPosition::Top,
                 face_down: true,
-                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                actor: crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::ParentTargetController,
+                },
             }
         ),
         "expected fused look-and-exile to lower to ExileTop, got {:?}",
         def.effect
     );
-    let grant = def
+    let conceal = def
         .sub_ability
         .as_ref()
-        .expect("impulse-play grant must chain after exile");
+        .expect("the look conceal must chain after the exile");
+    assert!(
+        matches!(
+            &*conceal.effect,
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { id },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            } if id == &TrackedSetId(0)
+        ),
+        "conceal binds the just-published set, got {:?}",
+        conceal.effect
+    );
+    let grant = conceal
+        .sub_ability
+        .as_ref()
+        .expect("impulse-play grant must chain after the conceal");
     assert!(
         matches!(
             &*grant.effect,
@@ -25424,6 +25444,38 @@ fn gonti_night_minister_look_and_exile_face_down_fuses_to_exile_top() {
         ),
         "expected PlayFromExile grant on tracked set with any-mana permission, got {:?}",
         grant.effect
+    );
+}
+
+/// CR 608.2c: Audacious Swap (verbatim) — "The owner of target
+/// nonenchantment permanent shuffles it into their library, then exiles the
+/// top card of their library." The subject acts on its OWN library ("their"),
+/// so no `Player` actor is stamped: the shared possessive recognizer keeps
+/// the library-owner reading even though the owner filter is still the
+/// unbound `ParentTarget` at injection time. Companion to the Night Minister
+/// (third-party owner, stamped) and Vulcan Mind-Meld (your library, stamped)
+/// readings.
+#[test]
+fn audacious_swap_subject_owned_library_keeps_controller_actor() {
+    let def = parse_effect_chain(
+        "Casualty 2 (As you cast this spell, you may sacrifice a creature with power 2 or greater. When you do, copy this spell and you may choose a new target for the copy.)\nThe owner of target nonenchantment permanent shuffles it into their library, then exiles the top card of their library. If it's a land card, they put it onto the battlefield. Otherwise, they may cast it without paying its mana cost.",
+        AbilityKind::Spell,
+    );
+    let exiles: Vec<_> = collect_chain_effects(&def)
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::ExileTop { .. }))
+        .collect();
+    assert_eq!(exiles.len(), 1, "one exile step, got {exiles:?}");
+    assert!(
+        matches!(
+            exiles[0],
+            Effect::ExileTop {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                ..
+            }
+        ),
+        "subject-owned library keeps the default actor, got {:?}",
+        exiles[0]
     );
 }
 
@@ -25472,10 +25524,25 @@ fn exile_then_play_from_exile_grant_binds_to_tracked_set() {
         "Expected a face-down ExileTop head, got {:?}",
         def.effect
     );
-    let grant = def
+    let conceal = def
         .sub_ability
         .as_ref()
-        .expect("the impulse-play grant must chain after the exile");
+        .expect("the look conceal must chain after the exile");
+    assert!(
+        matches!(
+            &*conceal.effect,
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { id },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            } if id == &TrackedSetId(0)
+        ),
+        "conceal binds the just-published set, got {:?}",
+        conceal.effect
+    );
+    let grant = conceal
+        .sub_ability
+        .as_ref()
+        .expect("the impulse-play grant must chain after the conceal");
     assert!(
         matches!(
             &*grant.effect,
@@ -108692,9 +108759,11 @@ fn put_those_cards_into_the_graveyard_after_a_look_reads_the_library() {
 
 /// SHAPE (Vulcan Mind-Meld, verbatim): CR 608.2c + CR 115.1 — the targeted
 /// subject performs the exile from the caster's library; "their library" binds
-/// to that declared player; CR 406.3a — each exiled card's grant binds to its
-/// exiling player; CR 609.4b — the standalone "this way" concession folds onto
-/// that grant.
+/// to that declared player; CR 406.3 — each look-then-exile fold keeps its
+/// look via a conceal on the just-published set, granted to the recorded
+/// exiler (the subject for sentence one, the controller for sentence two);
+/// CR 406.3a — each exiled card's play grant binds to its exiling player;
+/// CR 609.4b — the standalone "this way" concession folds onto that grant.
 #[test]
 fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
     let chain = parse_effect_chain(
@@ -108711,7 +108780,7 @@ fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
             .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
         "{effects:?}"
     );
-    assert_eq!(effects.len(), 3, "{effects:?}");
+    assert_eq!(effects.len(), 5, "{effects:?}");
     assert!(
         matches!(
             effects[0],
@@ -108735,6 +108804,17 @@ fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
     assert!(
         matches!(
             effects[1],
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { .. },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            }
+        ),
+        "{:?}",
+        effects[1]
+    );
+    assert!(
+        matches!(
+            effects[2],
             Effect::ExileTop {
                 player: TargetFilter::DeclaredPlayer { .. },
                 count: QuantityExpr::Fixed { value: 2 },
@@ -108744,11 +108824,22 @@ fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
             }
         ),
         "{:?}",
-        effects[1]
+        effects[2]
     );
     assert!(
         matches!(
-            effects[2],
+            effects[3],
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { .. },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            }
+        ),
+        "{:?}",
+        effects[3]
+    );
+    assert!(
+        matches!(
+            effects[4],
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
                     mode: Play,
@@ -108761,12 +108852,14 @@ fn vulcan_mind_meld_parses_subject_exiles_and_exiler_grant() {
             }
         ),
         "{:?}",
-        effects[2]
+        effects[4]
     );
     assert!(chain.repeat_for.is_none());
     assert!(chain
         .sub_ability
         .as_deref()
+        .and_then(|sub| sub.sub_ability.as_deref())
+        .and_then(|sub| sub.sub_ability.as_deref())
         .and_then(|sub| sub.sub_ability.as_deref())
         .is_some_and(|grant| grant.repeat_for.is_none()));
 }
@@ -108797,7 +108890,17 @@ fn fused_subject_look_exile_preserves_or_rejects_the_complete_instruction() {
             ..
         }
     ));
-    assert!(printed.sub_ability.is_none());
+    let conceal = printed
+        .sub_ability
+        .as_ref()
+        .expect("the fused look-exile keeps the look via a conceal");
+    assert!(matches!(
+        conceal.effect.as_ref(),
+        Effect::HideawayConceal {
+            target: TargetFilter::TrackedSet { id },
+            grantee: Some(PermissionGrantee::ObjectExiler),
+        } if id == &TrackedSetId(0)
+    ));
 
     // Structural synthetic fixture, not a claimed printed card or counter feature.
     let fragment = "looks at the top card of your library, then exiles it face down with a hatching counter on it";

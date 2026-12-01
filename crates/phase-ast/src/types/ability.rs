@@ -25650,11 +25650,15 @@ pub enum Effect {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
     },
-    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card
-    /// face down and link it to the source in the `exile_links` pool. Chained as
+    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card(s)
+    /// face down and link them to the source in the `exile_links` pool. Chained as
     /// a `sub_ability` after the `Effect::Dig` of a Hideaway ETB ability
     /// (`database/hideaway.rs`); `target` is `ParentTarget` (the card the Dig
-    /// continuation exiled), never announced. Resolver: `game/effects/hideaway.rs`.
+    /// continuation exiled), never announced. After a look-then-exile-all
+    /// `Effect::ExileTop` rewrite the same step targets the just-published set
+    /// (`TrackedSetId(0)` sentinel — ExileTop publishes a set but binds no
+    /// targets) to keep the CR 406.3 look the rewrite erased. Resolver:
+    /// `game/effects/hideaway.rs`.
     HideawayConceal {
         #[serde(default = "default_target_filter_parent")]
         target: TargetFilter,
@@ -32520,6 +32524,14 @@ impl TargetFilter {
                 | TargetFilter::TriggeringSpellOwner
                 | TargetFilter::TriggeringPlayer
                 | TargetFilter::TriggeringSource
+                // CR 603.2 + CR 115.1: the controller of the object that caused
+                // the trigger is read from the triggering event at resolution,
+                // never announced as a target. Without this arm the targeting
+                // layer builds a slot for it, finds zero legal candidates
+                // (there is no such player to choose while the trigger goes on
+                // the stack) and removes the whole ability for lack of a legal
+                // target before it can resolve.
+                | TargetFilter::TriggeringSourceController
                 | TargetFilter::EventTarget
                 | TargetFilter::DefendingPlayer { .. }
                 // CR 506.3 + CR 115.10a: read from combat at resolution, never declared.

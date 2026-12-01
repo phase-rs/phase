@@ -299,6 +299,7 @@ mod reveal_until_that_many;
 mod reviving_vapors_hand_and_rest;
 mod ring_equipped_creature_color_condition;
 mod rules;
+mod scarlet_witch_look_exile_cast;
 mod screaming_nemesis_combat_damage_multi_trigger;
 mod self_exile_cast_permission;
 mod seven_of_nine_differently_named_lands;
