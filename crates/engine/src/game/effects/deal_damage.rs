@@ -4844,7 +4844,7 @@ fn resolve_all_portions(
     //   incarnation at the same `ObjectId`, e.g., Cloudshift before Arcbond's
     //   delayed trigger resolves), attach the departed incarnation's exact
     //   `TriggerSourceContext` (keeping `recipient_id = None`) so
-    //   `source_is_current_object` observes `TriggerSourceRead::Departed` and
+    //   `source_is_current_object` observes `TriggerSourceRead::Latched` and
     //   does NOT wrongly exclude the newly returned object.
     let live_matches_damage_source = state.objects.get(&ctx.source_id).is_some_and(|obj| {
         ctx.source_incarnation
