@@ -61,6 +61,7 @@ use super::engine_payment_choices;
 use super::engine_priority;
 use super::engine_replacement;
 use super::engine_resolution_choices;
+use super::engine_resolution_choices::ResolutionChoiceOutcome;
 use super::engine_stack;
 use super::interaction;
 use super::keywords;
@@ -12513,6 +12514,39 @@ fn team_priority_action_owner(
     }
 }
 
+/// CR 603.2 + CR 603.3: An answer's returned wait owns the exit. Construction
+/// already has a placed batch, and staged payment retains its own action buffer.
+fn settle_paused_resolution_choice_observers(
+    state: &mut GameState,
+    input_wait: &WaitingFor,
+    waiting_for: &WaitingFor,
+    events: &mut Vec<GameEvent>,
+    event_start: usize,
+) {
+    if matches!(
+        waiting_for,
+        WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+    ) || state.game_end.is_some()
+        || state.payment_transaction.is_some()
+        || state.payment_transaction_replay
+    {
+        return;
+    }
+    state.waiting_for = waiting_for.clone();
+    // CR 614.12a: The reveal-land answer is a child of its entry's owner.
+    if matches!(
+        input_wait,
+        WaitingFor::RevealChoice {
+            decline_runs_continuation: true,
+            ..
+        }
+    ) {
+        triggers::park_entry_observer_triggers_if_paused(state, events, event_start);
+    } else {
+        triggers::park_observer_triggers_if_paused(state, events, event_start);
+    }
+}
+
 fn apply_action(
     state: &mut GameState,
     actor: PlayerId,
@@ -13158,6 +13192,7 @@ fn apply_non_priority_pass_action(
 ) -> Result<ActionResult, EngineError> {
     let mut triggers_processed_inline = false;
     let mut completed_resolution = None;
+    let mut resolution_answer_event_start = None;
     let skip_deferred_trigger_drain = false;
     let action_for_divergence = action.clone();
 
@@ -13197,7 +13232,8 @@ fn apply_non_priority_pass_action(
     let parked_combat_damage_answer =
         super::combat_damage::ParkedCombatDamageAnswer::begin(state, events.len());
     // Validate and process action against current WaitingFor
-    let waiting_for = match (&state.waiting_for.clone(), action) {
+    let input_wait = state.waiting_for.clone();
+    let waiting_for = match (&input_wait, action) {
         (
             WaitingFor::Priority { player },
             GameAction::BeginResolveAll {
@@ -17281,50 +17317,45 @@ fn apply_non_priority_pass_action(
         (waiting_for, action) if engine_resolution_choices::handles(waiting_for) => {
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
             let action_event_start = events.len();
+            let payment_owns_answer = payment_transaction::owns_action(state, &action);
+            resolution_answer_event_start = Some(action_event_start);
             match engine_resolution_choices::handle_resolution_choice(
                 state,
                 waiting_for.clone(),
                 action,
                 &mut events,
             )? {
-                engine_resolution_choices::ResolutionChoiceOutcome::WaitingFor(waiting_for) => {
-                    if matches!(waiting_for, WaitingFor::Priority { .. }) {
-                        if state.game_end.is_none()
-                            && state.payment_transaction.is_none()
-                            && !state.payment_transaction_replay
-                            && state.resolving_stack_entry.is_none()
-                            && !triggers::is_pending_trigger_construction_active(state)
-                        {
-                            completed_resolution = carrier;
-                        }
-                    } else if state.pending_trigger.is_none()
-                        && state.pending_trigger_order.is_none()
+                ResolutionChoiceOutcome::ActionResult(mut result) => {
+                    // CR 514.3a: Cleanup already runs its own post-action scan.
+                    if result.disposition.is_applied()
+                        && !payment_owns_answer
+                        && !matches!(waiting_for, WaitingFor::DiscardToHandSize { .. })
                     {
-                        // CR 603.6a + CR 614.12a: an answer that puts an entrant onto the
-                        // battlefield and stops on a co-entrant's prompt (a copied
-                        // "as this creature enters, choose …" answered before the next
-                        // token's copy offer) reaches no pipeline; its battlefield entries
-                        // go to the entry gate, as a replacement or copy-choice answer's do.
-                        // An answer that already collected its slice and drained it to a
-                        // trigger prompt (a pending trigger, or an ordering choice) has had
-                        // it checked, and the queued-context witnesses are gone by now.
-                        state.waiting_for = waiting_for.clone();
-                        triggers::park_entry_observer_triggers_if_paused(
+                        settle_paused_resolution_choice_observers(
                             state,
-                            &mut events,
+                            waiting_for,
+                            &result.waiting_for,
+                            &mut result.events,
                             action_event_start,
                         );
                     }
-                    waiting_for
-                }
-                engine_resolution_choices::ResolutionChoiceOutcome::WaitingForWithInlineTriggers(
-                    waiting_for,
-                ) => {
-                    triggers_processed_inline = true;
-                    waiting_for
-                }
-                engine_resolution_choices::ResolutionChoiceOutcome::ActionResult(result) => {
                     return Ok(result);
+                }
+                ResolutionChoiceOutcome::WaitingFor(waiting) => {
+                    if matches!(waiting, WaitingFor::Priority { .. })
+                        && state.game_end.is_none()
+                        && state.payment_transaction.is_none()
+                        && !state.payment_transaction_replay
+                        && state.resolving_stack_entry.is_none()
+                        && !triggers::is_pending_trigger_construction_active(state)
+                    {
+                        completed_resolution = carrier;
+                    }
+                    waiting
+                }
+                ResolutionChoiceOutcome::WaitingForWithInlineTriggers(waiting) => {
+                    triggers_processed_inline = true;
+                    waiting
                 }
             }
         }
@@ -18353,6 +18384,18 @@ fn apply_non_priority_pass_action(
     }
 
     state.waiting_for = waiting_for.clone();
+
+    // A cast took the pipeline exit above. Other successful choice answers
+    // leaving a prompt close their own buffer here.
+    if let Some(event_start) = resolution_answer_event_start {
+        settle_paused_resolution_choice_observers(
+            state,
+            &input_wait,
+            &waiting_for,
+            &mut events,
+            event_start,
+        );
+    }
 
     // CR 603.2c + CR 603.7b: inside a staged payment, an answer that opens a
     // further prompt becomes processed replay history, which no later collector

@@ -7355,6 +7355,23 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority_for(
     collector: EntryOccurrenceCollector,
     scope: ConsumedTriggerEventScope,
 ) {
+    mark_logical_zone_events_consumed_before_priority_from(
+        state, group, events, 0, collector, scope,
+    );
+}
+
+/// CR 603.2c: Record a completed owner's part of a shared action buffer using
+/// the original occurrence ordinals. Handed-off entries remain available to
+/// the ordinary collector, and an ordinary claim leaves delayed observers
+/// their view of the occurrence.
+pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
+    state: &mut GameState,
+    group: &LogicalZoneChangeGroup,
+    events: &[GameEvent],
+    event_start: usize,
+    collector: EntryOccurrenceCollector,
+    scope: ConsumedTriggerEventScope,
+) {
     let mut unclaimed_owned_zone_events: Vec<_> = group
         .all_origin_occurrences
         .iter()
@@ -7365,6 +7382,7 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority_for(
     let occurrences: Vec<_> = events
         .iter()
         .enumerate()
+        .skip(event_start)
         .filter_map(|(index, event)| {
             matches!(event, GameEvent::ZoneChanged { .. })
                 .then(|| {
@@ -7381,6 +7399,11 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority_for(
                         scope,
                     }
                 })
+        })
+        .filter(|claim| {
+            !state
+                .consumed_before_priority_trigger_events
+                .contains(claim)
         })
         .collect();
     // CR 603.2c + CR 603.7b: an owner that closes the occurrence for both
@@ -13015,18 +13038,9 @@ fn co_departed_observer_record(
     })
 }
 
-/// CR 603.2 + CR 603.3b: Park observer triggers emitted during a resolution-time
-/// player choice that pauses on another prompt before the action settles.
-/// Mirrors `batch_or_drain_observer_triggers`' B2 branch: events are queued in
-/// `deferred_triggers` for dispatch once the outer action reaches Priority.
-///
-/// Used by handlers that return `ActionResult` directly and therefore bypass
-/// `run_post_action_pipeline` (e.g. `OpponentMayChoice`, and the
-/// `OptionalEffectChoice` accept handler, whose resolution can pause on a
-/// further prompt such as a player-scope iteration's next offer or an entering
-/// permanent's as-enters choice). Copy-sensitive events such as `SpellCopied`
-/// are excluded: their dedicated resolution owners (`copy_spell.rs`) collect
-/// them.
+/// CR 603.2 + CR 603.3b + CR 603.7: The next answer gets a new event buffer.
+/// Collect this answer's finished ordinary and delayed occurrences while the
+/// observers still have their event context. Placement waits for priority.
 pub(crate) fn park_observer_triggers_if_paused(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -13041,14 +13055,9 @@ pub(crate) fn park_observer_triggers_if_paused(
     );
 }
 
-/// CR 603.2 + CR 603.6a + CR 616.1f: the park for a replacement or copy-choice
-/// answer that pauses on the next prompt. Only this answer's battlefield entries
-/// are scanned: the replacement handler's inner discard collectors already own
-/// its `Discarded` events, and queued-context witnesses deduplicate only zone
-/// changes, so a whole-slice pass here would collect those observers twice.
-///
-/// The entries are not matched here while their entering instruction is still
-/// suspended: [`settle_entry_batch_scan`] holds them until it has completed.
+/// CR 603.6a + CR 616.1f: A replacement or copy answer's generic exit owns
+/// only its battlefield entry occurrences. The owner of a completed discard,
+/// damage or similar segment collects its own observers.
 pub(crate) fn park_entry_observer_triggers_if_paused(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -13117,7 +13126,15 @@ fn park_observer_triggers_if_paused_matching(
     if triggered_mana_sidecar_owns_local_collection(state) {
         return;
     }
-    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+    if state.game_end.is_some()
+        || state.pending_trigger.is_some()
+        || state.pending_trigger_order.is_some()
+        || is_pending_trigger_construction_active(state)
+        || matches!(
+            state.waiting_for,
+            WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+        )
+    {
         return;
     }
     collect_answer_slice_matching(state, events, slice_start, keep, delayed);
@@ -13142,33 +13159,31 @@ fn collect_answer_slice_matching(
     // CR 601.2h + CR 602.2b + CR 603.3: under a live announcement these events
     // wait in its carrier; only the span it does not own is parked here.
     let owned = super::announcement_triggers::take_inline_trigger_span(state, events, slice_start);
-    let slice = &events[..owned.end.min(events.len())];
-    collect_unclaimed_ordinary_observers_matching(
+    collect_observers_matching(
         state,
-        slice,
-        slice_start,
-        &keep,
+        &events[..owned.end],
+        owned.start,
+        |_, event| keep(event),
         ObserverCollection::ThroughEntryGate,
+        delayed,
     );
-    match delayed {
-        DelayedObservers::Collect => {
-            // CR 603.7 + CR 603.3: an action that pauses here is not scanned by the
-            // post-action pipeline, and the answer runs on a new event buffer, so a
-            // delayed trigger watching these events ("When that creature dies this
-            // turn") is collected now, by the paused-exit collector's delayed half.
-            collect_unclaimed_delayed_observers(state, slice, slice_start, &keep);
-        }
-        DelayedObservers::Skip => {}
-    }
 }
 
-/// Whether an answer's paused collection also queues the delayed triggers watching its events.
+/// CR 603.2c + CR 603.3b: An owner such as a paused discard or damage
+/// instruction can have a completed ordinary segment even while its answer
+/// waits for a replacement. Its own release remains responsible for delayed
+/// triggers. Claims keep any enclosing answer scan from repeating the segment.
+pub(crate) fn defer_observer_triggers_for_paused_choice(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    event_start: usize,
+) {
+    collect_answer_slice_matching(state, events, event_start, |_| true, DelayedObservers::Skip);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DelayedObservers {
-    /// Every paused observer park: the delayed half is collected beside the ordinary one.
     Collect,
-    /// The entry-only collectors of the replacement, copy-choice, Tribute and Aura-host
-    /// answers: they own battlefield entries only, as before.
     Skip,
 }
 
@@ -13577,8 +13592,50 @@ pub(crate) fn collect_paused_exit_triggers_matching(
     matches: impl Fn(&GameEvent) -> bool,
     collection: ObserverCollection,
 ) {
-    collect_unclaimed_ordinary_observers_matching(state, events, event_start, &matches, collection);
-    collect_unclaimed_delayed_observers(state, events, event_start, &matches);
+    collect_observers_matching(
+        state,
+        events,
+        event_start,
+        |_, event| matches(event),
+        collection,
+        DelayedObservers::Collect,
+    );
+}
+
+fn collect_observers_matching(
+    state: &mut GameState,
+    events: &[GameEvent],
+    event_start: usize,
+    keep: impl Fn(usize, &GameEvent) -> bool,
+    collection: ObserverCollection,
+    delayed: DelayedObservers,
+) {
+    if event_start >= events.len() {
+        return;
+    }
+    collect_unclaimed_ordinary_observers_matching(state, events, event_start, &keep, collection);
+    if delayed == DelayedObservers::Collect {
+        collect_unclaimed_delayed_observers(state, events, event_start, keep);
+    }
+}
+
+/// CR 603.2c + CR 608.2c: Queue an instruction's ordinary observers for its
+/// bounded slice before the enclosing answer collects the rest. The caller
+/// provides the positions within the announcement's unowned span.
+pub(super) fn collect_answer_ordinary_observers_matching(
+    state: &mut GameState,
+    events: &[GameEvent],
+    span: std::ops::Range<usize>,
+    keep: impl Fn(usize, &GameEvent) -> bool,
+) {
+    collect_observers_matching(
+        state,
+        &events[..span.end.min(events.len())],
+        span.start,
+        keep,
+        ObserverCollection::ThroughEntryGate,
+        DelayedObservers::Skip,
+    );
 }
 
 /// CR 603.2c + CR 603.7: the delayed half of every paused exit: the delayed
@@ -13588,7 +13645,7 @@ fn collect_unclaimed_delayed_observers(
     state: &mut GameState,
     events: &[GameEvent],
     event_start: usize,
-    matches: impl Fn(&GameEvent) -> bool,
+    keep: impl Fn(usize, &GameEvent) -> bool,
 ) {
     let retained = paused_exit_retained_events(state);
     let mut delayed = unclaimed_trigger_events_from(
@@ -13597,8 +13654,14 @@ fn collect_unclaimed_delayed_observers(
         TriggerCollectionRequester::Delayed,
         &state.consumed_before_priority_trigger_events,
     );
-    delayed.retain(|event| matches(event) && !retained.contains(event));
-    collect_unclaimed_delayed_triggers_into_deferred(state, events, &delayed);
+    delayed.retain_with_positions(|position, event| {
+        keep(position, event)
+            && !matches!(event, GameEvent::PhaseChanged { .. })
+            && !retained.contains(event)
+    });
+    if !delayed.events.is_empty() {
+        collect_unclaimed_delayed_triggers_into_deferred(state, events, &delayed);
+    }
 }
 
 /// Events a live owner still holds and collects itself: logical zone moves,
@@ -13632,56 +13695,30 @@ fn collect_unclaimed_ordinary_observers_matching(
     state: &mut GameState,
     events: &[GameEvent],
     event_start: usize,
-    keep: impl Fn(&GameEvent) -> bool,
+    keep: impl Fn(usize, &GameEvent) -> bool,
     collection: ObserverCollection,
 ) {
     let retained = paused_exit_retained_events(state);
-    let mut zone_change_witnesses: Vec<GameEvent> = state
-        .deferred_triggers
-        .iter()
-        .flat_map(|context| context.trigger_events.iter())
-        .filter(|event| matches!(event, GameEvent::ZoneChanged { .. }))
-        .cloned()
-        .collect();
-    let mut ordinary = unclaimed_trigger_events_from(
+    let mut ordinary = uncollected_trigger_events_from(
+        state,
         events,
         event_start,
-        TriggerCollectionRequester::Ordinary,
         &state.consumed_before_priority_trigger_events,
     );
-    ordinary.retain(|event| {
-        if !keep(event) {
-            return false;
-        }
-        // CR 707.10: `copy_spell` collects `SpellCopied` observers at
-        // announcement and drains them after CopyRetarget finalization.
-        if matches!(
-            event,
-            GameEvent::PhaseChanged { .. } | GameEvent::SpellCopied { .. }
-        ) || retained.contains(event)
-        {
-            return false;
-        }
-        if let Some(index) = zone_change_witnesses
-            .iter()
-            .position(|witness| witness == event)
-        {
-            zone_change_witnesses.remove(index);
-            return false;
-        }
-        true
+    ordinary.retain_with_positions(|position, event| {
+        // CR 707.10: `copy_spell` owns settlement of its SpellCopied occurrences.
+        keep(position, event)
+            && !matches!(
+                event,
+                GameEvent::PhaseChanged { .. } | GameEvent::SpellCopied { .. }
+            )
+            && !retained.contains(event)
     });
     if ordinary.events.is_empty() {
         return;
     }
-    match collection {
-        ObserverCollection::Direct => collect_triggers_into_deferred(state, &ordinary.events),
-        ObserverCollection::ThroughEntryGate => {
-            collect_action_end_triggers_into_deferred(state, &ordinary.events)
-        }
-    }
     let occurrences = ordinary
-        .positions
+        .positions()
         .iter()
         .map(|&position| ConsumedTriggerEventOccurrence {
             event: events[position].clone(),
@@ -13689,33 +13726,24 @@ fn collect_unclaimed_ordinary_observers_matching(
             scope: ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
         })
         .collect();
+    match collection {
+        ObserverCollection::Direct => collect_triggers_into_deferred(state, &ordinary.events),
+        ObserverCollection::ThroughEntryGate => {
+            let scan = ordinary.settle_entry_batch(state);
+            let departures = ActionDepartures::from_positions(
+                events,
+                event_start,
+                scan.positions(),
+                scan.leading(),
+            );
+            collect_triggers_into_deferred_observing(state, &scan.events, Some(departures));
+        }
+    }
     resolve_and_apply_trigger_collection(
         state,
         ResolvedTriggerCollection::ConsumeBeforePriority { occurrences },
     )
     .expect("a paused-exit claim must have a live journal cause");
-}
-
-/// CR 603.2 + CR 603.7: Park delayed observer triggers if the action paused
-/// before reaching priority.
-pub(crate) fn park_delayed_observer_triggers_if_paused(
-    state: &mut GameState,
-    events: &[GameEvent],
-    slice_start: usize,
-) {
-    if triggered_mana_sidecar_owns_local_collection(state) {
-        return;
-    }
-    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-        return;
-    }
-    let unclaimed = unclaimed_trigger_events_from(
-        events,
-        slice_start,
-        TriggerCollectionRequester::Delayed,
-        &state.consumed_before_priority_trigger_events,
-    );
-    collect_unclaimed_delayed_triggers_into_deferred(state, events, &unclaimed);
 }
 
 /// CR 603.2c + CR 614.12a: of the already-unclaimed `candidates`, the observer
@@ -18437,10 +18465,14 @@ impl UnclaimedTriggerEvents {
 
     /// Keep full-buffer positions when a live owner retains an occurrence.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&GameEvent) -> bool) {
+        self.retain_with_positions(|_, event| keep(event));
+    }
+
+    fn retain_with_positions(&mut self, mut keep: impl FnMut(usize, &GameEvent) -> bool) {
         let (positions, events) = std::mem::take(&mut self.positions)
             .into_iter()
             .zip(std::mem::take(&mut self.events))
-            .filter(|(_, event)| keep(event))
+            .filter(|(position, event)| keep(*position, event))
             .unzip();
         self.positions = positions;
         self.events = events;
@@ -18479,7 +18511,8 @@ pub(crate) fn unclaimed_trigger_events_from(
     requester: TriggerCollectionRequester,
     consumed: &[ConsumedTriggerEventOccurrence],
 ) -> UnclaimedTriggerEvents {
-    let (positions, events): (Vec<usize>, Vec<GameEvent>) = events[event_start..]
+    let suffix = events.get(event_start..).unwrap_or_default();
+    let (positions, events): (Vec<usize>, Vec<GameEvent>) = suffix
         .iter()
         .enumerate()
         .filter_map(|(offset, event)| {
