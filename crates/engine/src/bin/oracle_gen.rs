@@ -1469,6 +1469,14 @@ fn main() {
         i += 1;
     }
 
+    // A filtered export is not a complete catalog, so it cannot carry
+    // provenance: consumers (coverage-report, gen-test-fixture.py
+    // --coverage-only) treat a valid sidecar as certified complete output.
+    if !filter_names.is_empty() && provenance_out.is_some() {
+        eprintln!("Error: --filter and --provenance-out are mutually exclusive");
+        process::exit(2);
+    }
+
     let data_dir = data_dir.or_else(|| std::env::var("PHASE_DATA_DIR").ok().map(PathBuf::from));
 
     let mtgjson_path = match mtgjson_override {
@@ -1800,9 +1808,16 @@ fn main() {
 
     let provenance_path = match provenance_out {
         Some(path) => Some(path),
-        None if output.is_none() => data_dir
+        None if output.is_none() && filter_names.is_empty() => data_dir
             .as_ref()
             .map(|dir| dir.join("card-data.provenance.json")),
+        // Filtered runs skip the implicit sidecar instead of certifying (and
+        // clobbering it with) partial bytes. Explicit --provenance-out with
+        // --filter already failed above.
+        None if output.is_none() && data_dir.is_some() => {
+            eprintln!("warning: skipping card-data.provenance.json for filtered export");
+            None
+        }
         None => None,
     };
     if let Some(path) = provenance_path {

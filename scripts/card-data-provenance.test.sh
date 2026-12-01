@@ -124,4 +124,57 @@ if "$COVERAGE_REPORT_BIN" "$tmpdir/identity/data" --brief \
 fi
 grep -Fq 'CARD_DATA_PROVENANCE_MISSING' "$tmpdir/missing.err"
 
-echo "card-data provenance H-K matrix: ok"
+# L: a filtered export is not a complete catalog, so it cannot carry
+# provenance. Requesting both fails before either file is written.
+mkdir -p "$tmpdir/filtered"
+set +e
+"$ORACLE_GEN_BIN" "$tmpdir/default/data" \
+  --filter "lightning bolt" \
+  --output "$tmpdir/filtered/card-data.json" \
+  --provenance-out "$tmpdir/filtered/card-data.provenance.json" \
+  >"$tmpdir/filtered/combo.out" 2>"$tmpdir/filtered/combo.err"
+combo_code=$?
+set -e
+[[ "$combo_code" == 2 ]]
+grep -Fq -- '--filter and --provenance-out are mutually exclusive' \
+  "$tmpdir/filtered/combo.err"
+[[ ! -e "$tmpdir/filtered/card-data.json" ]]
+[[ ! -e "$tmpdir/filtered/card-data.provenance.json" ]]
+
+# M: in stdout mode a filtered run skips the implicit data-root sidecar
+# instead of certifying (and clobbering it with) partial bytes.
+mkdir -p "$tmpdir/filtered-stdout/data/mtgjson"
+cp "$FIXTURE" "$tmpdir/filtered-stdout/data/mtgjson/AtomicCards.json"
+"$ORACLE_GEN_BIN" "$tmpdir/filtered-stdout/data" \
+  --filter "lightning bolt" \
+  >"$tmpdir/filtered-stdout/card-data.json" 2>"$tmpdir/filtered-stdout/stderr.log"
+grep -Fq 'skipping card-data.provenance.json for filtered export' \
+  "$tmpdir/filtered-stdout/stderr.log"
+[[ ! -e "$tmpdir/filtered-stdout/data/card-data.provenance.json" ]]
+[[ "$(jq 'length' "$tmpdir/filtered-stdout/card-data.json")" == 1 ]]
+
+# N: the fixture checker's coverage-only mode refuses an export without a
+# provenance sidecar, e.g. filtered output from the run above.
+if python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
+  --export-path "$tmpdir/filtered-stdout/card-data.json" \
+  >"$tmpdir/filtered-stdout/checker.out" 2>"$tmpdir/filtered-stdout/checker.err"; then
+  echo "expected coverage-only to reject an export without provenance" >&2
+  exit 1
+fi
+grep -Fq 'CARD_DATA_PROVENANCE_MISSING' "$tmpdir/filtered-stdout/checker.err"
+
+# O: a sidecar for a different catalog is a mismatch, not an acceptance: the
+# tiny-corpus export from H cannot green a check against the real corpus.
+if [[ -f "$ROOT_DIR/data/mtgjson/AtomicCards.json" ]]; then
+  if python3 "$ROOT_DIR/scripts/gen-test-fixture.py" --coverage-only \
+    --export-path "$tmpdir/override/card-data.json" \
+    >"$tmpdir/override/checker.out" 2>"$tmpdir/override/checker.err"; then
+    echo "expected coverage-only to reject a foreign-catalog export" >&2
+    exit 1
+  fi
+  grep -Fq 'CARD_DATA_PROVENANCE_MISMATCH' "$tmpdir/override/checker.err"
+else
+  echo "note: skipping block O (no data/mtgjson/AtomicCards.json to compare against)"
+fi
+
+echo "card-data provenance H-O matrix: ok"
