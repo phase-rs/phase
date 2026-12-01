@@ -167,6 +167,8 @@ it("shares the route clock across finished battlefield faces reached through the
   vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
 
   try {
+    // Keep the file-picker wait independent of the runner's lazy-module transform time.
+    await import("../ReplayPage");
     usePreferencesStore.setState({ showOwnerPrintings: true, battlefieldCardDisplay: "full_card", language: "en" });
     window.history.replaceState(null, "", "/replay");
     const { container } = render(<App />);
@@ -205,7 +207,7 @@ it("shares the route clock across finished battlefield faces reached through the
     await waitFor(() => {
       expect(node(forestId)).toHaveAttribute("src", smallUrl(forest));
       expect(node(pearlId)).toHaveAttribute("src", smallUrl(pearl));
-    });
+    }, { timeout: 5000 });
     expect(node(forestId)).not.toBe(node(pearlId));
     expect(container.querySelector("[data-card-foil]")).toBeNull();
     const complete = async (id: number | undefined, card: typeof forest) => {

@@ -80,21 +80,25 @@ describe("finish submission", () => {
 
   beforeEach(() => { io.printings.mockResolvedValue([witness]); });
 
-  it.each([[{ foil: 7 }], [], ["etched", "etched"], Array(1)].map((reply) => ({ reply })))(
+  it.each([[{ foil: 7 }, "nonfoil"], [], ["etched"], Array(2)].map((reply) => ({ reply })))(
     "preserves the exact validated base when the finish reply is invalid %j",
     async ({ reply }) => {
       const plain = await submitParsedDeck(base, snapshot);
       expect(plain.printings).toEqual([expected]);
       io.bounds.mockClear();
+      io.resolveFinishes.mockClear();
       io.resolveFinishes.mockResolvedValue(reply);
       expect(await submitParsedDeck(mixed, snapshot)).toEqual(plain);
-      expect(io.resolveFinishes).toHaveBeenCalledWith([expect.objectContaining({ intent: "foil", games: ["paper"] })]);
+      expect(io.resolveFinishes).toHaveBeenCalledWith([
+        expect.objectContaining({ intent: "foil", games: ["paper"] }),
+        expect.objectContaining({ intent: undefined, games: ["paper"] }),
+      ]);
       expect(io.bounds.mock.calls).toEqual([[[expected]]]);
     },
   );
 
   it("validates independent same-key finished and unmarked runs", async () => {
-    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }]);
+    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }, "nonfoil"]);
     const plain = row("main_deck", "Eternal Witness", 1, witness);
     const finished = { ...plain, printing: { ...plain.printing, finish: { foil: "standard" } } };
     expect((await submitParsedDeck(mixed, snapshot)).printings).toEqual([finished, plain]);
@@ -135,7 +139,7 @@ describe("finish submission", () => {
     expect(result.printings).toEqual([{ ...base, printing: { ...base.printing, finish: { foil: "standard" } } }]);
   });
 
-  it("keeps foil-only selected printings art-only in special slots", async () => {
+  it("resolves Commander art while keeping companions and signature spells art-only", async () => {
     const card = (id: string, set: string, collector_number: string, finish = "foil"): PrintingEntry => ({
       ...A, id, set, collector_number, games: ["paper"], finishes: [finish],
     });
@@ -154,12 +158,13 @@ describe("finish submission", () => {
     const strategy = { artChain: [{ type: "newest" as const }], artOverrides: {} };
     const witnessDeck = detectAndParseDeck("Deck\n1 Eternal Witness (CMM) 286 *F*");
     const medallionDeck = detectAndParseDeck("Deck\n1 Pearl Medallion (CMM) 612 *E*");
-    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }]);
+    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }, { foil: "standard" }]);
     expect((await submitParsedDeck({
       ...witnessDeck, commander: ["Titania, Protector of Argoth"], planar_deck: ["Furnace Layer"],
     }, strategy)).printings).toEqual([
       { ...expected, count: 1, printing: { ...expected.printing, finish: { foil: "standard" } } },
-      row("commander", "Titania, Protector of Argoth", 1, titania),
+      { ...row("commander", "Titania, Protector of Argoth", 1, titania),
+        printing: { set_code: "sld", collector_number: "2662", finish: { foil: "standard" } } },
       row("planar_deck", "Furnace Layer", 1, furnace),
     ]);
     io.resolveFinishes.mockResolvedValueOnce(["etched"]);
@@ -168,23 +173,25 @@ describe("finish submission", () => {
         printing: { set_code: "cmm", collector_number: "612", finish: "etched" } },
       row("companion", "Lurrus of the Dream-Den", 1, lurrus),
     ]);
-    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }]);
+    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }, { foil: "standard" }]);
     expect((await submitParsedDeck({
       ...witnessDeck, commander: ["Garruk, Cursed Huntsman"], signature_spell: ["Assassin's Trophy"],
     }, strategy)).printings).toEqual([
       { ...expected, count: 1, printing: { ...expected.printing, finish: { foil: "standard" } } },
-      row("commander", "Garruk, Cursed Huntsman", 1, garruk),
+      { ...row("commander", "Garruk, Cursed Huntsman", 1, garruk),
+        printing: { set_code: "peld", collector_number: "191s", finish: { foil: "standard" } } },
       row("signature_spell", "Assassin's Trophy", 1, trophy),
     ]);
-    expect(io.resolveFinishes.mock.calls.map(([inputs]) => inputs.length)).toEqual([1, 1, 1]);
+    expect(io.resolveFinishes.mock.calls.map(([inputs]) => inputs.length)).toEqual([2, 1, 2]);
   });
 
   it("returns validated art at the original deadline even when the resolver replies late", async () => {
     vi.useFakeTimers();
     const batch = held<unknown>();
-    io.resolveFinishes.mockReturnValue(batch.promise);
+    io.resolveFinishes.mockResolvedValueOnce(["nonfoil"]).mockReturnValue(batch.promise);
     const plain = await submitParsedDeck(base, snapshot);
     io.bounds.mockClear();
+    io.resolveFinishes.mockClear();
     const pending = submitParsedDeck(mixed, snapshot);
     await vi.advanceTimersByTimeAsync(0);
     expect(io.bounds.mock.calls).toEqual([[[expected]]]);
@@ -192,7 +199,7 @@ describe("finish submission", () => {
     await vi.advanceTimersByTimeAsync(5000);
     const result = await pending;
     expect(result).toEqual(plain);
-    batch.resolve([{ foil: "standard" }]);
+    batch.resolve([{ foil: "standard" }, "nonfoil"]);
     await vi.advanceTimersByTimeAsync(0);
     expect(io.bounds.mock.calls).toEqual([[[expected]]]);
     expect(result).toEqual(plain);

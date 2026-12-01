@@ -6,6 +6,8 @@
   mix-blend-mode: screen;
   --foil-period: 5200;
   --foil-position: 50%;
+  --foil-sheen: linear-gradient(115deg, #f6c7ff12, #fff1bc0b 48%, #abdcff14);
+  background-image: var(--foil-sheen);
 }
 
 @supports (opacity: mod(0.5, 1)) {
@@ -23,13 +25,16 @@
 
 .card-foil-overlay::before {
   background: linear-gradient(115deg, transparent 28%, #ff80964d 42%, #ffeba869 47%, #8ff9ff70 52%, #b19aff54 57%, transparent 72%);
-  background-size: 260% 100%;
-  background-position: var(--foil-position) 50%;
+  /* At the wrap, the card occupies only the outer quarter on both axes. */
+  background-size: 400% 400%;
+  background-position: var(--foil-position) var(--foil-position);
 }
 
 .card-foil-overlay[data-card-foil="etched"] {
   --foil-period: 6700;
-  background: repeating-linear-gradient(4deg, #fce6b218 0 1px, transparent 1px 3px), #ffdd9714;
+  background-image: repeating-linear-gradient(4deg, #fce6b218 0 1px, transparent 1px 3px),
+                    var(--foil-sheen);
+  background-color: #ffdd9714;
 }
 
 .card-foil-overlay[data-card-foil="etched"]::before {
@@ -39,12 +44,13 @@
 .card-foil-overlay[data-card-foil="surge"] {
   --foil-period: 4000;
   background: radial-gradient(circle, #e8eff854 0 .45px, transparent .9px) 0 0 / 3px 4px,
-              radial-gradient(circle, #fff4 0 .35px, transparent .8px) 1px 2px / 5px 3px;
+              radial-gradient(circle, #fff4 0 .35px, transparent .8px) 1px 2px / 5px 3px,
+              var(--foil-sheen);
 }
 
 .card-foil-overlay[data-card-foil="surge"]::before {
-  background-image: linear-gradient(110deg, transparent 25%, #ff62a486 41%, #ff9ac366 46%, #b1acf774 52%, #57acff9c 59%, transparent 75%);
-  mask-image: repeating-linear-gradient(122deg, transparent 0 4px, #000 5px 8px, #0007 9px 11px, transparent 12px 17px);
+  background-image: linear-gradient(110deg, transparent 27%, #ff62a486 41%, #ff9ac366 46%, #b1acf774 52%, #57acff9c 59%, transparent 73%);
+  mask-image: repeating-linear-gradient(122deg, transparent 0 4px, #000 8px 11px, #0007 14px 15px, transparent 19px 24px);
 }
 
 .card-foil-overlay > span {
@@ -58,10 +64,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .card-foil-overlay[data-foil-motion] {
-    --foil-position: 50%;
     opacity: .7;
   }
 
+  .card-foil-overlay::before,
   .card-foil-overlay > span {
     display: none;
   }

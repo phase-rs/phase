@@ -25828,13 +25828,14 @@ mod game_submission_tests {
                     "commander": [commander],
                     "printings": [
                         {"section":"commander", "name":commander, "count":1,
-                         "printing":{"set_code":"chk","collector_number":"19","finish":"etched"}},
+                         "printing":{"set_code":"chk","collector_number":"19","finish":{"foil":"standard"}}},
                         {"section":"main_deck", "name":"Plains", "count":99,
                          "printing":{"set_code":"m21","collector_number":"260","finish":{"foil":"standard"}}}
                     ],
                 }))
                 .unwrap();
-                let commander_art = CardPrinting::owner("chk", "19");
+                let mut commander_art = CardPrinting::owner("chk", "19");
+                commander_art.finish = Some(json!({"foil":"standard"}));
                 let mut main_art = CardPrinting::owner("m21", "260");
                 main_art.finish = Some(json!({"foil":"standard"}));
                 let (game_code, player_token, full_key) = create_started_ai_game(

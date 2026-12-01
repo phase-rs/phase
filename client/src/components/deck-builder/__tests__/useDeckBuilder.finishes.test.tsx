@@ -23,7 +23,8 @@ vi.mock("../../../adapter/wasm-adapter", () => ({
     canonicalCardNames: mocks.canonicalCardNames,
     getCardFaceData: async () => ({ scryfall_oracle_id: "witness" }),
     checkDeckPrintingsBounds: async () => undefined,
-    resolveDeckPrintingFinishes: async () => [{ foil: "standard" }],
+    resolveDeckPrintingFinishes: async (inputs: readonly { intent?: unknown }[]) =>
+      inputs.map(({ intent }) => intent === "foil" ? { foil: "standard" } : "nonfoil"),
   }),
 }));
 vi.mock("../../../services/scryfall", async (importOriginal) => ({

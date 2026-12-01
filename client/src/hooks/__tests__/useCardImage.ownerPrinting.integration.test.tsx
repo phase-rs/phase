@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { act, cleanup, render, renderHook, within, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import init, {
   clear_game_state, clear_replay_playback, export_game_state_json, export_replay_log,
@@ -99,7 +99,10 @@ function exactRequested(id: string) {
 }
 function response(input: string) {
   if (input.includes("scryfall-printings")) {
-    return Response.json({ [forestOracle]: entries, [witnessOracle]: [witnessPrinting] });
+    return Response.json({
+      [forestOracle]: entries, [witnessOracle]: [witnessPrinting], [shelobOracle]: [shelobPrinting],
+      [medallionOracle]: [medallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
+    });
   }
   if (input.includes("scryfall-data")) return Response.json({ [forestOracle]: oracleEntry, forest: oracleEntry });
   if (input.includes("card-data.json")) return Response.json({ forest });
@@ -195,6 +198,33 @@ const witnessPrinting: PrintingEntry = {
   set: "cmm", set_name: "Commander Masters", collector_number: "286",
   games: ["paper"], finishes: ["foil", "nonfoil"],
 };
+const shelobName = "Shelob, Child of Ungoliant";
+const shelobOracle = "8372115d-c963-4a41-8759-72f7f6a8935a";
+const shelobPrinting: PrintingEntry = {
+  ...witnessPrinting, id: "8d2138bd-da85-46af-8f22-fe8b737f6080",
+  set: "ltr", set_name: "The Lord of the Rings: Tales of Middle-earth", collector_number: "785",
+  finishes: ["foil"], promo_types: ["surgefoil", "universesbeyond", "boosterfun"],
+  faces: [{ normal: "https://cards.scryfall.io/normal/front/8/d/8d2138bd-da85-46af-8f22-fe8b737f6080.jpg?1783913980" }],
+};
+const medallionOracle = "19015380-1332-4960-8cc6-0732009525a2";
+const medallionPrinting: PrintingEntry = {
+  ...witnessPrinting, id: "33eec8c7-0391-4d9d-a388-d4bbd11abf03",
+  collector_number: "612", finishes: ["etched"], promo_types: ["boosterfun"],
+};
+const lurrusName = "Lurrus of the Dream-Den";
+const lurrusOracle = "3bc757c1-3adb-4321-8832-8e1cc9e687f7";
+const lurrusPrinting: PrintingEntry = {
+  ...witnessPrinting, id: "c2c9065c-54e5-473b-b2cd-f2826d92bc17",
+  set: "mul", set_name: "Multiverse Legends", collector_number: "181z",
+  games: ["paper"], finishes: ["foil"], promo_types: ["serialized", "doublerainbow"],
+};
+const signetName = "Arcane Signet";
+const signetOracle = "0bc7f093-bef0-4f1a-852c-4b75ebf54838";
+const signetPrinting: PrintingEntry = {
+  ...witnessPrinting, id: "7b4b3e1c-1dc4-46d9-9234-f9d1d2ebb8f8",
+  set: "fdc", set_name: "Foundations Commander", collector_number: "1",
+  games: ["paper"], finishes: ["foil"], promo_types: ["startercollection"],
+};
 
 it("resolves paper eligibility and availability through the real engine binding", async () => {
   const { resolveDeckPrintingFinishes } = await import("@wasm/engine");
@@ -210,10 +240,16 @@ it("resolves paper eligibility and availability through the real engine binding"
     { intent: "foil", finishes: ["foil"] },
     { intent: "foil", games: ["paper"], finishes: ["future"] },
     { intent: "foil", games: ["paper"], finishes: ["future", "foil"] },
+    { games: ["paper"], finishes: ["foil"], promo_types: ["surgefoil"] }, // LTR 785
+    { games: ["paper"], finishes: ["etched"] }, // CMM 612
+    { games: ["paper"], finishes: ["nonfoil", "foil"] }, // CMM 286
+    { games: ["paper"], finishes: ["foil", "etched"] },
+    { games: ["mtgo"], finishes: ["foil"] },
   ];
   expect(resolveDeckPrintingFinishes(inputs)).toEqual([
     "nonfoil", "nonfoil", { foil: "standard" }, "nonfoil", "etched", "etched",
     { foil: "surge" }, { foil: "standard" }, "nonfoil", "nonfoil", { foil: "standard" },
+    { foil: "surge" }, "etched", "nonfoil", "nonfoil", "nonfoil",
   ]);
 });
 
@@ -223,29 +259,104 @@ it("admits fresh finish rows through the real binding without dropping their nei
   const witness = { section: "main_deck", name: witnessName, count: 2 };
   const medallion = { section: "sideboard", name: "Pearl Medallion", count: 1 };
   const etched = { set_code: "cmm", collector_number: "612", finish: "etched" };
-  const commander = { section: "commander", name: "Isamaru, Hound of Konda", count: 1 };
-  const commanderArt = { set_code: "chk", collector_number: "19" };
+  const commander = { section: "commander", name: shelobName, count: 1 };
+  const commanderArt = { set_code: "ltr", collector_number: "785", finish: { foil: "surge" } };
+  const companion = { section: "companion", name: lurrusName, count: 1 };
+  const companionArt = { set_code: "mul", collector_number: "181z" };
   const rows = [
     { ...witness, printing: { ...pair, finish: { foil: 7 } } },
     { ...medallion, printing: etched },
-    { ...commander, printing: { ...commanderArt, finish: "etched" } },
+    { ...commander, printing: commanderArt },
+    { ...companion, printing: { ...companionArt, finish: { foil: "standard" } } },
     { ...witness, count: 1, printing: { ...pair, finish: { foil: "future-treatment" } } },
   ];
   expect(admitDeckPrintings(rows)).toEqual([
     { ...witness, printing: pair },
     { ...medallion, printing: etched },
     { ...commander, printing: commanderArt },
+    { ...companion, printing: companionArt },
     { ...witness, count: 1, printing: { ...pair, finish: { foil: "standard" } } },
   ]);
 });
 
-async function realFinishCards() {
+async function realFinishCards(...extraNames: string[]) {
   const contents = await readFile(resolve(__dirname, "../../../public/card-data.json"), "utf8");
   const cards: Record<string, { oracle_text?: string }> = JSON.parse(contents);
   const witness = cards["eternal witness"];
   expect(witness.oracle_text).toContain("When this creature enters");
-  return { "eternal witness": witness, forest: cards.forest };
+  return {
+    "eternal witness": witness, forest: cards.forest,
+    ...Object.fromEntries(extraNames.map((name) => [name.toLowerCase(), cards[name.toLowerCase()]])),
+  };
 }
+
+it("projects the unmarked LTR 785 commander as Surge and unmarked opening-hand finishes", async () => {
+  const medallionName = "Pearl Medallion";
+  await getSharedAdapter().warmCardDatabase();
+  const cards = await realFinishCards(shelobName, medallionName, lurrusName, signetName);
+  expect(load_card_database(JSON.stringify(cards))).toBe(6);
+  try {
+    const pin = ({ id, set, collector_number }: PrintingEntry) => ({
+      scryfallId: id, setCode: set, collectorNumber: collector_number,
+    });
+    const snapshot = {
+      ...plain,
+      artOverrides: { [shelobOracle]: pin(shelobPrinting), [lurrusOracle]: pin(lurrusPrinting) },
+    };
+    const parsed = parseMtgaDeck("Deck\n1 Arcane Signet (FDC) 1\n1 Pearl Medallion (CMM) 612\n1 Eternal Witness (CMM) 286\n4 Forest");
+    const deck = await submitParsedDeck({ ...parsed, commander: [shelobName] }, snapshot);
+    const standard = { set_code: "fdc", collector_number: "1", finish: { foil: "standard" } };
+    const etched = { set_code: "cmm", collector_number: "612", finish: "etched" };
+    const nonfoil = { set_code: "cmm", collector_number: "286" };
+    const surge = { set_code: "ltr", collector_number: "785", finish: { foil: "surge" } };
+    expect(deck.printings).toEqual([
+      { section: "main_deck", name: signetName, count: 1, printing: standard },
+      { section: "main_deck", name: medallionName, count: 1, printing: etched },
+      { section: "main_deck", name: witnessName, count: 1, printing: nonfoil },
+      { section: "commander", name: shelobName, count: 1, printing: surge },
+    ]);
+    const extras = await submitParsedDeck({
+      main: [], sideboard: [{ name: medallionName, count: 1 }], commander: [shelobName], companion: lurrusName,
+    }, { ...snapshot, artOverrides: { ...snapshot.artOverrides, [medallionOracle]: pin(medallionPrinting) } });
+    expect(extras.printings).toEqual([
+      { section: "sideboard", name: medallionName, count: 1, printing: etched },
+      { section: "commander", name: shelobName, count: 1, printing: surge },
+      { section: "companion", name: lurrusName, count: 1, printing: { set_code: "mul", collector_number: "181z" } },
+    ]);
+
+    const initial = initialize_game({
+      player: deck,
+      opponent: { main_deck: Array<string>(7).fill("Forest"), sideboard: [], commander: [shelobName] },
+    }, 42, FORMAT_DEFAULTS.FreeformCommander, null, 2, 0);
+    expect(initial.error).toBeUndefined();
+    const state = get_game_state().state as GameState;
+    const hand = state.players[0].hand.map((id) => state.objects[id]);
+    expect(hand.find((card) => card.name === signetName)?.printing).toEqual(standard);
+    expect(hand.find((card) => card.name === medallionName)?.printing).toEqual(etched);
+    expect(hand.find((card) => card.name === witnessName)?.printing).toEqual(nonfoil);
+    const commander = state.command_zone?.map((id) => state.objects[id])
+      .find((card) => card.owner === 0 && card.name === shelobName);
+    expect(commander?.printing).toEqual(surge);
+    expect(commander).toHaveProperty("base_printing", surge);
+
+    install(shelobPrinting.id, "/shelob-surge.jpg");
+    render(<CardImage cardName={shelobName} {...imageProps(commander!)} />);
+    const image = await waitFor(() => {
+      const exact = screen.getByRole<HTMLImageElement>("img", { name: shelobName });
+      expect(exact.getAttribute("src")).toBe("/shelob-surge.jpg");
+      return exact;
+    });
+    Object.defineProperties(image, {
+      complete: { value: true }, currentSrc: { value: image.src },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+      decode: { value: async () => {} },
+    });
+    fireEvent.load(image);
+    await waitFor(() => expect(image.nextElementSibling).toHaveAttribute("data-card-foil", "surge"));
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
 
 it("preserves saved replay finishes through real playback header decode and seeks", async () => {
   expect(load_card_database(JSON.stringify(await realFinishCards()))).toBe(2);
@@ -336,8 +447,8 @@ it.each(["worker", "fallback"] as const)("validates finished runs through the re
           self.postMessage = ((response: { id: number; data?: unknown; type: string }) => {
             if (replyIds.delete(response.id) && response.type === "result") {
               workerResolutions++;
-              expect(response.data).toEqual([{ foil: "standard" }]);
-              if (corruptReply) response = { ...response, data: [{ foil: 7 }] };
+              expect(response.data).toEqual(workerResolutions === 1 ? ["nonfoil"] : [{ foil: "standard" }, "nonfoil"]);
+              if (corruptReply) response = { ...response, data: [{ foil: 7 }, "nonfoil"] };
             }
             queueMicrotask(() => this.onmessage?.({ data: response }));
           }) as typeof self.postMessage;
@@ -364,16 +475,16 @@ it.each(["worker", "fallback"] as const)("validates finished runs through the re
     };
     expect(base.printings).toEqual([baseline]);
     const delivered = await submitParsedDeck(mixed, plain);
-    expect(workerRequests).toBe(route === "worker" ? 1 : 0);
+    expect(workerRequests).toBe(route === "worker" ? 2 : 0);
     expect(delivered.printings).toEqual([
       { ...baseline, count: 1, printing: { ...baseline.printing, finish: { foil: "standard" } } },
       { ...baseline, count: 1 },
     ]);
-    expect(workerResolutions).toBe(route === "worker" ? 1 : 0);
+    expect(workerResolutions).toBe(route === "worker" ? 2 : 0);
     if (route === "worker") {
       corruptReply = true;
       expect(await submitParsedDeck(mixed, plain)).toEqual(base);
-      expect(workerResolutions).toBe(2);
+      expect(workerResolutions).toBe(3);
     } else {
       const alternating = Array.from({ length: 2047 }, (_, index) => ({
         count: 1, name: "Forest",
@@ -387,7 +498,7 @@ it.each(["worker", "fallback"] as const)("validates finished runs through the re
       const resolveFinishes = vi.spyOn(adapter, "resolveDeckPrintingFinishes");
       try {
         expect(await submitParsedDeck({ main: [...alternating, ...mixed.main], sideboard: [] }, plain)).toEqual(atCap);
-        await expect(resolveFinishes.mock.results[0].value).resolves.toEqual([{ foil: "standard" }]);
+        await expect(resolveFinishes.mock.results[0].value).resolves.toEqual([{ foil: "standard" }, "nonfoil"]);
         expect(check.mock.calls.map(([rows]) => (rows as unknown[]).length)).toEqual([2048, 2049]);
         const refusal = await check.mock.results[1].value.then(() => null, String);
         expect(refusal).toContain("2048");

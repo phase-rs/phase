@@ -38,6 +38,9 @@ type EntryContext = {
   finishIntent?: FinishIntent;
 };
 
+type PrintingPolicy = "resolve-finishes" | "art-only";
+type FinishInput = Pick<PrintingEntry, "games" | "finishes" | "promo_types"> & { intent?: FinishIntent };
+
 function decodeFinishes(value: unknown, count: number): CardFinish[] | undefined {
   if (!Array.isArray(value) || value.length !== count) return undefined;
   const finishes: CardFinish[] = [];
@@ -126,11 +129,11 @@ export function submitParsedDeck(
     }
   }
   contexts.push(...listContexts(expanded).filter(({ section }) => section !== "main_deck" && section !== "sideboard"));
-  return annotate(expanded, contexts, snapshot);
+  return annotate(expanded, contexts, snapshot, "resolve-finishes");
 }
 
 /**
- * Decorate a fresh name list without modifying its persisted payload or extras.
+ * Decorate a fresh draft name list with art without modifying its payload or extras.
  * Existing sidecars (including []) are authoritative and pass through untouched.
  */
 export function submitDeckList<T extends SubmissionDeck>(
@@ -140,7 +143,7 @@ export function submitDeckList<T extends SubmissionDeck>(
   if (deck.printings !== undefined) return Promise.resolve(deck);
   const captured = snapshot ?? captureSubmissionArtPreferences();
   const copy = copySections(deck);
-  return annotate(copy, listContexts(copy), captured);
+  return annotate(copy, listContexts(copy), captured, "art-only");
 }
 
 /** Optional art has one deadline, including the engine's complete bounds check. */
@@ -148,6 +151,7 @@ async function annotate<T extends SubmissionDeck>(
   deck: T,
   contexts: EntryContext[],
   snapshot: SubmissionArtSnapshot,
+  printingPolicy: PrintingPolicy,
 ): Promise<SubmittedDeck<T>> {
   if (snapshot.artChain.length === 0 && Object.keys(snapshot.artOverrides).length === 0
       && !contexts.some(({ source }) => source !== undefined)) return deck;
@@ -186,7 +190,8 @@ async function annotate<T extends SubmissionDeck>(
     await Promise.all(identities.values());
     if (expired()) return deck;
     const rows: CanonicalDeckPrinting[] = [];
-    const selected: { context: EntryContext; match: PrintingEntry }[] = [];
+    const selected: { context: EntryContext; match: PrintingEntry; finishIndex?: number }[] = [];
+    const inputs: FinishInput[] = [];
     for (const context of contexts) {
       const identity = await identities.get(context.name);
       if (!identity || !(context.count > 0)) continue;
@@ -194,7 +199,14 @@ async function annotate<T extends SubmissionDeck>(
         identity.oracleId, identity.printings, snapshot.artChain, snapshot.artOverrides, context.source,
       );
       if (!match) continue;
-      selected.push({ context, match });
+      const { section, finishIntent: intent } = context;
+      const canResolveFinish = printingPolicy === "resolve-finishes"
+        && (section === "main_deck" || section === "sideboard" || section === "commander")
+        && (intent !== undefined || match.finishes !== undefined);
+      const finishIndex = canResolveFinish ? inputs.push({
+        intent, games: match.games, finishes: match.finishes, promo_types: match.promo_types,
+      }) - 1 : undefined;
+      selected.push({ context, match, finishIndex });
       appendPrinting(rows, context, match);
     }
     if (rows.length === 0 || expired()) return deck;
@@ -202,18 +214,14 @@ async function annotate<T extends SubmissionDeck>(
     await adapter.checkDeckPrintingsBounds(rows);
     if (expired()) return deck;
     validatedBase = { ...deck, printings: rows };
-    const inputs = selected.flatMap(({ context, match }) => context.finishIntent ? [{
-      intent: context.finishIntent, games: match.games, finishes: match.finishes, promo_types: match.promo_types,
-    }] : []);
     if (inputs.length === 0) return validatedBase;
     const reply = await adapter.resolveDeckPrintingFinishes(inputs);
     if (expired()) return validatedBase;
     const finishes = decodeFinishes(reply, inputs.length);
-    if (!finishes) return validatedBase;
+    if (!finishes || finishes.every((finish) => finish === "nonfoil")) return validatedBase;
     const candidate: CanonicalDeckPrinting[] = [];
-    let index = 0;
-    for (const { context, match } of selected) {
-      const finish = context.finishIntent ? finishes[index++] : undefined;
+    for (const { context, match, finishIndex } of selected) {
+      const finish = finishIndex === undefined ? undefined : finishes[finishIndex];
       appendPrinting(candidate, context, match, finish === "nonfoil" ? undefined : finish);
     }
     await adapter.checkDeckPrintingsBounds(candidate);

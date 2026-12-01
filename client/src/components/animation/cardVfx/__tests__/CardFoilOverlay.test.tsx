@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { StrictMode } from "react";
 import { createPortal } from "react-dom";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -7,6 +9,8 @@ import type { CardPrinting } from "../../../../adapter/types.ts";
 import type { OwnerImageFace } from "../../../../hooks/useCardImage.ts";
 import { getCardImageSrcSetProps } from "../../../card/cardImageSrcSet.ts";
 import { CardFoilClockProvider, CardFoilImage } from "../CardFoilOverlay.tsx";
+
+const stylesheet = readFileSync(resolve(__dirname, "../cardFoil.css"), "utf8");
 
 function face(
   oracleId: string, printingId: string, set_code: string, collector_number: string,
@@ -43,6 +47,55 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("keeps a shared base sheen beneath all three foil sweeps", () => {
+  const bases = [...stylesheet.matchAll(
+    /\.card-foil-overlay(?:\[data-card-foil="(etched|surge)"\])?\s*\{([^{}]*)\}/g,
+  )];
+  expect(bases.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched", "surge"]);
+  expect(bases[0][2]).toMatch(/--foil-sheen:\s*linear-gradient\(/);
+  for (const [, , declarations] of bases) {
+    expect(declarations).toMatch(/background(?:-image)?:[^;]*var\(--foil-sheen\)/);
+  }
+});
+
+it("places the whole sweep beyond the card at both wrap endpoints for each treatment", () => {
+  const sweeps = [...stylesheet.matchAll(
+    /\.card-foil-overlay(?:\[data-card-foil="(etched|surge)"\])?::before\s*\{([^{}]*)\}/g,
+  )];
+  expect(sweeps.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched", "surge"]);
+  expect(sweeps[0][2]).toContain("background-size: 400% 400%");
+  expect(sweeps[0][2]).toContain("background-position: var(--foil-position) var(--foil-position)");
+  for (const [, , declarations] of sweeps) {
+    const gradient = declarations.match(/background(?:-image)?:\s*linear-gradient\((\d+)deg,([^;]+)\);/);
+    expect(gradient).not.toBeNull();
+    const [, angle, stops] = gradient!;
+    // The gradient advances down and right, so simultaneous endpoint
+    // positions only sample its first or last quarter at any aspect ratio.
+    expect(Number(angle)).toBeGreaterThanOrEqual(90);
+    expect(Number(angle)).toBeLessThanOrEqual(180);
+    const [start, end] = [...stops.matchAll(/transparent (\d+)%/g)].map(([, percent]) => Number(percent));
+    expect(start).toBeGreaterThan(25);
+    expect(end).toBeLessThan(75);
+  }
+});
+
+it("uses soft ramps across the surge stripe edges", () => {
+  const mask = stylesheet.match(/mask-image: repeating-linear-gradient\(122deg,([^;]+)\);/)?.[1];
+  expect(mask).toBeDefined();
+  const [start, peak, peakEnd, fade, fadeEnd, end] =
+    [...mask!.matchAll(/(\d+)px/g)].map(([, pixels]) => Number(pixels));
+  for (const ramp of [peak - start, fade - peakEnd, end - fadeEnd]) {
+    expect(ramp).toBeGreaterThanOrEqual(3);
+    expect(ramp).toBeLessThanOrEqual(6);
+  }
+});
+
+it("keeps the base visible while hiding the moving sweep and highlight for reduced motion", () => {
+  const reduced = stylesheet.split("@media (prefers-reduced-motion: reduce)")[1];
+  expect(reduced).toMatch(/\.card-foil-overlay\[data-foil-motion\]\s*\{[^}]*opacity: \.7;/);
+  expect(reduced).toMatch(/\.card-foil-overlay::before,\s*\.card-foil-overlay > span\s*\{\s*display: none;/);
 });
 
 it("uses one clock for three loaded treatments including a portal and restarts after reduced motion", async () => {

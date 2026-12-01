@@ -70,7 +70,7 @@ pub enum FinishIntent {
 /// Finish metadata for a printing already selected by the submission art policy.
 #[derive(Debug, Deserialize)]
 pub struct FinishResolutionInput {
-    pub intent: FinishIntent,
+    pub intent: Option<FinishIntent>,
     pub games: Option<Vec<String>>,
     pub finishes: Option<Vec<String>>,
     pub promo_types: Option<Vec<String>>,
@@ -94,8 +94,14 @@ impl FinishResolutionInput {
         let foil = contains(&self.finishes, "foil").then_some(CardFinish::Foil(treatment));
         let etched = contains(&self.finishes, "etched").then_some(CardFinish::Etched);
         let requested = match self.intent {
-            FinishIntent::Foil | FinishIntent::Surge => foil,
-            FinishIntent::Etched => etched,
+            Some(FinishIntent::Foil | FinishIntent::Surge) => foil,
+            Some(FinishIntent::Etched) => etched,
+            None => {
+                return match self.finishes.as_deref() {
+                    Some([_]) => foil.or(etched).unwrap_or(CardFinish::Nonfoil),
+                    _ => CardFinish::Nonfoil,
+                };
+            }
         };
         requested.unwrap_or_else(|| {
             let nonfoil = contains(&self.finishes, "nonfoil").then_some(CardFinish::Nonfoil);
@@ -162,7 +168,10 @@ pub struct SubmittedDeckPrinting {
 
 impl SubmittedDeckPrinting {
     pub fn from_validated_row(mut row: DeckPrinting) -> Self {
-        if !matches!(row.section, DeckSection::MainDeck | DeckSection::Sideboard) {
+        if !matches!(
+            row.section,
+            DeckSection::MainDeck | DeckSection::Sideboard | DeckSection::Commander
+        ) {
             row.printing.finish = None;
         }
         let finish = match row.printing.finish.take() {
@@ -1025,7 +1034,7 @@ mod tests {
             let strings =
                 |values: &[&str]| Some(values.iter().map(|value| (*value).to_owned()).collect());
             let input = FinishResolutionInput {
-                intent,
+                intent: Some(intent),
                 games: strings(games),
                 finishes: strings(finishes),
                 promo_types: strings(promo_types),
