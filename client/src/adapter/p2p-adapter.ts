@@ -4002,10 +4002,13 @@ export class P2PHostAdapter implements EngineAdapter {
     session: PeerSession,
     result: P2PTerminalResult,
   ): Promise<boolean> {
-    // A browser command admitted before persistence finished can still owe its
-    // publication in the delivery FIFO. Let that entry claim/send its completion
-    // before this session can tear down; the sweep retries the terminal.
-    if (!this.nativeBridge && this.settlementIngress.get(recipient)?.session === session) return false;
+    // A browser command can still owe its queued publication OR its completion
+    // ACK. Channel acceptance cannot prove the guest decoded the reply; keep
+    // the session alive until recordGuestAck retires its echo. The sweep retries.
+    if (!this.nativeBridge && (
+      this.settlementIngress.get(recipient)?.session === session
+      || this.settlementEchoes.get(recipient)?.session === session
+    )) return false;
     this.terminalReceiptSessions.set(session, recipient);
     const accepted = await this.send(session, { type: "terminal_result", result });
     if (!accepted && !this.terminalResultReceipts.has(recipient)) {

@@ -48,6 +48,7 @@ type SettlementReport = {
     acceptedTerminals: unknown[];
     receipts: unknown[];
     hostAcknowledged: boolean;
+    terminalWireOrder: Array<{ type: string; envelope: number }>;
   };
   guestPreference?: {
     ambientBoardBeforeBarrier: { life: number; stack: number; waiting: unknown } | null;
@@ -73,6 +74,19 @@ type SettlementReport = {
     acceptedTerminals: unknown[];
     receipts: unknown[];
     hostAcknowledged: boolean;
+    terminalWireOrder: Array<{ type: string; envelope: number }>;
+    lostReply: null | {
+      requestId: number;
+      droppedReplies: Array<{ requestId: number; revision: number }>;
+      boardAcknowledged: boolean;
+      ingressPending: boolean;
+      echoPending: boolean;
+      completionAcksBeforeRecovery: number;
+      terminalFramesBeforeRecovery: number;
+      successfulCompletionsBeforeRecovery: number;
+      completionAcksAfterRecovery: number;
+      echoPendingAfterRecovery: boolean;
+    };
   };
   prematureTerminals: number;
   statusBeforeFinalPublication: string;
@@ -89,10 +103,13 @@ type SettlementReport = {
   terminalIndex: number;
 };
 
-for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass", "guest-queued-preference", "guest-persist-preference", "guest-persist-preference-lost-terminal"] as const) {
-  const guestPreference = point === "guest-queued-preference" || point === "guest-persist-preference" || point === "guest-persist-preference-lost-terminal";
-  test(guestPreference
-    ? `a guest-owned preference settles against the committed final snapshot: ${point}`
+for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass", "guest-queued-preference", "guest-queued-preference-lost-reply", "guest-persist-preference", "guest-persist-preference-lost-terminal"] as const) {
+  const lostReply = point === "guest-queued-preference-lost-reply";
+  const guestPreference = point === "guest-queued-preference" || lostReply || point === "guest-persist-preference" || point === "guest-persist-preference-lost-terminal";
+  test(lostReply
+    ? "a guest preference's lost reply is acknowledged before terminal teardown"
+    : guestPreference
+      ? `a guest-owned preference settles against the committed final snapshot: ${point}`
     : point === "zero-count"
       ? "zero-count debug creates cannot suppress the lethal guest pass's terminal publication"
       : point === "queued-after-pass"
@@ -155,8 +172,8 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
     ]);
     if (guestPreference) {
       const preference = report.guestPreference!;
-      const queued = point === "guest-queued-preference";
-      const lostTerminal = point !== "guest-persist-preference";
+      const queued = point === "guest-queued-preference" || lostReply;
+      const lostTerminal = !lostReply && point !== "guest-persist-preference";
       expect(preference).toBeDefined();
       expect(preference.hostStateWhenApplied).toBe("running");
       expect(preference.persistenceBlocked).toBe(!queued);
@@ -173,6 +190,28 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
       }
       expect(report.answerRevision).toEqual(expect.any(Number));
       expect(report.answerCommitment).toEqual(expect.stringMatching(/^sha256:/));
+      if (lostReply) {
+        const loss = preference.lostReply!;
+        expect(loss).not.toBeNull();
+        expect(loss.requestId).toEqual(expect.any(Number));
+        expect(loss.requestId).toBeGreaterThan(0);
+        expect(loss.droppedReplies, "exactly the first correlated preference reply was undecodable").toEqual([
+          { requestId: loss.requestId, revision: report.answerRevision },
+        ]);
+        // Positive reach guard: the guest already cached and ACKed the final
+        // board at R; neither state lag nor queued ingress can explain a delay.
+        expect(preference.finalBoardCommitment).toBe(report.answerCommitment);
+        expect(loss.boardAcknowledged).toBe(true);
+        expect(loss.ingressPending).toBe(false);
+        expect(loss.echoPending).toBe(true);
+        expect(loss.completionAcksBeforeRecovery).toBe(0);
+        expect(loss.successfulCompletionsBeforeRecovery).toBe(0);
+        expect(preference.statusBeforeRecovery, "an applied preference must remain recoverable, not fail at terminal teardown").toBe("pending");
+        expect(preference.orderBeforeRecovery).toEqual([]);
+        expect(loss.terminalFramesBeforeRecovery, "channel acceptance of an undecodable reply must not release the terminal").toBe(0);
+        expect(loss.completionAcksAfterRecovery).toBeGreaterThanOrEqual(1);
+        expect(loss.echoPendingAfterRecovery).toBe(false);
+      }
       // Check binding first: on REVIEWED_HEAD the persistence schedules issue
       // a commitment to the changed live view, not the board cached at R.
       expect(report.terminalRevisions).toEqual(Array(lostTerminal ? 2 : 1).fill(report.answerRevision));
@@ -181,17 +220,32 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
       expect(report.outcome.events).toEqual([]);
       expect(preference.completions, "the applied guest preference completes successfully exactly once").toBe(1);
       expect(preference.completionFrames, "completion must travel through a correlated production state frame").toBeGreaterThanOrEqual(1);
-      expect(preference.statusBeforeRecovery).toBe("resolved");
-      expect(preference.orderBeforeRecovery).toEqual(lostTerminal ? ["resolved"] : ["resolved", "terminal"]);
+      if (!lostReply) {
+        expect(preference.statusBeforeRecovery).toBe("resolved");
+        expect(preference.orderBeforeRecovery).toEqual(lostTerminal ? ["resolved"] : ["resolved", "terminal"]);
+      }
       expect(preference.publishedRevisions).toEqual(Array(preference.publishedRevisions.length).fill(report.answerRevision));
       expect(report.order).toEqual(["resolved", "terminal"]);
       expect(preference.droppedTerminals).toBe(lostTerminal ? 1 : 0);
       expect(preference.finalBoardCommitment).toBe(report.answerCommitment);
-      expect(preference.recoveryRevisions).toEqual(lostTerminal ? [report.answerRevision] : []);
-      expect(preference.recoveryCommitments).toEqual(lostTerminal ? [report.answerCommitment] : []);
+      if (lostReply) {
+        expect(preference.completionFrames).toBeGreaterThanOrEqual(2);
+        expect(preference.recoveryRevisions.length).toBeGreaterThanOrEqual(1);
+        expect(preference.recoveryRevisions).toEqual(Array(preference.recoveryRevisions.length).fill(report.answerRevision));
+        expect(preference.recoveryCommitments).toEqual(Array(preference.recoveryRevisions.length).fill(report.answerCommitment));
+      } else {
+        expect(preference.recoveryRevisions).toEqual(lostTerminal ? [report.answerRevision] : []);
+        expect(preference.recoveryCommitments).toEqual(lostTerminal ? [report.answerCommitment] : []);
+      }
       expect(preference.acceptedTerminals).toEqual([preference.issuedTerminal]);
       expect(preference.receipts).toEqual([preference.issuedTerminal]);
       expect(preference.retainedTerminal, "the receipt follows the guest's actual IndexedDB terminal commit").toEqual(preference.issuedTerminal);
+      // Exercise mixed envelope sizes through the production encoder. The
+      // proof transport must not relay the raw farewell ahead of the receipt.
+      expect(preference.terminalWireOrder).toEqual([
+        { type: "terminal_result_receipt", envelope: 1 },
+        { type: "disconnect", envelope: 0 },
+      ]);
       expect(preference.hostAcknowledged).toBe(true);
       expect(report.terminalIndex).toBeGreaterThan(report.answerIndex);
       return;
@@ -238,12 +292,17 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
       expect(recovery.droppedTerminals).toBe(1);
       expect(recovery.statusBeforeRecovery).toBe("resolved");
       expect(recovery.orderBeforeRecovery).toEqual(["resolved"]);
-      expect(recovery.publishedRevisions, "the already-queued preference must not advance committed authority").toEqual([report.answerRevision]);
+      expect(recovery.publishedRevisions.length).toBeGreaterThanOrEqual(1);
+      expect(recovery.publishedRevisions, "the already-queued preference must not advance committed authority").toEqual(Array(recovery.publishedRevisions.length).fill(report.answerRevision));
       expect(recovery.revision).toBe(report.answerRevision);
       expect(recovery.commitment).toBe(report.answerCommitment);
       expect(recovery.finalBoardCommitment).toBe(report.answerCommitment);
       expect(recovery.acceptedTerminals).toEqual([recovery.issuedTerminal]);
       expect(recovery.receipts).toEqual([recovery.issuedTerminal]);
+      expect(recovery.terminalWireOrder).toEqual([
+        { type: "terminal_result_receipt", envelope: 1 },
+        { type: "disconnect", envelope: 0 },
+      ]);
       expect(recovery.hostAcknowledged).toBe(true);
     }
   });
