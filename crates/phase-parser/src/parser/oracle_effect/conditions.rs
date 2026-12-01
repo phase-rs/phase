@@ -18408,9 +18408,11 @@ mod tests {
     fn try_parse_generic_instead_clause_scopes_body_pronoun_override_without_touching_condition() {
         use crate::types::ability::{DamageSource, PlayerFilter};
 
-        let mut ctx = ParseContext::default();
-        ctx.in_trigger = true;
-        ctx.object_pronoun_ref = Some(TargetFilter::TriggeringSource);
+        let mut ctx = ParseContext {
+            in_trigger: true,
+            object_pronoun_ref: Some(TargetFilter::TriggeringSource),
+            ..ParseContext::default()
+        };
 
         let clause = "If it's a Saga spell, it deals 3 damage to each opponent instead.";
         let InsteadLowering::Branch(overridden) = try_parse_generic_instead_clause(
