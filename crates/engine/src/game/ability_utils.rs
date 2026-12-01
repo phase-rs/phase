@@ -589,6 +589,19 @@ fn find_first_filter_after_deferred(ability: &ResolvedAbility) -> Option<&Target
     }
 }
 
+enum DeclaredTargetRequirement {
+    OptionalOnly,
+    Required,
+}
+
+impl DeclaredTargetRequirement {
+    fn record_slot(&mut self, slot: &TargetSelectionSlot) {
+        if !slot.optional {
+            *self = Self::Required;
+        }
+    }
+}
+
 /// CR 700.2 / CR 601.2b: Accumulates target slots alongside their per-slot mode
 /// display labels while walking an ability chain. The single `push` entry point
 /// enforces the `labels[i]` ↔ `slots[i]` invariant: every slot pushed during a
@@ -597,7 +610,7 @@ fn find_first_filter_after_deferred(ability: &ResolvedAbility) -> Option<&Target
 /// (callers that don't need labels read `slots` and discard `labels`).
 struct SlotAccumulator {
     slots: Vec<TargetSelectionSlot>,
-    has_required_target: bool,
+    declared_target_requirement: DeclaredTargetRequirement,
     labels: Vec<Option<String>>,
     /// Mode label applied to every slot pushed until reset. Set by
     /// `build_target_slots_labelled` before collecting each mode; `None` for
@@ -649,7 +662,7 @@ impl Default for SlotAccumulator {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
-            has_required_target: false,
+            declared_target_requirement: DeclaredTargetRequirement::OptionalOnly,
             labels: Vec::new(),
             current_label: None,
             current_chooser: None,
@@ -679,7 +692,7 @@ impl SlotAccumulator {
     /// The slot's `chooser` is stamped from `current_chooser` unless the slot
     /// already carries one (no producer sets it today, so the default path wins).
     fn push(&mut self, filter: &TargetFilter, slot: TargetSelectionSlot) {
-        self.has_required_target |= !slot.optional;
+        self.declared_target_requirement.record_slot(&slot);
         self.push_slot(filter, slot);
     }
 
@@ -868,7 +881,10 @@ pub(crate) fn has_required_target_slot(
 ) -> Result<bool, EngineError> {
     let mut acc = SlotAccumulator::for_ability(ability);
     collect_target_slots(state, ability, &mut acc)?;
-    Ok(acc.has_required_target)
+    Ok(matches!(
+        acc.declared_target_requirement,
+        DeclaredTargetRequirement::Required
+    ))
 }
 
 /// CR 601.2c / CR 602.2b: Collect all target slots for an ability chain. Each targeting
