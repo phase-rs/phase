@@ -287,6 +287,88 @@ pub(super) fn try_parse_put_counter_chain<'a>(
     Some((entries, target, remainder_text, multi_target))
 }
 
+/// CR 107.1c + CR 115.1 + CR 115.6: recognize a counter-recipient quantifier
+/// at the head of `on_rest` (lowercase remainder after `on `).
+/// Returns the spec plus the remainder after the quantifier so the caller
+/// can map byte offsets back to the original-case target text. `None` when
+/// no quantifier heads the text — a single required target declares no spec.
+///
+/// Single authority shared by the put-counter placement path
+/// (`resolve_counter_placement_target`) and the move-counters path
+/// (`try_parse_move_counters`): "put its counters on up to one target …"
+/// (Heroic Sacrifice, Scolding Administrator) announces a zero-inclusive
+/// slot exactly like "put a counter on up to one target …".
+fn counter_recipient_quantifier(on_rest: &str) -> Option<(MultiTargetSpec, &str)> {
+    // "[each of ]any number of [other|another] target …" and "[each of ]up to
+    // N [other|another] target …" announce a target set whose size the
+    // controller picks as the spell or ability is put on the stack (CR 601.2c;
+    // CR 602.2b for activated abilities; CR 603.3d for triggered abilities),
+    // zero included. The quantifier modifies the target count, not the counter
+    // count, and `strip_optional_target_prefix` is its single authority. The
+    // article-less "up to N <noun>" forms it declines fall through to the arm
+    // below.
+    if let Some((spec, after_quantifier)) = nom_on_lower(on_rest, on_rest, |i| {
+        let (i, _) = opt(tag::<_, _, OracleError<'_>>("each of ")).parse(i)?;
+        match strip_optional_target_prefix(i) {
+            (rest, Some(spec)) => Ok((rest, spec)),
+            (_, None) => Err(oracle_err(i)),
+        }
+    }) {
+        return Some((spec, after_quantifier));
+    }
+    // Article-less "up to N <noun>" (e.g. "each of up to two Soldiers you control").
+    if let Some(((), after_up_to)) = nom_on_lower(on_rest, on_rest, |i| {
+        value((), alt((tag("each of up to "), tag("up to ")))).parse(i)
+    }) {
+        if let Ok((after_qty, max)) = super::parse_multi_target_count_expr(after_up_to) {
+            return Some((MultiTargetSpec::up_to(max), after_qty));
+        }
+        // The "up to " prefix claimed the head but no count follows: no
+        // quantifier, and no later arm may claim it (mirrors the else-if
+        // chain this helper was extracted from).
+        return None;
+    }
+    // CR 601.2c: "each of <N|X> target <type>" — an EXACT-count multi-target
+    // distribution (not "up to"). The count binds the number of targets; X
+    // resolves from the activation cost's {X}. `peek("target")` does not
+    // consume, so the downstream `parse_target_with_ctx` still sees
+    // "target <type>". The `space1` + `peek("target")` requirement excludes
+    // "each of those creatures" / "each creature" from this arm.
+    if let Some((count, after_target)) = nom_on_lower(on_rest, on_rest, |i| {
+        let (i, ()) = value((), tag("each of ")).parse(i)?;
+        let (i, count) = super::parse_multi_target_count_expr(i)?;
+        let (i, ()) = value((), space1).parse(i)?;
+        let (i, _) = peek(tag("target")).parse(i)?;
+        Ok((i, count))
+    }) {
+        return Some((MultiTargetSpec::exact(count), after_target));
+    }
+    // CR 115.1a + CR 601.2c + CR 122.1: "[each of ]one or two target …" /
+    // "[each of ]one, two, or three target …" announce a bounded target set
+    // (Predictive Preparations). The stem recognition is
+    // `parse_bounded_target_cardinality` (lower.rs), the single authority
+    // shared with the damage grammar; the trailing `space1` +
+    // `peek("<article> target ")` leaves the "target …" span unconsumed for
+    // the downstream `parse_target_with_ctx` and declines article-less ("one
+    // or two creatures") and zero-space ("one or twotarget") text. min is 1,
+    // so CR 115.6 (zero-target legality) does not apply.
+    if let Some((spec, after_bounded)) = nom_on_lower(on_rest, on_rest, |i| {
+        let (i, _) = opt(tag::<_, _, OracleError<'_>>("each of ")).parse(i)?;
+        let (after_stem, spec) = parse_bounded_target_cardinality(i)?;
+        let (after_ws, _) = space1::<_, OracleError<'_>>(after_stem)?;
+        peek(alt((
+            tag::<_, _, OracleError<'_>>("target "),
+            tag("other target "),
+            tag("another target "),
+        )))
+        .parse(after_ws)?;
+        Ok((after_ws, spec))
+    }) {
+        return Some((spec, after_bounded));
+    }
+    None
+}
+
 /// Resolve the target of a `put counter ... on <target>` clause. `on_rest` is
 /// the lowercase remainder after the literal `on `; `lower`/`text` are the
 /// full lowercase/original inputs so byte offsets can map back to original-
@@ -367,75 +449,23 @@ fn resolve_counter_placement_target<'a>(
     if let Some(bound) = counter_anaphor_created_token_binding(on_rest, ctx) {
         return (bound, parsed_remainder, None);
     }
-    // CR 107.1c + CR 115.1 + CR 115.6: "[each of ]any number of [other|another] target …"
-    // and "[each of ]up to N [other|another] target …" announce a target set whose size the
-    // controller picks as the spell or ability is put on the stack (CR 601.2c; CR 602.2b for
-    // activated abilities; CR 603.3d for triggered abilities), zero included. The
-    // quantifier modifies the target count, not the counter count, and
-    // `strip_optional_target_prefix` is its single authority. The article-less
-    // "up to N <noun>" forms it declines fall through to the arm below.
-    let (target_text, multi) = if let Some((spec, after_quantifier)) =
-        nom_on_lower(on_rest, on_rest, |i| {
-            let (i, _) = opt(tag::<_, _, OracleError<'_>>("each of ")).parse(i)?;
-            match strip_optional_target_prefix(i) {
-                (rest, Some(spec)) => Ok((rest, spec)),
-                (_, None) => Err(oracle_err(i)),
-            }
-        }) {
-        let on_offset = lower.len() - after_quantifier.len();
-        (&text[on_offset..], Some(spec))
-    } else if let Some(((), after_up_to)) = nom_on_lower(on_rest, on_rest, |i| {
-        // Article-less "up to N <noun>" (e.g. "each of up to two Soldiers you control").
-        value((), alt((tag("each of up to "), tag("up to ")))).parse(i)
-    }) {
-        if let Ok((after_qty, max)) = super::parse_multi_target_count_expr(after_up_to) {
-            let on_offset = lower.len() - after_qty.len();
-            (&text[on_offset..], Some(MultiTargetSpec::up_to(max)))
+    // CR 107.1c + CR 115.1 + CR 115.6: a recipient quantifier ("[each of ]up
+    // to N target …", "each of N target …", "[each of ]one or two target …",
+    // article-less "up to N <noun>") sets the size of the recipient set, zero
+    // included for the "up to" forms. An explicit target phrase announces
+    // those recipients as the spell or ability is put on the stack (CR 601.2c;
+    // CR 602.2b; CR 603.3d). CR 115.10a + CR 608.2d: the article-less form is
+    // untargeted, so its recipients are chosen during resolution. The
+    // quantifier modifies the recipient count, not the counter count;
+    // `counter_recipient_quantifier` is its single authority.
+    let (target_text, multi) =
+        if let Some((spec, after_quantifier)) = counter_recipient_quantifier(on_rest) {
+            let on_offset = lower.len() - after_quantifier.len();
+            (&text[on_offset..], Some(spec))
         } else {
             let on_offset = lower.len() - on_rest.len();
             (&text[on_offset..], None)
-        }
-    } else if let Some((count, after_target)) = nom_on_lower(on_rest, on_rest, |i| {
-        // CR 601.2c: "each of <N|X> target <type>" — an EXACT-count multi-target
-        // distribution (not "up to"). The count binds the number of targets; X
-        // resolves from the activation cost's {X}. `peek("target")` does not
-        // consume, so the downstream `parse_target_with_ctx` still sees
-        // "target <type>". The `space1` + `peek("target")` requirement excludes
-        // "each of those creatures" / "each creature" from this arm.
-        let (i, ()) = value((), tag("each of ")).parse(i)?;
-        let (i, count) = super::parse_multi_target_count_expr(i)?;
-        let (i, ()) = value((), space1).parse(i)?;
-        let (i, _) = peek(tag("target")).parse(i)?;
-        Ok((i, count))
-    }) {
-        let on_offset = lower.len() - after_target.len();
-        (&text[on_offset..], Some(MultiTargetSpec::exact(count)))
-    } else if let Some((spec, after_bounded)) = nom_on_lower(on_rest, on_rest, |i| {
-        // CR 115.1a + CR 601.2c + CR 122.1: "[each of ]one or two target …" / "[each of ]one, two, or
-        // three target …" announce a bounded target set (Predictive
-        // Preparations). The stem recognition is `parse_bounded_target_cardinality`
-        // (lower.rs), the single authority shared with the damage grammar; the
-        // trailing `space1` + `peek("<article> target ")` leaves the "target …"
-        // span unconsumed for the downstream `parse_target_with_ctx` and declines
-        // article-less ("one or two creatures") and zero-space ("one or twotarget")
-        // text. min is 1, so CR 115.6 (zero-target legality) does not apply.
-        let (i, _) = opt(tag::<_, _, OracleError<'_>>("each of ")).parse(i)?;
-        let (after_stem, spec) = parse_bounded_target_cardinality(i)?;
-        let (after_ws, _) = space1::<_, OracleError<'_>>(after_stem)?;
-        peek(alt((
-            tag::<_, _, OracleError<'_>>("target "),
-            tag("other target "),
-            tag("another target "),
-        )))
-        .parse(after_ws)?;
-        Ok((after_ws, spec))
-    }) {
-        let on_offset = lower.len() - after_bounded.len();
-        (&text[on_offset..], Some(spec))
-    } else {
-        let on_offset = lower.len() - on_rest.len();
-        (&text[on_offset..], None)
-    };
+        };
     // CR 107.3i: Mirror the where-X strip above for the "up to N" branch.
     let target_text =
         strip_where_x_tail_ascii(target_text, &lower[lower.len() - target_text.len()..]);
@@ -1512,7 +1542,7 @@ pub(super) fn try_parse_move_counters<'a>(
     lower: &str,
     text: &'a str,
     ctx: &mut ParseContext,
-) -> Option<(Effect, &'a str)> {
+) -> Option<(Effect, &'a str, Option<MultiTargetSpec>)> {
     let ((), after_put) = nom_on_lower(lower, lower, |i| value((), tag("put ")).parse(i))?;
     let after_put = after_put.trim();
     // Detect the possessive source: "~'s " / "its " / "this creature's " /
@@ -1568,6 +1598,10 @@ pub(super) fn try_parse_move_counters<'a>(
         parse_target_with_ctx(&text[offset_in_text..], &mut ctx.clone_player_antecedents());
     let target =
         counter_anaphor_created_token_binding(after_on.trim(), ctx).unwrap_or(parsed_target);
+    // CR 115.6: "up to one target …" (Heroic Sacrifice, Scolding
+    // Administrator) announces a zero-inclusive slot; without the spec the
+    // trigger would demand a recipient and strand a chained conjunct.
+    let multi_target = counter_recipient_quantifier(after_on).map(|(spec, _)| spec);
 
     Some((
         Effect::MoveCounters {
@@ -1584,6 +1618,7 @@ pub(super) fn try_parse_move_counters<'a>(
             target,
         },
         remainder,
+        multi_target,
     ))
 }
 
@@ -4286,6 +4321,7 @@ mod tests {
                 target,
             },
             rem,
+            multi_target,
         )) = result
         else {
             panic!("expected MoveCounters, got {result:?}");
@@ -4296,6 +4332,7 @@ mod tests {
         assert_eq!(mode, CounterTransferMode::Put);
         assert!(matches!(target, TargetFilter::ParentTarget));
         assert!(rem.is_empty());
+        assert_eq!(multi_target, None, "a bare recipient declares no spec");
     }
 
     /// CR 608.2c + CR 111.1 + CR 122.8: after a token-creation instruction in
@@ -4317,6 +4354,7 @@ mod tests {
                 ..
             },
             rem,
+            multi_target,
         )) = result
         else {
             panic!("expected MoveCounters, got {result:?}");
@@ -4327,6 +4365,7 @@ mod tests {
         assert_eq!(mode, CounterTransferMode::Put);
         assert_eq!(target, TargetFilter::LastCreated);
         assert!(rem.is_empty());
+        assert_eq!(multi_target, None, "a bare recipient declares no spec");
     }
 
     /// CR 608.2c: the created-token anaphor helper is gated by same-chain token
@@ -4344,6 +4383,7 @@ mod tests {
                 ..
             },
             rem,
+            multi_target,
         )) = result
         else {
             panic!("expected MoveCounters, got {result:?}");
@@ -4352,6 +4392,7 @@ mod tests {
         assert_eq!(mode, CounterTransferMode::Put);
         assert_eq!(target, TargetFilter::ParentTarget);
         assert!(rem.is_empty());
+        assert_eq!(multi_target, None, "a bare recipient declares no spec");
     }
 
     /// CR 122.8 + CR 400.7: "put those counters on [target]" — anaphoric
@@ -4374,6 +4415,7 @@ mod tests {
                 target,
             },
             _,
+            multi_target,
         )) = result
         else {
             panic!("expected MoveCounters, got {result:?}");
@@ -4391,6 +4433,11 @@ mod tests {
             }
             other => panic!("expected typed creature target, got {other:?}"),
         }
+        assert_eq!(
+            multi_target,
+            Some(MultiTargetSpec::fixed(0, 1)),
+            "up to one target creature announces a zero-inclusive slot"
+        );
     }
 
     /// CR 122.8 + CR 400.7 (The Ozolith): "Whenever a creature you control
@@ -4406,7 +4453,7 @@ mod tests {
         ctx.subject = Some(TargetFilter::Typed(TypedFilter::creature()));
         let lower = "put those counters on ~";
         let result = try_parse_move_counters(lower, lower, &mut ctx);
-        let Some((Effect::MoveCounters { source, target, .. }, _)) = result else {
+        let Some((Effect::MoveCounters { source, target, .. }, _, multi_target)) = result else {
             panic!("expected MoveCounters, got {result:?}");
         };
         assert_eq!(
@@ -4419,6 +4466,7 @@ mod tests {
             TargetFilter::SelfRef,
             "counters are put onto ~ (the ability source)"
         );
+        assert_eq!(multi_target, None, "a bare recipient declares no spec");
     }
 
     /// CR 122.1b: Avenging Huntbonder (NCC) attack trigger places a `double

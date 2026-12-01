@@ -238,6 +238,463 @@ fn declared_death_watcher_requires_a_unique_numbered_creature_and_exact_head() {
     }
 }
 
+/// CR 603.7a + CR 608.2c: Heroic Sacrifice's "and draw a card" conjunct nests
+/// inside the delayed payload (draw on death), instead of resolving as a
+/// sibling when the spell resolves.
+#[test]
+fn heroic_sacrifice_draw_nests_inside_the_delayed_payload() {
+    // Verbatim Heroic Sacrifice (Scryfall).
+    let text = "Choose target creature you control. Until end of turn, all damage that would be dealt to you and creatures you control is dealt to the chosen creature instead (if it's still on the battlefield). When that creature dies this turn, put its counters on up to one target creature you control and draw a card.";
+    let parsed = parse(text, "Heroic Sacrifice", &[], &["Instant"], &[]);
+    // Exact spell-body prefix in order: targeting declaration, redirection
+    // shield, then the delayed trigger. A missing, repeated, reordered,
+    // unexpected, or draw node fails here — the draw cannot resolve with the
+    // spell body because the body is exactly these three nodes.
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, no extra root"
+    );
+    let head = parsed.abilities.first().expect("spell ability");
+    assert!(
+        matches!(head.effect.as_ref(), Effect::TargetOnly { .. }),
+        "spell body opens with the targeting declaration, got {:?}",
+        head.effect
+    );
+    let shield = head
+        .sub_ability
+        .as_deref()
+        .expect("redirection shield follows the declaration");
+    assert!(
+        matches!(
+            shield.effect.as_ref(),
+            Effect::CreateDamageReplacement { .. }
+        ),
+        "redirection shield follows the declaration, got {:?}",
+        shield.effect
+    );
+    let delayed_node = shield
+        .sub_ability
+        .as_deref()
+        .expect("delayed trigger follows the shield");
+    let Effect::CreateDelayedTrigger {
+        effect: payload, ..
+    } = delayed_node.effect.as_ref()
+    else {
+        panic!(
+            "delayed trigger follows the shield, got {:?}",
+            delayed_node.effect
+        );
+    };
+    assert!(
+        matches!(payload.effect.as_ref(), Effect::MoveCounters { .. }),
+        "payload head is the counter move, got {:?}",
+        payload.effect
+    );
+    // CR 115.6: "up to one target creature you control" announces a
+    // zero-inclusive recipient slot, so the trigger resolves (and draws) with
+    // no other creature on the battlefield.
+    assert_eq!(
+        payload.multi_target,
+        Some(MultiTargetSpec::fixed(0, 1)),
+        "payload head carries the zero-inclusive recipient slot, got {:?}",
+        payload.multi_target
+    );
+    let nested = payload
+        .sub_ability
+        .as_deref()
+        .expect("draw nested in the delayed payload");
+    assert!(
+        matches!(nested.effect.as_ref(), Effect::Draw { .. }),
+        "payload tail is the draw, got {:?}",
+        nested.effect
+    );
+    assert!(
+        nested.sub_ability.is_none(),
+        "the draw is the final node inside the delayed payload"
+    );
+    assert!(
+        delayed_node.sub_ability.is_none(),
+        "no draw sibling after the delayed trigger"
+    );
+}
+
+/// CR 603.7b + CR 608.2c: kept-whole whenever bodies lower end to end — the
+/// plural head batches, "from your hand" binds origin Hand, and an "instead"
+/// the payload cannot model raises an honest swallow warning instead of
+/// resolving a conjunct immediately.
+/// Printed analogues: the plural case mirrors Raven's Warning II (one-or-more
+/// head with a bare-and payload, covered verbatim below); the from-hand case
+/// mirrors Thousand-Faced Shadow (the only printed "enters from your hand"
+/// head in Magic, covered verbatim below — self-head where the Probe is an
+/// observer); the instead case mirrors Rumor Gatherer ("Whenever another
+/// creature you control enters, scry 1. If this is the second time this
+/// ability has resolved this turn, draw a card instead." — trigger body with
+/// a trailing instead tail; closest compositional match), so all three
+/// Probes remain as synthetic boundaries with named printed analogues.
+#[test]
+fn whenever_delayed_bodies_lower_end_to_end() {
+    let parsed = parse(
+        "Whenever one or more creatures you control enter this turn, each opponent loses 1 life and you gain 1 life.",
+        "Probe",
+        &[],
+        &["Instant"],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = parsed.abilities[0].effect.as_ref()
+    else {
+        panic!("plural head must be one delayed trigger");
+    };
+    let DelayedTriggerCondition::WheneverEvent { trigger, .. } = condition else {
+        panic!("expected WheneverEvent, got {condition:?}");
+    };
+    assert!(trigger.batched, "one or more batches");
+    assert!(matches!(effect.effect.as_ref(), Effect::LoseLife { .. }));
+    let gain = effect
+        .sub_ability
+        .as_deref()
+        .expect("gain nested in payload");
+    assert!(matches!(gain.effect.as_ref(), Effect::GainLife { .. }));
+    assert!(parsed.abilities[0].sub_ability.is_none());
+
+    let parsed = parse(
+        "Whenever a creature you control enters from your hand this turn, each opponent loses 1 life and you gain 1 life.",
+        "Probe",
+        &[],
+        &["Instant"],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = parsed.abilities[0].effect.as_ref()
+    else {
+        panic!("from-hand head must be one delayed trigger");
+    };
+    let DelayedTriggerCondition::WheneverEvent { trigger, .. } = condition else {
+        panic!("expected WheneverEvent, got {condition:?}");
+    };
+    assert_eq!(trigger.origin, Some(Zone::Hand));
+    assert!(matches!(effect.effect.as_ref(), Effect::LoseLife { .. }));
+    let gain = effect
+        .sub_ability
+        .as_deref()
+        .expect("gain nested in payload");
+    assert!(matches!(gain.effect.as_ref(), Effect::GainLife { .. }));
+    assert!(parsed.abilities[0].sub_ability.is_none());
+
+    let parsed = parse(
+        "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life instead.",
+        "Probe",
+        &[],
+        &["Instant"],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    let Effect::CreateDelayedTrigger { effect, .. } = parsed.abilities[0].effect.as_ref() else {
+        panic!("instead head must be one delayed trigger");
+    };
+    assert!(
+        matches!(effect.effect.as_ref(), Effect::LoseLife { .. }),
+        "kept conjunct heads the payload, got {:?}",
+        effect.effect
+    );
+    assert!(
+        parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. }
+                if detector == "Replacement_Instead"
+        )),
+        "unmodeled instead must warn, got {:?}",
+        parsed.parse_warnings
+    );
+    assert!(parsed.abilities[0].sub_ability.is_none());
+}
+
+/// CR 603.7b + CR 608.2c: the printed Bloodsky Massacre chapter II keeps its
+/// bare-and payload whole through production Saga chapter parsing — draw and
+/// lose nest inside the watcher instead of splitting into siblings.
+#[test]
+fn bloodsky_massacre_ii_draw_and_lose_stay_in_the_watcher() {
+    let parsed = parse(
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a 2/3 red Demon Berserker creature token with menace.\nII — Whenever a Berserker attacks this turn, you draw a card and you lose 1 life.\nIII — Add {R} for each Berserker you control. Until end of turn, you don't lose this mana as steps and phases end.",
+        "The Bloodsky Massacre",
+        &[],
+        &["Enchantment"],
+        &["Saga"],
+    );
+    let chapter = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.counter_filter.as_ref().and_then(|f| f.threshold) == Some(2))
+        .expect("chapter II trigger");
+    let root = chapter.execute.as_deref().expect("chapter effect");
+    let Effect::CreateDelayedTrigger { effect, .. } = root.effect.as_ref() else {
+        panic!("chapter II must be a watcher, got {:?}", root.effect);
+    };
+    assert!(
+        matches!(effect.effect.as_ref(), Effect::Draw { .. }),
+        "draw heads the payload, got {:?}",
+        effect.effect
+    );
+    let lose = effect
+        .sub_ability
+        .as_deref()
+        .expect("lose nested in payload");
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::LoseLife { .. }),
+        "lose tails the payload, got {:?}",
+        lose.effect
+    );
+    assert!(root.sub_ability.is_none(), "no split sibling");
+}
+
+/// CR 603.7b + CR 608.2c: the printed Raven's Warning chapter II keeps its
+/// bare-and payload whole through production Saga chapter parsing — the look
+/// and the draw nest inside the watcher instead of splitting into siblings.
+#[test]
+fn ravens_warning_ii_look_and_draw_stay_in_the_watcher() {
+    let parsed = parse(
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a 1/1 blue Bird creature token with flying. You gain 2 life.\nII — Whenever one or more creatures you control with flying deal combat damage to a player this turn, look at that player's hand and draw a card.\nIII — You may put a card you own from outside the game on top of your library.",
+        "The Raven's Warning",
+        &[],
+        &["Enchantment"],
+        &["Saga"],
+    );
+    let chapter = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.counter_filter.as_ref().and_then(|f| f.threshold) == Some(2))
+        .expect("chapter II trigger");
+    let root = chapter.execute.as_deref().expect("chapter effect");
+    let Effect::CreateDelayedTrigger { effect, .. } = root.effect.as_ref() else {
+        panic!("chapter II must be a watcher, got {:?}", root.effect);
+    };
+    assert!(
+        effect.sub_ability.is_some(),
+        "the payload nests instead of splitting, got {:?}",
+        effect.effect
+    );
+    assert!(root.sub_ability.is_none(), "no split sibling");
+}
+
+/// CR 603.7b + CR 608.2c: the printed Naked Time chapter II keeps its
+/// bare-and payload whole through production Saga chapter parsing — the
+/// counter and the haste nest inside the watcher instead of splitting, and
+/// the haste lands on the entering creature (the triggering source), not the
+/// Saga itself. Previously the haste split out as a self-affecting sibling.
+#[test]
+fn naked_time_ii_counter_and_haste_stay_in_the_watcher() {
+    use crate::types::ability::TargetFilter;
+    let parsed = parse(
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Search your library for a basic Mountain card, put it onto the battlefield tapped, then shuffle.\nII — Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.\nIII — Sacrifice a land.",
+        "The Naked Time",
+        &[],
+        &["Enchantment"],
+        &["Saga"],
+    );
+    let chapter = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.counter_filter.as_ref().and_then(|f| f.threshold) == Some(2))
+        .expect("chapter II trigger");
+    let root = chapter.execute.as_deref().expect("chapter effect");
+    let Effect::CreateDelayedTrigger { effect, .. } = root.effect.as_ref() else {
+        panic!("chapter II must be a watcher, got {:?}", root.effect);
+    };
+    assert!(
+        matches!(
+            root.duration,
+            Some(crate::types::ability::Duration::UntilEndOfTurn)
+        ),
+        "the watcher carries until-end-of-turn, got {:?}",
+        root.duration,
+    );
+    let Effect::PutCounter { target, .. } = effect.effect.as_ref() else {
+        panic!("counter heads the payload, got {:?}", effect.effect);
+    };
+    assert!(
+        matches!(target, TargetFilter::TriggeringSource),
+        "the counter lands on the entering creature, got {target:?}",
+    );
+    let haste = effect
+        .sub_ability
+        .as_deref()
+        .expect("haste nested in payload");
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = haste.effect.as_ref()
+    else {
+        panic!("haste tails the payload, got {:?}", haste.effect);
+    };
+    let grant = static_abilities
+        .iter()
+        .find(|definition| {
+            definition
+                .modifications
+                .contains(&ContinuousModification::AddKeyword {
+                    keyword: Keyword::Haste,
+                })
+        })
+        .expect("the tail grants haste");
+    assert!(
+        matches!(grant.affected, Some(TargetFilter::TriggeringSource)),
+        "the haste lands on the entering creature, not the Saga, got {:?}",
+        grant.affected,
+    );
+    assert!(root.sub_ability.is_none(), "no split sibling");
+}
+
+/// CR 603.7b + CR 608.2c + CR 608.2k: Xira's death payload keeps its bare-and
+/// body whole through production parsing — the token nests inside the death
+/// trigger instead of splitting — and the egg gate reads the dying creature
+/// (the trigger event's object), not Xira.
+#[test]
+fn xira_death_payload_tokens_inside_with_event_scoped_gate() {
+    use crate::types::ability::QuantityRef;
+    let parsed = parse(
+        "Flying, haste\nWhenever Xira attacks, put an egg counter on another target creature without an egg counter on it. When that creature dies, if it has an egg counter on it, draw a card and create a 1/1 black Insect creature token with flying.",
+        "Xira, the Golden Sting",
+        &[crate::types::keywords::Keyword::Flying, crate::types::keywords::Keyword::Haste],
+        &["Legendary", "Creature"],
+        &["Insect", "Assassin"],
+    );
+    let attack = parsed
+        .triggers
+        .iter()
+        .find(|trigger| matches!(trigger.mode, crate::types::triggers::TriggerMode::Attacks))
+        .expect("attack trigger");
+    let root = attack.execute.as_deref().expect("attack effect");
+    // Walk the attack payload to the delayed death trigger.
+    let mut node = root;
+    let delayed = loop {
+        if matches!(node.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
+            break node;
+        }
+        node = node
+            .sub_ability
+            .as_deref()
+            .expect("delayed death trigger nested in the attack payload");
+    };
+    let Effect::CreateDelayedTrigger { effect, .. } = delayed.effect.as_ref() else {
+        unreachable!();
+    };
+    let Effect::Draw { .. } = effect.effect.as_ref() else {
+        panic!("draw heads the death payload, got {:?}", effect.effect);
+    };
+    let gate = effect.condition.as_ref().expect("egg gate on the draw");
+    assert!(
+        matches!(
+            gate,
+            crate::types::ability::AbilityCondition::QuantityCheck {
+                lhs: crate::types::ability::QuantityExpr::Ref {
+                    qty: QuantityRef::CountersOn {
+                        scope: crate::types::ability::ObjectScope::EventSource,
+                        ..
+                    },
+                },
+                ..
+            }
+        ),
+        "the gate reads the dying creature, got {gate:?}",
+    );
+    let token = effect
+        .sub_ability
+        .as_deref()
+        .expect("token nested in the death payload");
+    assert!(
+        matches!(token.effect.as_ref(), Effect::Token { .. }),
+        "token tails the death payload, got {:?}",
+        token.effect
+    );
+    assert!(token.sub_ability.is_none(), "nothing after the token");
+    assert!(delayed.sub_ability.is_none(), "no split sibling");
+}
+
+/// CR 603.6a: Thousand-Faced Shadow carries the only printed "enters from
+/// your hand" head in Magic — its trigger binds origin Hand. This pins the
+/// origin-binding axis the from-hand Probe exercises synthetically (self-head
+/// here where the Probe is an observer).
+#[test]
+fn thousand_faced_shadow_enters_from_hand_binds_origin_hand() {
+    use crate::types::zones::Zone;
+    let parsed = parse(
+        "Ninjutsu {2}{U}{U} ({2}{U}{U}, Return an unblocked attacker you control to hand: Put this card onto the battlefield from your hand tapped and attacking.)\nFlying\nWhen this creature enters from your hand, if it's attacking, create a token that's a copy of another target attacking creature. The token enters tapped and attacking.",
+        "Thousand-Faced Shadow",
+        &[crate::types::keywords::Keyword::Flying],
+        &["Creature"],
+        &["Human", "Ninja"],
+    );
+    let entry = parsed
+        .triggers
+        .iter()
+        .find(|trigger| {
+            matches!(
+                trigger.mode,
+                crate::types::triggers::TriggerMode::ChangesZone
+            )
+        })
+        .expect("enters trigger");
+    assert_eq!(
+        entry.origin,
+        Some(Zone::Hand),
+        "the head binds origin Hand, got {:?}",
+        entry.origin,
+    );
+}
+
+/// CR 603.7a + CR 608.2c: the full printed Brass Infiniscope activated
+/// ability keeps its bare-and payload whole — the gain nests inside the
+/// "when you next cast" watcher instead of splitting into a sibling. A
+/// regression that splits the gain back out fails here even though the
+/// committed fixture already nests it.
+#[test]
+fn brass_infiniscope_full_ability_nests_gain_in_watcher() {
+    let parsed = parse(
+        "{T}: Add {C}{C}. When you next cast a spell with {X} in its mana cost this turn, you draw a card and gain half X life, rounded down.",
+        "Brass Infiniscope",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    let root = &parsed.abilities[0];
+    assert!(
+        matches!(root.effect.as_ref(), Effect::Mana { .. }),
+        "activation produces mana, got {:?}",
+        root.effect
+    );
+    let watcher = root
+        .sub_ability
+        .as_deref()
+        .expect("watcher follows the mana step");
+    let Effect::CreateDelayedTrigger { effect, .. } = watcher.effect.as_ref() else {
+        panic!(
+            "watcher installs the delayed trigger, got {:?}",
+            watcher.effect
+        );
+    };
+    assert!(
+        matches!(effect.effect.as_ref(), Effect::Draw { .. }),
+        "draw heads the watcher payload, got {:?}",
+        effect.effect
+    );
+    let gain = effect
+        .sub_ability
+        .as_deref()
+        .expect("gain nested in the watcher payload");
+    assert!(
+        matches!(gain.effect.as_ref(), Effect::GainLife { .. }),
+        "gain tails the watcher payload, got {:?}",
+        gain.effect
+    );
+    assert!(gain.sub_ability.is_none(), "nothing after the gain");
+    assert!(watcher.sub_ability.is_none(), "no split sibling");
+}
+
 // Printed Oracle text and metadata verified against MTGJSON AtomicCards.
 const DIAGNOSTIC_JULIUS: &str = "Dr. Julius Jumblemorph is every creature type (even if this card isn't on the battlefield).\nWhenever a host you control enters, you may search your library and/or graveyard for a card with augment and combine it with that host. If you search your library this way, shuffle.";
 const DIAGNOSTIC_JERMANE: &str = "{G}, {T}: Put two +1/+1 counters on target creature with four or more legs.\n{1}{G}{G}, {T}: Until end of turn, all creatures able to block target creature with four or more legs do so.";
@@ -3726,7 +4183,9 @@ use crate::types::ability::{
 use crate::types::keywords::{FlashbackCost, KeywordKind, WardCost};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, StepEndManaAction};
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::{CostModifyMode, ProhibitionScope, StaticMode};
+use crate::types::statics::{
+    CostModifyMode, ProhibitionScope, SearchProhibitionSubject, StaticMode,
+};
 use crate::types::triggers::{PlaneswalkRole, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -6436,6 +6895,7 @@ fn mindlock_orb_routes_to_static_search_prohibition() {
         r.statics[0].mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
@@ -8050,6 +8510,98 @@ fn blocked_wurms_beyond_first_pump_have_dynamic_quantity_no_warning() {
             other => panic!("expected Pump, got {other:?}"),
         }
     }
+}
+
+/// CR 608.2k + CR 509.1g: in an observer BecomesBlocked trigger ("Whenever a
+/// Hero you control becomes blocked"), "for each creature blocking it" counts
+/// the blockers of THAT Hero — the trigger event's subject — not the source.
+/// She-Hulk's count therefore binds `EventParentTarget`, resolved through the
+/// same event narrowing as the sibling "that Hero" target.
+#[test]
+fn she_hulk_blocking_count_binds_the_event_subject() {
+    // Verbatim She-Hulk, Wallbreaker (MTGJSON Oracle text).
+    let r = parse(
+        "Trample\nOther Heroes you control have trample.\nWhenever a Hero you control becomes blocked, put a +1/+1 counter on that Hero for each creature blocking it.",
+        "She-Hulk, Wallbreaker",
+        &[Keyword::Trample],
+        &["Creature"],
+        &["Gamma", "Hero"],
+    );
+    let trigger = r
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::BecomesBlocked)
+        .expect("BecomesBlocked trigger");
+    let execute = trigger.execute.as_ref().expect("trigger payload");
+    let Effect::PutCounter { count, target, .. } = execute.effect.as_ref() else {
+        panic!("payload head must be PutCounter, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        *target,
+        TargetFilter::ParentTarget,
+        "counter target is the event anaphor"
+    );
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    } = count
+    else {
+        panic!("count must be dynamic, got {count:?}");
+    };
+    let TargetFilter::Typed(properties) = filter else {
+        panic!("count filter must be typed, got {filter:?}");
+    };
+    assert!(
+        properties.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::CombatRelation {
+                relation: CombatRelation::BlockPairing {
+                    direction: BlockPairDirection::CandidateIsBlocker,
+                    ..
+                },
+                subject: CombatRelationSubject::EventParentTarget,
+            }
+        )),
+        "count binds blockers of the event subject, got {:?}",
+        properties.properties
+    );
+    assert!(
+        !properties
+            .properties
+            .iter()
+            .any(|prop| matches!(prop, FilterProp::BlockingSource)),
+        "must not read blockers of the source: {:?}",
+        properties.properties
+    );
+}
+
+/// Mirror guard: self BecomesBlocked triggers ("Whenever this creature
+/// becomes blocked …", Gang of Elk) keep the legacy source reading — source
+/// and event subject coincide there.
+#[test]
+fn gang_of_elk_blocking_count_stays_source_bound() {
+    // Verbatim Gang of Elk (MTGJSON Oracle text).
+    let r = parse(
+        "Whenever this creature becomes blocked, it gets +2/+2 until end of turn for each creature blocking it.",
+        "Gang of Elk",
+        &[],
+        &["Creature"],
+        &["Elk"],
+    );
+    let trigger = r
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::BecomesBlocked)
+        .expect("BecomesBlocked trigger");
+    let execute = trigger.execute.as_ref().expect("trigger payload");
+    let blob = format!("{execute:?}");
+    assert!(
+        blob.contains("BlockingSource"),
+        "self trigger keeps the source reading: {blob:.300}"
+    );
+    assert!(
+        !blob.contains("EventParentTarget"),
+        "self trigger needs no event subject: {blob:.300}"
+    );
 }
 
 /// CR 706.2 + CR 706.3b: "where X is the result" binds X to the preceding
@@ -16128,6 +16680,101 @@ fn cast_clause_splits_correctly() {
         ),
         "sub effect should be CastFromZone with without_paying, got {:?}",
         sub.effect,
+    );
+}
+
+/// CR 406.3: Scarlet Witch's "look at the top two cards of your library, then
+/// exile them face down" chains a conceal on the just-published exiled set.
+/// Concealment retains the controller's look. This test checks that the parsed
+/// cast instruction remains in the chain. Direct face-down exile with no look
+/// (Bomat Courier) chains nothing.
+#[test]
+fn scarlet_witch_look_then_exile_keeps_the_look() {
+    use crate::types::ability::PermissionGrantee;
+    use crate::types::triggers::TriggerMode;
+    // Verbatim Scarlet Witch, Chaotic Avenger (Scryfall).
+    let parsed = parse(
+        "Flying\nWhenever Scarlet Witch deals combat damage to a player, look at the top two cards of your library, then exile them face down. Then you may cast a Hero or noncreature spell from among cards exiled with Scarlet Witch without paying its mana cost.",
+        "Scarlet Witch, Chaotic Avenger",
+        &[Keyword::Flying],
+        &["Creature"],
+        &["Mutant", "Warlock", "Hero"],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::DamageDone)
+        .expect("combat-damage trigger");
+    let execute = trigger.execute.as_ref().expect("trigger payload");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ExileTop {
+                face_down: true,
+                ..
+            }
+        ),
+        "head exiles face down, got {:?}",
+        execute.effect
+    );
+    let conceal = execute
+        .sub_ability
+        .as_deref()
+        .expect("look conceal chained");
+    assert!(
+        matches!(
+            conceal.effect.as_ref(),
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { id },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            } if id == &TrackedSetId(0)
+        ),
+        "conceal binds the just-published set, got {:?}",
+        conceal.effect
+    );
+    let cast = conceal.sub_ability.as_deref().expect("cast tail");
+    assert!(
+        matches!(
+            cast.effect.as_ref(),
+            Effect::CastFromZone {
+                without_paying_mana_cost: true,
+                ..
+            }
+        ),
+        "tail casts without paying, got {:?}",
+        cast.effect
+    );
+
+    // Verbatim Bomat Courier (Scryfall): direct face-down exile with no look —
+    // reminder "(You can't look at it.)" — chains no conceal.
+    let parsed = parse(
+        "Haste\nWhenever this creature attacks, exile the top card of your library face down. (You can't look at it.)\n{R}, Discard your hand, Sacrifice this creature: Put all cards exiled with this creature into their owners' hands.",
+        "Bomat Courier",
+        &[Keyword::Haste],
+        &["Artifact", "Creature"],
+        &["Construct"],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Attacks)
+        .expect("attacks trigger");
+    let execute = trigger.execute.as_ref().expect("trigger payload");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ExileTop {
+                face_down: true,
+                ..
+            }
+        ),
+        "head exiles face down, got {:?}",
+        execute.effect
+    );
+    assert!(
+        execute.sub_ability.is_none(),
+        "no look happened, so no conceal: got {:?}",
+        execute.sub_ability
     );
 }
 

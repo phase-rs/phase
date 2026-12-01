@@ -1292,6 +1292,12 @@ pub fn install_delayed_trigger(
     mut trigger: DelayedTrigger,
     _events: &mut Vec<GameEvent>,
 ) {
+    // CR 603.7 + CR 608.2c: a delayed triggered ability resolves as its own ability, so a
+    // player action the creating resolution performed ("this way") must never satisfy a
+    // guard in the delayed body. The payload is normally built from a fresh definition
+    // context; this clear is the single install boundary that also covers a caller which
+    // cloned a resolving ability into the payload.
+    trigger.ability.context.performed_actions_this_way.clear();
     // CR 603.7a: a caller that did not stamp the origin is identified by what it installs.
     if trigger.ability.delayed_origin.is_none() {
         trigger.ability.delayed_origin = delayed_ability_origin(
@@ -13974,11 +13980,21 @@ fn parent_target_seeding_blocked(ability: &ResolvedAbility) -> bool {
         return false;
     }
     // CR 608.2c: skip when real propagated targets exist — a lone source
-    // fallback from `resolved_targets` use_self must be overwritable.
+    // fallback from `resolved_targets` use_self must be overwritable. But a
+    // lone source-ID target that already carries its firing pin is a real
+    // binding (a self-block seed), not a fallback placeholder: resolution
+    // must not replace it with the live incarnation (CR 400.7), or a pending
+    // trigger would modify a different object reusing the storage id.
     ability
         .targets
         .iter()
         .any(|t| !matches!(t, TargetRef::Object(id) if *id == ability.source_id))
+        || (ability.targets.len() == 1
+            && matches!(ability.targets[0], TargetRef::Object(id) if id == ability.source_id)
+            && ability
+                .target_incarnations
+                .iter()
+                .any(|pin| pin.object_id == ability.source_id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14033,6 +14049,46 @@ pub(crate) fn seed_event_context_parent_targets(
         // object the trigger condition named, never the permanent this source is
         // attached to; `copy_spell::copy_source_entry` resolves it from the event.
         _ if ability.effect.parent_target_is_copy_referent() => (None, None),
+        // CR 509.3 + CR 608.2c + CR 400.7: a block trigger's pump "it" /
+        // "that creature" (Magemark, General Marhault Elsdragon shapes) is the
+        // blocked attacker, resolved through the same
+        // `blocked_attacker_from_event` authority the effect target and the
+        // count share — bound BEFORE the attachment fallback so an Aura's
+        // host never steals a block anaphor. Scoped to pump effects on
+        // purpose: return/exile anaphors ("return it", Saprazzan Raider) must
+        // keep resolving through the event fallback, which fails closed on
+        // departed subjects — seeding them would bypass that guard. The
+        // per-blocker `AttackerBecameBlockedByFilteredBlocker` form likewise
+        // keeps legacy behavior: there "that creature" is the blocker, not
+        // the attacker.
+        // The pin is the firing incarnation: the event stamp wins when the
+        // emitter carries one (`AttackerBecameBlocked`), else live at seed
+        // (no priority passes between firing and stack push, so live equals
+        // firing then; resolution-fallback pins best-effort like the
+        // attachment arm below).
+        GameEvent::BlockersDeclared { .. } | GameEvent::AttackerBecameBlocked { .. }
+            if pump_uses_parent_target(&ability.effect)
+                && crate::game::targeting::blocked_attacker_from_event(
+                    event,
+                    ability.source_id,
+                )
+                .is_some() =>
+        {
+            let attacker =
+                crate::game::targeting::blocked_attacker_from_event(event, ability.source_id)
+                    .expect("guarded resolvable");
+            let pin = match event {
+                GameEvent::AttackerBecameBlocked {
+                    attacker_incarnation: Some(incarnation),
+                    ..
+                } => Some(ObjectIncarnationRef::of(attacker, *incarnation)),
+                _ => state
+                    .objects
+                    .get(&attacker)
+                    .map(ObjectIncarnationRef::from_object),
+            };
+            (Some(attacker), pin)
+        }
         _ => {
             // CR 301.5a + CR 303.4b + CR 608.2k: Aura/Equipment triggers referencing ParentTarget/AttachedTo
             // (e.g. Slow Motion's upkeep sacrifice trigger) bind to the source's attached host permanent
@@ -14087,6 +14143,21 @@ pub(crate) fn seed_event_context_parent_targets(
 /// the same storage id has already left and returned as a different object.
 pub(crate) fn zone_change_parent_target_pin(event: &GameEvent) -> Option<ObjectIncarnationRef> {
     crate::game::targeting::zone_change_parent_target_pin(event)
+}
+
+/// CR 509.3 + CR 608.2c: the block-anaphor seed scope — pump effects whose
+/// recipient is the parent anaphor (Magemark, General shapes). Return, exile,
+/// and counter shapes keep their legacy resolution (event fallback with its
+/// departed-subject guards), which seeding would bypass.
+pub(crate) fn pump_uses_parent_target(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Pump { target, .. } | Effect::PumpAll { target, .. }
+        if matches!(
+            target,
+            TargetFilter::ParentTarget | TargetFilter::AttachedTo
+        )
+    )
 }
 
 fn effect_uses_parent_target(effect: &Effect) -> bool {
@@ -14393,6 +14464,7 @@ pub(crate) fn seed_event_referent_pins(
                 | Effect::VentureIntoDungeon
                 | Effect::VentureInto { .. }
                 | Effect::TakeTheInitiative
+                | Effect::ArrangeLibraryTop { .. }
                 | Effect::ArrangePlanarDeckTop { .. }
                 | Effect::Planeswalk
                 | Effect::AbandonScheme
@@ -20311,6 +20383,7 @@ pub(crate) fn player_filter_binding_diverges(player: &PlayerFilter, reader: Bind
         PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::ChosenPlayer { .. }
         // CR 608.2c: ledgers a RESOLUTION publishes — the zone-change and action
@@ -20426,6 +20499,10 @@ fn combat_relation_subject_binding_diverges(
         // both legs — the same authority `ObjectScope::Source` is adjudicated
         // non-divergent under.
         CombatRelationSubject::Source => false,
+        // CR 603.2: reads `state.current_trigger_event` alone, like
+        // `PlayerFilter::TriggeringPlayer` — the fire-time leg sees `None`,
+        // so the hoist must decline.
+        CombatRelationSubject::EventParentTarget => true,
     }
 }
 
@@ -23737,6 +23814,7 @@ fn evaluate_trigger_condition_with_source(
             // predicates — no "whose turn" semantic. Fail-closed.
             | PlayerFilter::ParentObjectTargetOwner
             | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
             | PlayerFilter::GrantingObjectCaster
             | PlayerFilter::ChosenPlayer { .. }
             // CR 102.1: a controls-a-permanent population predicate is

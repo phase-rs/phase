@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import type { GameObject, ManaCost, ObjectId } from "../../../../adapter/types.ts";
 import { buildGameObjectWithCoreTypes } from "../../../../test/factories/gameObjectFactory.ts";
 import {
@@ -7,7 +8,11 @@ import {
   filterCards,
   applyBulk,
   rangeAdd,
+  organizeCards,
 } from "../gridSelection.ts";
+import { useCardOrganizer } from "../useCardOrganizer.ts";
+
+afterEach(cleanup);
 
 const cost = (generic: number): ManaCost => ({ type: "Cost", shards: [], generic } as ManaCost);
 
@@ -136,5 +141,50 @@ describe("rangeAdd", () => {
   });
   it("returns the existing value unchanged for an empty list", () => {
     expect(rangeAdd([], 0, 5, new Set([1]), 10)).toEqual(new Set([1]));
+  });
+});
+
+describe("shared display ordering", () => {
+  it("filters, queries, sorts and groups without changing the source order", () => {
+    const cards = [4, 2, 1, 3];
+    expect(organizeCards(cards, objects, {
+      filter: "playable",
+      playableIds: new Set([1, 2, 3]),
+      query: " al ",
+      sort: "name",
+      group: "type",
+    })).toEqual({
+      filtered: [2, 1, 3],
+      matched: [1, 3],
+      ordered: [3, 1],
+      groups: [
+        { key: "Instant", ids: [3] },
+        { key: "Creature", ids: [1] },
+      ],
+    });
+    expect(cards).toEqual([4, 2, 1, 3]);
+  });
+
+  it("updates the hook's display axes while keeping the source list intact", () => {
+    const playableIds = new Set([1, 3, 4]);
+    const { result } = renderHook(() => useCardOrganizer({
+      cards: all,
+      objects,
+      playableIds,
+    }));
+    act(() => {
+      result.current.setFilter("playable");
+      result.current.setQuery("al");
+      result.current.setSort("name");
+      result.current.setGroup("type");
+    });
+    expect(result.current.filtered).toEqual([1, 3, 4]);
+    expect(result.current.matched).toEqual([1, 3]);
+    expect(result.current.ordered).toEqual([3, 1]);
+    expect(result.current.groups).toEqual([
+      { key: "Instant", ids: [3] },
+      { key: "Creature", ids: [1] },
+    ]);
+    expect(all).toEqual([1, 2, 3, 4]);
   });
 });

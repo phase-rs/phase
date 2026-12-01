@@ -875,6 +875,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         // CR 701.33b: abandoning moves command-zone→scheme-deck, never a
@@ -2096,6 +2097,10 @@ pub enum DamageInstructionResult {
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 109.5 + CR 707.10: Controller of the resolving spell or ability,
+    /// captured when an instruction first rebinds its acting controller to a participant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolving_controller: Option<PlayerId>,
     /// CR 400.7 + CR 603.7c: The announced occurrence a death watcher names.
     /// The queued firing retains it to follow the recorded departure's split
     /// components. The move's target pin still names the graveyard arrival.
@@ -2494,6 +2499,20 @@ pub struct SpellContext {
         skip_serializing_if = "Option::is_none"
     )]
     pub trigger_bound_player: Option<crate::types::player::PlayerId>,
+    /// CR 608.2c + CR 701.23a: the player actions an instruction of this chain performed, carried on the
+    /// ability so a later "if you … this way" gate reads THIS chain's earlier instruction.
+    /// The per-resolution `GameState::player_actions_this_way` ledger is cleared by every
+    /// nested top-level chain (a copy-choice entry runs one between the search and the
+    /// shuffle), so a gate that must survive reads this snapshot instead. Stamped only by
+    /// `ResolvedAbility::record_performed_actions_this_way_recursive`, and only on a chain that
+    /// carries such a gate. The ledger's other readers (`PlayerFilter::PerformedActionThisWay`
+    /// in a player-scope population or a quantity) are not moved to this snapshot.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::game_state::LazyBoxedVec::is_empty"
+    )]
+    pub performed_actions_this_way:
+        crate::types::game_state::LazyBoxedVec<(PlayerId, crate::types::events::PlayerActionKind)>,
 }
 
 /// CR 608.2c + CR 608.2d: one entry of a per-object player assignment — the
@@ -3791,8 +3810,8 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_player_target_slots: Vec<DeclaredPlayerTargetSlot>,
     pub controller: PlayerId,
-    /// CR 109.5: The controller of the spell or ability before any
-    /// resolution-time player-scope iteration rebinds the acting player.
+    /// CR 109.5: Controller captured for source observations, including
+    /// the trigger source's controller on a copied triggered ability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_controller: Option<PlayerId>,
     /// CR 115.10 + CR 608.2c: Runtime-only current player for an "each
@@ -4856,6 +4875,7 @@ impl ResolvedAbility {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -6893,6 +6913,50 @@ impl ResolvedAbility {
                 .any(|(_, child)| child.has_optional_effect_performed_gate())
     }
 
+    /// CR 608.2c: Does any node in this local ability chain carry a gate that reads the player
+    /// actions an earlier instruction performed ("if you search your library this way")?
+    /// Mirrors the traversal of [`Self::has_optional_effect_performed_gate`].
+    pub fn has_performed_action_this_way_gate(&self) -> bool {
+        self.condition
+            .as_ref()
+            .is_some_and(AbilityCondition::reads_performed_action_this_way)
+            || self
+                .child_links()
+                .any(|(_, child)| child.has_performed_action_this_way_gate())
+    }
+
+    /// CR 608.2c: Stamp the player actions an instruction just performed across the local
+    /// ability chain, so a later "this way" gate of the chain reads them from its own context
+    /// (the per-resolution ledger is cleared by every nested top-level chain).
+    ///
+    /// The result rides the context of every node because a suspended chain is parked in
+    /// separate continuation frames and only each node's own `SpellContext` survives the
+    /// suspension and a serialize/restore; this is the same carrier as
+    /// `set_guess_outcome_recursive` and `set_optional_effect_performed_recursive`. Each call
+    /// adds the `(player, action)` pairs of one instruction's event window, skipping pairs a
+    /// node already holds, so each node's list is the deduplicated union of every stamp its
+    /// chain received (a later search by another player is kept next to an earlier one). It is
+    /// stamped only on chains that carry a `PerformedActionThisWay` gate
+    /// (`with_performed_actions_stamped` returns `None` otherwise).
+    pub fn record_performed_actions_this_way_recursive(
+        &mut self,
+        actions: &[(PlayerId, crate::types::events::PlayerActionKind)],
+    ) {
+        for action in actions {
+            if !self
+                .context
+                .performed_actions_this_way
+                .iter()
+                .any(|recorded| recorded == action)
+            {
+                self.context.performed_actions_this_way.push(*action);
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.record_performed_actions_this_way_recursive(actions);
+        }
+    }
+
     /// CR 608.2d: Stamp `context.guess_outcome` across the local ability chain.
     /// Used when the `Effect::OpponentGuess` answer arrives after the prompt
     /// suspended the parent chain — the stashed branch continuation was captured
@@ -6934,6 +6998,20 @@ impl ResolvedAbility {
         for (_, child) in self.child_links_mut() {
             child.set_original_controller_recursive(player);
         }
+    }
+
+    /// Rebind the instruction's actor while retaining the controller of the
+    /// resolving spell or ability across nested scopes and continuations.
+    pub(crate) fn bind_resolution_actor_recursive(&mut self, player: PlayerId) {
+        fn bind(node: &mut ResolvedAbility, actor: PlayerId, cause: PlayerId) {
+            node.context.resolving_controller = Some(cause);
+            node.controller = actor;
+            for (_, child) in node.child_links_mut() {
+                bind(child, actor, cause);
+            }
+        }
+        let cause = self.context.resolving_controller.unwrap_or(self.controller);
+        bind(self, player, cause);
     }
 
     /// CR 608.2: Rebind the acting controller across this ability and every

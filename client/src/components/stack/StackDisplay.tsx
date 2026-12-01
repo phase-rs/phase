@@ -264,8 +264,6 @@ export function StackDisplay({
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
-  const activeStackEntryId = hoveredStackEntryId ?? stack[stack.length - 1]?.id ?? null;
-
   const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean) => {
     setHoveredStackEntryId(hovered ? entryId : null);
   }, []);
@@ -310,6 +308,15 @@ export function StackDisplay({
     }
   }
   const displayStack = groupedStack.map((g) => g.entry);
+  // Target arcs key on the drawn (representative) entry id, so the active id is
+  // resolved through the same map: the raw stack's last entry belongs to the
+  // top display group, whose representative is what is drawn there. Comparing
+  // the raw id against representative-keyed arcs leaves every arc inactive
+  // whenever the group that resolves next is coalesced.
+  const activeEntry = hoveredStackEntryId ?? stack[stack.length - 1]?.id;
+  const activeStackEntryId = activeEntry === undefined
+    ? null
+    : stackEntryRepresentatives.get(activeEntry) ?? activeEntry;
   const rawCardSize = getStackCardSize(displayStack.length);
   const widthScale =
     viewport.width < 640 ? 0.58 :

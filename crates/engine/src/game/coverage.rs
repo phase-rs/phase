@@ -2571,6 +2571,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         PlayerFilter::ParentObjectTargetOwner => "the parent target's owner",
         PlayerFilter::GrantingObjectCaster => "the player who cast the granting object",
         PlayerFilter::TargetPlayer => "the target player",
+        PlayerFilter::DeclaredPlayers { .. } => "each of the target players",
         // CR 109.4 + CR 109.5: "each [player class] who controls [comparator]
         // [count] matching permanents"
         PlayerFilter::ControlsCount {
@@ -3611,6 +3612,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             if !position.is_top() {
                 d.push(("position".into(), format!("{position:?}")));
             }
+        }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            d.push(("count".into(), fmt_quantity(count)));
+            d.push(("holder".into(), fmt_target(holder)));
         }
         Effect::Scry { count, .. } | Effect::Surveil { count, .. } => {
             d.push(("count".into(), fmt_quantity(count)));
@@ -13076,6 +13081,7 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         // CR 115.1: resolved from the declared player target by
         // `speed_effects::players_for_filter`.
         PlayerFilter::TargetPlayer => ("TargetPlayer", Handled),
+        PlayerFilter::DeclaredPlayers { .. } => ("DeclaredPlayers", Handled),
         PlayerFilter::ControlsCount { .. } => ("ControlsCount", Handled),
         PlayerFilter::PlayerAttribute { attr, .. } => {
             ("PlayerAttribute", window_attr_support(attr))
@@ -16392,6 +16398,21 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_arrangement_details_report_count_and_holder() {
+        let details = effect_details(&Effect::ArrangeLibraryTop {
+            count: QuantityExpr::Fixed { value: 5 },
+            holder: TargetFilter::Player,
+        });
+        assert_eq!(
+            details,
+            [
+                ("count".to_owned(), "5".to_owned()),
+                ("holder".to_owned(), "player".to_owned()),
+            ],
+        );
+    }
+
     #[test]
     fn sacrifice_details_report_entire_referent_only() {
         use crate::types::ability::SacrificeSelection;
