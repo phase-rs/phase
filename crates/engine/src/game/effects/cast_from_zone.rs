@@ -2951,6 +2951,7 @@ pub(crate) fn graveyard_exile_rider_applies_to(
             Some(AbilityCondition::ZoneChangedThisWay {
                 filter,
                 destination: None,
+                arrival_controller: None,
             }) => crate::game::filter::matches_target_filter(
                 state,
                 obj_id,
@@ -6344,6 +6345,7 @@ mod tests {
         let countered_this_way = AbilityCondition::ZoneChangedThisWay {
             filter: TargetFilter::Typed(TypedFilter::card()),
             destination: None,
+            arrival_controller: None,
         };
         let exile = parent_target_move(Zone::Exile);
         assert_eq!(

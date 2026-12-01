@@ -81,6 +81,7 @@ fn invincible_iron_man_trigger_parses_attach_to_source_not_self() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: None,
+            ..
         }) => match filter {
             TargetFilter::Typed(t) => assert!(t.type_filters.iter().any(
                 |f| matches!(f, TypeFilter::Subtype(s) if s.eq_ignore_ascii_case("Equipment"))
