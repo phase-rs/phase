@@ -3662,7 +3662,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }

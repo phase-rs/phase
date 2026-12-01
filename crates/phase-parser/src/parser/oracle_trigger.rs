@@ -15681,7 +15681,7 @@ fn trigger_plural_object_pronoun_ref_for_intervening_if(
                 matches!(
                     lhs,
                     QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource
+                        qty: QuantityRef::CardsExiledBySource { .. }
                     }
                 ) && match (comparator, rhs) {
                     (Comparator::GE, QuantityExpr::Fixed { value }) => *value >= 1,
@@ -15706,7 +15706,7 @@ fn trigger_plural_object_pronoun_ref_for_intervening_if(
                     matches!(
                         lhs,
                         QuantityExpr::Ref {
-                            qty: QuantityRef::CardsExiledBySource
+                            qty: QuantityRef::CardsExiledBySource { .. }
                         }
                     ) && matches!((comparator, value), (Comparator::EQ, 0))
                 }

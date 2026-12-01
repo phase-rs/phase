@@ -9699,10 +9699,14 @@ mod tests {
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 }),
                 toughness: PtValue::Quantity(QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 }),
                 types: vec!["Creature".to_string(), "Illusion".to_string()],
                 colors: vec![],

@@ -26077,7 +26077,7 @@ fn effect_add_colorless_instead_if_card_exiled_with_source() {
             AbilityCondition::QuantityCheck {
                 lhs:
                     QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource,
+                        qty: QuantityRef::CardsExiledBySource { .. },
                     },
                 comparator: Comparator::GE,
                 rhs: QuantityExpr::Fixed { value: 1 },
@@ -47208,7 +47208,7 @@ fn scroll_rack_activated_effect_chain() {
                 e,
                 Effect::Mill {
                     count: QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource,
+                        qty: QuantityRef::CardsExiledBySource { .. },
                     },
                     destination: Zone::Hand,
                     ..

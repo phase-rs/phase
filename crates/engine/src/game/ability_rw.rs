@@ -2363,7 +2363,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::DistinctSubtypes { .. }
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::PartySize { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
@@ -7335,7 +7335,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         // per-instance cast-context memory (X paid, kicker/convoke/vote/additional-
         // cost counts) are bound per member instance — each trigger stack object
         // carries its own stored value ⇒ refuse batch-T1 (fail-closed).
-        QuantityRef::CardsExiledBySource
+        QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
@@ -9504,7 +9504,9 @@ mod tests {
     fn b7_quantity_member_bound_split() {
         for r in [
             QuantityRef::TrackedSetSize,
-            QuantityRef::CardsExiledBySource,
+            QuantityRef::CardsExiledBySource {
+                card_types: Vec::new(),
+            },
             QuantityRef::CostXPaid,
             QuantityRef::ChosenNumber,
             QuantityRef::ConvokedCreatureCount,

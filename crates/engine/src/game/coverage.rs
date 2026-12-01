@@ -2107,7 +2107,20 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 }
             }
         }
-        QuantityRef::CardsExiledBySource => "cards exiled with source".into(),
+        QuantityRef::CardsExiledBySource { card_types } => {
+            if card_types.is_empty() {
+                "cards exiled with source".into()
+            } else {
+                format!(
+                    "{} cards exiled with source",
+                    card_types
+                        .iter()
+                        .map(fmt_type_filter)
+                        .collect::<Vec<_>>()
+                        .join("/")
+                )
+            }
+        }
         QuantityRef::DeployedBossCount => "deployed bosses".into(),
         QuantityRef::ExiledCardPower { index } => format!("power of exiled card {index}"),
         QuantityRef::ZoneCardCount {
@@ -12339,7 +12352,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::DistinctCardTypes { .. }
         | QuantityRef::SharedCardTypes { .. }
         | QuantityRef::DistinctSubtypes { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -12876,7 +12889,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctSubtypes { source, .. } => {
             ("DistinctSubtypes", batch_filter_support(source))
         }
-        QuantityRef::CardsExiledBySource => ("CardsExiledBySource", Handled),
+        QuantityRef::CardsExiledBySource { .. } => ("CardsExiledBySource", Handled),
         QuantityRef::DeployedBossCount => ("DeployedBossCount", Handled),
         QuantityRef::ExiledCardPower { .. } => ("ExiledCardPower", Handled),
         QuantityRef::ZoneCardCount { .. } => ("ZoneCardCount", Handled),

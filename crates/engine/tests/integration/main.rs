@@ -250,6 +250,7 @@ mod my_wealth_will_bury_you;
 mod my_wish_is_your_command;
 mod n_or_more_creatures_attack_any_player;
 mod namor_attacking_that_player;
+mod negative_zone_portal_exiled_creature_count;
 mod nested_replacement_outer_population;
 mod nether_spirit_only_creature_card_intervening_if;
 mod obeka_splitter_additional_phases;

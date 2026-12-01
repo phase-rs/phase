@@ -358,11 +358,11 @@ fn printed_definition(name: &str, pick: impl Fn(&Effect) -> bool) -> AbilityDefi
     panic!("{name} carries no matching effect");
 }
 
-/// CR 607.2a: "the number of creature cards exiled with this creature" (Creeping Inn) counts
-/// the pile with one link-store read at 4 and at 40 unrelated exile cards, and never counts
-/// another source's exiled card.
+/// CR 607.2a + CR 205.2a: "the number of creature cards exiled with this creature"
+/// (Creeping Inn) counts the type-narrowed pile with one link-store read at 4 and at 40
+/// unrelated exile cards, and never counts another source's exiled card.
 #[test]
-fn linked_pile_scan_work_object_count_over_a_pile() {
+fn linked_pile_scan_work_filtered_exile_count_over_a_pile() {
     let amount = match printed_definition("Creeping Inn", |e| matches!(e, Effect::LoseLife { .. }))
         .effect
         .as_ref()

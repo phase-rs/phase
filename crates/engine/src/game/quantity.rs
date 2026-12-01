@@ -2583,7 +2583,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::DistinctCardTypes { .. }
         | QuantityRef::SharedCardTypes { .. }
         | QuantityRef::DistinctSubtypes { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -2939,7 +2939,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::ManaSymbolsInManaCost { .. }
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -3265,7 +3265,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         // Digital-only Alchemy counter-like value; no layer writes it.
         | QuantityRef::Intensity { .. }
         | QuantityRef::TargetZoneCardCount { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
         // CR 123.6d + CR 123.6e: letters are counted on the name sticker itself
@@ -3559,7 +3559,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::ManaSymbolsInManaCost { .. }
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -6365,11 +6365,28 @@ fn resolve_ref(
             );
             usize_to_i32_saturating(seen.len())
         }
-        // CR 603.10a + CR 607.2a: Count cards linked as "exiled with" the
-        // source. LTB triggers read the trigger-event snapshot; other contexts
-        // read the live exile-link store.
-        QuantityRef::CardsExiledBySource => {
-            usize_to_i32_saturating(linked_exile_for_context(state, &ctx).len())
+        // CR 603.10a + CR 607.2a + CR 205.2a: Count cards linked as "exiled with"
+        // the source, narrowed to `card_types` when given ("four or more
+        // creature cards exiled with ~"). LTB triggers read the trigger-event
+        // snapshot; other contexts read the live exile-link store. Type
+        // matching reuses the zone-count authority (OR semantics; an empty
+        // list counts every linked card).
+        QuantityRef::CardsExiledBySource { card_types } => {
+            let linked = linked_exile_for_context(state, &ctx);
+            if card_types.is_empty() {
+                usize_to_i32_saturating(linked.len())
+            } else {
+                usize_to_i32_saturating(
+                    linked
+                        .iter()
+                        .filter(|snapshot| {
+                            state.objects.get(&snapshot.exiled_id).is_some_and(|obj| {
+                                matches_zone_card_filter(state, obj, card_types, None, &filter_ctx)
+                            })
+                        })
+                        .count(),
+                )
+            }
         }
         // Turtle Team-Up (no CR section — casual product): the number of
         // Bosses currently deployed. Delegates to the single authority so the
@@ -19357,9 +19374,65 @@ mod tests {
         });
 
         let expr = QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource,
+            qty: QuantityRef::CardsExiledBySource {
+                card_types: Vec::new(),
+            },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 2);
+    }
+
+    // CR 406.6 + CR 607.2a + CR 205.2a: a card_types narrowing counts only
+    // linked exiled cards matching one of the types (Negative Zone Portal:
+    // "four or more creature cards exiled with ~").
+    #[test]
+    fn cards_exiled_by_source_card_types_narrows_the_count() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Source".to_string(),
+            Zone::Battlefield,
+        );
+        let link_card = |state: &mut GameState, card_id: u64, name: &str, core: CoreType| {
+            let id = create_object(
+                state,
+                CardId(card_id),
+                PlayerId(1),
+                name.to_string(),
+                Zone::Exile,
+            );
+            state.objects.get_mut(&id).unwrap().card_types.core_types = vec![core];
+            state.exile_links.push(ExileLink {
+                source_id: source,
+                exiled_id: id,
+                kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
+            });
+        };
+        link_card(&mut state, 10, "Exiled Creature A", CoreType::Creature);
+        link_card(&mut state, 11, "Exiled Creature B", CoreType::Creature);
+        link_card(&mut state, 12, "Exiled Land", CoreType::Land);
+
+        let unfiltered = QuantityExpr::Ref {
+            qty: QuantityRef::CardsExiledBySource {
+                card_types: Vec::new(),
+            },
+        };
+        assert_eq!(
+            resolve_quantity(&state, &unfiltered, PlayerId(0), source),
+            3
+        );
+        let creatures = QuantityExpr::Ref {
+            qty: QuantityRef::CardsExiledBySource {
+                card_types: vec![TypeFilter::Creature],
+            },
+        };
+        assert_eq!(
+            resolve_quantity(&state, &creatures, PlayerId(0), source),
+            2,
+            "only the two linked creature cards count"
+        );
     }
 
     #[test]

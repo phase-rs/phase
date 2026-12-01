@@ -10838,12 +10838,12 @@ fn static_unlicensed_hearse_counts_cards_exiled_with_it() {
         vec![
             ContinuousModification::SetDynamicPower {
                 value: QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
                 },
             },
             ContinuousModification::SetDynamicToughness {
                 value: QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
                 },
             },
         ]
