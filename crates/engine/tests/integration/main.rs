@@ -309,6 +309,7 @@ mod sliver_static_grants;
 mod smaug_noncombat_damage_treasure;
 mod sovereign_okinec_ahau;
 mod spined_sliver_blockers;
+mod spined_sliver_self_block_stale_trigger;
 mod split_card_alternative_life_cost;
 mod sprout_inalla_realistic_offer;
 mod std_counters_grammar_axes;

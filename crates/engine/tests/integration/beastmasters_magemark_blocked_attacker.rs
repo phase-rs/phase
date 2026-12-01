@@ -1,27 +1,46 @@
-//! Beastmaster's Magemark: "Enchant creature. Whenever a creature you control
-//! that's enchanted becomes blocked, it gets +1/+1 until end of turn for each
-//! creature blocking it."
+//! Beastmaster's Magemark (verbatim Oracle text): "Enchant creature.
+//! Creatures you control that are enchanted get +1/+1. Whenever a creature
+//! you control that's enchanted becomes blocked, it gets +1/+1 until end of
+//! turn for each creature blocking it."
 //!
 //! CR 608.2c: "it" is the blocked attacker — bound through the seeded event
 //! context before the attachment fallback, so an Aura's host never steals a
 //! block anaphor. The pump and the blocker count both consume that binding.
+//! CR 611.3a: the static ("Creatures you control that are enchanted get
+//! +1/+1") applies live, so the printed Rancor-enchanted Bears start at 5/3
+//! before the trigger resolves.
+//!
+//! Printed cards throughout: P1's Wall of Wood, P0's Grizzly Bears (both
+//! real fixture cards), Magemark on the Wall (full text), Rancor on the
+//! Bears (verbatim text) instead of a synthetic marker Aura.
 //!
 //! Revert guard: with the host fallback winning the seed, the pump lands on
 //! the Wall (1/4) while the count reads the Bears' blocker (1) — the Bears
-//! stay 2/2 and the Wall changes, flipping both assertions below.
+//! stay 5/3 and the Wall changes, flipping both assertions below.
 
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 use engine::types::ObjectId;
+
+use crate::support::shared_card_db;
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
 
-const MAGEMARK_ORACLE: &str = "Enchant creature\nWhenever a creature you control that's enchanted becomes blocked, it gets +1/+1 until end of turn for each creature blocking it.";
+const MAGEMARK_ORACLE: &str = "Enchant creature\nCreatures you control that are enchanted get +1/+1.\nWhenever a creature you control that's enchanted becomes blocked, it gets +1/+1 until end of turn for each creature blocking it.";
+const RANCOR_ORACLE: &str = "Enchant creature\nEnchanted creature gets +2/+0 and has trample.";
+
+fn sync_layers(runner: &mut GameRunner) {
+    let state = runner.state_mut();
+    state.layers_dirty.mark_full();
+    engine::game::layers::evaluate_layers(state);
+}
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
@@ -64,18 +83,32 @@ fn attach(runner: &mut GameRunner, attachment: ObjectId, host: ObjectId) {
 
 #[test]
 fn magemark_on_another_creature_pumps_the_blocked_attacker() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // Magemark (P0's Aura) hangs on P1's Wall; a dummy Aura marks the Bears
-    // enchanted so the trigger fires when they become blocked.
-    let wall = scenario.add_creature(P1, "Wall of Wood", 0, 3).id();
-    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    // Printed cards: P1's Wall of Wood, P0's Grizzly Bears. Magemark (P0's
+    // Aura, full Oracle text) hangs on the Wall; verbatim Rancor marks the
+    // Bears enchanted so the trigger fires when they become blocked.
+    let wall = scenario.add_real_card(P1, "Wall of Wood", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let magemark =
         aura_on_battlefield(&mut scenario, P0, "Beastmaster's Magemark", MAGEMARK_ORACLE);
-    let dummy = aura_on_battlefield(&mut scenario, P0, "Dummy Aura", "Enchant creature");
+    let rancor = aura_on_battlefield(&mut scenario, P0, "Rancor", RANCOR_ORACLE);
     let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     attach(&mut runner, magemark, wall);
-    attach(&mut runner, dummy, bears);
+    attach(&mut runner, rancor, bears);
+    sync_layers(&mut runner);
+
+    // Rancor (+2/+0) and Magemark's live static (+1/+1 on P0's enchanted
+    // Bears) apply before combat; the P1-controlled Wall gets nothing.
+    assert_eq!(power(&runner, bears), 5, "Rancor plus the live static");
+    assert_eq!(toughness(&runner, bears), 3, "Rancor plus the live static");
+    assert_eq!(power(&runner, wall), 0, "host power unchanged");
+    assert_eq!(toughness(&runner, wall), 3, "host toughness unchanged");
 
     runner.advance_to_combat();
     runner
@@ -116,11 +149,12 @@ fn magemark_on_another_creature_pumps_the_blocked_attacker() {
         runner.state().stack.is_empty(),
         "the Magemark trigger resolved"
     );
+    sync_layers(&mut runner);
 
-    // One blocker (the Wall) on the Bears: the BEARS get +1/+1, the host Wall
-    // is untouched.
-    assert_eq!(power(&runner, bears), 3, "blocked attacker pumped");
-    assert_eq!(toughness(&runner, bears), 3, "blocked attacker pumped");
+    // One blocker (the Wall) on the Bears: the BEARS get exactly +1/+1
+    // (5/3 -> 6/4), the host Wall is untouched.
+    assert_eq!(power(&runner, bears), 6, "blocked attacker pumped");
+    assert_eq!(toughness(&runner, bears), 4, "blocked attacker pumped");
     assert_eq!(power(&runner, wall), 0, "host power unchanged");
     assert_eq!(toughness(&runner, wall), 3, "host toughness unchanged");
 }

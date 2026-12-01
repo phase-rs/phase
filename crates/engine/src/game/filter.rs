@@ -11152,17 +11152,18 @@ fn seeded_event_parent_target_ref(
         TargetRef::Object(id) => Some(*id),
         TargetRef::Player(_) => None,
     })?;
-    let pinned = ability
-        .target_incarnations
-        .iter()
-        .find(|pin| pin.object_id == bound)
-        .map(|pin| pin.incarnation);
-    Some(live_incarnation(state, bound).filter(|live| {
-        pinned.is_none_or(|pin| live.incarnation == pin)
-            && state
-                .objects
-                .get(&bound)
-                .is_some_and(|object| object.zone == Zone::Battlefield)
+    // CR 400.7: the same keyed-pin validation the sibling recipient uses
+    // (`live_object_targets` → `target_pin_is_current`) — no stack-target
+    // declarations reach this arm (gated above), so this is exactly the
+    // keyed check, and a stale firing pin yields nothing here too.
+    if !ability.target_pin_is_current(bound, state) {
+        return Some(None);
+    }
+    Some(live_incarnation(state, bound).filter(|_| {
+        state
+            .objects
+            .get(&bound)
+            .is_some_and(|object| object.zone == Zone::Battlefield)
     }))
 }
 

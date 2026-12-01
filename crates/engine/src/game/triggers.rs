@@ -13980,11 +13980,21 @@ fn parent_target_seeding_blocked(ability: &ResolvedAbility) -> bool {
         return false;
     }
     // CR 608.2c: skip when real propagated targets exist — a lone source
-    // fallback from `resolved_targets` use_self must be overwritable.
+    // fallback from `resolved_targets` use_self must be overwritable. But a
+    // lone source-ID target that already carries its firing pin is a real
+    // binding (a self-block seed), not a fallback placeholder: resolution
+    // must not replace it with the live incarnation (CR 400.7), or a pending
+    // trigger would modify a different object reusing the storage id.
     ability
         .targets
         .iter()
         .any(|t| !matches!(t, TargetRef::Object(id) if *id == ability.source_id))
+        || (ability.targets.len() == 1
+            && matches!(ability.targets[0], TargetRef::Object(id) if id == ability.source_id)
+            && ability
+                .target_incarnations
+                .iter()
+                .any(|pin| pin.object_id == ability.source_id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
