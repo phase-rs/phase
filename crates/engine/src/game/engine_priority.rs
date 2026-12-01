@@ -594,9 +594,8 @@ fn run_post_action_pipeline_core(
                 // CR 603.2c: occurrences a collector claimed for every collector
                 // (a player's departure, collected once against the observers
                 // latched before it) are not offered to the delayed scan again.
-                // Logical zone-change owners collect ordinary observers only;
-                // delayed triggers remain entitled to the raw occurrences with
-                // their full-buffer occurrence ordinals preserved.
+                // Ordinary-only zone-change claims leave occurrences eligible
+                // for delayed collection. Preserve their full-buffer ordinals.
                 let unclaimed_sba = triggers::unclaimed_trigger_events_from(
                     events,
                     events_before,
