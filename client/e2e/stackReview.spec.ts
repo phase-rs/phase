@@ -153,6 +153,19 @@ function boardState(withShock: boolean, targetCount: number, coveredShock: boole
   };
 }
 
+// A native post-cast save: player 1 tapped a Snow-Covered Mountain for Shock,
+// targeting player 0, who now holds priority. Keep the printed definitions above.
+function shockBoardState() {
+  const state = boardState(true, 0, false);
+  return {
+    ...state,
+    objects: Object.fromEntries(Object.entries(state.objects)
+      .filter(([id]) => id !== "1")
+      .map(([id, object]) => [id, { ...object, tapped: id === "10" }])),
+    stack: state.stack.filter((entry) => entry.id === 2),
+  };
+}
+
 function modalBoardState(targetCount: 1 | 2, paid: boolean) {
   const state = boardState(true, targetIds.length, false);
   const second = targetCount === 2 ? {
@@ -273,8 +286,8 @@ function imagoBoardState() {
 
 test.use({ hasTouch: true });
 
-async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5 }: {
-  language?: "en" | "ja"; dock?: "left" | "right"; dx?: number; dy?: number; withShock?: boolean; logPanelLastChoice?: "open" | "closed";
+async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5 }: {
+  language?: "en" | "ja"; dock?: "left" | "right"; dx?: number; dy?: number; withShock?: boolean; shockOnly?: boolean; logPanelLastChoice?: "open" | "closed";
   targetCount?: number; coveredShock?: boolean; modal?: { targetCount: 1 | 2; paid: boolean };
   landfall?: "hellkites" | "geopede" | "imagos"; scale?: number;
 } = {}) {
@@ -335,13 +348,17 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   }, { language, dock, dx, dy, logPanelLastChoice, scale });
   await page.goto("/");
   await page.getByRole("button", { name: language === "ja" ? "ゲーム状態を読み込む" : "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(landfall === "imagos" ? imagoBoardState() : landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
+  await page.getByRole("textbox").fill(JSON.stringify(shockOnly ? shockBoardState() : landfall === "imagos" ? imagoBoardState() : landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
   await page.getByRole("button", { name: language === "ja" ? "読み込む" : "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  await expect(page.locator("[data-stack-entry]")).toHaveCount(landfall ? landfall === "hellkites" ? 3 : landfall === "imagos" ? 2 : 1 : modal ? 4 : withShock ? 3 : 2);
-  await expect(page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`)).toContainText(
-    landfall ? landfall === "hellkites" ? hellkiteTrigger : landfall === "imagos" ? imagoTrigger : geopedeTrigger : triggerText,
-  );
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(shockOnly ? 1 : landfall ? landfall === "hellkites" ? 3 : landfall === "imagos" ? 2 : 1 : modal ? 4 : withShock ? 3 : 2);
+  if (shockOnly) {
+    await expect(page.locator('[data-stack-entry="2"]')).toHaveAccessibleName("Shock");
+  } else {
+    await expect(page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`)).toContainText(
+      landfall ? landfall === "hellkites" ? hellkiteTrigger : landfall === "imagos" ? imagoTrigger : geopedeTrigger : triggerText,
+    );
+  }
   await expect.poll(() => page.evaluate(() => {
     const observation = window as unknown as EngineObservation;
     return observation.stackReviewPendingRequests === 0
@@ -1205,3 +1222,125 @@ for (const dock of ["left", "right"] as const) {
         }
     });
 }
+
+test("fifth review F1: crossing the menu preserves a held stack drag and saves the drop", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await loadBoard(page, { dock: "left", scale: 0.5, shockOnly: true, logPanelLastChoice: "closed" });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  await expect(done).toBeVisible();
+  const panel = page.getByTestId("stack-panel");
+  const widget = page.locator('[data-flex-zone="stackPanel"]');
+  await waitForStill(panel);
+  const start = await rectangle(panel);
+  const menu = await rectangle(page.locator("[data-game-menu-anchor]"));
+  const board = await rectangle(widget.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " contain-paint ")][1]'));
+  // Guard the precise regression: initially overlap the menu, then clear it by
+  // more than 10px, without hitting a board edge or the magnetic home threshold.
+  expect(menu.x + menu.width - start.x).toBeGreaterThan(10);
+  expect(start.x + start.width - menu.x).toBeGreaterThan(10);
+  expect(start.x + 80 - menu.x - menu.width).toBeGreaterThan(10);
+  expect(start.y - menu.y - menu.height - 8).toBeGreaterThan(10);
+  expect(board.x + board.width - start.x - start.width - 80).toBeGreaterThan(10);
+  expect(start.y - board.y).toBeGreaterThan(10);
+  expect(board.y + board.height - start.y - start.height).toBeGreaterThan(10);
+  expect(await widget.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const matrix = new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform);
+    return {
+      dx: matrix.e, dy: matrix.f,
+      safe: ["top", "bottom", "left", "right"].map((edge) =>
+        Number.parseFloat(style.getPropertyValue(`--stack-safe-${edge}`)) || 0),
+    };
+  })).toEqual({ dx: 0, dy: 0, safe: [0, 0, 0, 0] });
+
+  const header = page.getByRole("button", { name: "Collapse stack panel", exact: true }).locator("..").locator("..");
+  const title = header.getByText("Stack", { exact: true });
+  await hitTest(title);
+  const grab = await rectangle(title);
+  const pointer = { x: grab.x + grab.width / 2, y: grab.y + grab.height / 2 };
+  const savedOffset = () => page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!)
+    .state.flexLayout.widgets.stackPanel as { dx: number; dy: number });
+  const heldError = (expected: { x: number; y: number }) => panel.evaluate(async (element, position) => {
+    let error = 0;
+    for (let frame = 0; frame < 8; frame++) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      requestAnimationFrame(() => resolve());
+      await promise;
+      const box = element.getBoundingClientRect();
+      error = Math.max(error, Math.abs(box.x - position.x), Math.abs(box.y - position.y));
+    }
+    return error;
+  }, expected);
+  await page.mouse.move(pointer.x, pointer.y);
+  await page.mouse.down();
+  // Measure the effective pre-crossing bound through the real gesture, not
+  // just overlapping rectangles. Overshoot upward while still under the menu.
+  const boardFloor = Math.max(0, board.y) + 12;
+  await page.mouse.move(pointer.x + 8, pointer.y);
+  await page.mouse.move(pointer.x, boardFloor);
+  await waitForStill(panel);
+  const beforeCrossing = await rectangle(panel);
+  expect(Math.abs(beforeCrossing.x - start.x)).toBeLessThan(1);
+  expect(Math.abs(beforeCrossing.y - menu.y - menu.height - 8)).toBeLessThan(1);
+  // Return without releasing: the horizontal crossing must still start at
+  // the default offset, so replaying preferences loses precisely the 80px move.
+  await page.mouse.move(pointer.x, pointer.y);
+  expect(await heldError({ x: start.x, y: start.y })).toBeLessThan(1);
+  await page.mouse.move(pointer.x + 80, pointer.y);
+  // Never poll until a good frame: every held frame must retain the position.
+  expect(await heldError({ x: start.x + 80, y: start.y })).toBeLessThan(1);
+  expect(await savedOffset()).toEqual({ dx: 0, dy: 0 });
+
+  // Reach a band legal only after menu clearance. Gesture-start constraints
+  // would still stop at beforeCrossing.y even if saved-offset replay is fixed.
+  const freedHeight = beforeCrossing.y - boardFloor;
+  const dy = Math.round(boardFloor + freedHeight / 3 - start.y);
+  const heldTop = start.y + dy;
+  const dropTop = Math.round(boardFloor + freedHeight * 2 / 3);
+  expect(heldTop - boardFloor).toBeGreaterThan(10);
+  expect(dropTop - heldTop).toBeGreaterThan(10);
+  expect(beforeCrossing.y - dropTop).toBeGreaterThan(10);
+  await page.mouse.move(pointer.x + 80, pointer.y + dy);
+  await waitForStill(panel);
+  expect(await heldError({ x: start.x + 80, y: heldTop })).toBeLessThan(1);
+  const cleared = await rectangle(panel);
+  expect(cleared.x - menu.x - menu.width).toBeGreaterThan(10);
+  expect(beforeCrossing.y - cleared.y).toBeGreaterThan(10);
+
+  // Tighten the current bound without another pointer move. Framer repeats
+  // stationary samples every frame; neither they nor preference sync may refit
+  // this held position. Only release may apply the new limit.
+  const anchorTop = await widget.evaluate((element) => Number.parseFloat(getComputedStyle(element).top));
+  const safeTop = dropTop - Math.max(0, board.y);
+  expect(await widget.evaluate((element, inset) => {
+    element.style.setProperty("--stack-safe-top", `${inset}px`);
+    return Number.parseFloat(getComputedStyle(element).getPropertyValue("--stack-safe-top"));
+  }, safeTop)).toBe(safeTop);
+  expect(await heldError({ x: start.x + 80, y: heldTop })).toBeLessThan(1);
+  // Distinguish a motion-value reset from a CSS anchor moving underneath it.
+  expect(Math.abs(await widget.evaluate((element) => Number.parseFloat(getComputedStyle(element).top)) - anchorTop)).toBeLessThan(0.05);
+  expect(await savedOffset()).toEqual({ dx: 0, dy: 0 });
+  const expectedDrop = { dx: 80, dy: dropTop - start.y };
+  await page.mouse.up();
+  await expect.poll(async () => {
+    const saved = await savedOffset();
+    return Math.max(Math.abs(saved.dx - expectedDrop.dx), Math.abs(saved.dy - expectedDrop.dy));
+  }).toBeLessThan(0.05);
+  await done.click();
+  await expect(done).toHaveCount(0);
+  await waitForStill(panel);
+  const dropped = await rectangle(panel);
+  expect(Math.abs(dropped.x - start.x - 80)).toBeLessThan(1);
+  expect(Math.abs(dropped.y - dropTop)).toBeLessThan(1);
+  expect(beforeCrossing.y - dropped.y).toBeGreaterThan(10);
+  await expectBoundedHeader(page);
+  const saved = await savedOffset();
+  expect(saved.dx).toBe(expectedDrop.dx);
+  expect(Math.abs(saved.dy - expectedDrop.dy)).toBeLessThan(0.05);
+});

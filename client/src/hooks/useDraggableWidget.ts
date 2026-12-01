@@ -41,6 +41,7 @@ export interface DraggableWidgetProps {
   dragMomentum: false;
   dragElastic: 0;
   onDragStart: () => void;
+  onDrag?: (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => void;
   onDragEnd: () => void;
   onClickCapture?: (e: React.MouseEvent) => void;
   /** True while a reposition drag is in progress — gates the home-ghost. */
@@ -93,12 +94,19 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
   const x = useMotionValue(offset?.dx ?? 0);
   const y = useMotionValue(offset?.dy ?? 0);
   const [dragging, setDragging] = useState(false);
+  const dragInProgress = useRef(false);
+  const fittedDragSample = useRef<{
+    offsetX: number; offsetY: number; dx: number; dy: number;
+  } | null>(null);
   const { left, right, top, bottom } = offsetBounds ?? {};
 
   // Re-apply the saved preference before fitting the rendered offset. Board
   // growth restores a customization that was temporarily bounded on a phone.
   // Neither this fit nor the legacy viewport recovery writes preferences.
+  // Bounds may change in response to the translated widget itself. The pointer
+  // owns both motion values until release, even before dragging state commits.
   useLayoutEffect(() => {
+    if (dragInProgress.current) return;
     x.set(offset?.dx ?? 0);
     y.set(offset?.dy ?? 0);
     if (left !== undefined && right !== undefined && top !== undefined && bottom !== undefined) {
@@ -121,7 +129,7 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
     if (rect.bottom < VIEWPORT_MARGIN) cy += VIEWPORT_MARGIN - rect.bottom;
     if (cx !== x.get()) x.set(cx);
     if (cy !== y.get()) y.set(cy);
-  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom]);
+  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom, dragging]);
 
   const persist = useCallback(
     (next: WidgetOffset) => {
@@ -135,21 +143,56 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
     [target],
   );
 
-  const onDragStart = useCallback(() => setDragging(true), []);
+  const onDragStart = useCallback(() => {
+    dragInProgress.current = true;
+    fittedDragSample.current = null;
+    setDragging(true);
+  }, []);
 
-  const onDragEnd = useCallback(() => {
-    setDragging(false);
-    const dx = Math.round(x.get());
-    const dy = Math.round(y.get());
-    // Magnetic snap: released near the docked home → snap back to it exactly.
-    if (Math.abs(dx) <= SNAP_HOME_PX && Math.abs(dy) <= SNAP_HOME_PX) {
-      x.set(0);
-      y.set(0);
-      persist({ dx: 0, dy: 0 });
+  // Framer repeats the last pointer sample every frame and writes its raw
+  // translation before this callback. Refit only when the pointer offset changes:
+  // tighter bounds alone must not move a held widget before release.
+  const onDrag = useCallback((_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+    if (left === undefined || right === undefined || top === undefined || bottom === undefined) return;
+    let sample = fittedDragSample.current;
+    if (!sample) {
+      sample = { offsetX: info.offset.x, offsetY: info.offset.y, dx: x.get(), dy: y.get() };
+      fittedDragSample.current = sample;
+    } else if (sample.offsetX === info.offset.x && sample.offsetY === info.offset.y) {
+      x.set(sample.dx);
+      y.set(sample.dy);
       return;
     }
+    sample.offsetX = info.offset.x;
+    sample.offsetY = info.offset.y;
+    sample.dx = Math.max(left, Math.min(right, x.get()));
+    sample.dy = Math.max(top, Math.min(bottom, y.get()));
+    x.set(sample.dx);
+    y.set(sample.dy);
+  }, [x, y, left, right, top, bottom]);
+
+  const onDragEnd = useCallback(() => {
+    let dx = Math.round(x.get());
+    let dy = Math.round(y.get());
+    // Magnetic snap is a candidate offset, not an exemption from current bounds.
+    if (Math.abs(dx) <= SNAP_HOME_PX && Math.abs(dy) <= SNAP_HOME_PX) {
+      dx = 0;
+      dy = 0;
+    }
+    if (left !== undefined && right !== undefined && top !== undefined && bottom !== undefined) {
+      dx = Math.max(left, Math.min(right, dx));
+      dy = Math.max(top, Math.min(bottom, dy));
+      // Framer starts a release animation even with momentum disabled. Do not
+      // let it restore the pre-fit position after this drop takes ownership.
+      x.stop();
+      y.stop();
+    }
+    x.set(dx);
+    y.set(dy);
     persist({ dx, dy });
-  }, [persist, x, y]);
+    dragInProgress.current = false;
+    setDragging(false);
+  }, [persist, x, y, left, right, top, bottom]);
 
   // In edit mode, a functional control (rail button, pile, stack/log) is
   // drag-only — swallow the click so a reposition tap can't also fire its action.
@@ -168,6 +211,7 @@ export function useDraggableWidget(target: DraggableTarget, offsetBounds?: Widge
     dragMomentum: false,
     dragElastic: 0,
     onDragStart,
+    onDrag: offsetBounds ? onDrag : undefined,
     onDragEnd,
     onClickCapture: flexEditMode ? onClickCapture : undefined,
     dragging,

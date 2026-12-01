@@ -1,6 +1,6 @@
 import { act, type CSSProperties, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, renderHook, screen } from "@testing-library/react";
 
 import { StackDisplay } from "../StackDisplay.tsx";
 import { useDraggableWidget, type DraggableWidgetProps, type WidgetOffsetBounds } from "../../../hooks/useDraggableWidget.ts";
@@ -192,4 +192,33 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
     expect(usePreferencesStore.getState().flexLayout.widgets.stackPanel).toEqual(saved);
     act(() => resize(width, 1000, log));
   }
+});
+
+it("preserves a live gesture across bounds and preference changes, fits release, then resumes idle preferences", () => {
+  useUiStore.setState({ flexEditMode: true });
+  usePreferencesStore.getState().setFlexWidgetOffset("stackPanel", { dx: 0, dy: 0 });
+  const limits = { left: -28, right: 500, top: -200, bottom: 300 };
+  const { result, rerender } = renderHook(
+    ({ bounds }) => useDraggableWidget({ kind: "widget", key: "stackPanel" }, bounds),
+    { initialProps: { bounds: limits } },
+  );
+  const offset = () => ({ dx: result.current.x.get(), dy: result.current.y.get() });
+  act(() => {
+    result.current.onDragStart();
+    result.current.x.set(80);
+    result.current.y.set(-100);
+  });
+  // A menu crossing changes a bound during the gesture. Assert the production
+  // motion values immediately: Framer's next frame can hide saved-offset replay.
+  rerender({ bounds: { ...limits, top: -244 } });
+  expect(offset()).toEqual({ dx: 80, dy: -100 });
+  act(() => usePreferencesStore.getState().setFlexWidgetOffset("stackPanel", { dx: 60, dy: 80 }));
+  expect(offset()).toEqual({ dx: 80, dy: -100 });
+  rerender({ bounds: { ...limits, top: -90 } });
+  expect(offset()).toEqual({ dx: 80, dy: -100 });
+  act(() => result.current.onDragEnd());
+  expect(offset()).toEqual({ dx: 80, dy: -90 });
+  expect(usePreferencesStore.getState().flexLayout.widgets.stackPanel).toEqual({ dx: 80, dy: -90 });
+  act(() => usePreferencesStore.getState().setFlexWidgetOffset("stackPanel", { dx: 60, dy: 80 }));
+  expect(offset()).toEqual({ dx: 60, dy: 80 });
 });

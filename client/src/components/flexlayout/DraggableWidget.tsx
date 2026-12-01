@@ -55,6 +55,7 @@ export function DraggableWidget({
     dragMomentum,
     dragElastic,
     onDragStart,
+    onDrag,
     onDragEnd,
     onClickCapture,
     dragging,
@@ -62,7 +63,9 @@ export function DraggableWidget({
     y,
     scale,
   } = useDraggableWidget(target, offsetBounds);
-  const dragEnabled = offsetMode === "saved" && drag;
+  // A temporary home request takes effect only after the pointer releases.
+  const useHomeOffset = offsetMode === "home" && !dragging;
+  const dragEnabled = !useHomeOffset && drag;
   // Counter-translate a ghost outline to the docked home position: the node is
   // transformed by `translate(x,y) scale(s)`, so the ghost's own translate lands
   // in scaled space — dividing by `s` cancels it, placing the ghost exactly on
@@ -74,10 +77,10 @@ export function DraggableWidget({
       ref={ref}
       data-flex-zone={flexZone}
       drag={dragEnabled}
-      dragConstraints={offsetBounds}
       dragMomentum={dragMomentum}
       dragElastic={dragElastic}
       onDragStart={onDragStart}
+      onDrag={onDrag}
       onDragEnd={onDragEnd}
       onClickCapture={dragEnabled ? onClickCapture : undefined}
       // In edit mode force the node grabbable even if its normal className is
@@ -86,7 +89,7 @@ export function DraggableWidget({
       style={{
         ...style,
         ...motionStyle,
-        ...(offsetMode === "home" ? { x: 0, y: 0 } : {}),
+        ...(useHomeOffset ? { x: 0, y: 0 } : {}),
         pointerEvents: dragEnabled ? "auto" : undefined,
       }}
       // Grab cursor in edit mode signals the whole widget is draggable.
