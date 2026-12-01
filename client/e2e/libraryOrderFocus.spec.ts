@@ -355,6 +355,25 @@ test.describe("immovable library cards on touch screens", () => {
     expect(await page.evaluate(() =>
       JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state.cardSize)).toBe("large");
     expect(await page.evaluate(() => navigator.maxTouchPoints)).toBeGreaterThan(0);
+    // Regrouping the rows runs a layout animation, so a row can still be
+    // translated from its old place after the prompt looks complete. Measure
+    // only once the rows sit side by side and no row has moved for a while.
+    await expect.poll(() => strip.evaluate(async (element) => {
+      const sample = () => {
+        const origin = element.getBoundingClientRect().left - element.scrollLeft;
+        return Array.from(element.querySelectorAll('[role="group"]'), (row) => {
+          const box = row.getBoundingClientRect();
+          return { left: box.left - origin, top: box.top, right: box.right - origin };
+        });
+      };
+      const first = sample();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const second = sample();
+      const still = second.every((box, index) =>
+        Math.abs(box.left - first[index].left) < 0.1 && Math.abs(box.top - first[index].top) < 0.1);
+      const apart = second.every((box, index) => index === 0 || box.left >= second[index - 1].right - 0.5);
+      return still && apart;
+    }), { timeout: 30_000 }).toBe(true);
     const overflow = await strip.evaluate((element) => element.scrollWidth - element.clientWidth);
     expect(overflow).toBeGreaterThan(40);
 
