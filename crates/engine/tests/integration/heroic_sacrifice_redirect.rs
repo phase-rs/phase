@@ -119,6 +119,53 @@ fn heroic_sacrifice_draw_and_counters_wait_for_death() {
     );
 }
 
+/// CR 115.6 + CR 603.7a + CR 608.2c: "up to one target creature you
+/// control" announces a zero-inclusive recipient slot. When the chosen
+/// creature dies with no other creature on the battlefield, the delayed
+/// trigger still resolves: the counter move no-ops for lack of a recipient
+/// and the chained draw happens.
+///
+/// Revert guard: without the zero-minimum slot the trigger demands a
+/// recipient, and with no legal target the whole trigger (draw included)
+/// never resolves — the hand count stays 0 instead of 1.
+#[test]
+fn heroic_sacrifice_draws_with_no_recipient_for_the_counters() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Filler A", "Filler B"]);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Heroic Sacrifice", true, HEROIC_SACRIFICE_TEXT)
+        .id();
+    let protector = scenario
+        .add_creature(P0, "Chosen Creature", 2, 2)
+        .with_plus_counters(2)
+        .id();
+    // NOTE: no second creature — when the protector dies, "target creature
+    // you control" has zero legal targets.
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+        .id();
+    let mut runner = scenario.build();
+
+    runner.cast(spell).target_objects(&[protector]).resolve();
+    runner.cast(murder).target_objects(&[protector]).resolve();
+
+    assert_eq!(
+        runner.state().objects[&protector].zone,
+        Zone::Graveyard,
+        "the chosen creature died"
+    );
+    assert_eq!(
+        hand_count(&runner, P0),
+        1,
+        "the trigger resolved with zero recipients and drew exactly one card"
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "nothing stranded on the stack"
+    );
+}
+
 /// CR 611.2a + CR 614.9 + CR 614.1a: the whole card, through the production
 /// cast pipeline.
 ///

@@ -253,7 +253,9 @@ fn heroic_sacrifice_draw_nests_inside_the_delayed_payload() {
                 panic!("draw must not resolve with the spell body")
             }
             Effect::CreateDelayedTrigger { effect, .. } => break (node, effect),
-            _ => {}
+            // The known spell-body prefix: targeting declaration + redirection shield.
+            Effect::TargetOnly { .. } | Effect::CreateDamageReplacement { .. } => {}
+            other => panic!("unexpected effect in the spell body: {other:?}"),
         }
         node = node
             .sub_ability
@@ -265,6 +267,15 @@ fn heroic_sacrifice_draw_nests_inside_the_delayed_payload() {
         matches!(payload.effect.as_ref(), Effect::MoveCounters { .. }),
         "payload head is the counter move, got {:?}",
         payload.effect
+    );
+    // CR 115.6: "up to one target creature you control" announces a
+    // zero-inclusive recipient slot, so the trigger resolves (and draws) with
+    // no other creature on the battlefield.
+    assert_eq!(
+        payload.multi_target,
+        Some(MultiTargetSpec::fixed(0, 1)),
+        "payload head carries the zero-inclusive recipient slot, got {:?}",
+        payload.multi_target
     );
     let nested = payload
         .sub_ability
