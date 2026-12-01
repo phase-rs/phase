@@ -2494,6 +2494,7 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::Controller
         | PlayerFilter::Opponent
         | PlayerFilter::DefendingPlayer
@@ -8312,6 +8313,7 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         // CR 115.1: a declared-target read, the same read as
         // `ControllerRef::TargetPlayer` (no sibling-mutable state).
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => RwProfile::empty(),
         // CR 603.2: the event attackers are read from the trigger event, like
         // `OpponentOtherThanTriggering`.

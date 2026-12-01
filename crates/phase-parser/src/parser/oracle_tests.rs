@@ -3726,7 +3726,9 @@ use crate::types::ability::{
 use crate::types::keywords::{FlashbackCost, KeywordKind, WardCost};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, StepEndManaAction};
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::{CostModifyMode, ProhibitionScope, StaticMode};
+use crate::types::statics::{
+    CostModifyMode, ProhibitionScope, SearchProhibitionSubject, StaticMode,
+};
 use crate::types::triggers::{PlaneswalkRole, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -6436,6 +6438,7 @@ fn mindlock_orb_routes_to_static_search_prohibition() {
         r.statics[0].mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }

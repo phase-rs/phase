@@ -6574,11 +6574,17 @@ impl TurnGate {
 /// it is a small dedicated enum rather than an overload of `DelayedTriggerLifetime`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WheneverEventExpiry {
-    /// DEFAULT — "this turn" / "this combat" / "until end of turn": the trigger
-    /// ends at the creating turn's cleanup step (CR 514.2). Every pre-existing
+    /// DEFAULT — "this turn" / "until end of turn": the trigger ends at the
+    /// creating turn's cleanup step (CR 514.2). Every pre-existing
     /// `WheneverEvent` card (Hunter's Insight, etc.) is this variant.
     #[default]
     EndOfTurn,
+    /// CR 603.7b + CR 511.2: "this combat" — the trigger fires during the
+    /// combat it was created in and ends at that combat's end-of-combat
+    /// teardown, so it cannot fire in a later same-turn extra combat (Love on
+    /// the Battlefield, Stensian Sanguinist). Cleanup also prunes it as a
+    /// backstop (it is not `UntilControllersNextTurn`).
+    EndOfCombat,
     /// CR 603.7b: "until your next turn" — the trigger fires on intervening
     /// (opponents') turns and ends at the START of the controller's next turn.
     /// `after` is the symbolic `AfterCreationTurn` at parse time, stamped to
@@ -10147,6 +10153,7 @@ pub fn player_filter_contains(filter: &PlayerFilter, leaf: &dyn Fn(&TargetFilter
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -10453,6 +10460,7 @@ pub fn player_filter_grammar_any(
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -11193,6 +11201,7 @@ pub fn rewrite_player_filter_props<C>(
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => {}
     }
 }
@@ -13618,6 +13627,7 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
         PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => true,
         PlayerFilter::OpponentDealtDamage { source, .. } => source
             .as_deref()
@@ -16822,6 +16832,11 @@ pub enum PlayerFilter {
     /// sibling. Ability-aware only: resolved by `players_for_filter`; the
     /// generic `matches_player_scope` answers `false`.
     TargetPlayer,
+    /// CR 115.1 + CR 608.2b + CR 608.2c + CR 800.4a: every player announced by
+    /// the chain node tagged `declares_chosen_group == Some(group)`, excluding
+    /// slots stamped illegal and players who have left the game.
+    /// Ability-aware only, with membership read from the local declaration.
+    DeclaredPlayers { group: ChosenGroupId },
     /// CR 608.2c + CR 608.2h + CR 109.4 + CR 102.2: Each player matching
     /// `relation` who possessed — per `possession` — at least one member of the
     /// most recent tracked object set matching `filter`, restricted to members
@@ -30494,6 +30509,7 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
             | PlayerFilter::ChosenPlayer { .. }
             | PlayerFilter::ParentObjectTargetOwner
             | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
             | PlayerFilter::GrantingObjectCaster
             | PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::ControlsCount { .. }
@@ -47383,8 +47399,6 @@ pub enum EffectError {
     Unregistered(String),
     #[error("a library search session is already active")]
     SearchAlreadyActive,
-    #[error("scoped library search produced incompatible dispositions for one object")]
-    ConflictingScopedSearchDisposition,
 }
 
 pub fn is_false(value: &bool) -> bool {

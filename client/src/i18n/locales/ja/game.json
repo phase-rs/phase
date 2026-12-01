@@ -1601,9 +1601,11 @@
       "badgeTop": "上から{{order}}番目",
       "badgeBottom": "一番下",
       "hintSplit": "ドラッグして並べ替え · 緑のカードは一番上（左端が最上）、灰色のカードは一番下に置く",
-      "moveEarlier": "{{card}}を前に移動",
-      "moveLater": "{{card}}を後ろに移動",
       "hintSplitOrderOnly": "ドラッグまたは矢印ボタンで各グループ内の順番を変更 · 一番上に置くカードは別のプレイヤーが選択済み"
+    },
+    "reorder": {
+      "moveEarlier": "{{position}}番目の{{card}}を前に移動",
+      "moveLater": "{{position}}番目の{{card}}を後ろに移動"
     },
     "surveil": {
       "title": "諜報",
@@ -2015,9 +2017,7 @@
       "title": "残りを一番下に並べる",
       "subtitle_one": "公開したカード{{count}}枚をあなたのライブラリーの一番下に置く",
       "subtitle_other": "公開したカード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
-      "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる",
-      "moveLeft": "左へ移動",
-      "moveRight": "右へ移動"
+      "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる"
     },
     "libraryArrangement": {
       "title": "ライブラリーのカードを並べ替える",
