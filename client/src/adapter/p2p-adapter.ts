@@ -1576,6 +1576,10 @@ let sharedEngineHost: symbol | null = null;
  */
 const STATE_REDELIVERY_TICK_MS = 5_000;
 
+/** Navigation never waits on a peer. Retain terminal delivery ownership only
+ * for this bounded grace period after the UI releases the adapter. */
+const TERMINAL_DISPOSAL_GRACE_MS = 3_000;
+
 /**
  * Cadence of the host's own publication retry. A host snapshot read that failed after
  * the engine accepted a transition leaves that transition owed to the host's store;
@@ -1635,6 +1639,12 @@ export class P2PHostAdapter implements EngineAdapter {
    * the lease says nothing about *this* adapter having been torn down.
    */
   private disposed = false;
+  /** UI ownership has ended, but the committed browser result still owes
+   * receipts. Keep its sessions/lease, not its UI listeners, until drained. */
+  private terminalDisposal: {
+    timer: ReturnType<typeof setTimeout>;
+    recipients: ReadonlySet<PlayerId>;
+  } | null = null;
   /** This session's identity in `sharedEngineHost`. */
   private readonly engineClaim = Symbol("p2p-host-engine-claim");
 
@@ -4048,6 +4058,10 @@ export class P2PHostAdapter implements EngineAdapter {
     const pending = this.pendingTerminalReconnectAcks.get(recipient);
     if (pending?.session === sourceSession) this.finishTerminalReconnectAfterReceipt(recipient);
     if (isNewReceipt) this.requestNativeTerminalAcknowledgement();
+    const disposal = this.terminalDisposal;
+    if (disposal && [...disposal.recipients].every((pid) => this.terminalResultReceipts.has(pid))) {
+      this.disposeResources();
+    }
   }
 
   private requestNativeTerminalAcknowledgement(): void {
@@ -4487,7 +4501,7 @@ export class P2PHostAdapter implements EngineAdapter {
    * seat stays connected.
    */
   private async redeliverGuestState(pid: PlayerId): Promise<void> {
-    if (this.disposed || !this.ownsAuthority()) return;
+    if ((this.disposed && this.terminalDisposal === null) || !this.ownsAuthority()) return;
     const session = this.guestSessions.get(pid);
     if (!session || this.disconnectedSeats.has(pid)) return;
     if (!this.shouldRedeliver(pid)) return;
@@ -4922,12 +4936,38 @@ export class P2PHostAdapter implements EngineAdapter {
    *
    * Explicit user quit goes through `terminateGame()` instead, which
    * clears the persistence before disposing.
+   * A committed browser terminal keeps transport/authority alive for a bounded
+   * receipt drain. Engine entry points are fenced immediately; navigation and
+   * repeated provider/store cleanup do not wait for the peer.
    */
   dispose(): void {
-    // Set first and synchronously: every in-flight init/start re-checks this
-    // after each await, and callers that kept a reference must fail loud.
+    if (this.terminalDisposal !== null) return;
+    // Fence public engine calls immediately, including during the receipt drain.
     this.disposed = true;
     this.unsubscribeHostConnections();
+    this.listeners = [];
+    if (!this.nativeBridge && this.terminalResult !== null && this.ownsAuthority()) {
+      const recipients = new Set(
+        [...this.guestSessions.keys(), ...this.pendingTerminalReconnectAcks.keys()]
+          .filter((pid) => !this.terminalResultReceipts.has(pid)),
+      );
+      if (recipients.size > 0) {
+        this.terminalDisposal = {
+          recipients,
+          timer: setTimeout(() => this.disposeResources(), TERMINAL_DISPOSAL_GRACE_MS),
+        };
+        return;
+      }
+    }
+    this.disposeResources();
+  }
+
+  /** Physical teardown follows exact receipts or the bounded disposal deadline. */
+  private disposeResources(): void {
+    if (this.terminalDisposal !== null) {
+      clearTimeout(this.terminalDisposal.timer);
+      this.terminalDisposal = null;
+    }
     for (const { timer } of this.disconnectedSeats.values()) {
       if (timer !== null) clearTimeout(timer);
     }
@@ -5013,6 +5053,13 @@ export class P2PHostAdapter implements EngineAdapter {
    */
   async terminateGame(): Promise<void> {
     if (!this.ownsAuthority()) {
+      this.dispose();
+      return;
+    }
+    // A committed result, not host_left, owns terminal teardown. A farewell
+    // here could make the guest terminate before its queued statement arrives.
+    if (!this.nativeBridge && this.terminalResult !== null) {
+      if (this.gameId) void clearP2PHostSession(this.gameId);
       this.dispose();
       return;
     }

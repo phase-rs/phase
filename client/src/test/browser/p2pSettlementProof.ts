@@ -3,6 +3,7 @@ import type { GameAction, GameEvent, PhaseStop, SubmitResult } from "../../adapt
 import type { WasmAdapter } from "../../adapter/wasm-adapter";
 import { formatMetadata } from "../../data/formatRegistry";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
+import type { PeerSession } from "../../network/peer";
 import { decodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
@@ -101,6 +102,7 @@ function callGuest<T = void>(method: string, args: unknown[] = []): Promise<T> {
 }
 
 type GuestPreferencePoint = "guest-queued-preference" | "guest-queued-preference-lost-reply" | "guest-persist-preference" | "guest-persist-preference-lost-terminal";
+type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-before-ack" | "completion-ack-host-terminate" | "completion-ack-host-exit-timeout";
 
 /** Hold a real IndexedDB lock, not a replacement persistence implementation.
  * The host's terminal read queues behind it only after the closing check and
@@ -584,7 +586,7 @@ async function runGuestPreferenceProof(
   }
 }
 
-async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | "completion-ack-host-exit" | GuestPreferencePoint) {
+async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | HostExitPoint | GuestPreferencePoint) {
   const hostChannel = channel;
   const guest = {
     submitAction: (action: GameAction, actor: number) => callGuest<SubmitResult>("submitAction", [action, actor]),
@@ -672,10 +674,12 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     await hostChannel.getSentMessages();
     hostChannel.sent.length = 0;
     const passEvents: GameEvent[] = [];
-    const hostExit = point === "completion-ack-host-exit";
+    const hostExit = point === "completion-ack-host-exit" || point === "completion-ack-host-exit-before-ack"
+      || point === "completion-ack-host-terminate" || point === "completion-ack-host-exit-timeout";
     const delivery = host as unknown as {
       deliveryQueue: Promise<void>;
       redeliveryTimer: number | null;
+      guestSessions: Map<number, PeerSession>;
       settlementIngress: Map<number, unknown>;
       settlementEchoes: Map<number, { requestId: number; revision: number }>;
       issuedTerminalResults: Map<number, P2PTerminalResult>;
@@ -819,46 +823,120 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       requirePremise(held.length === 1 && held[0].completedRequestId === echo.requestId && held[0].revision === issued.revision, "exactly the finishing reply's real completion ACK is delayed");
       requirePremise(settled.outcome.status === "resolved" && settled.completions === 1, "the finishing reply reached the guest and resolved exactly once before its ACK");
       requirePremise(await callGuest<string>("finalBoardCommitment") === issued.finalStateCommitment, "the guest already holds the committed final board");
-      await callGuest("releaseCompletionAcks");
-      await until(() => !delivery.settlementEchoes.has(1));
-      await delivery.deliveryQueue;
-      await hostChannel.getSentMessages();
-      await callGuest("drain");
-      const afterAck = await callGuest<GuestReport>("report");
-      const retainedTerminal = await callGuest<P2PTerminalResult | null>("retainedTerminal", [issued.key]);
-      const echoRetired = !delivery.settlementEchoes.has(1);
-      const periodicRecoveryDisabled = delivery.redeliveryTimer === null;
-      const hostAcknowledged = delivery.terminalResultReceipts.has(1);
-      const exit = gate();
-      const button = document.createElement("button");
-      button.textContent = "Return to Menu";
-      button.onclick = () => {
-        // Same production teardown as navigation unmounting the game provider.
-        // Keep the proof document alive only to return the observations.
-        host.dispose();
-        history.replaceState(null, "", "/?view=menu");
-        document.body.textContent = "Menu";
-        exit.resolve();
+      const beforeAck = point === "completion-ack-host-exit-before-ack";
+      const unresponsive = point === "completion-ack-host-exit-timeout";
+      const session = delivery.guestSessions.get(1);
+      requirePremise(session, "the finishing guest still owns its production session");
+      const send = session.send.bind(session);
+      const close = session.close.bind(session);
+      const stateSendEntered = gate();
+      const releaseStateSend = gate();
+      let holdStateSend = !unresponsive;
+      let stateSendPending = false;
+      let receiptBeforeSessionClose = false;
+      // Retain the real state send's completion at the exact await in
+      // redeliverGuestState. Bytes still cross the production encoder/decoder;
+      // no terminal/receipt is dropped or manufactured.
+      session.send = async (message) => {
+        const sent = send(message);
+        if (holdStateSend && message.type === "state_update") {
+          holdStateSend = false;
+          stateSendPending = true;
+          try {
+            const accepted = await sent;
+            requirePremise(accepted, "the pending state resend succeeds on the healthy production channel");
+            stateSendEntered.resolve();
+            await releaseStateSend.promise;
+            return accepted;
+          } finally {
+            stateSendPending = false;
+          }
+        }
+        return sent;
       };
-      document.body.append(button);
-      Reflect.set(globalThis, "settlementHostExitReady", true);
-      await exit.promise;
-      return {
-        heldAcks: held,
-        initialTerminalDeferred: true,
-        hostTerminalEmitted,
-        completionsBeforeAck: settled.completions,
-        echoRetired,
-        completionAcks: afterAck.stateAcks.filter((ack) => ack.completedRequestId === settled.requestId).length,
-        completions: afterAck.completions,
-        issuedTerminal: issued,
-        retainedTerminal,
-        acceptedTerminals: afterAck.acceptedTerminals,
-        receipts: afterAck.receipts,
-        hostAcknowledged,
-        hostDisposed: delivery.disposed && !hostChannel.open,
-        periodicRecoveryDisabled,
+      session.close = (reason) => {
+        receiptBeforeSessionClose = delivery.terminalResultReceipts.has(1);
+        close(reason);
       };
+      try {
+        if (!beforeAck && !unresponsive) {
+          await callGuest("releaseCompletionAcks");
+          await stateSendEntered.promise;
+        }
+        const echoRetiredAtExit = !delivery.settlementEchoes.has(1);
+        const stateSendPendingAtExit = stateSendPending;
+        const framesAtExit = (await hostChannel.getSentMessages()) as P2PMessage[];
+        const terminalFramesAtExit = framesAtExit.filter((frame) => frame.type === "terminal_result").length;
+        const receiptsAtExit = (await callGuest<GuestReport>("report")).receipts.length;
+        const sessionOpenAtExit = hostChannel.open;
+        requirePremise(echoRetiredAtExit === (!beforeAck && !unresponsive), "exit is scheduled on the requested side of the completion ACK");
+        requirePremise(stateSendPendingAtExit === (!beforeAck && !unresponsive), "post-ACK exit races the pending production state send, not an already delivered terminal");
+        requirePremise(terminalFramesAtExit === 0 && receiptsAtExit === 0 && sessionOpenAtExit, "menu exit precedes every terminal frame/receipt on a healthy session");
+        const exit = gate();
+        const button = document.createElement("button");
+        button.textContent = "Return to Menu";
+        let exitAt = 0;
+        button.onclick = () => {
+          exitAt = performance.now();
+          // Production lifecycle boundary: navigation unmounts GameProvider,
+          // then gameStore.reset disposes the same adapter again. Explicit
+          // room release instead enters terminateGame.
+          if (point === "completion-ack-host-terminate") void host.terminateGame();
+          else {
+            host.dispose();
+            host.dispose();
+          }
+          history.replaceState(null, "", "/?view=menu");
+          document.body.textContent = "Menu";
+          exit.resolve();
+        };
+        document.body.append(button);
+        Reflect.set(globalThis, "settlementHostExitReady", true);
+        await exit.promise;
+        if (beforeAck) {
+          await callGuest("releaseCompletionAcks");
+          await stateSendEntered.promise;
+        }
+        if (!unresponsive) {
+          releaseStateSend.resolve();
+          await delivery.deliveryQueue;
+          await hostChannel.getSentMessages();
+          await callGuest("drain");
+        }
+        // Also prove bounded teardown when the guest never releases its ACK.
+        await until(() => !hostChannel.open);
+        const teardownMs = performance.now() - exitAt;
+        await hostChannel.getSentMessages();
+        const afterAck = await callGuest<GuestReport>("report");
+        const retainedTerminal = await callGuest<P2PTerminalResult | null>("retainedTerminal", [issued.key]);
+        return {
+          heldAcks: held,
+          initialTerminalDeferred: true,
+          hostTerminalEmitted,
+          completionsBeforeAck: settled.completions,
+          echoRetiredAtExit,
+          stateSendPendingAtExit,
+          terminalFramesAtExit,
+          receiptsAtExit,
+          sessionOpenAtExit,
+          receiptBeforeSessionClose,
+          teardownMs,
+          echoRetired: !delivery.settlementEchoes.has(1),
+          completionAcks: afterAck.stateAcks.filter((ack) => ack.completedRequestId === settled.requestId).length,
+          completions: afterAck.completions,
+          issuedTerminal: issued,
+          retainedTerminal,
+          acceptedTerminals: afterAck.acceptedTerminals,
+          receipts: afterAck.receipts,
+          hostAcknowledged: receiptBeforeSessionClose,
+          hostDisposed: delivery.disposed && !hostChannel.open,
+          periodicRecoveryDisabled: delivery.redeliveryTimer === null,
+        };
+      } finally {
+        releaseStateSend.resolve();
+        session.send = send;
+        session.close = close;
+      }
     })() : null;
     // waitSubmission drains the submitting peer's handler and publication.
     // A missing terminal must fail an assertion, not hang this proof.

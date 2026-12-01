@@ -93,6 +93,13 @@ type SettlementReport = {
     initialTerminalDeferred: boolean;
     hostTerminalEmitted: boolean;
     completionsBeforeAck: number;
+    echoRetiredAtExit: boolean;
+    stateSendPendingAtExit: boolean;
+    terminalFramesAtExit: number;
+    receiptsAtExit: number;
+    sessionOpenAtExit: boolean;
+    receiptBeforeSessionClose: boolean;
+    teardownMs: number;
     echoRetired: boolean;
     completionAcks: number;
     completions: number;
@@ -119,11 +126,13 @@ type SettlementReport = {
   terminalIndex: number;
 };
 
-for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass", "completion-ack-host-exit", "guest-queued-preference", "guest-queued-preference-lost-reply", "guest-persist-preference", "guest-persist-preference-lost-terminal"] as const) {
+for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queued-after-pass", "completion-ack-host-exit", "completion-ack-host-exit-before-ack", "completion-ack-host-terminate", "completion-ack-host-exit-timeout", "guest-queued-preference", "guest-queued-preference-lost-reply", "guest-persist-preference", "guest-persist-preference-lost-terminal"] as const) {
   const lostReply = point === "guest-queued-preference-lost-reply";
   const guestPreference = point === "guest-queued-preference" || lostReply || point === "guest-persist-preference" || point === "guest-persist-preference-lost-terminal";
-  test(point === "completion-ack-host-exit"
-    ? "a finishing reply's delayed ACK delivers the durable terminal before host menu exit without a sweep"
+  const hostExit = point === "completion-ack-host-exit" || point === "completion-ack-host-exit-before-ack"
+    || point === "completion-ack-host-terminate" || point === "completion-ack-host-exit-timeout";
+  test(hostExit
+    ? `terminal delivery survives production host teardown without a sweep: ${point}`
     : lostReply
     ? "a guest preference's lost reply is acknowledged before terminal teardown"
     : guestPreference
@@ -169,7 +178,7 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
           const initialize = Reflect.get(globalThis, "initializeSettlementGuest") as () => Promise<void>;
           await initialize();
         });
-        if (point === "completion-ack-host-exit") {
+        if (hostExit) {
           await page.waitForFunction(() => Reflect.get(globalThis, "settlementHostExitReady") === true);
           await page.getByRole("button", { name: "Return to Menu" }).click();
           await expect(page.getByText("Menu", { exact: true })).toBeVisible();
@@ -274,6 +283,47 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
       expect(report.terminalIndex).toBeGreaterThan(report.answerIndex);
       return;
     }
+    if (hostExit) {
+      const exit = report.hostExit!;
+      const deferredAck = point === "completion-ack-host-exit-before-ack" || point === "completion-ack-host-exit-timeout";
+      expect(exit).toBeDefined();
+      expect(exit.initialTerminalDeferred, "the initial terminal check ran before the held completion ACK").toBe(true);
+      expect(exit.hostTerminalEmitted).toBe(true);
+      expect(exit.heldAcks).toEqual([{
+        revision: report.answerRevision,
+        completedRequestId: expect.any(Number),
+      }]);
+      expect(exit.heldAcks[0].completedRequestId).toBeGreaterThan(0);
+      expect(exit.completionsBeforeAck).toBe(1);
+      expect(exit.echoRetiredAtExit, "the post-ACK race must retire the real session-bound echo before exit").toBe(!deferredAck);
+      expect(exit.stateSendPendingAtExit, "exit must interrupt a pending state-send await, not follow terminal delivery").toBe(!deferredAck);
+      expect(exit.sessionOpenAtExit).toBe(true);
+      expect(exit.terminalFramesAtExit).toBe(0);
+      expect(exit.receiptsAtExit).toBe(0);
+      expect(exit.hostDisposed).toBe(true);
+      expect(exit.periodicRecoveryDisabled).toBe(true);
+      expect(exit.teardownMs, "a missing ACK/receipt cannot keep resources alive indefinitely").toBeLessThan(10_000);
+      expect(exit.completions).toBe(1);
+      expect(report.outcome.status, report.outcome.error).toBe("resolved");
+      if (point === "completion-ack-host-exit-timeout") {
+        expect(exit.teardownMs, "the grace deadline, not immediate cancellation, ends an unresponsive delivery").toBeGreaterThanOrEqual(2_500);
+        expect(exit.receiptBeforeSessionClose).toBe(false);
+        expect(exit.hostAcknowledged).toBe(false);
+        expect(exit.acceptedTerminals).toEqual([]);
+        expect(exit.receipts).toEqual([]);
+        expect(exit.retainedTerminal).toBeNull();
+        expect(report.terminalRevisions).toEqual([]);
+        expect(report.order).toEqual(["resolved"]);
+        return;
+      }
+      expect(exit.echoRetired).toBe(true);
+      expect(exit.completionAcks).toBe(1);
+      expect(exit.acceptedTerminals).toEqual([exit.issuedTerminal]);
+      expect(exit.retainedTerminal, "actual guest IndexedDB retention must precede host session closure").toEqual(exit.issuedTerminal);
+      expect(exit.receipts).toEqual([exit.issuedTerminal]);
+      expect(exit.receiptBeforeSessionClose, "the host must validate the receipt before closing the production PeerSession").toBe(true);
+      expect(exit.hostAcknowledged).toBe(true);
+    }
     if (point === "after-pass") {
       expect(report.laterPreference).not.toBeNull();
       expect(report.laterPreference!.stopsAfter).not.toEqual(report.laterPreference!.stopsBefore);
@@ -308,27 +358,6 @@ for (const point of ["viewer", "closing-read", "zero-count", "after-pass", "queu
     expect(report.answerWaiting).toEqual({ type: "GameOver", data: { winner: 0 } });
     expect(report.answerIndex).toBeGreaterThanOrEqual(0);
     expect(report.terminalIndex).toBeGreaterThan(report.answerIndex);
-    if (point === "completion-ack-host-exit") {
-      const exit = report.hostExit!;
-      expect(exit).toBeDefined();
-      expect(exit.initialTerminalDeferred, "the first terminal check ran while the real completion ACK was held").toBe(true);
-      expect(exit.hostTerminalEmitted).toBe(true);
-      expect(exit.heldAcks).toEqual([{
-        revision: report.answerRevision,
-        completedRequestId: expect.any(Number),
-      }]);
-      expect(exit.heldAcks[0].completedRequestId).toBeGreaterThan(0);
-      expect(exit.completionsBeforeAck).toBe(1);
-      expect(exit.echoRetired).toBe(true);
-      expect(exit.completionAcks).toBe(1);
-      expect(exit.completions).toBe(1);
-      expect(exit.acceptedTerminals).toEqual([exit.issuedTerminal]);
-      expect(exit.retainedTerminal, "the guest's real IndexedDB commit must precede host disposal").toEqual(exit.issuedTerminal);
-      expect(exit.receipts).toEqual([exit.issuedTerminal]);
-      expect(exit.hostAcknowledged, "the ACK must enqueue terminal delivery; host exit cannot rely on a later sweep").toBe(true);
-      expect(exit.hostDisposed).toBe(true);
-      expect(exit.periodicRecoveryDisabled).toBe(true);
-    }
     if (point === "queued-after-pass") {
       expect(report.recovery).not.toBeNull();
       const recovery = report.recovery!;
