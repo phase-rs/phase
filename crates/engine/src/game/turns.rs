@@ -4927,6 +4927,13 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                 }
                 return AutoAdvanceStep::Continue;
             }
+            // CR 121.2d + CR 805.6a: a standing team draw-order determination is
+            // answered by the reducer (`handle_choose_draw_step_player`), which
+            // performs the queued draws; re-entry must not hold the step's
+            // beginning triggers again. Mirrors the untap-step determination guard.
+            if matches!(state.waiting_for, WaitingFor::ChooseDrawStepOrder { .. }) {
+                return AutoAdvanceStep::waiting(state.waiting_for.clone());
+            }
             // CR 504.1 + CR 703.4d: the draw is a turn-based action. CR 117.3a + CR 603.3b: its
             // triggers wait for this step's batch, with the draw step's own beginning triggers (CR 500.6), held first
             // and, after a skipped upkeep (CR 500.11), the untap step's held triggers (CR 502.4).
@@ -9834,6 +9841,48 @@ card into your hand at the beginning of your next end step.";
             state.pending_team_draw_step.is_empty() && state.pending_draw_step_teams.is_empty(),
             "the draw-step queues must be fully drained, not left with stale entries"
         );
+    }
+
+    /// CR 121.2d + CR 805.6a: re-entering the draw step's turn interpreter
+    /// while the active team's draw-order determination is pending surfaces
+    /// the same prompt. It draws nothing, does not re-seed the queue, and does
+    /// not hold the step's beginning triggers a second time.
+    #[test]
+    fn draw_step_reentry_with_pending_team_draw_order_is_idempotent() {
+        let mut state = GameState::new(crate::types::FormatConfig::two_headed_giant(), 4, 0);
+        state.active_player = PlayerId(0);
+        // CR 103.8b: past the first team's skipped first draw step.
+        state.turn_number = 3;
+        state.phase = Phase::Draw;
+        for (card, seat) in [(1, 0), (2, 1)] {
+            create_object(
+                &mut state,
+                CardId(card),
+                PlayerId(seat),
+                format!("Card{card}"),
+                Zone::Library,
+            );
+        }
+
+        let mut events = Vec::new();
+        let first = auto_advance(&mut state, &mut events);
+        assert!(
+            matches!(first, WaitingFor::ChooseDrawStepOrder { .. }),
+            "reach: the 2HG draw step opens the team draw-order prompt; got {first:?}"
+        );
+        let queued_teams = state.pending_draw_step_teams.clone();
+        let held = state.deferred_triggers.len();
+
+        let mut reentry_events = Vec::new();
+        let second = auto_advance(&mut state, &mut reentry_events);
+        assert_eq!(second, first, "re-entry must surface the same prompt");
+        assert!(
+            reentry_events.is_empty(),
+            "re-entry must not perform draws or step actions; got {reentry_events:?}"
+        );
+        assert_eq!(state.pending_draw_step_teams, queued_teams);
+        assert_eq!(state.deferred_triggers.len(), held);
+        assert!(state.players[0].hand.is_empty() && state.players[1].hand.is_empty());
     }
 
     #[test]
