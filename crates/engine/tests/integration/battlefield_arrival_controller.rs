@@ -3,15 +3,17 @@ use engine::game::merge::MergeSide;
 use engine::game::scenario::{CastCommit, CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCondition, ControllerRef, DelayedTriggerCondition, Effect, TargetFilter, TargetRef,
+    AbilityCondition, ChoiceType, ControllerRef, DelayedTriggerCondition, Effect, TargetFilter,
+    TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastingVariant, GameState, WaitingFor};
+use engine::types::game_state::{BatchDeliveryStage, CastingVariant, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 use engine::types::GameEvent;
 
@@ -423,6 +425,234 @@ fn respite_defers_the_merged_returns_tap_until_after_the_counter_choice() {
         count_taps(answer.events.iter().chain(result.events()), xantcha),
         1
     );
+}
+
+#[test]
+fn respite_counters_each_component_after_a_merged_returns_color_choice() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = main_phase_scenario();
+    let voice = scenario.add_real_card(P0, "Voice of All", Zone::Hand, db);
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+    let respite = add_respite(&mut scenario);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::White; 4]
+            .into_iter()
+            .chain([ManaType::Green; 3])
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let result = runner.cast(voice).choose_option("Black").resolve();
+    assert_cast_settled(&result);
+    result.assert_zone(&[voice], Zone::Battlefield);
+    assert_eq!(
+        result.state().objects[&voice].chosen_color(),
+        Some(ManaColor::Black)
+    );
+
+    // CR 702.140a: Voice of All is a non-Human creature with the same owner as Gemrazer.
+    runner
+        .cast(gemrazer)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(voice)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MutateMergeChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .unwrap();
+    // Gemrazer's mutate trigger has no legal target on this battlefield.
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&voice].merged_components,
+        [gemrazer, voice]
+    );
+
+    let paused = runner.cast(respite).target_object(voice).resolve();
+    let WaitingFor::NamedChoice {
+        player: P0,
+        choice_type: ChoiceType::Color { .. },
+        options,
+        ..
+    } = paused.final_waiting_for()
+    else {
+        panic!(
+            "expected Voice of All's return color choice, got {:?}",
+            paused.final_waiting_for()
+        );
+    };
+    // CR 614.12a: Voice of All chooses before entering, while Respite's return is pending.
+    paused.assert_zone(&[gemrazer, voice], Zone::Exile);
+    assert!(
+        paused.state().resolution_stack.iter().any(|frame| matches!(
+            frame,
+            ResolutionFrame::BatchDelivery(batch)
+                if batch.staged.as_ref().is_some_and(|staged| {
+                    staged.stage == BatchDeliveryStage::Approving
+                        && staged.asking.is_some_and(|member| member.object_id == voice)
+                })
+        )),
+        "the staged return must await Voice of All's entry replacement choice"
+    );
+    assert_eq!(
+        paused
+            .state()
+            .resolving_stack_entry
+            .as_ref()
+            .map(|entry| entry.id),
+        Some(respite)
+    );
+    assert!(paused
+        .state()
+        .objects
+        .keys()
+        .all(|&id| counters(paused.state(), id) == 0));
+    let choice = options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case("red"))
+        .expect("red must be offered")
+        .clone();
+    runner.act(GameAction::ChooseOption { choice }).unwrap();
+
+    let state = runner.state();
+    // CR 730.3c: Respite finds both components and applies its counter instruction to each.
+    for id in [gemrazer, voice] {
+        let permanent = &state.objects[&id];
+        assert_eq!(permanent.zone, Zone::Battlefield);
+        assert_eq!(permanent.controller, P0);
+        assert!(permanent.merged_components.is_empty());
+        assert_eq!(counters(state, id), 1);
+        assert!(!permanent.tapped);
+    }
+    assert_eq!(state.objects[&voice].chosen_color(), Some(ManaColor::Red));
+    assert_eq!(state.objects[&respite].zone, Zone::Graveyard);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.resolving_stack_entry.is_none());
+}
+
+#[test]
+fn respite_counters_each_component_after_a_merged_returns_counter_choice() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = main_phase_scenario();
+    let triskelion = scenario.add_real_card(P0, "Triskelion", Zone::Hand, db);
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+    let scales = scenario.add_real_card(P0, "Hardened Scales", Zone::Battlefield, db);
+    let evolution = scenario.add_real_card(P0, "Branching Evolution", Zone::Battlefield, db);
+    let respite = add_respite(&mut scenario);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Colorless; 7]
+            .into_iter()
+            .chain([
+                ManaType::Green,
+                ManaType::Green,
+                ManaType::White,
+                ManaType::Blue,
+            ])
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+
+    let mut cast = runner.cast(triskelion).commit();
+    let index = wait_for_counter_replacements(&mut cast, scales, evolution);
+    cast.act(GameAction::ChooseReplacement { index }).unwrap();
+    let result = cast.resolve();
+    assert_cast_settled(&result);
+    result.assert_zone(&[triskelion], Zone::Battlefield);
+    result.assert_counters(triskelion, CounterType::Plus1Plus1, 8);
+
+    // CR 702.140a: Triskelion is a non-Human creature with the same owner as Gemrazer.
+    runner
+        .cast(gemrazer)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(triskelion)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MutateMergeChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&triskelion].merged_components,
+        [gemrazer, triskelion]
+    );
+    let before = runner.state().objects[&triskelion].incarnation;
+
+    let mut cast = runner.cast(respite).target_object(triskelion).commit();
+    let index = wait_for_counter_replacements(&mut cast, scales, evolution);
+    assert!(matches!(
+        cast.state().resolution_stack.last(),
+        Some(ResolutionFrame::CounterAdditions(_))
+    ));
+    assert!(cast.state().resolution_stack.iter().any(|frame| matches!(
+        frame,
+        ResolutionFrame::BatchDelivery(batch)
+            if batch.staged.as_ref().is_some_and(|staged| staged.stage == BatchDeliveryStage::Delivering)
+                && batch.paused_current.is_some()
+    )));
+    let entry_answer = cast.act(GameAction::ChooseReplacement { index }).unwrap();
+    assert_eq!(counters(cast.state(), triskelion), 8);
+    assert!(
+        matches!(
+            entry_answer.waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ),
+        "the staged return must pass both arrivals to the rider after the entry answer"
+    );
+
+    // CR 730.3c + CR 616.1: each returned component gets its own replacement choice.
+    for _ in 0..2 {
+        let index = wait_for_counter_replacements(&mut cast, scales, evolution);
+        cast.act(GameAction::ChooseReplacement { index }).unwrap();
+    }
+    let state = cast.state();
+    assert_ne!(state.objects[&triskelion].incarnation, before);
+    for (id, expected_counters) in [(triskelion, 12), (gemrazer, 4)] {
+        let permanent = &state.objects[&id];
+        assert_eq!(permanent.zone, Zone::Battlefield);
+        assert_eq!(permanent.controller, P0);
+        assert!(permanent.merged_components.is_empty());
+        assert!(!permanent.tapped);
+        assert_eq!(counters(state, id), expected_counters);
+    }
+    assert_eq!(state.objects[&respite].zone, Zone::Graveyard);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.resolving_stack_entry.is_none());
 }
 
 #[test]
