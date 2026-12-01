@@ -5503,12 +5503,12 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
         ..
     } = effect
     {
-        // CR 603.7c: a zone-change delayed trigger ("when it dies or is
-        // exiled, return it …" — earthbend, CR 701.66a) acts on the object
-        // that changed zones, which `TriggeringSource` names. That is the
-        // event's subject, not an anaphor for a token this chain created
-        // (Bumi's Feast Lecture: "Create a Food token. Then earthbend X"), so
-        // the post-token rebind must leave it alone.
+        // CR 701.66a + CR 603.7c: earthbend's delayed return ("When that land
+        // dies or is put into exile, return it …") already names the land
+        // that changed zones through `TriggeringSource`, the zone-change
+        // event's subject. That binding is not an anaphor for a token this
+        // chain created (Bumi's Feast Lecture: "Create a Food token. Then
+        // earthbend X"), so the post-token rebind must preserve it.
         if matches!(
             condition,
             DelayedTriggerCondition::WhenDies { .. }
