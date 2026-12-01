@@ -28755,7 +28755,7 @@ mod resolving_carrier_settle_tests {
                 PreActionPlayWindow::classify(&mode_choice(false)),
             ),
             None,
-            "a triggered ability's mode choice is resolution-time"
+            "a triggered ability's mode choice is made while putting it on the stack (CR 603.3c, 700.2b)"
         );
     }
 
