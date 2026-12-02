@@ -6755,6 +6755,44 @@ pub enum DelayedTriggerCondition {
     },
 }
 
+impl DelayedTriggerCondition {
+    /// Phase-delayed triggers capture the creating event's subject because the
+    /// phase change supplies none. Event-based triggers, including `WhenNextEvent`,
+    /// resolve `TriggeringSource` from the event that fires them.
+    /// CR 603.7c: a reference to a particular object survives characteristic
+    /// changes while that object remains in its expected zone.
+    pub fn uses_creation_time_provenance(&self) -> bool {
+        match self {
+            Self::AtNextPhase { .. }
+            | Self::AtNextPhaseForPlayer { .. }
+            | Self::AtBeginningOfAddedPhase { .. }
+            | Self::AtBeginningOfGrantedTurn { .. } => true,
+            Self::WhenLeavesPlay { .. }
+            | Self::WhenDies { .. }
+            | Self::WhenLeavesPlayFiltered { .. }
+            | Self::WhenEntersBattlefield { .. }
+            | Self::WhenDiesOrExiled { .. }
+            | Self::WhenNextEvent { .. }
+            | Self::WheneverEvent { .. } => false,
+        }
+    }
+
+    /// CR 400.7j + CR 603.7c: a phase-delayed return can follow the exile
+    /// arrival of the creating event's subject when the preceding move supplied it.
+    pub fn returns_exiled_event_subject(&self, body: &Effect) -> bool {
+        self.uses_creation_time_provenance()
+            && matches!(
+                body,
+                Effect::ChangeZone {
+                    origin: None | Some(Zone::Exile),
+                    destination: Zone::Battlefield,
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                }
+            )
+    }
+}
+
 /// Specifies variable-count targeting for "any number of" effects.
 /// CR 601.2c: Player chooses targets during resolution.
 /// CR 115.1d: "Any number" means zero or more.
@@ -26707,13 +26745,13 @@ pub enum Effect {
         level: u8,
     },
     /// CR 603.7: Creates a delayed triggered ability during resolution.
-    /// The delayed trigger fires once at the specified condition, then is removed.
+    /// Its condition distinguishes one-shot and repeated firings.
     CreateDelayedTrigger {
         /// When the delayed trigger fires.
         condition: DelayedTriggerCondition,
         /// The effect to execute when it fires.
         effect: Box<AbilityDefinition>,
-        /// If true, resolve the effect against the tracked object set from the parent.
+        /// Whether installation must bind the creating instruction's tracked set.
         #[serde(default)]
         uses_tracked_set: bool,
     },
@@ -33343,6 +33381,243 @@ enum CreatedReferentPublisher {
     /// Every other resolver that assigns the referent: face-down entry, conjure /
     /// spellbook draft, a keyword action or copy batch that creates as one step.
     OtherProducer,
+}
+
+impl Effect {
+    /// CR 603.7a: an ambiguous object operand may name the creating instruction's set.
+    pub fn create_delayed_trigger(
+        condition: DelayedTriggerCondition,
+        effect: AbilityDefinition,
+        contextual_set: Option<TrackedSetId>,
+    ) -> Self {
+        let uses_tracked_set =
+            Self::delayed_reads_creating_set(&condition, &effect, contextual_set, None);
+        Self::CreateDelayedTrigger {
+            condition,
+            effect: Box::new(effect),
+            uses_tracked_set,
+        }
+    }
+
+    pub fn refresh_delayed_creation_demand(&mut self, contextual_set: Option<TrackedSetId>) {
+        self.refresh_delayed_creation_demand_after(contextual_set, None);
+    }
+
+    /// Recompute creation-time demand using the immediately preceding producer.
+    pub fn refresh_delayed_creation_demand_after(
+        &mut self,
+        contextual_set: Option<TrackedSetId>,
+        preceding: Option<&Effect>,
+    ) {
+        if let Self::CreateDelayedTrigger {
+            condition,
+            effect,
+            uses_tracked_set,
+        } = self
+        {
+            *uses_tracked_set =
+                Self::delayed_reads_creating_set(condition, effect, contextual_set, preceding);
+        }
+    }
+
+    fn delayed_reads_creating_set(
+        condition: &DelayedTriggerCondition,
+        body: &AbilityDefinition,
+        contextual_set: Option<TrackedSetId>,
+        preceding: Option<&Effect>,
+    ) -> bool {
+        let contextual = contextual_set == Some(TrackedSetId(0));
+        let subject = match condition {
+            // CR 603.7a: an unrecognized future event cannot identify its objects
+            // at creation. Its body's unbound set alone supplies no antecedent.
+            DelayedTriggerCondition::WheneverEvent { trigger, .. }
+                if matches!(trigger.mode, TriggerMode::Unknown(_)) && !contextual =>
+            {
+                return false;
+            }
+            DelayedTriggerCondition::WhenDies { filter }
+            | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
+            | DelayedTriggerCondition::WhenEntersBattlefield { filter }
+            | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter),
+            DelayedTriggerCondition::AtNextPhase { .. }
+            | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
+            | DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
+            | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. }
+            | DelayedTriggerCondition::WhenLeavesPlay { .. }
+            | DelayedTriggerCondition::WhenNextEvent { .. }
+            | DelayedTriggerCondition::WheneverEvent { .. } => None,
+        };
+        let mut counts_creating_mill = false;
+        if matches!(preceding, Some(Self::Mill { .. })) {
+            body.effect.for_each_quantity_expr(&mut |expr| {
+                counts_creating_mill |=
+                    expr.any_ref(&mut |qty| qty.mill_graveyard_count().is_some());
+            });
+        }
+        // CR 400.7j + CR 603.7c: a timed return of the creating event's object
+        // follows the exile arrival produced by the preceding instruction.
+        let returns_exiled_event_subject = condition.returns_exiled_event_subject(&body.effect)
+            && matches!(
+                preceding,
+                Some(Self::ChangeZone {
+                    destination: Zone::Exile,
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                })
+            );
+        returns_exiled_event_subject
+            || counts_creating_mill
+            || subject.is_some_and(|filter| filter.delayed_set_operand(contextual))
+            || body.delayed_body_reads_creating_set(contextual)
+    }
+
+    /// The whole population named by a movement instruction.
+    pub fn zone_move_tracked_set_id(&self) -> Option<TrackedSetId> {
+        match self {
+            Self::ChangeZone {
+                target: TargetFilter::TrackedSet { id },
+                ..
+            }
+            | Self::ChangeZoneAll {
+                target: TargetFilter::TrackedSet { id },
+                ..
+            } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Whether this instruction supplies the affected objects for a later anaphor.
+    pub fn publishes_direct_tracked_set(&self) -> bool {
+        self.publishes_exiled_cause_at_resolution()
+        || matches!(self, Effect::ChangeZone { destination: Zone::Battlefield, .. } | Effect::ChangeZoneAll { destination: Zone::Battlefield, .. })
+        || self.is_token_creator()
+        || self.is_mass_coerce_static()
+        // CR 701.23a + CR 608.2c: a search choice publishes its selected cards
+        // when a continuation references the chain set. Classify it as a
+        // publisher so a following "those cards" move receives the tracked-set
+        // sentinel that activates that runtime publication.
+        || matches!(self, Effect::SearchLibrary { .. })
+        // Seek publishes its sought cards the same way ("Seek two cards. You may
+        // shuffle them into your library." — Choice of Fortunes).
+        || matches!(self, Effect::Seek { .. })
+        || matches!(
+            self,
+            Effect::PutCounter { .. }
+                | Effect::PutCounterAll { .. }
+                | Effect::MultiplyCounter { .. }
+                | Effect::MoveCounters { .. }
+        )
+    }
+
+    fn is_mass_coerce_static(&self) -> bool {
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        static_abilities.iter().any(|static_def| {
+            matches!(
+                static_def.mode,
+                StaticMode::MustAttack | StaticMode::MustAttackDefender { .. }
+            ) && target
+                .as_ref()
+                .or(static_def.affected.as_ref())
+                .is_some_and(TargetFilter::is_broadcast_population)
+        })
+    }
+
+    pub fn publishes_exiled_cause_at_resolution(&self) -> bool {
+        matches!(
+            self,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            } | Effect::ChangeZoneAll {
+                destination: Zone::Exile,
+                ..
+            } | Effect::ExileTop { .. }
+                | Effect::ForEachCategory {
+                    action: crate::types::ability::ForEachCategoryAction::ExileFromPool { .. },
+                    ..
+                }
+        )
+    }
+}
+
+impl QuantityRef {
+    /// The member filter and optional producer cause of a destination-named mill count.
+    pub fn mill_graveyard_count(&self) -> Option<(&TargetFilter, Option<ThisWayCause>)> {
+        match self {
+            Self::FilteredTrackedSetSize {
+                filter,
+                caused_by: cause @ (None | Some(ThisWayCause::Milled)),
+                destination: Some(Zone::Graveyard),
+            } => Some((filter, *cause)),
+            _ => None,
+        }
+    }
+}
+
+impl TargetFilter {
+    pub fn is_broadcast_population(&self) -> bool {
+        !matches!(
+            self,
+            TargetFilter::TriggeringSource
+                | TargetFilter::ParentTarget
+                | TargetFilter::CostPaidObject
+                | TargetFilter::SelfRef
+        )
+    }
+
+    fn delayed_set_operand(&self, contextual: bool) -> bool {
+        match self {
+            Self::TrackedSet { id } | Self::TrackedSetFiltered { id, .. } => *id == TrackedSetId(0),
+            Self::ParentTarget | Self::Any => contextual,
+            Self::And { filters } | Self::Or { filters } => {
+                filters.iter().any(|f| f.delayed_set_operand(contextual))
+            }
+            Self::Not { filter } => filter.delayed_set_operand(contextual),
+            _ => false,
+        }
+    }
+}
+
+impl AbilityDefinition {
+    /// CR 603.7a + CR 608.2c: the body starts a new line at each firing.
+    /// Both sub-link kinds follow their parent in instruction order.
+    fn delayed_body_reads_creating_set(&self, contextual: bool) -> bool {
+        let effect = self.effect.as_ref();
+        let reads = match effect {
+            Effect::CreateDelayedTrigger {
+                uses_tracked_set, ..
+            } => *uses_tracked_set,
+            Effect::ChangeZone { target, .. } | Effect::ChangeZoneAll { target, .. } => {
+                target.delayed_set_operand(contextual)
+                    || (contextual && matches!(target, TargetFilter::SelfRef))
+            }
+            Effect::GrantCastingPermission { target, .. } => target.delayed_set_operand(false),
+            _ => effect
+                .target_filter()
+                .or_else(|| mass_all_target_filter(effect))
+                .is_some_and(|f| f.delayed_set_operand(false)),
+        };
+        reads
+            || self
+                .else_ability
+                .as_deref()
+                .is_some_and(|branch| branch.delayed_body_reads_creating_set(false))
+            || self
+                .mode_abilities
+                .iter()
+                .any(|branch| branch.delayed_body_reads_creating_set(false))
+            || self.sub_ability.as_deref().is_some_and(|next| {
+                !effect.publishes_direct_tracked_set()
+                    && next.delayed_body_reads_creating_set(false)
+            })
+    }
 }
 
 impl Effect {
@@ -47782,6 +48057,43 @@ mod tests {
     use super::*;
     use crate::types::mana::ZoneSpendPolarity;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn delayed_creation_summary_preserves_wire_defaults_and_concrete_sets() {
+        let timer = DelayedTriggerCondition::AtNextPhase { phase: Phase::End };
+        for (id, expected) in [(0, true), (9, false)] {
+            let filter = TargetFilter::And {
+                filters: vec![
+                    TargetFilter::TrackedSet {
+                        id: TrackedSetId(id),
+                    },
+                    TargetFilter::Typed(TypedFilter::creature()),
+                ],
+            };
+            let body = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::DestroyAll {
+                    target: filter,
+                    cant_regenerate: false,
+                },
+            );
+            let delayed = Effect::create_delayed_trigger(timer.clone(), body, None);
+            let mut wire = serde_json::to_value(&delayed).unwrap();
+            assert_eq!(wire["uses_tracked_set"], expected);
+            assert_eq!(
+                serde_json::from_value::<Effect>(wire.clone()).unwrap(),
+                delayed
+            );
+            wire.as_object_mut().unwrap().remove("uses_tracked_set");
+            assert!(matches!(
+                serde_json::from_value::<Effect>(wire).unwrap(),
+                Effect::CreateDelayedTrigger {
+                    uses_tracked_set: false,
+                    ..
+                }
+            ));
+        }
+    }
 
     #[test]
     fn phase_out_context_union_extracts_no_new_target() {

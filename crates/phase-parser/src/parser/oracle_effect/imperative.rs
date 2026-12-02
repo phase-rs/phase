@@ -2343,20 +2343,34 @@ fn tap_remainder_mentions_total_power(rem_lower: &str) -> bool {
 
 /// CR 608.2c: Distinguish a bare set anaphor from a counted partitive
 /// before their target filters lose that grammatical distinction.
-pub(super) fn starts_with_countless_plural_sacrifice(lower: &str) -> bool {
-    (
-        tag::<_, _, OracleError<'_>>("sacrifice "),
-        alt((
-            tag("them"),
-            preceded(
-                tag("those "),
-                alt((tag("tokens"), tag("creatures"), tag("permanents"))),
-            ),
-        )),
-        peek(alt((tag(" "), tag("."), nom::combinator::eof))),
+pub(super) fn countless_plural_sacrifice_referent(
+    lower: &str,
+) -> OracleResult<'_, Option<crate::parser::oracle_target::AnaphorNoun>> {
+    use crate::parser::oracle_target::AnaphorNoun;
+    preceded(
+        tag("sacrifice "),
+        terminated(
+            alt((
+                value(None, tag("them")),
+                preceded(
+                    tag("those "),
+                    alt((
+                        value(Some(AnaphorNoun::Token), tag("tokens")),
+                        value(
+                            Some(AnaphorNoun::Type(TypeFilter::Creature)),
+                            tag("creatures"),
+                        ),
+                        value(
+                            Some(AnaphorNoun::Type(TypeFilter::Permanent)),
+                            tag("permanents"),
+                        ),
+                    )),
+                ),
+            )),
+            peek(alt((tag(" "), tag("."), eof))),
+        ),
     )
-        .parse(lower.trim_start())
-        .is_ok()
+    .parse(lower.trim_start())
 }
 
 pub(super) fn discard_is_random(after_discard: &str) -> bool {

@@ -872,11 +872,7 @@ fn try_parse_opening_hand_reveal_delayed_trigger(
 
     let delayed = AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition,
-            effect: Box::new(lowered.value),
-            uses_tracked_set: false,
-        },
+        Effect::create_delayed_trigger(condition, lowered.value, None),
     );
 
     let mut def = AbilityDefinition::new(
@@ -3984,13 +3980,13 @@ fn upgrade_host_bound_phase_out_at_head(def: &mut AbilityDefinition) {
 
     let mut delayed = AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::WhenLeavesPlayFiltered {
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
             },
-            effect: Box::new(return_ability),
-            uses_tracked_set: false,
-        },
+            return_ability,
+            None,
+        ),
     );
     delayed.sub_ability = tail;
 
@@ -4986,13 +4982,13 @@ fn parse_flash_cleanup_sacrifice_casting_option(
     );
     let delayed = AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::AtNextPhase {
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::AtNextPhase {
                 phase: Phase::Cleanup,
             },
-            effect: Box::new(sacrifice),
-            uses_tracked_set: false,
-        },
+            sacrifice,
+            None,
+        ),
     );
     let trigger = TriggerDefinition::new(TriggerMode::ChangesZone)
         .destination(Zone::Battlefield)
@@ -10529,6 +10525,44 @@ fn bind_linked_exile_returns_on_line(
     }
     if let Some(sub) = def.sub_ability.as_deref_mut() {
         bind_linked_exile_returns_on_line(sub, after, host);
+    }
+}
+
+/// CR 706.3b + CR 608.2c: every result starts with the same preceding
+/// exile. A producer in a result supersedes it on that result's line alone.
+pub(crate) fn refresh_die_row_exile_demand(
+    def: &mut AbilityDefinition,
+    entering_exile: bool,
+    inside_row: bool,
+) {
+    if !stays_on_resolution_line(def) || def.reads_return_result.is_some() {
+        return;
+    }
+    if let Effect::RollDie { results, .. } = def.effect.as_mut() {
+        for row in results {
+            refresh_die_row_exile_demand(&mut row.effect, entering_exile, true);
+        }
+    }
+    if inside_row && entering_exile {
+        if let Effect::CreateDelayedTrigger {
+            effect,
+            uses_tracked_set: false,
+            ..
+        } = def.effect.as_ref()
+        {
+            if effect.effect.zone_move_tracked_set_id()
+                == Some(crate::types::identifiers::TrackedSetId(0))
+            {
+                def.effect.refresh_delayed_creation_demand(Some(
+                    crate::types::identifiers::TrackedSetId(0),
+                ));
+            }
+        }
+    }
+    if let Some(next) = def.sub_ability.as_deref_mut() {
+        let after = def.effect.publishes_exiled_cause_at_resolution()
+            || (entering_exile && !def.effect.publishes_direct_tracked_set());
+        refresh_die_row_exile_demand(next, after, inside_row);
     }
 }
 
