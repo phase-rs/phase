@@ -7177,7 +7177,11 @@ fn parse_normalized_oracle_ir(
                         cost.printed_additional_cost_ordinal = Some(0);
                         parse_additional_cost_copy_trigger(tail, cost)
                     }
-                    _ => None,
+                    Some(AdditionalCost::Optional { .. })
+                    | Some(AdditionalCost::Kicker { .. })
+                    | Some(AdditionalCost::Choice(_))
+                    | Some(AdditionalCost::Required(_))
+                    | None => None,
                 };
                 if let Some(trigger) = trigger {
                     emitter.trigger_ir_at(item_line, TriggerNodeIr::from_definition(tail, trigger));
