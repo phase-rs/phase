@@ -1579,9 +1579,9 @@ fn add_islands(scenario: &mut GameScenario, count: usize) {
     }
 }
 
-fn give_pendant(runner: &mut GameRunner, pendant: ObjectId, recipient: PlayerId) {
+fn give_audience(runner: &mut GameRunner, audience: ObjectId, recipient: PlayerId) {
     assert!(idle_main(runner, P2));
-    announce_cast(runner, pendant);
+    announce_cast(runner, audience);
     advance_picker_scenario(
         runner,
         |runner| {
@@ -1598,14 +1598,14 @@ fn give_pendant(runner: &mut GameRunner, pendant: ObjectId, recipient: PlayerId)
     };
     assert_eq!(*player, P2);
     assert!(candidates.contains(&recipient));
-    // CR 614.12a: make the printed Pendant's as-enters choice before it enters.
+    // CR 614.12a: make the printed Captive Audience's as-enters choice before it enters.
     runner
         .act(GameAction::ChooseEntryController {
             opponent: recipient,
         })
-        .expect("give the entering Pendant to the chosen opponent");
+        .expect("give the entering Captive Audience to the chosen opponent");
     return_to_cast_priority(runner, P2);
-    assert_gift(runner, pendant, P2, recipient);
+    assert_gift(runner, audience, P2, recipient);
 }
 
 fn exchange_and_destroy_outgoing_creature(
@@ -1803,27 +1803,30 @@ fn assert_picker_completed(runner: &GameRunner) {
 fn braids_iii_picker_departure_declines() {
     let db = shared_card_db().expect("curated printed cards");
     let mut scenario = three_players();
-    add_islands(&mut scenario, 6);
+    add_islands(&mut scenario, 10);
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::Black);
+        scenario.add_basic_land(P2, ManaColor::Red);
+    }
     for _ in 0..3 {
         scenario.add_basic_land(P0, ManaColor::Black);
     }
     let saga = scenario.add_real_card(P0, "Braids's Frightful Return", Zone::Hand, db);
-    let pendants: [_; 2] = std::array::from_fn(|_| {
-        scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db)
-    });
+    let audiences: [_; 2] =
+        std::array::from_fn(|_| scenario.add_real_card(P2, "Captive Audience", Zone::Hand, db));
     let mut runner = scenario.build();
     advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
-    for pendant in pendants {
-        give_pendant(&mut runner, pendant, P1);
+    for audience in audiences {
+        give_audience(&mut runner, audience, P1);
     }
     advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
     read_ahead(&mut runner, saga, "3");
     reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
-    accept_picker(&mut runner, P1, 1, &pendants);
+    accept_picker(&mut runner, P1, 1, &audiences);
     assert_negative_picker_root(&runner, saga);
 
     let (p1_life, p0_hand) = (runner.life(P1), hand_len(&runner, P0));
-    sacrifice_picker_concession(&mut runner, &pendants, &pendants);
+    sacrifice_picker_concession(&mut runner, &audiences, &audiences);
     assert_eq!(
         runner.life(P1),
         p1_life - 2,
@@ -1831,7 +1834,7 @@ fn braids_iii_picker_departure_declines() {
     );
     assert_eq!(hand_len(&runner, P0), p0_hand + 1);
     assert_picker_completed(&runner);
-    // CR 714.4: the finished last chapter costs P0 the Saga, not a Pendant.
+    // CR 714.4: the finished last chapter costs P0 the Saga, not a Captive Audience.
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
 }
 
@@ -1840,7 +1843,11 @@ fn rakdos_end_step_picker_departure_declines() {
     let db = shared_card_db().expect("curated printed cards");
     for observer in [None, Some("Sheoldred, the Apocalypse")] {
         let mut scenario = three_players();
-        add_islands(&mut scenario, 6);
+        add_islands(&mut scenario, 10);
+        for _ in 0..2 {
+            scenario.add_basic_land(P2, ManaColor::Black);
+            scenario.add_basic_land(P2, ManaColor::Red);
+        }
         for _ in 0..if observer.is_some() { 9 } else { 5 } {
             scenario.add_basic_land(P0, ManaColor::Black);
         }
@@ -1848,13 +1855,12 @@ fn rakdos_end_step_picker_departure_declines() {
         let rakdos = scenario.add_real_card(P0, "Rakdos, Patron of Chaos", Zone::Hand, db);
         let sheoldred = observer.map(|card| scenario.add_real_card(P0, card, Zone::Hand, db));
         let survivor = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
-        let pendants: [_; 2] = std::array::from_fn(|_| {
-            scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db)
-        });
+        let audiences: [_; 2] =
+            std::array::from_fn(|_| scenario.add_real_card(P2, "Captive Audience", Zone::Hand, db));
         let mut runner = scenario.build();
         advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
-        for pendant in pendants {
-            give_pendant(&mut runner, pendant, P1);
+        for audience in audiences {
+            give_audience(&mut runner, audience, P1);
         }
         advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
         announce_cast(&mut runner, rakdos);
@@ -1866,12 +1872,12 @@ fn rakdos_end_step_picker_departure_declines() {
         }
         reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
         assert_eq!(runner.state().phase, Phase::End);
-        let candidates = [pendants[0], pendants[1], survivor];
+        let candidates = [audiences[0], audiences[1], survivor];
         accept_picker(&mut runner, P1, 2, &candidates);
         assert_negative_picker_root(&runner, rakdos);
 
         let (p0_life, p1_life, p0_hand) = (runner.life(P0), runner.life(P1), hand_len(&runner, P0));
-        let events = sacrifice_picker_concession(&mut runner, &pendants, &candidates);
+        let events = sacrifice_picker_concession(&mut runner, &audiences, &candidates);
         assert_gift(&runner, survivor, P1, P1);
         assert_eq!(runner.life(P1), p1_life);
         assert_eq!(hand_len(&runner, P0), p0_hand + 2);
@@ -1983,7 +1989,11 @@ fn rakdos_end_step_picker_chooser_departure_declines() {
 fn rakdos_end_step_picker_departure_republishes_a_payable_pool() {
     let db = shared_card_db().expect("curated printed cards");
     let mut scenario = three_players();
-    add_islands(&mut scenario, 10);
+    add_islands(&mut scenario, 14);
+    for _ in 0..2 {
+        scenario.add_basic_land(P2, ManaColor::Black);
+        scenario.add_basic_land(P2, ManaColor::Red);
+    }
     for _ in 0..5 {
         scenario.add_basic_land(P0, ManaColor::Black);
     }
@@ -1994,9 +2004,8 @@ fn rakdos_end_step_picker_departure_republishes_a_payable_pool() {
     let bears: [_; 2] =
         std::array::from_fn(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
     let control = scenario.add_real_card(P2, "Control Magic", Zone::Hand, db);
-    let pendants: [_; 2] = std::array::from_fn(|_| {
-        scenario.add_real_card(P2, "Pendant of Prosperity", Zone::Hand, db)
-    });
+    let audiences: [_; 2] =
+        std::array::from_fn(|_| scenario.add_real_card(P2, "Captive Audience", Zone::Hand, db));
     let mut runner = scenario.build();
     advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
     runner
@@ -2005,18 +2014,18 @@ fn rakdos_end_step_picker_departure_republishes_a_payable_pool() {
         .try_resolve()
         .expect("P2 casts Control Magic on P1's second Bear");
     assert_gift(&runner, bears[1], P1, P2);
-    for pendant in pendants {
-        give_pendant(&mut runner, pendant, P1);
+    for audience in audiences {
+        give_audience(&mut runner, audience, P1);
     }
     advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
     announce_cast(&mut runner, rakdos);
     return_to_cast_priority(&mut runner, P0);
     reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
-    accept_picker(&mut runner, P1, 2, &[bears[0], pendants[0], pendants[1]]);
+    accept_picker(&mut runner, P1, 2, &[bears[0], audiences[0], audiences[1]]);
     assert_negative_picker_root(&runner, rakdos);
     let p0_hand = hand_len(&runner, P0);
 
-    sacrifice_picker_concession(&mut runner, &pendants, &bears);
+    sacrifice_picker_concession(&mut runner, &audiences, &bears);
     assert_gift(&runner, bears[0], P1, P1);
     assert_gift(&runner, bears[1], P1, P1);
     let state = runner.state();
