@@ -4471,10 +4471,6 @@ pub(crate) fn fodder_content_eq(a: &GameObject, b: &GameObject) -> bool {
 /// so no projection is needed. Only *tapped* members are the pile: a convoke/affinity
 /// loop taps the fodder to pay, so the ever-growing tapped multiset is what the
 /// display should show as ∞.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the take's display write")
-)]
 pub(crate) fn tapped_fodder_members(
     state: &GameState,
     controller: PlayerId,
@@ -6773,10 +6769,6 @@ fn classify_generic_counter_growth(
 /// partition, unchanged): the cover only equalizes `Generic` markers, but +1/+1 / loyalty
 /// / defense counters are projected out by `project_out_resources` and are equally
 /// materializable. A new `CounterType` variant will not compile until classified here.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the take's display write")
-)]
 pub(crate) fn counter_is_beneficial_materializable(ct: &CounterType) -> bool {
     match ct {
         // CR 122.1: pure markers (charge / burden / oil / quest) — beneficial, monotone.
@@ -6817,10 +6809,6 @@ pub(crate) fn counter_is_beneficial_materializable(ct: &CounterType) -> bool {
 /// defense), deliberately WIDER than the ω-cover's `generic_counter_is_growable`. Iterates the
 /// CURRENT side (strict growth ⇒ the grown counter is present in `current`); only SHARED objects
 /// contribute (a fresh object is caught by the object-set cover, not this axis).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the take's display write")
-)]
 pub(crate) fn grown_beneficial_counter_deltas(
     prior: &GameState,
     current: &GameState,

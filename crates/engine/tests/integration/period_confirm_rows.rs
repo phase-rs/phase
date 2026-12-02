@@ -884,8 +884,8 @@ fn marks_mana(state: &GameState) -> bool {
 }
 
 /// CR 106.6 + CR 732.2c: Food Chain's mana may be spent only to cast creature spells, so a take of
-/// the Food Chain + Eternal Scourge period performs its cycles and leaves that restricted mana,
-/// while Basalt Monolith's unrestricted period takes the ∞ mark.
+/// the Food Chain + Eternal Scourge period performs its cycles and leaves that restricted mana; it
+/// shows the ∞ badge as Basalt Monolith's unrestricted period does (CR 732.2a).
 #[test]
 fn a_take_whose_period_adds_restricted_mana_performs_it() {
     let Some(mut board) = board_c_offered(BoardCMember::C1EternalScourge) else {
@@ -911,7 +911,7 @@ fn a_take_whose_period_adds_restricted_mana_performs_it() {
         pool(state, true)
     );
     assert_eq!(pool(state, false), 0, "no unrestricted mana is added");
-    assert!(!marks_mana(state), "the restricted period takes no ∞ mark");
+    assert!(marks_mana(state), "the restricted period shows the ∞ badge");
 
     let mut basalt = basalt_cycles(false, 2).expect("the fixture holds Basalt Monolith");
     assert!(
@@ -1797,7 +1797,8 @@ fn an_altar_gravecrawler_period_is_offered_once_the_milled_library_is_empty() {
 }
 
 /// CR 701.17b + CR 732.2c: on the Soul Warden board, a take of the offer made at P1's last card
-/// performs its cycles, milling that card and gaining P0 its life, and marks nothing.
+/// performs its cycles, milling that card and gaining P0 its life, and shows P0's life as ∞
+/// (CR 732.2a).
 #[test]
 fn a_take_whose_period_mills_the_last_card_performs_it() {
     let Some(db) = shared_card_db() else { return };
@@ -1825,7 +1826,7 @@ fn a_take_whose_period_mills_the_last_card_performs_it() {
     assert_eq!(state.players[1].library.len(), 0);
     assert_eq!(state.players[1].graveyard.len(), graveyard + 1);
     assert_eq!(state.players[0].life, life + 2);
-    assert!(!state
+    assert!(state
         .unbounded_resources
         .get(&P0)
         .is_some_and(|axes| axes.contains(&ResourceAxis::Life(P0))));
@@ -1834,8 +1835,8 @@ fn a_take_whose_period_mills_the_last_card_performs_it() {
 /// CR 701.17b + CR 603.6a: with Genesis Chamber ("Whenever a nontoken creature enters, if this
 /// artifact is untapped, that creature's controller creates a 1/1 colorless Myr artifact creature
 /// token.") beside Altar of the Brood, each Gravecrawler entry and each Myr entry mills P1 a card,
-/// so a take of the offer made at P1's last two cards performs its cycle rather than standing on
-/// the token mark.
+/// so a take of the offer made at P1's last two cards performs its cycle and shows the Tokens badge
+/// (CR 732.2a).
 #[test]
 fn a_take_whose_minting_period_mills_the_last_cards_performs_them() {
     let Some(db) = shared_card_db() else { return };
@@ -1864,7 +1865,7 @@ fn a_take_whose_minting_period_mills_the_last_cards_performs_them() {
     assert_eq!(state.players[1].library.len(), 0);
     assert_eq!(state.players[1].graveyard.len(), graveyard + 2);
     assert_eq!(tokens(state, P0).len(), myr + 1);
-    assert!(!marks_tokens(state, P0));
+    assert!(marks_tokens(state, P0));
 }
 
 /// CR 732.3: two seats each tapping and untapping their own Basalt Monolith under Power Artifact
@@ -5734,7 +5735,8 @@ fn altar_devil_offered(
 
 /// CR 702.12b + CR 120.3e: the damage Mayhem Devil marks each cycle on the proposer's own
 /// Darksteel Myr (indestructible) never destroys it, so the period is offered at the budget, and
-/// its take performs the cycles, marking the damage with the Myr tokens it makes.
+/// its take performs the cycles, marking the damage with the Myr tokens it makes, and shows the
+/// Tokens badge (CR 732.2a).
 #[test]
 fn a_period_damaging_an_indestructible_permanent_is_offered_and_performed() {
     let db = shared_card_db().expect("card db");
@@ -5750,7 +5752,7 @@ fn a_period_damaging_an_indestructible_permanent_is_offered_and_performed() {
     assert_eq!(state.objects[&myr].zone, Zone::Battlefield, "{mode:?}");
     assert_eq!(state.objects[&myr].damage_marked, damage + 1000, "{mode:?}");
     assert_eq!(tokens(state, P0).len(), made + 1000, "{mode:?}");
-    assert!(!marks_tokens(state, P0), "{mode:?}");
+    assert!(marks_tokens(state, P0), "{mode:?}");
 }
 
 /// CR 120.3e + CR 704.5g + CR 603.3d: the damage Mayhem Devil marks each cycle on an opponent's
@@ -14805,4 +14807,140 @@ fn beside_b11_sporemound_support_konrad_and_ruin_crab_alarm() {
 #[test]
 fn beside_b11_sporemound_support_konrad_and_ruin_crab_retreat() {
     sporemound_support_konrad_crab_row(Untapper::Retreat);
+}
+
+/// Graveyard, library, black mana and spells cast this turn: what an escape loop moves.
+fn breach_reading(state: &GameState) -> (usize, usize, usize, u32) {
+    let p0 = &state.players[0];
+    (
+        p0.graveyard.len(),
+        p0.library.len(),
+        p0.mana_pool.count_color(ManaType::Black),
+        state.spells_cast_this_turn,
+    )
+}
+
+/// CR 702.138a + CR 732.2a: Underworld Breach ("Each nonland card in your graveyard has escape.
+/// The escape cost is equal to the card's mana cost plus exile three other cards from your
+/// graveyard.") lets Cabal Ritual ("Add {B}{B}{B}. / Threshold — Add {B}{B}{B}{B}{B} instead if
+/// there are seven or more cards in your graveyard.") escape while three other cards remain to
+/// exile. Lion's Eye Diamond and Brain Freeze are escaped once each first; at the offer the
+/// graveyard holds Cabal Ritual and eleven other cards, so the escape is paid three times
+/// (11 = 3 × 3 + 2) and a fourth finds two. The offer is that 3, and the take ends where three
+/// escapes cast by hand end.
+#[test]
+fn a_breach_ritual_escape_is_offered_as_often_as_the_graveyard_pays_for_it() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let led = scenario.add_real_card(P0, "Lion's Eye Diamond", Zone::Graveyard, db);
+    let freeze = scenario.add_real_card(P0, "Brain Freeze", Zone::Graveyard, db);
+    let ritual = scenario.add_real_card(P0, "Cabal Ritual", Zone::Graveyard, db);
+    for _ in 0..12 {
+        scenario.add_real_card(P0, "Forest", Zone::Graveyard, db);
+    }
+    for seat in [P0, P1] {
+        for _ in 0..80 {
+            scenario.add_real_card(seat, "Forest", Zone::Library, db);
+        }
+    }
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Black, ritual, false, vec![]),
+            ManaUnit::new(ManaType::Black, ritual, false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let spells = [led, freeze, ritual];
+    // Resolves what a cast leaves: an escape exiles lands, Lion's Eye Diamond makes blue, and every
+    // other choice takes the first legal answer.
+    let settle_cast = move |r: &mut GameRunner| {
+        for _ in 0..400 {
+            let st = r.state();
+            match &st.waiting_for {
+                WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. } => return,
+                WaitingFor::Priority { .. } if st.stack.is_empty() => return,
+                WaitingFor::Priority { .. } => {
+                    r.pass_holding_team().expect("pass");
+                }
+                WaitingFor::PayCost { choices, count, .. } => {
+                    let pick = choices
+                        .iter()
+                        .copied()
+                        .filter(|id| !spells.contains(id))
+                        .take(*count)
+                        .collect::<Vec<_>>();
+                    act(r, GameAction::SelectCards { cards: pick });
+                }
+                _ => {
+                    let best = engine::ai_support::legal_actions(st)
+                        .into_iter()
+                        .filter(|a| {
+                            !matches!(
+                                a,
+                                GameAction::PassPriority
+                                    | GameAction::CancelCast
+                                    | GameAction::DeclineShortcut
+                                    | GameAction::DeclareShortcut { .. }
+                                    | GameAction::UntapLandForMana { .. }
+                                    | GameAction::UnspendPoolMana { .. }
+                                    | GameAction::BackToManaPayment
+                                    | GameAction::Concede { .. }
+                            )
+                        })
+                        .enumerate()
+                        .max_by_key(|(at, a)| {
+                            (chooses_color(ManaType::Blue)(a), std::cmp::Reverse(*at))
+                        })
+                        .map(|(_, a)| a)
+                        .unwrap_or(GameAction::PassPriority);
+                    act(r, best);
+                }
+            }
+        }
+        panic!("the cast did not settle");
+    };
+    let escape_ritual = move |r: &mut GameRunner| {
+        cast(r, ritual, vec![], CastPaymentMode::Auto);
+        settle_cast(r);
+    };
+
+    cast(&mut runner, led, vec![], CastPaymentMode::Auto);
+    settle_cast(&mut runner);
+    let led_ability = ability(runner.state(), led, true);
+    activate(&mut runner, led, led_ability);
+    settle_cast(&mut runner);
+    cast(&mut runner, freeze, vec![], CastPaymentMode::Auto);
+    settle_cast(&mut runner);
+    assert!(
+        !is_offer(runner.state()),
+        "no offer before the Ritual escape"
+    );
+    escape_ritual(&mut runner);
+    assert_eq!(
+        offered_parts(&runner).0,
+        IterationCount::Fixed(3),
+        "Cabal Ritual escapes three more times from eleven other cards"
+    );
+    assert_eq!(breach_reading(runner.state()), (12, 74, 6, 3));
+
+    let mut by_hand = GameRunner::from_state(runner.state().clone());
+    act(&mut by_hand, GameAction::DeclineShortcut);
+    by_hand.state_mut().loop_detection = LoopDetectionMode::Off;
+    settle_cast(&mut by_hand);
+    for _ in 0..3 {
+        escape_ritual(&mut by_hand);
+    }
+
+    take(&mut runner, 3);
+    assert_eq!(breach_reading(runner.state()), (3, 74, 11, 6));
+    assert_eq!(
+        breach_reading(runner.state()),
+        breach_reading(by_hand.state())
+    );
 }

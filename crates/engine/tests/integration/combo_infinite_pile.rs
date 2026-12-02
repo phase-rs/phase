@@ -4,7 +4,7 @@
 //! Loads the user's ACTUAL live 4-player Commander game state (the turn-2 dump), captured at
 //! the exact `WaitingFor::LoopShortcut` offer for the Witherbloom, the Balancer + Sprout Swarm
 //! object-growth infinite. Drives the real APNAP accept path through `apply()` and asserts that
-//! `materialize_object_growth_shortcut` snapshots the winning controller's TAPPED fodder
+//! the take's display write snapshots the winning controller's TAPPED fodder
 //! Saprolings as `GameState::unbounded_loop_pile`, that `derive_views` projects it, and that it
 //! survives a serde round-trip (the user's "reloaded post-accept shows no pile" bug — now fixed
 //! for POST-FIX saves).
@@ -19,7 +19,7 @@
 //! the committed fixture; the real decks remain fully present as in-play library objects.
 //!
 //! REVERT-PROBE (documented, non-vacuous): commenting out the `register_unbounded_loop_pile`
-//! call in `materialize_object_growth_shortcut` (game/engine.rs) leaves `unbounded_loop_pile`
+//! call in `write_unbounded_display` (game/engine.rs) leaves `unbounded_loop_pile`
 //! empty ⇒ the positive pile assertion (1), the derived-view assertion (2), and both round-trip
 //! assertions (3) all FLIP to fail. The render half (∞ vs ×N) is covered by the frontend vitest
 //! (`GroupedPermanent.test.tsx`, `battlefieldGrouping.test.ts`); the MEASURED tapped count here
@@ -225,21 +225,23 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
         state.waiting_for
     );
 
-    // The non-circular oracle: exactly the 5 tapped vanilla Saprolings P0 controls once the
-    // live cycle convoked one more (the render path is collapsed/staggered ∞, not single-member).
-    let oracle = p0_tapped_vanilla_saprolings(&state);
     assert_eq!(
-        oracle.len(),
+        p0_tapped_vanilla_saprolings(&state).len(),
         5,
         "P0 controls 5 tapped Saprolings at the live offer"
     );
+
+    drive_all_accept(&mut state);
+
+    // The non-circular oracle: the tapped vanilla Saprolings P0 controls once the take's one
+    // repetition convoked one more.
+    let oracle = p0_tapped_vanilla_saprolings(&state);
+    assert_eq!(oracle.len(), 6, "the take convoked one more Saproling");
     let untapped = p0_untapped_saprolings(&state);
     assert!(
         !untapped.is_empty(),
         "reach: P0 controls untapped Saprolings"
     );
-
-    drive_all_accept(&mut state);
 
     // CR 732.2a: the protocol closed at its ending point — a place where a player has priority.
     assert!(
@@ -285,16 +287,6 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
     );
 
     // (2) DERIVED — derive_views projects the pile (battlefield-filtered, public board state).
-    //
-    // This accept ALSO scheduled a finite `TokensCreated` collapse, but the engine DEFERS applying
-    // it to the CR 500.5 boundary, while advancing to the proposal's ending point (CR 732.2c). No token has
-    // been minted yet: the `oracle` set below is the tapped fodder P0 ALREADY controlled, and the ∞
-    // mark over it is live, so the pile stays PROJECTED. The scheduling does not change the pile
-    // set, which is why the same `oracle` comparison runs directly on the real post-accept state.
-    //
-    // REVERT-PROBE (RP-1): restore the `collapse_scheduled(controller, &TokensCreated) { continue; }`
-    // guard in `derive_views`' pile loop ⇒ THIS `assert_eq!` fails with an empty `left` while the
-    // store assertions (1)/(i)/(ii)/(iii) above stay green.
     let derived = derive_views(&state, Some(P0));
     let derived_set: BTreeSet<ObjectId> = derived.unbounded_pile.iter().copied().collect();
 
@@ -385,10 +377,6 @@ fn real_4p_object_growth_accept_writes_infinite_pile() {
         Some(&oracle),
         "the ∞ pile survives a serde round-trip (post-fix saves reload it)"
     );
-    // The stash round-trips too, so the reloaded state's collapse is still SCHEDULED — and the ∞
-    // pile stays PROJECTED while it is, for the same reason as (2) above. The scheduling does not
-    // change the pile set, which is why the same `oracle` comparison now runs directly on the real
-    // reloaded post-accept state instead of on a stash-cleared clone.
     let reloaded_set: BTreeSet<ObjectId> = derive_views(&reloaded, Some(P0))
         .unbounded_pile
         .iter()
@@ -876,7 +864,7 @@ fn drive_priority_to_next_boundary(state: &mut GameState) {
         apply(state, player, GameAction::PassPriority)
             .expect("pass priority to advance toward the next phase boundary");
         if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-            return; // the phase transition surfaced a prompt (LoopCollapse, etc.)
+            return; // the phase transition surfaced a prompt
         }
         if state.phase != start_phase {
             return; // crossed a boundary with no prompt (mana-negative case)
@@ -1740,6 +1728,12 @@ fn an_accepted_unbounded_take_delivers_its_count_at_the_accept() {
     assert_eq!((p0_saproling_ids(&state).len(), p0_casts(&state)), (9, 6));
     drive_all_accept_n(&mut state, 10);
     assert_eq!((p0_saproling_ids(&state).len(), p0_casts(&state)), (19, 16));
+    assert!(derive_views(&state, Some(P0)).unbounded_families.contains(
+        &engine::game::derived_views::UnboundedFamilyView {
+            player: P0,
+            family: engine::game::derived_views::UnboundedFamily::Tokens,
+        }
+    ));
 }
 
 /// CR 702.40a: Grapeshot ("Grapeshot deals 1 damage to any target. / Storm") cast after the take
@@ -1783,6 +1777,52 @@ fn prowess_counts_every_taken_cast() {
         ),
         (Some(12), Some(13))
     );
+}
+
+/// CR 732.2a + CR 500.5: after the take of 10, Fiery Cannonade ("Fiery Cannonade deals 2 damage to
+/// each non-Pirate creature.") destroys P0's 19 Saprolings and Witherbloom, the Balancer (5/5)
+/// survives. P0's Tokens badge stays while its pile has emptied, and the step end clears it.
+#[test]
+fn fiery_cannonade_in_the_window_destroys_the_taken_tokens() {
+    use engine::game::derived_views::{UnboundedFamily, UnboundedFamilyView};
+
+    let (mut state, ids) =
+        window_with(&[("Mountain", Zone::Hand), ("Fiery Cannonade", Zone::Hand)]);
+    drive_all_accept_n(&mut state, 10);
+    assert_eq!(
+        p0_saproling_ids(&state).len(),
+        19,
+        "reach: the take delivered"
+    );
+    let tokens = UnboundedFamilyView {
+        player: P0,
+        family: UnboundedFamily::Tokens,
+    };
+    assert!(derive_views(&state, Some(P0))
+        .unbounded_families
+        .contains(&tokens));
+    play_land(&mut state, ids[0]);
+    let mut state = GameRunner::from_state(state)
+        .cast(ids[1])
+        .resolve()
+        .state()
+        .clone();
+    drain_through_real_passes(&mut state, 200);
+    assert!(p0_saproling_ids(&state).is_empty());
+    assert!(
+        state
+            .battlefield
+            .iter()
+            .any(|id| state.objects[id].name == "Witherbloom, the Balancer"),
+        "Witherbloom survives"
+    );
+    let views = derive_views(&state, Some(P0));
+    assert!(views.unbounded_pile.is_empty());
+    assert!(views.unbounded_families.contains(&tokens));
+
+    drive_priority_to_next_boundary(&mut state);
+    assert!(p0_saproling_ids(&state).is_empty());
+    assert!(derive_views(&state, Some(P0)).unbounded_families.is_empty());
 }
 
 /// The flood drain's release wall time; regenerate with `cargo test --profile server-release -p

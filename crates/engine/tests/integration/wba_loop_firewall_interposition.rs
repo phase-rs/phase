@@ -1196,22 +1196,18 @@ fn library_sizes(state: &GameState) -> Vec<(PlayerId, usize)> {
         .collect()
 }
 
-/// **An accepted mill take MOVES cards and leaves no mark.** The first row in this module that
+/// **An accepted mill take MOVES cards and shows the mill badge.** The first row in this module that
 /// goes past the offer, and the one the offer rows cannot substitute for: a Replay arm that failed
 /// to deliver the `LibraryDelta` would move zero cards, and every assertion above would still
 /// pass.
 ///
-/// Direction only — a NONZERO decline per victim and an absent mark. This row stays
-/// direction-only BY DESIGN: it runs on `mill_base()`, whose library cards keep their real
-/// definitions, so a magnitude asserted here would be asserting the absence of an interposer
-/// nobody enumerated. Magnitude is pinned on the interposer-free `pinned_mill_base()` by
+/// Direction only — a NONZERO decline per victim and the victims' `LibraryDelta` badges (CR 732.2a).
+/// This row stays direction-only BY DESIGN: it runs on `mill_base()`, whose library cards keep
+/// their real definitions, so a magnitude asserted here would be asserting the absence of an
+/// interposer nobody enumerated. Magnitude is pinned on the interposer-free `pinned_mill_base()` by
 /// `an_interposer_free_mill_collapse_declines_in_proportion_to_the_accepted_count`.
-///
-/// REVERT PROBE: delete the `unbatchable_deferred` disjunct at the `game::engine` route seam
-/// ⇒ the accept routes to the batched mint, which carries no `LibraryDelta`, so no opponent
-/// library declines and P0 keeps its `LibraryDelta` marks ⇒ **FAILS**.
 #[test]
-fn an_accepted_mill_take_moves_cards_and_leaves_no_mark() {
+fn an_accepted_mill_take_moves_cards_and_shows_the_mill_badge() {
     const N: u32 = 3;
 
     let mut state = offer_state(mill_base());
@@ -1253,9 +1249,8 @@ fn an_accepted_mill_take_moves_cards_and_leaves_no_mark() {
         .unwrap_or_default();
     for victim in &victims {
         assert!(
-            !surviving.contains(&ResourceAxis::LibraryDelta(*victim)),
-            "CR 732.2c: the take DELIVERED {victim:?}'s library decline, so no infinite-mill \
-             badge stands"
+            surviving.contains(&ResourceAxis::LibraryDelta(*victim)),
+            "CR 732.2a: the delivered take shows {victim:?}'s library as ∞, got {surviving:?}"
         );
     }
 }
@@ -1742,7 +1737,17 @@ fn the_interposers_window_reaches_the_milled_player_and_the_offer_re_arms() {
     };
 
     // ── Beat 3: the window, its seat, and its answer ──
-    let (state, narcomoeba, _) = truncated_by_interposer(N, 1);
+    let (state, narcomoeba, at_offer) = truncated_by_interposer(N, 1);
+    assert!(
+        lookup(&library_sizes(&state), P1) < lookup(&at_offer, P1),
+        "reach: the first take delivered"
+    );
+    assert!(
+        engine::game::derived_views::derive_views(&state, Some(P0))
+            .unbounded_families
+            .is_empty(),
+        "CR 732.2a: a take that stopped short of its count shows no ∞ badge"
+    );
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
         "the truncation beat carries NO offer — that is the absent half of the re-arm pair, \

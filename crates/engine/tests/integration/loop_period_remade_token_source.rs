@@ -402,12 +402,26 @@ fn pass_to_the_next_step(state: &mut GameState, answers: &Answers) {
 /// keeps, so both journals are read with every action-scoped entry retired. Everything else in
 /// them (node slots and metadata, mana provenance, the turn-retained commands and both
 /// allocators) is still compared exactly.
+///
+/// The four `∞` display fields are left out of both: a take writes them, a hand game never does,
+/// and no rules code reads them.
 pub(crate) fn differing_fields(taken: &GameState, reference: &GameState) -> BTreeSet<String> {
+    const DISPLAY_FIELDS: [&str; 4] = [
+        "unbounded_resources",
+        "unbounded_rising",
+        "unbounded_loop_pile",
+        "unbounded_counter_targets",
+    ];
     let fields = |state: &GameState| {
         let mut state = state.clone();
         state.resolved_rules_journal.retire_action_scoped_since(0);
         match crate::support::state_modulo_journal_ordinals(&state) {
-            serde_json::Value::Object(fields) => fields,
+            serde_json::Value::Object(mut fields) => {
+                for display in DISPLAY_FIELDS {
+                    fields.remove(display);
+                }
+                fields
+            }
             other => panic!("a state serialized to {other:?}"),
         }
     };
@@ -1881,8 +1895,8 @@ fn netted_sliver_scenario(db: &CardDatabase) -> (GameScenario, ObjectId, ObjectI
 }
 
 /// CR 111.7 + CR 732.2a: each period nets one Sliver while the sacrificed one ceases to exist,
-/// the growing board is offered at its first sacrifice, and a take performs its periods and
-/// marks nothing unbounded.
+/// the growing board is offered at its first sacrifice, and a take performs its periods and shows
+/// the certificate's axes as ∞.
 #[test]
 fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
     let db = shared_card_db().expect("the card fixture");
@@ -1909,10 +1923,16 @@ fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
     );
     assert_eq!(tokens(&live, "Sliver").len(), 1, "{context}");
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3, TAKEN], hand_period, &context) {
-        assert!(
-            taken.unbounded_resources.is_empty(),
-            "{context}, {count} cycles: {:?}",
-            taken.unbounded_resources
+        assert_eq!(
+            taken.unbounded_resources.get(&P0),
+            Some(
+                &certificate
+                    .unbounded
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+            ),
+            "{context}, {count} cycles"
         );
         assert_eq!(
             (
@@ -1929,7 +1949,7 @@ fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
 /// cost {2} less to activate. This effect can't reduce the mana in that cost to less than one
 /// mana.") Sliver Queen's ability costs {1}, and Ashnod's Altar adds {C}{C} for the Sliver, which
 /// ceases to exist, so each period nets one mana and leaves no Sliver; it is offered at its first
-/// sacrifice, and a take performs its periods and marks nothing unbounded.
+/// sacrifice, and a take performs its periods and shows the certificate's axes as ∞.
 #[test]
 fn a_sliver_made_and_sacrificed_for_more_mana_than_it_costs_is_offered_and_taken() {
     let db = shared_card_db().expect("the card fixture");
@@ -1959,10 +1979,16 @@ fn a_sliver_made_and_sacrificed_for_more_mana_than_it_costs_is_offered_and_taken
     );
     assert!(tokens(&live, "Sliver").is_empty(), "{context}");
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3], hand_period, &context) {
-        assert!(
-            taken.unbounded_resources.is_empty(),
-            "{context}, {count} cycles: {:?}",
-            taken.unbounded_resources
+        assert_eq!(
+            taken.unbounded_resources.get(&P0),
+            Some(
+                &certificate
+                    .unbounded
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+            ),
+            "{context}, {count} cycles"
         );
         assert_eq!(
             (
@@ -2085,7 +2111,17 @@ fn a_sliver_that_fought_before_it_was_sacrificed_is_offered_and_taken() {
     );
     assert_eq!(tokens(&live, "Sliver").len(), 1);
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3], hand_period, &context) {
-        assert!(taken.unbounded_resources.is_empty(), "{count}");
+        assert_eq!(
+            taken.unbounded_resources.get(&P0),
+            Some(
+                &certificate
+                    .unbounded
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+            ),
+            "{count}"
+        );
         assert_eq!(
             (
                 tokens(&taken, "Sliver").len(),

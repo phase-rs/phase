@@ -231,7 +231,7 @@ pub struct PlayerStatusView {
 /// the engine attributes the badge to `player` (the HUD it attaches to). `axis` is the
 /// engine-provided identity, and the engine also owns the display family it groups into
 /// ([`family_of`], published per seat as [`UnboundedFamilyView`]) — the display layer decides
-/// neither attribution, nor which axes are unbounded, nor whether a collapse is coming.
+/// neither attribution nor which axes are unbounded.
 ///
 /// `player` is computed by [`attribution_player`] (NOT the raw producing
 /// controller): a payload-keyed axis (each one [`payload_seat`] lists) routes to the player
@@ -268,124 +268,16 @@ pub enum UnboundedFamily {
     Triggers,
 }
 
-/// This family's collapse coverage. `Scheduled` displays
-/// `GameState::pending_unbounded_materialization` — growth whose count was fixed at accept and
-/// which is in flight along CR 732.2c's advance to the proposal's ending point, that point being a
-/// priority window per CR 732.2a and not the CR 500.5 boundary the stash is cashed out at
-/// (`types/game_state.rs`'s `scheduled_collapse_axes` doc, and this file's
-/// `THE WINDOW'S TIMING IS CR 732.2c'S ADVANCE` block). An earlier version of this doc called that
-/// stash unlicensed; it is not — see `scheduled_collapse_axes` for the four-position reading.
-/// `Mixed` is a join result.
+/// One `∞` HUD badge: a display family some loop pumps, on the seat it is attributed to.
 ///
-/// `Unscheduled` is the one variant a CR describes, and only in the SHAPED sense the rest of this
-/// crate uses (this file's `IS AN ENGINE-STATE ARGUMENT, NOT A RULES ONE` block): CR 732.1b's
-/// antecedent is a state "in which a set of actions could be repeated indefinitely", and an ∞ axis
-/// with nothing staged is exactly that — a legal, ordinary game state, pre-proposal. The rule's
-/// PERMISSION clause is not what is cited and is never authority for engine conduct.
-///
-/// NOTE — distinct from `types/game_state.rs`'s `LoopCollapseAxis::Mixed`, which means "the stash
-/// spans ≥2 axis KINDS" and only labels the finite-count prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "data")]
-pub enum FamilyCollapseState {
-    Unscheduled,
-    Mixed,
-    Scheduled {
-        /// CR 732.2a: the seat that will be asked to name the "specified number of times" when
-        /// this collapse cashes out — the loop's CONTROLLER, emitted because it is NOT
-        /// recoverable from [`UnboundedFamilyView::player`] (the ATTRIBUTION seat, which for
-        /// `Life`/`DamageDealt`/`LibraryDelta`/`Poison` is the VICTIM, who is never asked).
-        ///
-        /// `None` means the family's scheduled axes name TWO OR MORE distinct seats — never
-        /// "nobody", which this variant makes unrepresentable. One glyph cannot address two
-        /// players, so the badge falls back to the seat-neutral voice rather than picking a
-        /// winner. Witnessed by `two_controllers_draining_one_victim_do_not_cross_schedule`.
-        ///
-        /// SCOPE: `game::turns` raises ONE `PayAmountChoice` for the controller's WHOLE stash, so
-        /// a multi-family collapse names one count across several badges. The shipped copy says
-        /// "you'll name the count", which is true of each family that count collapses.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        prompted: Option<PlayerId>,
-    },
-}
-
-impl FamilyCollapseState {
-    /// Join: `Scheduled ⊔ Scheduled = Scheduled(met seat)`,
-    /// `Unscheduled ⊔ Scheduled { .. } = Mixed`, `Mixed` is top. Commutative + associative +
-    /// idempotent because it IS a join — load-bearing: the FE fold it replaces documented a
-    /// last-wins order hazard, and its open question ("what would make the over-report
-    /// reachable") is settled here rather than avoided: `Mixed` is REPRESENTABLE, so a mixed
-    /// family renders a bare `∞` instead of a wrong `∞→N`. Witnessed by
-    /// `mixed_family_is_not_scheduled` and
-    /// `two_controllers_draining_one_victim_do_not_cross_schedule`.
-    ///
-    /// The seat meet is the flat-lattice meet on `Option<PlayerId>` (⊥ = `None`): equal seats
-    /// agree, distinct seats fall to `None`. Idempotent, commutative and associative, so the fold
-    /// over a family's axes is order-independent for any number of members. The two
-    /// `Unscheduled × Scheduled` arms drop the seat STRUCTURALLY — a `Mixed` family names none.
-    ///
-    /// No CR governs this — it is a join over a display projection, not a rules behavior
-    /// (cf. `game/filter.rs`'s `context_free_prop_matches_face` Kleene `AnyOf` arm).
-    fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Mixed, _) | (_, Self::Mixed) => Self::Mixed,
-            (Self::Unscheduled, Self::Unscheduled) => Self::Unscheduled,
-            (Self::Unscheduled, Self::Scheduled { .. })
-            | (Self::Scheduled { .. }, Self::Unscheduled) => Self::Mixed,
-            (Self::Scheduled { prompted: p }, Self::Scheduled { prompted: q }) => Self::Scheduled {
-                prompted: if p == q { p } else { None },
-            },
-        }
-    }
-}
-
-/// One HUD badge's engine-owned collapse state, keyed per seat and per display family.
-///
-/// COMPUTED HERE, AT THE PRODUCING CONTROLLER KEY, and never by joining two channels downstream.
-/// The primary reason is layering — a join is a computation over game state, which the display
-/// layer does not perform (see `CLAUDE.md`). The supporting reason is that a downstream join is not
-/// even well-defined: the row channel keys on [`attribution_player`], so a victim-attributed axis
-/// (`Life(p)`/`DamageDealt(p)`/`LibraryDelta(p)`/`Poison(p)`) names its VICTIM; two controllers
-/// draining the same victim would collide on `(victim, Life(victim))` and any `(player, axis)` join
-/// would mark the wrong controller's row scheduled. The controller key is not recoverable after
-/// attribution, so only the producing loop can answer it. That is exactly why the state below is
-/// resolved on the controller key, BEFORE attribution runs.
-///
-/// WHY `(player, FAMILY)` AND NOT `(player, axis)`: the badge is per family, so a single glyph
-/// would have to say two things when two same-family axes disagree. It says the true weaker one
-/// instead — `Scheduled(_) ⊔ Unscheduled = Mixed`, which renders a bare `∞`. Witnessed by
-/// `two_controllers_draining_one_victim_do_not_cross_schedule`.
-///
-/// `GameState::pending_unbounded_materialization` remains THE authority for the accepted-collapse
-/// contract, and it is what the boundary reads to cash the collapse out. It holds an accepted
-/// shortcut's results in flight along CR 732.2c's advance to the proposal's ending point — a
-/// priority window per CR 732.2a, not the CR 500.5 boundary itself
-/// (`types/game_state.rs`'s `scheduled_collapse_axes` doc). It is still not a GUARANTEE of the
-/// final amount: the boundary's growth re-check and the controller's CR 732.2a count choice can
-/// both reduce what lands, which is why the display carries no number. A second channel mirroring
-/// the stash is no longer "a contract with no reader", which it genuinely was when that objection
-/// was written:
-/// THIS is the reader — `usePlayerDesignations` → `UnboundedBadge`, pinned on the wire by
-/// `unbounded-declined-wire.json`.
-///
-/// SAME-FRAME ASYMMETRY — UNCHANGED AND LIVE. Carried forward from the `scheduled` flag this
-/// channel replaced, because retyping the flag as [`FamilyCollapseState`] did not answer the
-/// objection, and a reader still sees it on screen. Only THIS channel carries a collapse state.
-/// `unbounded_pile` (card groups) and `counter_display` (counter pills) are `ObjectId`-keyed and
-/// carry no collapse projection at all, so during the accept→boundary window one loop can show
-/// a scheduled badge and a plain `∞` on its own token group and counter pill in the SAME frame.
-///
-/// THE ANSWER, not a disclosure: this is not the `Mana(_)` false-promise case. The collapse really
-/// IS scheduled for that axis, so the quiet surfaces under-announce; none of them promises a bound
-/// it will not keep. Announcing it on the object-keyed channels would require a
-/// `(player, family)` → `ObjectId` join that the engine does not put on the wire, and computing
-/// that join downstream is precisely the display-layer computation this channel exists to remove
-/// (see `CLAUDE.md`).
+/// Folded here, at the producing controller key, rather than by joining the row channel
+/// downstream: the rows key on [`attribution_player`], which names a victim-attributed axis's
+/// VICTIM, so the controller is not recoverable after attribution (see `CLAUDE.md` on display-layer
+/// computation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundedFamilyView {
     pub player: PlayerId,
     pub family: UnboundedFamily,
-    pub state: FamilyCollapseState,
 }
 
 /// CR 732.2a: whether a displayed quantity — a counter row's count (CR 122.1) or a player's life
@@ -409,10 +301,7 @@ fn is_finite(magnitude: &DisplayMagnitude) -> bool {
 ///
 /// `count` is the object's LIVE count; the `unwrap_or(0)` at the projection site is the
 /// PRODUCER/PROJECTOR convention mirroring `analysis::resource::grown_beneficial_counter_deltas`,
-/// so both ends share one definition of "absent". An `Unbounded` row with `count: 0` is real, not
-/// a placeholder: the pair is derived by diffing a SIMULATED one-period frame against a clone of
-/// the LIVE state, so a pair growing `0 -> 1` across
-/// that period is registered while the live object carries NONE of that counter.
+/// so both ends share one definition of "absent".
 ///
 /// DISPLAY-only — never written back to `GameState`.
 ///
@@ -598,7 +487,7 @@ pub enum LegendCandidateIdentity {
 /// offer is a representable value rather than a case that falls through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 // Adjacently tagged, matching every other payload-carrying tagged enum in this
-// module (`StackPaidFactView`, `PlayerConditionKind`, `FamilyCollapseState`)
+// module (`StackPaidFactView`, `PlayerConditionKind`)
 // and the hand-written client mirrors that already read `data` for them. The
 // mirror for this enum is hand-written too, with no generated binding to force
 // agreement, so the representation a reader would assume from its neighbours
@@ -1083,19 +972,11 @@ pub struct DerivedViews {
     /// ([`attribution_player`]) and the display family ([`family_of`], published as
     /// `unbounded_families` below); the frontend renders what it is handed.
     /// Empty (and omitted) in the dominant case where no loop is active.
-    ///
-    /// NOT a straight projection of the mark: an object-backed row (TOKEN axis, or a COUNTER axis
-    /// with registered targets) is withheld once the axis' entire registered board backing has left
-    /// the battlefield ([`object_growth_backing`] answering `Some(false)`), so this can carry FEWER
-    /// axes than `GameState::unbounded_resources` marks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unbounded_resources: Vec<UnboundedResourceView>,
 
-    /// The engine-owned per-seat, per-display-family collapse state behind each `∞` badge —
-    /// the channel that replaced the client's row-flag OR-fold. One row per
-    /// `(attributed player, family)` actually rendered; see [`UnboundedFamilyView`] for why the
-    /// state is resolved on the PRODUCING CONTROLLER key and joined at family granularity.
-    /// Empty (and omitted) whenever `unbounded_resources` is.
+    /// The `∞` badges: one row per `(attributed player, family)` of `unbounded_resources`
+    /// ([`UnboundedFamilyView`]). Empty (and omitted) whenever `unbounded_resources` is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unbounded_families: Vec<UnboundedFamilyView>,
 
@@ -2160,22 +2041,13 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     views.viewer_play_draw = viewer_play_draw(state, viewer);
 
     // CR 732.2a: project every unbounded-resource loop into per-(player, axis)
-    // `∞` HUD rows, and accumulate the per-(player, family) collapse state the badge
-    // actually renders. Runs in every format (placed BEFORE the Commander
+    // `∞` HUD rows, and the per-(player, family) badges they group into. Runs in every format (placed BEFORE the Commander
     // short-circuit below) and stays empty (both fields omitted) when no loop is
     // active — the dominant case. The engine owns attribution
     // (`attribution_player`) AND the display family (`family_of`).
-    let mut families: BTreeMap<(PlayerId, UnboundedFamily), FamilyCollapseState> = BTreeMap::new();
+    let mut families: BTreeSet<(PlayerId, UnboundedFamily)> = BTreeSet::new();
     for (&controller, axes) in &state.unbounded_resources {
         for &axis in axes {
-            // CR 732.2a + CR 110.1: an object-growth ∞ whose ENTIRE registered display set
-            // has left the battlefield has no live board backing left — drop the row rather
-            // than render an ∞ beside an already-empty ∞ pile. `None` (never registered a
-            // backing set, e.g. a mana engine) keeps the badge; see `object_growth_backing`
-            // for why that asymmetry is typed rather than collapsed into a bool.
-            if object_growth_backing(state, controller, axis) == Some(false) {
-                continue;
-            }
             // CR 119.3 + CR 732.2a: a seat's readout is ∞ while some controller's surviving row
             // marks its life as rising.
             if let ResourceAxis::Life(p) = axis {
@@ -2188,11 +2060,7 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
                 }
             }
             let player = attribution_player(axis, controller);
-            let state_for_axis = FamilyCollapseState::Unscheduled;
-            families
-                .entry((player, family_of(axis)))
-                .and_modify(|acc| *acc = acc.merge(state_for_axis))
-                .or_insert(state_for_axis);
+            families.insert((player, family_of(axis)));
             views
                 .unbounded_resources
                 .push(UnboundedResourceView { player, axis });
@@ -2202,19 +2070,13 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     // that `return` would drop this channel in every non-Commander format.
     views.unbounded_families = families
         .into_iter()
-        .map(|((player, family), state)| UnboundedFamilyView {
-            player,
-            family,
-            state,
-        })
+        .map(|(player, family)| UnboundedFamilyView { player, family })
         .collect();
 
     // CR 732.2a / CR 110.1: project the accepted object-growth loop's ∞ pile — the
     // winning controller's tapped fodder-class members — dropping any that have since
     // left the battlefield (stale member). Public board state (no viewer filtering);
     // the frontend renders `∞` on any group whose members are all pile members.
-    //
-    // Unconditional while a collapse is merely scheduled — see the CR 732 timing block above.
     for ids in state.unbounded_loop_pile.values() {
         for id in ids {
             if state.battlefield.contains(id) {
@@ -2226,8 +2088,6 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     // CR 122.1 + CR 732.2a: the COMPLETE per-object counter-display projection. Emitted HERE,
     // above the Commander short-circuit below, for the same reason the two loops above are: that
     // `return` would drop this channel in every non-Commander format.
-    //
-    // Unconditional while a collapse is merely scheduled — see the CR 732 timing block above.
     views.counter_display = counter_display_views(state);
 
     // CR 732.2a: an open shortcut window states the largest number of repetitions its proposal may
@@ -2303,11 +2163,7 @@ fn push_counter_row(display: &mut ObjectCounterDisplay, has_loyalty: bool, row: 
 ///
 /// The `unwrap_or(0)` is the PROJECTOR/PRODUCER convention, not a rule: it mirrors
 /// `analysis::resource::grown_beneficial_counter_deltas`, so both sides share one definition of
-/// "absent". WHY A `count: 0` ROW EXISTS: the pair is derived by diffing a SIMULATED one-period
-/// frame against a clone of the LIVE state, so a pair
-/// growing `0 -> 1` across that period is registered while the live object carries none. Dropping
-/// it would trade a display over-KEEP for an over-DROP, which this subsystem's stated polarity
-/// forbids (see [`UnboundedFamilyView`]).
+/// "absent".
 ///
 /// PASS 2, the FINITE rows, driven from the objects themselves:
 ///
@@ -2927,117 +2783,6 @@ pub(crate) fn payload_seat(axis: ResourceAxis) -> Option<PlayerId> {
 /// resource). Deliberately NOT a second exhaustive match — see `payload_seat`.
 fn attribution_player(axis: ResourceAxis, controller: PlayerId) -> PlayerId {
     payload_seat(axis).unwrap_or(controller)
-}
-
-/// CR 732.2a: whether the object-growth `∞` display set the accept registered for `axis`
-/// still has LIVE authority — i.e. at least one registered member is still on the
-/// battlefield (CR 110.1: a permanent stops being one as it moves to another zone).
-///
-/// The `Option` is the whole point, and the two negative answers are NOT the same thing:
-///
-/// - `Some(false)` = the axis HAS a registered board backing and every member of it has
-///   left the battlefield. The `∞` has no live authority behind it ⇒ **drop the row**,
-///   rather than render an `∞` badge beside an already-empty `∞` pile.
-/// - `None` = the axis NEVER registered a backing set. A mana engine registers no pile at
-///   all, and an untapped-growth loop's pile seed is a no-op on an empty set
-///   (`register_unbounded_loop_pile` early-returns). There is no live authority to consult
-///   ⇒ **badge unchanged**. Collapsing this into a `bool` would silently hide every
-///   unbacked `∞`, which is the opposite of the intended fix.
-///
-/// This is the SINGLE authority for "is this object-growth display set still on the board".
-/// The pile and counter-target loops in `derive_views` apply the same
-/// `state.battlefield.contains` test at MEMBER level; this is its SET-level closure, so all
-/// three read the same board in the same frame and none can be staler than another.
-///
-/// GRANULARITY — the rule that decides how an axis may consult a backing store:
-///
-/// > A CONTROLLER-keyed backing store can be READ AS an axis' backing if and only if the axis is
-/// > a UNIT variant. A DATA variant must derive its axis from each stored ELEMENT.
-///
-/// `TokensCreated` is a unit variant, so a controller can hold at most one of it and
-/// `unbounded_loop_pile[controller]` IS that axis' backing — a bijection, no granularity is
-/// assumed that the store does not have. `Counter(CounterClass, ObjectClass)` is a DATA
-/// variant: `mark_unbounded_loop` unions arbitrarily many per controller (`entry.extend`), so
-/// the controller-keyed store is strictly coarser than the axis and must NOT be read whole.
-/// It is read per ELEMENT instead — each stored `(ObjectId, CounterType)` pair derives its own
-/// axis through `types::game_state::collapsed_counter_axis`, and only the pairs matching THIS
-/// axis answer for it.
-///
-/// An earlier revision of this function read `unbounded_counter_targets` WHOLE for
-/// `Counter(..)`, and its doc claimed the error direction was safe — "over-KEEPS a badge, never
-/// over-drops one". That was FALSE, and measured so: one accepted proposal can carry both
-/// `Counter(Plus1Plus1, Creature)` (`analysis::corpus`'s `ResourceFamily::Counters`) and the
-/// display channel's object-agnostic `Counter(Other, Other)`, while only the latter's targets
-/// are ever registered — so when those targets left the battlefield the guard dropped EVERY
-/// counter row, including the one whose backing it had never consulted. The per-element
-/// derivation is what fixes that: a row is revoked only by the departure of pairs that derive
-/// ITS axis, and an axis with no registered pair at all answers `None` (badge kept), never
-/// `Some(false)`. Re-keying the store by `(controller, ResourceAxis)` would have asserted a
-/// scope the derivation does not have; deriving per element asserts none.
-///
-/// CR 400.7 — the FAIL-OPEN direction, stated because it is a design choice and not an
-/// accident: the pair is snapshotted at accept, but the axis it derives to is LIVE
-/// (`collapsed_counter_axis` reads `state.objects` on every projection). A bearer that ceased to
-/// exist derives `Counter(_, Other)`, which matches no registered pair for this axis, so nothing
-/// answers, and the answer is `None` — the badge is KEPT. Every drift in this bridge therefore
-/// leaves an `∞` standing one boundary too long; none can hide a real one. Witnessed by
-/// `bridge_drift_on_cease_to_exist_fails_open`.
-///
-/// Read-only: recomputed from live state on every `derive_views` call, nothing is stored,
-/// so nothing can go stale. Revoking the BADGE is a
-/// display decision; revoking the agreed GROWTH is not ours to make here.
-fn object_growth_backing(
-    state: &GameState,
-    controller: PlayerId,
-    axis: ResourceAxis,
-) -> Option<bool> {
-    match axis {
-        // The ∞ pile IS the registered backing set for the token axis
-        // (`register_unbounded_loop_pile`).
-        ResourceAxis::TokensCreated => state
-            .unbounded_loop_pile
-            .get(&controller)
-            .map(|pile| pile.iter().any(|id| state.battlefield.contains(id))),
-        // CR 122.1: a counter is a marker ON AN OBJECT, so the counter axis' backing is the set
-        // of registered `(ObjectId, CounterType)` pairs that derive THIS axis — not the whole
-        // controller-keyed store (GRANULARITY, above). `?` on the lookup: a controller that
-        // never registered any target has no live authority to consult ⇒ `None` ⇒ badge kept.
-        ResourceAxis::Counter(..) => {
-            let targets = state.unbounded_counter_targets.get(&controller)?;
-            let mut any_for_axis = false;
-            let mut any_live = false;
-            for (id, ct) in targets {
-                if crate::types::game_state::collapsed_counter_axis(state, *id, ct) != axis {
-                    continue;
-                }
-                any_for_axis = true;
-                any_live |= state.battlefield.contains(id);
-            }
-            // No pair derives this axis ⇒ nothing registered a backing FOR IT ⇒ `None`, not
-            // `Some(false)`. That is the CR 400.7 fail-open in one expression.
-            any_for_axis.then_some(any_live)
-        }
-        // No registered board backing exists for these axes — no live authority to consult,
-        // badge unchanged. Exhaustive on purpose: a future ResourceAxis variant must decide
-        // which side it lands on rather than silently defaulting to "unbacked"; the
-        // unit-variant rule in this function's doc is the criterion for choosing.
-        ResourceAxis::Mana(_)
-        | ResourceAxis::Life(_)
-        | ResourceAxis::DamageDealt(_)
-        | ResourceAxis::LibraryDelta(_)
-        | ResourceAxis::Poison(_)
-        | ResourceAxis::Energy(_)
-        | ResourceAxis::Trigger(_)
-        | ResourceAxis::CardsDrawn
-        | ResourceAxis::Casts
-        | ResourceAxis::LandfallTriggers
-        | ResourceAxis::CombatPhases
-        | ResourceAxis::ExtraTurns
-        | ResourceAxis::DeathTriggers
-        | ResourceAxis::EtbTriggers
-        | ResourceAxis::LtbTriggers
-        | ResourceAxis::SacTriggers => None,
-    }
 }
 
 /// Aggregate player-affecting conditions into render-ready rows.
@@ -4912,178 +4657,6 @@ mod tests {
         assert!(
             views.commander_damage_by_attacker.is_empty(),
             "non-Commander format must short-circuit regardless of stored damage entries"
-        );
-    }
-
-    /// Counter-row revocation is AXIS-SCOPED: the departure of a registered pair may revoke the
-    /// axis THAT PAIR DERIVES, and no other.
-    ///
-    /// A controller-keyed backing store may be read WHOLE only when the axis is a UNIT variant.
-    /// `TokensCreated` is one — at most one per controller, so `unbounded_loop_pile[controller]`
-    /// IS that axis' backing. `Counter(CounterClass, ObjectClass)` is not: `mark_unbounded_loop`
-    /// unions arbitrary axes for one controller, so the store is strictly coarser than the axis
-    /// and is read PER ELEMENT instead — each registered `(ObjectId, CounterType)` derives its own
-    /// axis through `types::game_state::collapsed_counter_axis`.
-    ///
-    /// Both wrong answers this fixture rules out are real revisions of this code. The
-    /// controller-keyed `Some(false)` originally shipped here revoked EVERY counter row at once,
-    /// including axes whose backing was never in that set: a certified proposal can carry both
-    /// `Counter(Plus1Plus1, Creature)` (`analysis::corpus`'s `ResourceFamily::Counters`) and the
-    /// display channel's object-agnostic `Counter(Other, Other)`, while only the latter's targets
-    /// are ever registered. Refusing entirely (`None` for every `Counter(..)`) is the opposite
-    /// error: the departed axis keeps a badge it has no backing for.
-    ///
-    /// Two-sided on ONE assertion pair: reverting the arm to `None` reds "Generic gone"; dropping
-    /// the per-pair `collapsed_counter_axis` filter — i.e. exactly the original axis-blind code —
-    /// reds "Plus1Plus1 survives". The CONTROL runs FIRST as the non-vacuity anchor: it proves
-    /// this wire can carry two counter rows at all, which a "rows survived" assertion alone cannot
-    /// establish.
-    #[test]
-    fn counter_row_revocation_is_axis_scoped() {
-        use crate::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
-        use crate::game::zones::move_to_zone;
-        use crate::types::counter::CounterType;
-        use crate::types::events::GameEvent;
-
-        // The two axes one accepted counter-growth proposal can carry at once. Only the
-        // object-agnostic one is the display channel's, and only ITS targets get registered.
-        let plus1_axis = ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature);
-        let generic_axis = ResourceAxis::Counter(CounterClass::Other, ObjectClass::Other);
-
-        let build = || {
-            let mut state = GameState::new_two_player(42);
-            let target = create_object(
-                &mut state,
-                CardId(1),
-                PlayerId(0),
-                "Pentad Prism".to_string(),
-                Zone::Battlefield,
-            );
-            state.mark_unbounded_loop(
-                PlayerId(0),
-                &[plus1_axis, generic_axis],
-                &[plus1_axis, generic_axis],
-            );
-            // CR 701.34a: the registered backing is the GENERIC channel's, derived axis-blind.
-            // Nothing here backs `plus1_axis` — that is the whole point.
-            state.register_unbounded_counter_targets(
-                PlayerId(0),
-                vec![(target, CounterType::Generic("charge".to_string()))],
-            );
-            (state, target)
-        };
-
-        let rows = |state: &GameState| -> Vec<ResourceAxis> {
-            derive_views(state, Some(PlayerId(0)))
-                .unbounded_resources
-                .iter()
-                .map(|r| r.axis)
-                .collect()
-        };
-
-        // CONTROL first — the reach anchor: both marked axes reach the wire.
-        let (control, _kept) = build();
-        let control_rows = rows(&control);
-        assert!(
-            control_rows.contains(&plus1_axis) && control_rows.contains(&generic_axis),
-            "THE assertion (control): both marked counter axes reach the wire, got {control_rows:?}"
-        );
-
-        // SUBJECT: the only registered (Generic) target leaves the battlefield.
-        let (mut subject, target) = build();
-        let mut events: Vec<GameEvent> = Vec::new();
-        move_to_zone(&mut subject, target, Zone::Graveyard, &mut events);
-        assert!(
-            !subject.battlefield.contains(&target),
-            "precondition: the registered target really left the battlefield"
-        );
-        let subject_rows = rows(&subject);
-        assert!(
-            !subject_rows.contains(&generic_axis),
-            "THE assertion (subject, half 1): the departed pair derives `generic_axis`, so THAT \
-             row loses its live backing and is revoked, got {subject_rows:?}"
-        );
-        assert!(
-            subject_rows.contains(&plus1_axis),
-            "THE assertion (subject, half 2): NO registered pair derives `plus1_axis`, so nothing \
-             answers for it and the badge is kept — an axis-blind guard would drop it too, got \
-             {subject_rows:?}"
-        );
-    }
-
-    /// CR 400.7: an object that ceases to exist has no characteristics to read, so
-    /// `collapsed_counter_axis` falls back to `ObjectClass::Other` and the registered pair stops
-    /// deriving the axis it was registered under. The arm must then answer `None` (badge KEPT),
-    /// never `Some(false)` (badge dropped) — every drift in this bridge fails OPEN.
-    ///
-    /// THE BEARER MUST BE A CREATURE, and that requirement is load-bearing rather than flavour:
-    /// `GameObject::new` sets `card_types: CardType::default()`, i.e. EMPTY `core_types`, which
-    /// already derives `ObjectClass::Other` while the object is alive. On such a bearer removing
-    /// the object changes nothing about the derived axis and the drift is invisible — the test
-    /// would pass vacuously. The `core_types` assignment below is what makes the pre-drift and
-    /// post-drift axes differ at all.
-    ///
-    /// BASELINE arm (the paired positive): before the drift the arm answers `Some(false)`, so the
-    /// revocation really was ON and the `None` below is a change, not a constant.
-    ///
-    /// REVERT-PROBE: replace `any_for_axis.then_some(any_live)` with `Some(any_live)` ⇒ the
-    /// post-drift assertion reds with `Some(false)`, while the BASELINE arm stays green.
-    #[test]
-    fn bridge_drift_on_cease_to_exist_fails_open() {
-        use crate::analysis::resource::{CounterClass, ObjectClass};
-        use crate::game::game_object::GameObject;
-        use crate::game::zones::move_to_zone;
-        use crate::types::counter::CounterType;
-        use crate::types::events::GameEvent;
-
-        let p0 = PlayerId(0);
-        let mut state = GameState::new(FormatConfig::standard(), 2, 42);
-        let bearer = ObjectId(10);
-        let mut creature = GameObject::new(
-            bearer,
-            CardId(10),
-            p0,
-            "Beast".to_string(),
-            Zone::Battlefield,
-        );
-        // MANDATORY — see the doc above. Without this the bearer is already `Other` while alive.
-        creature.card_types.core_types = vec![CoreType::Creature];
-        state.objects.insert(bearer, creature);
-        state.battlefield.push_back(bearer);
-
-        let axis = ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature);
-        assert_eq!(
-            crate::types::game_state::collapsed_counter_axis(
-                &state,
-                bearer,
-                &CounterType::Plus1Plus1
-            ),
-            axis,
-            "reach: a CREATURE bearer derives the Creature-classed axis — if this is `Other` the \
-             rig lost its core_types and the drift below would be invisible"
-        );
-        state.mark_unbounded_loop(p0, &[axis], &[axis]);
-        state.register_unbounded_counter_targets(p0, vec![(bearer, CounterType::Plus1Plus1)]);
-
-        // BASELINE: the bearer leaves the battlefield but still EXISTS, so it still derives the
-        // Creature-classed axis and the revocation is genuinely ON.
-        let mut events: Vec<GameEvent> = Vec::new();
-        move_to_zone(&mut state, bearer, Zone::Graveyard, &mut events);
-        assert_eq!(
-            object_growth_backing(&state, p0, axis),
-            Some(false),
-            "baseline: an existing-but-departed bearer still derives this axis, so the arm \
-             revokes — the paired positive proving the `None` below is a CHANGE"
-        );
-
-        // DRIFT: CR 400.7 cease-to-exist. The object is gone from `state.objects` entirely.
-        state.objects.remove(&bearer);
-        assert_eq!(
-            object_growth_backing(&state, p0, axis),
-            None,
-            "CR 400.7 fail-open: a ceased-to-exist bearer derives Counter(_, Other), which matches \
-             no registered pair for this axis, so NOTHING answers and the badge is kept. \
-             `Some(false)` here would hide a real ∞"
         );
     }
 
@@ -8443,9 +8016,8 @@ mod tests {
             views.unbounded_families.contains(&UnboundedFamilyView {
                 player: PlayerId(0),
                 family: UnboundedFamily::Tokens,
-                state: FamilyCollapseState::Unscheduled,
             }),
-            "an un-accepted ∞ tokens axis is Unscheduled in a non-Commander game, got {:?}",
+            "an ∞ tokens axis badges its controller in a non-Commander game, got {:?}",
             views.unbounded_families
         );
 
@@ -8463,7 +8035,7 @@ mod tests {
     }
 
     /// M1-c (migrated from `PlayerHud.designations.test.tsx`, where the frontend used to do this
-    /// fold): two distinct `Mana(_)` axes collapse to ONE `mana` badge, and it is `Unscheduled`.
+    /// fold): two distinct `Mana(_)` axes collapse to ONE `mana` badge.
     /// Migrating the test IS the evidence the fold moved into the engine.
     ///
     /// MUTATION: key the accumulator by `axis` instead of `family` ⇒ two mana rows ⇒ RED.
@@ -8496,7 +8068,6 @@ mod tests {
             vec![UnboundedFamilyView {
                 player: p0,
                 family: UnboundedFamily::Mana,
-                state: FamilyCollapseState::Unscheduled,
             }],
             "two mana axes are ONE mana badge"
         );
@@ -8591,84 +8162,6 @@ mod tests {
         assert_eq!(
             table, committed,
             "the client's family-tag golden drifted — re-run with UPDATE_WIRE_GOLDEN=1"
-        );
-    }
-
-    /// M1-d (migrated from the frontend's U6): `FamilyCollapseState::merge` is a genuine join —
-    /// commutative, associative, idempotent. That is what makes the accumulation order of the row
-    /// loop irrelevant; the frontend fold it replaces documented a last-wins order hazard.
-    ///
-    /// MUTATION: make `merge` last-wins (`|_, other| other`) ⇒ commutativity reds in exactly one
-    /// order, e.g. `Unscheduled ⊔ Mixed` vs `Mixed ⊔ Unscheduled`.
-    ///
-    /// The value set includes two `Scheduled` values differing ONLY in `prompted`, so the three
-    /// laws are checked over the ENLARGED set the seat meet created rather than over the pre-seat
-    /// one. MUTATION: drop seat idempotence (always emit `prompted: None`) ⇒ `merge(x, x) != x`
-    /// reds for the two seat-carrying values. MUTATION: make the seat meet last-wins
-    /// (`prompted: q`) ⇒ commutativity reds on the `Some(0)` × `Some(1)` pair.
-    #[test]
-    fn family_collapse_state_merge_is_a_join() {
-        let all = [
-            FamilyCollapseState::Unscheduled,
-            FamilyCollapseState::Mixed,
-            FamilyCollapseState::Scheduled {
-                prompted: Some(PlayerId(0)),
-            },
-            // DIFFERENT seat from the row above — the axis the seat meet added.
-            FamilyCollapseState::Scheduled {
-                prompted: Some(PlayerId(1)),
-            },
-            // ⊥ of the seat lattice, reachable only as a meet result.
-            FamilyCollapseState::Scheduled { prompted: None },
-        ];
-        for x in all {
-            assert_eq!(x.merge(x), x, "idempotent: {x:?}");
-            for y in all {
-                assert_eq!(
-                    x.merge(y),
-                    y.merge(x),
-                    "commutative: {x:?} ⊔ {y:?} must equal {y:?} ⊔ {x:?}"
-                );
-                for z in all {
-                    assert_eq!(
-                        x.merge(y).merge(z),
-                        x.merge(y.merge(z)),
-                        "associative: ({x:?} ⊔ {y:?}) ⊔ {z:?} must equal {x:?} ⊔ ({y:?} ⊔ {z:?})"
-                    );
-                }
-            }
-        }
-        // The lattice's load-bearing shape, stated so a reader need not re-derive it.
-        assert_eq!(
-            FamilyCollapseState::Scheduled {
-                prompted: Some(PlayerId(0)),
-            }
-            .merge(FamilyCollapseState::Scheduled {
-                prompted: Some(PlayerId(0)),
-            }),
-            FamilyCollapseState::Scheduled {
-                prompted: Some(PlayerId(0)),
-            },
-            "an AGREED seat survives the meet"
-        );
-        assert_eq!(
-            FamilyCollapseState::Scheduled {
-                prompted: Some(PlayerId(0)),
-            }
-            .merge(FamilyCollapseState::Scheduled {
-                prompted: Some(PlayerId(1)),
-            }),
-            FamilyCollapseState::Scheduled { prompted: None },
-            "two DISTINCT seats meet to ⊥ (`None` = 'two or more seats', never 'nobody')"
-        );
-        assert_eq!(
-            FamilyCollapseState::Scheduled {
-                prompted: Some(PlayerId(0)),
-            }
-            .merge(FamilyCollapseState::Unscheduled),
-            FamilyCollapseState::Mixed,
-            "a schedule beside an unscheduled sibling is Mixed, never Scheduled — and `Mixed` \
-             names no seat, structurally"
         );
     }
 

@@ -1649,8 +1649,8 @@ fn sprout_upkeep_offer() -> GameState {
 
 /// CR 732.2c + CR 117.3b + CR 702.27a: a take of `count` from the offer makes `count` more
 /// Saprolings, returns Sprout Swarm to P0's hand each time, and ends where the active player,
-/// P2, has priority in P2's upkeep.
-fn assert_sprout_upkeep_take(count: u32) {
+/// P2, has priority in P2's upkeep; the state there.
+fn assert_sprout_upkeep_take(count: u32) -> GameState {
     let mut state = sprout_upkeep_offer();
     apply(
         &mut state,
@@ -1689,6 +1689,7 @@ fn assert_sprout_upkeep_take(count: u32) {
             .map_or(0, |spells| spells.len()),
         1 + count as usize
     );
+    state
 }
 
 #[test]
@@ -1699,6 +1700,35 @@ fn sprout_swarm_in_another_players_upkeep_takes_five() {
 #[test]
 fn sprout_swarm_in_another_players_upkeep_takes_the_offered_count() {
     assert_sprout_upkeep_take(MAX_SHORTCUT_CYCLES_MIRROR);
+}
+
+/// CR 732.2a + CR 500.5: the take of five shows P0's loop — its Tokens badge and its tapped
+/// Saprolings as the pile — until P2's upkeep ends, and then every ∞ display on the dump is gone,
+/// the mark the save carried included.
+#[test]
+fn sprout_upkeep_take_announces_the_loop_until_the_step_ends() {
+    use engine::game::derived_views::{derive_views, UnboundedFamily, UnboundedFamilyView};
+
+    let mut state = assert_sprout_upkeep_take(5);
+    let views = derive_views(&state, Some(P0));
+    assert_eq!(views.unbounded_pile.len(), 10);
+    assert!(views.unbounded_families.contains(&UnboundedFamilyView {
+        player: P0,
+        family: UnboundedFamily::Tokens,
+    }));
+    for _ in 0..8 {
+        if state.phase != Phase::Upkeep {
+            break;
+        }
+        let who = state.waiting_for.acting_player().expect("an acting player");
+        apply(&mut state, who, GameAction::PassPriority).expect("the pass applies");
+    }
+    assert_ne!(state.phase, Phase::Upkeep, "reach: P2's upkeep ended");
+    let views = derive_views(&state, Some(P0));
+    assert!(views.unbounded_pile.is_empty());
+    assert!(views.unbounded_families.is_empty());
+    assert!(views.unbounded_resources.is_empty());
+    assert_eq!(saprolings(&state, P0).len(), 11);
 }
 
 /// Sprout Swarm in P0's hand on the mill dump.

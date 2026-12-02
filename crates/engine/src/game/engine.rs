@@ -6396,6 +6396,12 @@ fn materialize_fixed_shortcut(
 ) -> Result<(), EngineError> {
     // CR 732.2c: "Once the last player has either accepted or shortened the shortcut proposal,
     // the shortcut is taken" — the accepted count is performed here.
+    // CR 732.2b: a shortened take declines the unbounded advance, so only an unbounded,
+    // unshortened accept keeps the board it started from for the display below.
+    let before = (proposal.per_cycle.is_none()
+        && proposal.shortened_by.is_none()
+        && !proposal.unbounded.is_empty())
+    .then(|| state.clone());
     let derivation = shortcut_consumption_bound(state, proposal, n);
     let delivered = drive_persistent_axis_collapse(
         state,
@@ -6411,8 +6417,37 @@ fn materialize_fixed_shortcut(
         result.waiting_for = state.waiting_for.clone();
         return Ok(());
     }
+    // CR 732.2a: ∞ is the display of a take that delivered its whole count; one that stopped
+    // short at an interposing choice did not perform the proposed sequence.
+    if let Some(before) = before.filter(|_| delivered == n && n > 0) {
+        write_unbounded_display(state, &before, proposal);
+    }
     end_shortcut_at_priority(state, result, proposal, delivered == n);
     Ok(())
+}
+
+/// CR 732.2a: the `∞` display of a delivered take, read from the take's own before/after pair —
+/// the proposal's marked axes, the tapped members of every class the take minted, and the objects
+/// whose beneficial counters it grew. Cleared as the step ends (`turns`).
+fn write_unbounded_display(
+    state: &mut GameState,
+    before: &GameState,
+    proposal: &crate::analysis::loop_check::ShortcutProposal,
+) {
+    use crate::analysis::resource::{grown_beneficial_counter_deltas, tapped_fodder_members};
+    let proposer = proposal.proposer;
+    state.mark_unbounded_loop(proposer, &proposal.unbounded, &proposal.rising);
+    let pile = derived_fodder_classes(before, state)
+        .into_iter()
+        .flatten()
+        .flat_map(|(class, _)| tapped_fodder_members(state, proposer, &class))
+        .collect();
+    state.register_unbounded_loop_pile(proposer, pile);
+    let targets = grown_beneficial_counter_deltas(before, state)
+        .into_iter()
+        .map(|(object, counter, _)| (object, counter))
+        .collect();
+    state.register_unbounded_counter_targets(proposer, targets);
 }
 
 /// CR 602.2 + CR 605.3b: the ACCEPTANCE authority for a non-mana activation,

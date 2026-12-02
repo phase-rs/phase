@@ -1,6 +1,5 @@
 use std::collections::{HashSet, VecDeque};
 
-use crate::analysis::resource::ResourceAxis;
 use crate::game::filter::{matches_target_filter_including_phased_out, FilterContext};
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
@@ -1216,24 +1215,25 @@ pub(super) fn drain_pending_phase_transition_progress(
     while let Some(progress) = state.pending_phase_transition_progress.as_mut() {
         let Some(player_id) = progress.remaining_players.pop_front() else {
             // Queue empty. Copy `next_phase` out first, releasing the `progress`
-            // borrow (NLL) so the collapse pass below can re-borrow `state`.
+            // borrow (NLL) so the clear below can re-borrow `state`.
             let next_phase = progress.next_phase;
-            // CR 500.5 + CR 106.4 + CR 104.4b: de-realize every LOOP-backed ∞-mana axis as this
-            // step/phase ends. The per-player drain above already emptied these pools (keep-gate
-            // false for non-producers). Producers (`mana_payment::keeps_infinite_mana`) are
-            // EXCLUDED — their mana persists. Runs at true queue-empty, so it also covers any
-            // player whose drain paused on a step-end mana-handler ordering choice (CR 616.1).
-            let loop_mana_players: Vec<PlayerId> = state
+            // CR 500.5 + CR 106.4: a taken loop's ∞ display ends with the step, after the drain
+            // above emptied its mana; a producer (`mana_payment::keeps_infinite_mana`) keeps only
+            // its `Mana(_)` axes. Runs at true queue-empty, so it also covers a player whose drain
+            // paused on a step-end mana-handler ordering choice (CR 616.1).
+            let marked: std::collections::BTreeSet<PlayerId> = state
                 .unbounded_resources
-                .iter()
-                .filter(|(pid, axes)| {
-                    !super::mana_payment::keeps_infinite_mana(state, **pid)
-                        && axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_)))
-                })
-                .map(|(pid, _)| *pid)
+                .keys()
+                .chain(state.unbounded_loop_pile.keys())
+                .chain(state.unbounded_counter_targets.keys())
+                .copied()
                 .collect();
-            for pid in loop_mana_players {
-                state.clear_unbounded_mana_loop(pid);
+            for pid in marked {
+                if super::mana_payment::keeps_infinite_mana(state, pid) {
+                    state.clear_unbounded_loop_keeping_mana(pid);
+                } else {
+                    state.clear_unbounded_loop(pid);
+                }
             }
             // Queue empty → complete the phase entry.
             state.pending_phase_transition_progress = None;

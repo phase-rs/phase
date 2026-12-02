@@ -104,7 +104,7 @@ use super::resolved_commands::{
 use super::zones::{ChainReferentIntent, EtbTapState};
 use super::zones::{ExileCostSourceZone, Zone};
 
-use crate::analysis::resource::{object_class, CounterClass, ObjectClass, ResourceAxis};
+use crate::analysis::resource::ResourceAxis;
 use crate::game::bracket_estimate::CommanderBracketTier;
 use crate::game::combat::{AttackTarget, BlockHistoryPair, CombatState};
 use crate::game::deck_loading::DeckEntry;
@@ -6876,22 +6876,6 @@ pub struct PendingCopyTokenBatch {
     pub owner: PlayerId,
     pub copy: Box<CopyTokenSpec>,
     pub count: u32,
-}
-
-/// CR 732.2a: the `unbounded_resources` axis a counter of `ct` on `obj_id` backs — mirrors
-/// `ResourceVector::snapshot`'s `(CounterClass, ObjectClass)` keying, read from the object as it
-/// stands now (`Other` once the bearer ceased to exist).
-pub(crate) fn collapsed_counter_axis(
-    state: &GameState,
-    obj_id: ObjectId,
-    ct: &CounterType,
-) -> ResourceAxis {
-    let oc = state
-        .objects
-        .get(&obj_id)
-        .map(|o| object_class(o.card_types.core_types.as_slice()))
-        .unwrap_or(ObjectClass::Other);
-    ResourceAxis::Counter(CounterClass::from_counter_type(ct), oc)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31979,7 +31963,7 @@ declare_game_state! {
     /// `turns` end-of-step keep gate read (CR 500.5 suppressed for that player
     /// only — a debug-only departure from the rules). Written ONLY through
     /// `mark_unbounded_loop` (the sole write authority) and cleared through
-    /// `clear_unbounded_loop` (whole-player) and `clear_unbounded_mana_loop` (mana-axis-scoped).
+    /// `clear_unbounded_loop` (whole-player) and `clear_unbounded_loop_keeping_mana` (a producer's).
     ///
     /// INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `static_gate_truth` /
@@ -48860,15 +48844,14 @@ impl GameState {
         self.retain_marked_rising(controller);
     }
 
-    /// CR 500.5 + CR 106.4: end a loop-backed ∞-mana capability at a step/phase boundary — an
-    /// AXIS-SCOPED clear, not the whole-player `clear_unbounded_loop`. Removes every
-    /// `ResourceAxis::Mana(_)` axis from `unbounded_resources`, dropping the player key once its
-    /// axis set is empty. Mana carries no
-    /// `unbounded_loop_pile` (a mana engine reproduces no
-    /// fodder), so — unlike `clear_unbounded_token_loop` — this touches only the axis map.
-    pub fn clear_unbounded_mana_loop(&mut self, controller: PlayerId) {
+    /// CR 500.5: the step-end clear for a player whose ∞ mana persists
+    /// (`mana_payment::keeps_infinite_mana`) — every loop display goes, and only the `Mana(_)`
+    /// axes stay, the key dropping once none remain.
+    pub fn clear_unbounded_loop_keeping_mana(&mut self, controller: PlayerId) {
+        self.unbounded_loop_pile.remove(&controller);
+        self.unbounded_counter_targets.remove(&controller);
         if let Some(axes) = self.unbounded_resources.get_mut(&controller) {
-            axes.retain(|a| !matches!(a, ResourceAxis::Mana(_)));
+            axes.retain(|a| matches!(a, ResourceAxis::Mana(_)));
             if axes.is_empty() {
                 self.unbounded_resources.remove(&controller);
             }
@@ -67953,8 +67936,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(rising(&state), only_p0(&[l0]));
 
         state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
-        state.clear_unbounded_mana_loop(p0);
-        assert_eq!(rising(&state), only_p0(&[l0]));
+        state.clear_unbounded_loop_keeping_mana(p0);
+        assert_eq!(rising(&state), only_p0(&INFINITE_MANA_AXES));
 
         state.clear_unbounded_loop(p0);
         assert!(rising(&state).is_empty());
@@ -68069,89 +68052,41 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// T-C (CR 500.5 mana boundary drain): `clear_unbounded_mana_loop` is AXIS-SCOPED —
-    /// it removes ONLY the `Mana(_)` axes and PRESERVES any coexisting non-Mana axis
-    /// (e.g. a `TokensCreated` loop) together with its token-associated
-    /// `unbounded_loop_pile` state. Mirrors the
-    /// symmetric `clear_unbounded_token_loop_preserves_coexisting_mana_axis` guard: end
-    /// the mana loop and nothing else (build for the class, not the single-combo case).
-    ///
-    /// REVERT-PROBE (discriminating): swap `retain(!Mana)` for `clear()` or an
-    /// unconditional `unbounded_resources.remove(&controller)` → the coexisting
-    /// `TokensCreated` axis / pile / stash vanish → assertion (1) FLIPS.
+    /// CR 500.5: a producer's step-end clear keeps exactly its `Mana(_)` axes and drops every loop
+    /// display; a mark with no `Mana(_)` axis loses its key.
     #[test]
-    fn clear_unbounded_mana_loop_preserves_coexisting_token_axis() {
+    fn clear_unbounded_loop_keeping_mana_keeps_only_mana() {
         use crate::analysis::resource::ResourceAxis;
-        use crate::types::mana::ManaType;
+        use crate::game::mana_payment::INFINITE_MANA_AXES;
 
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
         let mut state = GameState::new_two_player(7);
-        // One controller can hold both a mana loop and a token loop at once
-        // (`mark_unbounded_loop` set-UNIONs axes).
+        state.debug_infinite_mana.insert(p0);
+        state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
         state.mark_unbounded_loop(
-            PlayerId(0),
-            &[
-                ResourceAxis::Mana(ManaType::Colorless),
-                ResourceAxis::TokensCreated,
-            ],
-            &[
-                ResourceAxis::Mana(ManaType::Colorless),
-                ResourceAxis::TokensCreated,
-            ],
+            p0,
+            &[ResourceAxis::TokensCreated],
+            &[ResourceAxis::TokensCreated],
         );
-        state.register_unbounded_loop_pile(PlayerId(0), BTreeSet::from([ObjectId(1)]));
-        // Non-vacuity: the pre-state really holds both axes + pile.
-        assert_eq!(
-            state.unbounded_resources.get(&PlayerId(0)),
-            Some(&BTreeSet::from([
-                ResourceAxis::Mana(ManaType::Colorless),
-                ResourceAxis::TokensCreated,
-            ])),
-            "fixture precondition: P0 holds both a Mana axis and a TokensCreated axis"
+        state.register_unbounded_loop_pile(p0, BTreeSet::from([ObjectId(1)]));
+        state.register_unbounded_counter_targets(
+            p0,
+            vec![(ObjectId(1), CounterType::Generic("charge".to_string()))],
         );
-        assert!(
-            state.unbounded_loop_pile.contains_key(&PlayerId(0)),
-            "fixture precondition: token ∞ pile present"
-        );
+        state.mark_unbounded_loop(p1, &[ResourceAxis::TokensCreated], &[]);
+        assert!(state.unbounded_loop_pile.contains_key(&p0));
+        assert!(state.unbounded_counter_targets.contains_key(&p0));
 
-        state.clear_unbounded_mana_loop(PlayerId(0));
+        state.clear_unbounded_loop_keeping_mana(p0);
+        state.clear_unbounded_loop_keeping_mana(p1);
 
-        // (1) DISCRIMINATOR: the coexisting token axis + its associated state SURVIVE.
-        assert_eq!(
-            state.unbounded_resources.get(&PlayerId(0)),
-            Some(&BTreeSet::from([ResourceAxis::TokensCreated])),
-            "clear_unbounded_mana_loop must remove ONLY the Mana axis, preserving TokensCreated"
-        );
-        assert!(
-            state.unbounded_loop_pile.contains_key(&PlayerId(0)),
-            "the token ∞ pile must be untouched by the mana-axis clear"
-        );
-    }
-
-    /// T-C sibling: `clear_unbounded_mana_loop` drops the player key entirely when
-    /// `Mana(_)` was the ONLY axis (the common single-loop mana engine, e.g. Basalt +
-    /// Power Artifact — its recorded axis set is exactly `{Mana(Colorless)}`).
-    #[test]
-    fn clear_unbounded_mana_loop_drops_key_when_only_mana() {
-        use crate::analysis::resource::ResourceAxis;
-        use crate::types::mana::ManaType;
-
-        let mut state = GameState::new_two_player(7);
-        state.mark_unbounded_loop(
-            PlayerId(0),
-            &[ResourceAxis::Mana(ManaType::Colorless)],
-            &[ResourceAxis::Mana(ManaType::Colorless)],
-        );
-        assert!(
-            state.unbounded_resources.contains_key(&PlayerId(0)),
-            "fixture precondition: P0 flagged with a lone Mana axis"
-        );
-
-        state.clear_unbounded_mana_loop(PlayerId(0));
-
-        assert!(
-            !state.unbounded_resources.contains_key(&PlayerId(0)),
-            "with Mana the only axis, the player key must be dropped entirely"
-        );
+        let mana: BTreeSet<ResourceAxis> = INFINITE_MANA_AXES.iter().copied().collect();
+        assert_eq!(state.unbounded_resources.get(&p0), Some(&mana));
+        assert_eq!(state.unbounded_rising.get(&p0), Some(&mana));
+        assert!(!state.unbounded_loop_pile.contains_key(&p0));
+        assert!(!state.unbounded_counter_targets.contains_key(&p0));
+        assert!(!state.unbounded_resources.contains_key(&p1));
     }
 
     /// Loop-equality guard for the telemetry accumulator: `unimplemented_oracle_ids`

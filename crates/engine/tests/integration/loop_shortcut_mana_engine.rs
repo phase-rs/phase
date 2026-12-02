@@ -449,8 +449,9 @@ fn mana_engine_interruptibility_defused_opponent_responds_no_grant() {
 }
 
 /// CR 732.2c: the take of a Basalt Monolith + Power Artifact offer performs its `n` repetitions.
-/// Returns P0's colorless-pool and ability-activation deltas from the offer to the take.
-fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, u32) {
+/// Returns P0's colorless-pool and ability-activation deltas from the offer to the take, and the
+/// runner after it.
+fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, u32, GameRunner) {
     let mut rig = setup(true, LoopDetectionMode::Interactive, db);
     let mana_idx = mana_ability_index(rig.runner.state(), rig.basalt).unwrap();
     let untap_idx = untap_ability_index(rig.runner.state(), rig.basalt).unwrap();
@@ -479,17 +480,43 @@ fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, u32) {
     (
         colorless(rig.runner.state(), P0) as i64 - at_offer,
         activations(rig.runner.state()) - activations_at_offer,
+        rig.runner,
     )
 }
 
 /// CR 732.2c + CR 106.4: each repetition taps Basalt for {C}{C}{C} and pays {1} to untap it
 /// (Power Artifact's minimum of one), so a take of `n` adds 2n colorless and two activations per
-/// repetition.
+/// repetition. The Mana badge stands until the step ends, which empties the pool (CR 500.5).
 #[test]
 fn mana_engine_accept_marks_infinite_mana_independent_of_count() {
+    use engine::game::derived_views::{derive_views, UnboundedFamily, UnboundedFamilyView};
+
     let Some(db) = shared_card_db() else { return };
-    assert_eq!(accept_mana_engine(db, 1), (2, 2));
-    assert_eq!(accept_mana_engine(db, 5), (10, 10));
+    let (pool, activations, _) = accept_mana_engine(db, 1);
+    assert_eq!((pool, activations), (2, 2));
+    let (pool, activations, mut runner) = accept_mana_engine(db, 5);
+    assert_eq!((pool, activations), (10, 10));
+    let families = |state: &GameState| derive_views(state, Some(P0)).unbounded_families;
+    assert_eq!(
+        families(runner.state()),
+        vec![UnboundedFamilyView {
+            player: P0,
+            family: UnboundedFamily::Mana,
+        }]
+    );
+    let phase = runner.state().phase;
+    for _ in 0..8 {
+        if runner.state().phase != phase {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the pass applies");
+    }
+    assert_ne!(runner.state().phase, phase, "reach: the step ended");
+    assert_eq!(colorless(runner.state(), P0), 0);
+    assert!(runner.state().unbounded_resources.is_empty());
+    assert!(families(runner.state()).is_empty());
 }
 
 /// DESIGN STEP 4 (∞-pile) — MANA-ENGINE PAIRED NEGATIVE: accepting a MANA loop marks the
