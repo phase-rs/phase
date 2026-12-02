@@ -1278,7 +1278,7 @@ fn mixed_cause_life_axis_is_paid_in_full_once() {
     assert_eq!(
         life_of(&state, P0) - life_before,
         N as i32 * 2,
-        "per_cycle_delta == 2 is paid in full ONCE (a suppressor ⇒ N)"
+        "both ETB gainers pay once per performed repetition ⇒ 2N"
     );
 }
 
