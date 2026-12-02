@@ -403,6 +403,7 @@ mod tyvar_activate_as_though_haste;
 mod tyvar_the_bellicose_mana_counters;
 mod uba_mask_draw_to_exile_play;
 mod ugin_ineffable_token_tracked_set;
+mod ulalek_bulk_copy;
 mod ultimate_magic_meteor_per_opponent_destroy;
 mod ultimate_nullification;
 mod umbra_stalker_graveyard_chroma_4066;

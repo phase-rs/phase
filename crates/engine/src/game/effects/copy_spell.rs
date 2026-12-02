@@ -421,7 +421,12 @@ pub(super) fn publish_batch(
         }
         emit_copy_resolved(source_id, events);
     }
-    drain_spell_copied_observer_triggers(state, events, copied_spell);
+    // CR 603.3 + CR 608.2c: publishing one instruction's copies is not a
+    // priority boundary. Leave observers queued through the remaining instructions,
+    // including when the batch publishes inline with no parked choice frame.
+    if state.resolving_stack_entry.is_none() {
+        drain_spell_copied_observer_triggers(state, events, copied_spell);
+    }
 }
 
 /// CR 707.9 + CR 707.2: Stamp copy exceptions onto a spell copy's GameObject at

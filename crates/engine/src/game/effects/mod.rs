@@ -3668,10 +3668,13 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
 /// in-line so the loop only pauses again when an inner effect actually
 /// transitions to a player-choice state.
 fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    while let Some(pending) = state
-        .take_active_repeat_for()
-        .expect("repeat-for drain may consume only the active repeat-for frame")
-    {
+    // CR 608.2c: a finished batch can expose the following instruction's
+    // continuation. Leave that frame to the continuation driver.
+    while state.active_repeat_for().is_some() {
+        let pending = state
+            .take_active_repeat_for()
+            .expect("repeat-for drain may consume only the active repeat-for frame")
+            .expect("active repeat-for frame");
         if pending.staged_copies.is_some() {
             if drive_spell_copy_batch(state, pending, events).is_pending() {
                 return;
@@ -21367,6 +21370,15 @@ fn copies_each_parent_target(effect: &Effect, qty: &QuantityExpr) -> bool {
     )
 }
 
+fn stack_copy_population(qty: &QuantityExpr) -> Option<&TargetFilter> {
+    match qty {
+        QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        } if filter.is_stack_exclusive() => Some(filter),
+        _ => None,
+    }
+}
+
 fn effect_iterates_over_parent_target(effect: &Effect) -> bool {
     if matches!(
         effect,
@@ -31371,10 +31383,12 @@ fn resolve_chain_body(
                             ..
                         }
                     ) && (tracked_set_member_repetitions(qty).is_some()
-                        || copies_each_parent_target(&effective.effect, qty)) =>
+                        || copies_each_parent_target(&effective.effect, qty)
+                        || stack_copy_population(qty).is_some()) =>
                 {
                     member_driven = true;
                     per_member_copy_counts = true;
+                    let stack_members;
                     let (members, repetitions) =
                         if let Some(repetitions) = tracked_set_member_repetitions(qty) {
                             let tracked_members = state
@@ -31383,6 +31397,17 @@ fn resolve_chain_body(
                                 .map(Vec::as_slice)
                                 .unwrap_or_default();
                             (tracked_members, repetitions)
+                        } else if let Some(filter) = stack_copy_population(qty) {
+                            // CR 608.2c + CR 608.2h: snapshot the pending stack
+                            // when this instruction starts, after earlier batches publish.
+                            let ctx = filter::FilterContext::from_ability(effective);
+                            stack_members = crate::game::quantity::object_count_matching_ids(
+                                state,
+                                filter,
+                                &ctx,
+                                effective.source_id,
+                            );
+                            (stack_members.as_slice(), 1)
                         } else {
                             (
                                 effective
