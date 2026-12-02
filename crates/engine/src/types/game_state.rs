@@ -66423,6 +66423,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         local_target_pins: vec![],
                         keyed_target_incarnations: vec![],
                         declared_player: None,
+                        chain_tracked_set_id: None,
                     })),
                     _ => unreachable!(),
                 });
