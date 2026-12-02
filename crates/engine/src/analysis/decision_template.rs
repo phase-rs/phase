@@ -54,7 +54,7 @@ pub enum DecisionKind {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DecisionGroupKey {
     /// Canonical `(identity, multiplicity)` pairs, sorted ascending by identity.
-    pub sources: Vec<(DecisionSource, u8)>,
+    pub sources: Vec<(DecisionSource, usize)>,
     pub kind: DecisionKind,
 }
 
@@ -106,10 +106,10 @@ impl DecisionGroupKey {
 }
 
 /// Sort + coalesce duplicate identities into `(identity, multiplicity)` pairs.
-fn coalesce_sources(sources: &[DecisionSource]) -> Vec<(DecisionSource, u8)> {
+fn coalesce_sources(sources: &[DecisionSource]) -> Vec<(DecisionSource, usize)> {
     let mut sorted: Vec<DecisionSource> = sources.to_vec();
     sorted.sort();
-    let mut out: Vec<(DecisionSource, u8)> = Vec::new();
+    let mut out: Vec<(DecisionSource, usize)> = Vec::new();
     for s in sorted {
         match out.last_mut() {
             Some((prev, count)) if *prev == s => *count += 1,
@@ -1926,6 +1926,53 @@ mod tests {
             card_id: CardId(card_id),
             trigger_description: None,
         }
+    }
+
+    #[test]
+    fn decision_group_key_covers_exact_source_multiplicities() {
+        let a = this_obj(10, Some(3));
+        let b = this_obj(20, Some(1));
+        let mut group = vec![a.clone(); 256];
+        group.insert(64, b.clone());
+        let kind = DecisionKind::TriggerOrdering;
+        let key = DecisionGroupKey::from_sources(&group, kind);
+        assert_eq!(
+            serde_json::to_value(&key.sources).unwrap(),
+            serde_json::json!([[a, 256], [b, 1]])
+        );
+        assert!(key.covers(&group));
+        assert!(key.covers(&group[1..]));
+
+        let smaller = DecisionGroupKey::from_sources(&group[1..], kind);
+        assert!(!smaller.covers(&group));
+        group.reverse();
+        assert_eq!(DecisionGroupKey::from_sources(&group, kind), key);
+
+        assert!(!key.covers(&vec![a.clone(); 257]));
+        assert!(!key.covers(&vec![a; 512]));
+        assert!(!key.covers(&[b.clone(), b]));
+        assert!(!key.covers(&[this_obj(10, Some(4))]));
+    }
+
+    #[test]
+    fn decision_group_key_json_preserves_legacy_and_large_counts() {
+        let legacy = serde_json::json!({
+            "sources": [[{"ThisObject": {"source_id": 10, "incarnation": 3}}, 255]],
+            "kind": "TriggerOrdering"
+        });
+        let source = this_obj(10, Some(3));
+        let key: DecisionGroupKey = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(key.sources, vec![(source.clone(), 255)]);
+        assert_eq!(serde_json::to_value(key).unwrap(), legacy);
+
+        let large =
+            DecisionGroupKey::from_sources(&vec![source; 256], DecisionKind::TriggerOrdering);
+        let json = serde_json::to_value(&large).unwrap();
+        assert_eq!(json["sources"][0][1], 256);
+        assert_eq!(
+            serde_json::from_value::<DecisionGroupKey>(json).unwrap(),
+            large
+        );
     }
 
     /// The one-element ranking every pre-parameterization schedule site now spells: a
