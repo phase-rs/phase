@@ -44195,7 +44195,12 @@ impl GameState {
         )
     }
 
-    /// CR 611.2a + CR 113.7a + CR 400.7: `creating_ability` is the ability whose resolution creates this effect; an `UntilEvent` deadline is matched against that ability's own source (see `TransientContinuousEffect::duration_event_source`). When `Some`, `source_id` is that ability's source. Only `effect.rs::install_transient`, the GenericEffect installer, passes it. Every other install passes `None`: the three public wrappers and `add_simultaneous_transient_continuous_effects`, and through them static, replacement, cost and rules-generated installs and the other ability-driven effect handlers. These latch the live source, else its terminal battlefield departure.
+    /// CR 611.2a + CR 611.2b + CR 113.7a + CR 400.7: `creating_ability` binds
+    /// `WhileHostOnBattlefield` onset and `UntilEvent` deadlines to the
+    /// resolving ability's source. When supplied, its source matches `source_id`.
+    /// The generic effect installer and the counter's loses-abilities rider
+    /// supply it. The public wrappers and the simultaneous installer pass
+    /// `None`, latching the live source or its terminal battlefield departure.
     /// CR 109.5 + CR 701.21a: `bound_actor` is the installer-resolved actor a prohibition binds (`StaticDefinition::bound_actor` lowered through install); `None` is an object-wide bar.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_transient_continuous_effect_inner(

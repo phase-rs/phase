@@ -34530,18 +34530,19 @@ fn bind_chosen_target_list_readers(clauses: &mut [ClauseIr]) {
                     })
                 );
             nearest_declaration = Some((group, per_player_fanout));
-            graveyard_declaration = match &clause.parsed.effect {
-                Effect::TargetOnly { target }
-                    if clause.declared_target_choice_timing.unwrap_or_default()
-                        == TargetChoiceTiming::Stack
-                        && lower::target_filter_is_explicit_target_player_graveyard_card(
-                            target,
-                        ) =>
-                {
-                    target.extract_in_zone().map(|zone| (group, zone))
-                }
-                _ => None,
-            };
+            graveyard_declaration =
+                if let (Effect::TargetOnly { target }, TargetChoiceTiming::Stack) = (
+                    &clause.parsed.effect,
+                    clause.declared_target_choice_timing.unwrap_or_default(),
+                ) {
+                    if lower::target_filter_is_explicit_target_player_graveyard_card(target) {
+                        target.extract_in_zone().map(|zone| (group, zone))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
         } else if graveyard_declaration.is_some()
             && clause_nodes(clause)
                 .any(|(effect, _, _)| publishes_tracked_set_from_resolution(effect))

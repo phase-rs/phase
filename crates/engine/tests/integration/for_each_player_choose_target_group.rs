@@ -1,9 +1,7 @@
-use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::{declared_targets_in_chain, validate_targets_in_chain};
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::parser::parse_oracle_text;
 use engine::types::ability::{EffectKind, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -24,45 +22,7 @@ const KITESAIL: &str = "Kitesail Larcenist";
 
 fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     let db = shared_card_db().expect("printed card fixture");
-    if ![AFTERLIFE, KITESAIL].contains(&name) {
-        return scenario.add_real_card(player, name, zone, db);
-    }
-    // Keep costs, types, keywords, and physical characteristics from the
-    // printed face. Parse its Oracle text with the engine under test so the
-    // same fixture can also exercise the baseline implementation.
-    let mut face = db.get_face_by_name(name).expect(name).clone();
-    let types = face
-        .card_type
-        .core_types
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let keywords = face
-        .keywords
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let parsed = parse_oracle_text(
-        face.oracle_text.as_deref().expect("printed Oracle text"),
-        name,
-        &keywords,
-        &types,
-        &face.card_type.subtypes,
-    );
-    face.abilities = parsed.abilities;
-    face.triggers = parsed.triggers;
-    face.static_abilities = parsed.statics;
-    face.replacements = parsed.replacements;
-    let db = CardDatabase::from_json_str(
-        &serde_json::to_string(
-            &[(name.to_ascii_lowercase(), face)]
-                .into_iter()
-                .collect::<std::collections::BTreeMap<_, _>>(),
-        )
-        .expect("serialize printed face"),
-    )
-    .expect("load printed face");
-    scenario.add_real_card(player, name, zone, &db)
+    scenario.add_real_card(player, name, zone, db)
 }
 
 fn table(players: u8, phase: Phase) -> GameScenario {
@@ -634,4 +594,111 @@ fn afterlife_retarget_restamps_the_reader_with_the_same_seat_replacement() {
     assert_eq!(runner.state().objects[&replacement].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&original].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&own].zone, Zone::Graveyard);
+}
+
+fn assert_tidebinder_trigger_can_target(runner: &GameRunner, ability: ObjectId) {
+    let [slot] = slots(runner) else {
+        panic!("expected one Tidebinder target slot");
+    };
+    // CR 603.3d: choose up to one target as the trigger goes on the stack.
+    assert!(slot.optional);
+    assert!(slot.legal_targets.contains(&TargetRef::Object(ability)));
+}
+
+fn tidebinder_duration_witness(blink: bool) {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let tidebinder = printed(&mut scenario, P0, "Tishana's Tidebinder", Zone::Hand);
+    let cloudshift = printed(&mut scenario, P0, "Cloudshift", Zone::Hand);
+    let pyromancer = printed(&mut scenario, P1, "Prodigal Pyromancer", Zone::Battlefield);
+    let mut runner = scenario.build();
+    let original_abilities = runner.state().objects[&pyromancer].abilities.clone();
+    assert!(!original_abilities.is_empty());
+
+    pass(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Prodigal Pyromancer");
+    let WaitingFor::TargetSelection {
+        player: P1,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the Pyromancer's controller to choose a target");
+    };
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Player(P0)));
+    choose(&mut runner, Some(TargetRef::Player(P0)));
+    let (damage, picks) = targets(&runner, pyromancer);
+    assert_eq!(picks, [TargetRef::Player(P0)]);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ) {
+        pass(&mut runner);
+    }
+
+    cast(&mut runner, tidebinder);
+    announce_trigger(&mut runner);
+    assert_tidebinder_trigger_can_target(&runner, damage);
+    choose(&mut runner, Some(TargetRef::Object(damage)));
+    let (original, picks) = targets(&runner, tidebinder);
+    assert_eq!(picks, [TargetRef::Object(damage)]);
+
+    if blink {
+        let incarnation = runner.state().objects[&tidebinder].incarnation;
+        runner.cast(cloudshift).target_object(tidebinder).commit();
+        announce_trigger(&mut runner);
+        assert_eq!(runner.state().objects[&cloudshift].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&tidebinder].zone, Zone::Battlefield);
+        // CR 400.7: Cloudshift returns a new incarnation of Tidebinder.
+        assert_ne!(runner.state().objects[&tidebinder].incarnation, incarnation);
+        assert_tidebinder_trigger_can_target(&runner, damage);
+        choose(&mut runner, None);
+        let returned = runner
+            .state()
+            .stack
+            .last()
+            .expect("returned Tidebinder's trigger");
+        assert_eq!(returned.source_id, tidebinder);
+        assert_ne!(returned.id, original);
+        assert!(declared_targets_in_chain(returned.ability().unwrap()).is_empty());
+    }
+
+    let events = complete(&mut runner);
+    assert!(resolved(&events, original));
+    // CR 701.6a: the original trigger counters the Pyromancer's ability.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::SpellCountered { object_id, countered_by, .. }
+            if *object_id == damage && *countered_by == tidebinder
+    )));
+    let abilities = &runner.state().objects[&pyromancer].abilities;
+    // CR 400.7 + CR 611.2b: only the original Tidebinder can start the duration.
+    if blink {
+        assert_eq!(
+            abilities, &original_abilities,
+            "the original rider must not start"
+        );
+    } else {
+        assert!(
+            abilities.is_empty(),
+            "the original rider must remove all abilities"
+        );
+    }
+}
+
+#[test]
+fn tidebinder_original_trigger_applies_no_rider_after_cloudshift() {
+    tidebinder_duration_witness(true);
+}
+
+#[test]
+fn tidebinder_original_trigger_removes_abilities_while_source_remains() {
+    tidebinder_duration_witness(false);
 }

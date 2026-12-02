@@ -6821,12 +6821,16 @@ fn is_per_player_target_fanout_clause(
     clause: &ParsedEffectClause,
     population: &PlayerFilter,
 ) -> bool {
-    let declaration_only = match clause.effect {
-        Effect::Choose { .. } | Effect::ChooseCard { .. } => return false,
-        Effect::TargetOnly { .. } if *population != PlayerFilter::All => return false,
-        Effect::TargetOnly { .. } => true,
-        _ => false,
-    };
+    if matches!(
+        clause.effect,
+        Effect::Choose { .. } | Effect::ChooseCard { .. }
+    ) {
+        return false;
+    }
+    let declaration_only = matches!(clause.effect, Effect::TargetOnly { .. });
+    if declaration_only && *population != PlayerFilter::All {
+        return false;
+    }
     clause.effect.target_filter().is_some_and(|filter| {
         target_filter_controller_ref(filter) == Some(ControllerRef::TargetPlayer)
             && (target_filter_is_single_object_target(filter)
