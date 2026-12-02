@@ -6237,7 +6237,8 @@ export interface EngineAdapter {
   ): Promise<AiLlmProposalResult | null>;
   /** The engine-owned LLM provider/model catalog for the settings UI. */
   llmProviderCatalog?(): Promise<unknown>;
-  restoreState(state: PersistedGameState): void | Promise<void>;
+  /** Use the external source for user-imported files or text, including trusted-format envelopes. */
+  restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

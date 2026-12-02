@@ -1,4 +1,3 @@
-import { draftSessionAuthorityOf } from "../services/draftFormatConfig";
 import type {
   AiActionProposal,
   AiDecisionDiagnosticReceipt,
@@ -1170,14 +1169,6 @@ class NativeP2PBridge {
     }
     return client;
   }
-}
-
-function hasSubmittedFinish(rows: unknown): boolean {
-  return Array.isArray(rows) && rows.some((row: unknown) => {
-    if (!row || typeof row !== "object" || !("printing" in row)) return false;
-    return row.printing !== null && typeof row.printing === "object"
-      && Object.prototype.hasOwnProperty.call(row.printing, "finish");
-  });
 }
 
 function isDeckListPlayerShape(x: unknown): x is DeckListPayload["player"] {
@@ -2614,12 +2605,6 @@ export class P2PHostAdapter implements EngineAdapter {
 
     try {
       await this.wasm.initialize();
-      const submittedHost = this.hostDeckData as DeckListPayload | undefined;
-      if (!this.isResume && draftSessionAuthorityOf(this.formatConfig) === undefined
-          && submittedHost && hasSubmittedFinish(submittedHost.player?.printings)) {
-        const printings = await this.wasm.admitDeckPrintings(submittedHost.player.printings);
-        this.hostDeckData = { ...submittedHost, player: { ...submittedHost.player, printings } };
-      }
       if (this.nativeBridge) {
         try {
           await this.nativeBridge.initializeHost([]);
@@ -2965,11 +2950,8 @@ export class P2PHostAdapter implements EngineAdapter {
       // started, so a native-side refusal can never fall back to an unchecked admission.
       let refusal: string | null = null;
       try {
-        await this.wasm.checkDeckPrintingsBounds(guestDeck.printings);
-        if (hasSubmittedFinish(guestDeck.printings) && draftSessionAuthorityOf(this.formatConfig) === undefined) {
-          const printings = await this.wasm.admitDeckPrintings(guestDeck.printings);
-          guestDeck = { ...guestDeck, printings };
-        }
+        const printings = await this.wasm.admitDeckPrintings(guestDeck.printings);
+        guestDeck = { ...guestDeck, printings };
       } catch (err) {
         refusal = err instanceof Error ? err.message : String(err);
       }
@@ -3295,7 +3277,6 @@ export class P2PHostAdapter implements EngineAdapter {
           this.matchConfig,
           undefined,
           owner,
-          true,
         ));
       } catch (err) {
         // Nothing to compensate. The engine claims itself only on a successful

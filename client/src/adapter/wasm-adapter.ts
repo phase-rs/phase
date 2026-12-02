@@ -1148,12 +1148,13 @@ export class WasmAdapter
     }
   }
 
-  async restoreState(state: PersistedGameState): Promise<void> {
+  async restoreState(state: PersistedGameState, source?: "external"): Promise<void> {
     this.assertInitialized("restoreState");
     await this.requireCardDb();
     const json = JSON.stringify(state);
-    if (this.engine) await this.engine.restoreState(json);
-    else await this.fallback!.restoreState(json);
+    const backend = this.engine ?? this.fallback!;
+    if (source === "external") await backend.restoreState(json, source);
+    else await backend.restoreState(json);
     this.invalidateAiDecisionDiagnostics();
   }
 
@@ -1798,7 +1799,7 @@ interface MainThreadFallback {
   ): Promise<AiLlmProposalResult | null>;
   llmProviderCatalog(): Promise<unknown>;
   exportState(): Promise<string>;
-  restoreState(stateJson: string): Promise<void>;
+  restoreState(stateJson: string, source?: "external"): Promise<void>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
   resumeMultiplayerHostState(
     stateJson: string,
@@ -2085,8 +2086,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     exportState: () => enqueue(() => wasm.export_game_state_json()),
 
-    restoreState: (stateJson: string) =>
-      enqueue(() => wasm.restore_game_state(stateJson)),
+    restoreState: (stateJson: string, source?: "external") =>
+      enqueue(() => source === "external"
+        ? wasm.import_game_state(stateJson)
+        : wasm.restore_game_state(stateJson)),
 
     resumeRestoredGameState: (viewerId: number) =>
       enqueue(() => ({

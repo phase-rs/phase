@@ -4,12 +4,13 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within, waitFor } 
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import init, {
   clear_game_state, clear_replay_playback, export_game_state_json, export_replay_log,
-  get_game_state, get_legal_actions_for_viewer_js, initialize_game, load_card_database,
-  load_replay_for_playback, replay_header_js, replay_seek_js, restore_game_state, submit_action,
+  get_game_state, get_legal_actions_for_viewer_js, initialize_game, initialize_multiplayer_host_game, load_card_database,
+  load_replay_for_playback, replay_header_js, replay_seek_js, restore_game_state, set_multiplayer_mode, submit_action,
 } from "@wasm/engine";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
 import type { CardPrinting, GameAction, GameObject, GameState } from "../../adapter/types";
 import { DeckCardContextMenu } from "../../components/deck-builder/DeckCardContextMenu";
+import { restoreGameState } from "../../game/dispatch";
 import { PrintingPickerModal } from "../../components/deck-builder/PrintingPickerModal";
 import { CardImage } from "../../components/card/CardImage";
 import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
@@ -21,6 +22,7 @@ import { encodeCandidateKey } from "../../services/visualPacks/candidateKeys";
 import { assetKey, catalogRoot, decodeCandidateKey, installedRevision, packId } from "../../services/visualPacks/types";
 import type { ResolutionKey, ResolutionResponse, RevisionEvent } from "../../services/visualPacks/types";
 import { useConnectivityStore } from "../../stores/connectivityStore";
+import { useGameStore } from "../../stores/gameStore";
 import { FORMAT_DEFAULTS } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useCardImage } from "../useCardImage";
@@ -226,7 +228,7 @@ it("restores raw and trusted finish values on both objects and detached printing
     expect(id).toBeDefined();
     const before = export_game_state_json();
     for (const finish of [{ foil: "future-treatment" }, { foil: 7 }, null, undefined,
-      { foil: "standard" }, "etched", { foil: "surge" }]) {
+      { foil: "standard" }, "etched", { foil: "surge" }, "a".repeat(255)]) {
       for (const envelope of ["raw", "trusted"]) {
         const input = JSON.parse(before);
         const objectPrinting = input.state.objects[id!].printing;
@@ -248,6 +250,72 @@ it("restores raw and trusted finish values on both objects and detached printing
       }
     }
   } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it("validates external import printings before replacing the authoritative game", async () => {
+  const cards = await realFinishCards(lurrusName);
+  expect(load_card_database(JSON.stringify(cards))).toBe(3);
+  const adapter = getSharedAdapter();
+  const oldStore = useGameStore.getState();
+  useGameStore.setState({ adapter, gameId: null });
+  try {
+    const printing = { set_code: "m21", collector_number: "272" };
+    const seat = { main_deck: Array<string>(7).fill("Forest"), sideboard: [] };
+    const loaded = initialize_game({
+      player: { ...seat, printings: [{ section: "main_deck", name: "Forest", count: 1, printing }] },
+      opponent: seat,
+    }, 42, FORMAT_DEFAULTS.Freeform, null, 2, 0);
+    expect(loaded.error).toBeUndefined();
+    const candidate = JSON.parse(export_game_state_json());
+    const saved = candidate.state;
+    const id = Object.keys(saved.objects).find((key) => saved.objects[key].printing?.set_code === "m21"
+      && saved.objects[key].printing?.collector_number === "272"
+      && saved.objects[key].printing?.automatic_art_catalog_version === undefined);
+    expect(id).toBeDefined();
+    saved.players[0].companion = {
+      card: { card: cards[lurrusName.toLowerCase()], count: 1 },
+      used: true,
+      printing: { set_code: "mul", collector_number: "181z" },
+    };
+    const poolIndex = saved.deck_pools.findIndex((pool: { player: number }) => pool.player === 0);
+    expect(poolIndex).toBeGreaterThanOrEqual(0);
+    const carriers = [
+      [`objects.${id}.printing`, (state: typeof saved) => state.objects[id!].printing],
+      [`objects.${id}.base_printing`, (state: typeof saved) => state.objects[id!].base_printing],
+      [`deck_pools[${poolIndex}].printings.rows[0].printing`,
+        (state: typeof saved) => state.deck_pools[poolIndex].printings.rows[0].printing],
+      ["players[0].companion.printing", (state: typeof saved) => state.players[0].companion.printing],
+    ] as const;
+    for (const [, readPrinting] of carriers) expect(readPrinting(saved)).toBeDefined();
+
+    clear_game_state();
+    const current = initialize_game({
+      player: { ...seat, main_deck: Array<string>(7).fill(witnessName) }, opponent: seat,
+    }, 7, FORMAT_DEFAULTS.Freeform, null, 2, 0);
+    expect(current.error).toBeUndefined();
+    const before = export_game_state_json();
+    for (const [path, readPrinting] of carriers) {
+      const attempted = structuredClone(candidate);
+      readPrinting(attempted.state).finish = "a".repeat(255);
+      const refusal = await restoreGameState(attempted, { source: "external" });
+      expect.soft(refusal, path)
+        .toEqual(expect.stringContaining(`${path}.finish must be at most 256 compact JSON bytes`));
+      expect.soft(export_game_state_json(), path).toBe(before);
+    }
+
+    const finish = { foil: 7, extension: [null, "opaque"] };
+    for (const [, readPrinting] of carriers) readPrinting(saved).finish = finish;
+    saved.deck_pools[poolIndex].printings.rows[0].printing =
+      [printing.set_code, printing.collector_number, finish];
+    expect(await restoreGameState(candidate, { source: "external" })).toBeNull();
+    const after = JSON.parse(export_game_state_json()).state;
+    expect(after.objects[id!].name).toBe("Forest");
+    expect(after.players[0].hand).toContain(Number(id));
+    for (const [, readPrinting] of carriers) expect(readPrinting(after).finish).toEqual(finish);
+  } finally {
+    useGameStore.setState(oldStore);
     load_card_database(JSON.stringify({ forest }));
   }
 }, 60_000);
@@ -383,7 +451,7 @@ it("admits fresh finish rows through the real binding without dropping their nei
   ]);
 });
 
-async function realFinishCards(...extraNames: string[]) {
+async function realFinishCards(...extraNames: string[]): Promise<Record<string, { oracle_text?: string }>> {
   const contents = await readFile(resolve(__dirname, "../../../public/card-data.json"), "utf8");
   const cards: Record<string, { oracle_text?: string }> = JSON.parse(contents);
   const witness = cards["eternal witness"];
@@ -630,6 +698,63 @@ it("projects the unmarked LTR 785 commander as Surge and unmarked opening-hand f
     await waitFor(() => expect(image.nextElementSibling).toHaveAttribute("data-card-foil", "surge"));
   } finally {
     load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it.each(["host bounds", "host admission with the compatibility argument", "replay import"] as const)(
+  "checks every seat at %s", async (entry) => {
+  expect(load_card_database(JSON.stringify({ forest }))).toBe(1);
+  const seat = (collector_number: string, finish: string | { foil: string }) => ({
+    main_deck: Array<string>(60).fill("Forest"), sideboard: [],
+    printings: [{ section: "main_deck", name: "Forest", count: 1,
+      printing: { set_code: "m21", collector_number, finish } }],
+  });
+  const deck = {
+    player: seat("272", { foil: "future-player" }),
+    opponent: seat("273", { foil: "future-opponent" }),
+    ai_decks: [seat("274", { foil: "future-ai" })],
+  };
+  const seats = [
+    ["Player", (list: typeof deck) => list.player],
+    ["AI opponent", (list: typeof deck) => list.opponent],
+    ["AI player 2", (list: typeof deck) => list.ai_decks[0]],
+  ] as const;
+  try {
+    if (entry === "host bounds") {
+      for (const [label, getSeat] of seats) {
+        const over = structuredClone(deck);
+        getSeat(over).printings[0].printing.finish = "a".repeat(255);
+        const result = initialize_multiplayer_host_game(over, 42, FORMAT_DEFAULTS.FreeForAll, null, 3, 0, true);
+        expect(result.error).toBe(true);
+        expect(result.reasons).toEqual([expect.stringContaining(`${label} deck: printings[0].printing.finish`)]);
+      }
+      return;
+    }
+    if (entry === "host admission with the compatibility argument") {
+      const started = initialize_multiplayer_host_game(deck, 42, FORMAT_DEFAULTS.FreeForAll, null, 3, 0, true);
+      expect(started.error).toBeUndefined();
+      const log: { header: { deck_data: typeof deck } } = JSON.parse(export_replay_log());
+      for (const [, getSeat] of seats) {
+        expect(getSeat(log.header.deck_data).printings[0].printing).toEqual({
+          ...getSeat(deck).printings[0].printing, finish: { foil: "standard" },
+        });
+      }
+      return;
+    }
+    const started = initialize_game(deck, 42, FORMAT_DEFAULTS.FreeForAll, null, 3, 0);
+    expect(started.error).toBeUndefined();
+    const recorded = export_replay_log();
+    const log: { header: { deck_data: typeof deck } } = JSON.parse(recorded);
+    expect(load_replay_for_playback(recorded)).toBe(0);
+    for (const [label, getSeat] of seats) {
+      const over = structuredClone(log);
+      getSeat(over.header.deck_data).printings[0].printing.finish = "a".repeat(255);
+      expect.soft(() => load_replay_for_playback(JSON.stringify(over)), label)
+        .toThrow(`${label} deck: printings[0].printing.finish`);
+      expect.soft(replay_header_js().deck_data, label).toEqual(log.header.deck_data);
+    }
+  } finally {
+    set_multiplayer_mode(false);
   }
 }, 60_000);
 

@@ -647,8 +647,8 @@ export class EngineWorkerClient {
     return this.request<string>({ type: "exportState" });
   }
 
-  async restoreState(stateJson: string): Promise<void> {
-    await this.request<null>({ type: "restoreState", stateJson });
+  async restoreState(stateJson: string, source?: "external"): Promise<void> {
+    await this.request<null>({ type: "restoreState", stateJson, source });
   }
 
   async resumeRestoredGameState(viewerId: number): Promise<RestoredWorkerResult> {

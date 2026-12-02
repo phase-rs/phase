@@ -134,8 +134,7 @@ const mocks = vi.hoisted(() => {
   // when in bounds, rejects with the engine's reason on abuse. The host's
   // admission check is fail-closed, so a mock that did not resolve would kick
   // every guest in this suite.
-  const checkDeckPrintingsBounds = vi.fn(async (_printings: unknown) => undefined);
-  const admitDeckPrintings = vi.fn(async (printings: unknown) => printings);
+  const admitDeckPrintings = vi.fn(async (printings: unknown) => printings ?? []);
   const getViewerSnapshot = vi.fn(async (pid: number) => ({
     state: { filteredFor: pid, players: [] },
     actions: [],
@@ -159,7 +158,6 @@ const mocks = vi.hoisted(() => {
     })),
     checkDeckCompatibility,
     evaluateDeckFormatGate,
-    checkDeckPrintingsBounds,
     admitDeckPrintings,
     getState,
     getLegalActions,
@@ -485,7 +483,8 @@ vi.mock("../wasm-adapter", () => {
     previewInteraction: mocks.previewInteraction,
     checkDeckCompatibility: mocks.checkDeckCompatibility,
     evaluateDeckFormatGate: mocks.evaluateDeckFormatGate,
-    checkDeckPrintingsBounds: mocks.checkDeckPrintingsBounds,
+    // Local deck submission still checks art-only sidecars before sending them.
+    checkDeckPrintingsBounds: vi.fn(async () => undefined),
     admitDeckPrintings: mocks.admitDeckPrintings,
     getCardFaceData: ownerArt.face,
     getState: mocks.getState,
@@ -536,9 +535,8 @@ beforeEach(() => {
   mockEvaluateDeckFormatGate.mockClear();
   // `mockReset`, then a resolving default: a pending or rejecting override must
   // never leak into the next test's admission.
-  mocks.checkDeckPrintingsBounds.mockReset();
-  mocks.checkDeckPrintingsBounds.mockResolvedValue(undefined);
-  mocks.admitDeckPrintings.mockClear();
+  mocks.admitDeckPrintings.mockReset();
+  mocks.admitDeckPrintings.mockImplementation(async (printings) => printings ?? []);
   mockGetViewerSnapshot.mockReset();
   mockGetViewerSnapshot.mockImplementation(async (pid: number) => ({
     state: { filteredFor: pid, players: [] },
@@ -3081,7 +3079,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(savedSession.guestNames).toEqual({ 1: "Bioplay" });
     expect(savedSession.seatState?.seats[1]).toEqual({ type: "JoinedHuman" });
     expect(savedSession.playerTokens[1]).toBe(setup!.playerToken);
-    expect(savedSession.guestDecks[1]).toEqual({ main_deck: ["Forest"], sideboard: [] });
+    expect(savedSession.guestDecks[1]).toEqual({ main_deck: ["Forest"], sideboard: [], printings: [] });
     expect(savedSession.nativeSession?.playerTokens).toEqual({ 0: "native-host-token", 1: "native-guest-token" });
     original.dispose();
 
@@ -3428,7 +3426,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   });
 
   // ── Printings-sidecar resource bound at admission (phase 2, A3/D8) ────────
-  // The ENGINE decides (`checkDeckPrintingsBounds`, mocked here); these tests pin
+  // The ENGINE decides (`admitDeckPrintings`, mocked here); these tests pin
   // the adapter's routing of the verdict: where it sits relative to storing,
   // persisting, the native attach and the start, and that it fails closed.
 
@@ -3441,7 +3439,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   const sentTypes = (messages: unknown[]) => messages.map((message) => (message as { type?: string }).type);
 
   it("refuses an abusive guest sidecar through the engine before the seat is taken or the game starts", async () => {
-    mocks.checkDeckPrintingsBounds.mockRejectedValueOnce(
+    mocks.admitDeckPrintings.mockRejectedValueOnce(
       new Error("printings must contain at most 2048 entries"),
     );
     // No format configured: the bound is not a format rule, unlike `validateGuestDeck`.
@@ -3456,8 +3454,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     // Reach guard: the engine was asked about the guest's own sidecar (after the
     // fake connection's wire round trip), so the refusal below is its verdict.
-    expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledTimes(1);
-    expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledWith(GUEST_PRINTINGS);
+    expect(mocks.admitDeckPrintings).toHaveBeenCalledTimes(1);
+    expect(mocks.admitDeckPrintings).toHaveBeenCalledWith(GUEST_PRINTINGS);
 
     expect(await guest.getSentMessages()).toContainEqual(
       expect.objectContaining({
@@ -3490,7 +3488,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await flushPromises(20);
 
     // Reach guards: the engine was asked about each guest, with exactly what each sent.
-    expect(mocks.checkDeckPrintingsBounds.mock.calls).toEqual([[GUEST_PRINTINGS], [undefined]]);
+    expect(mocks.admitDeckPrintings.mock.calls).toEqual([[GUEST_PRINTINGS], [undefined]]);
     for (const guest of [withSidecar, withoutSidecar]) {
       expect(sentTypes(await guest.getSentMessages())).not.toContain("kick");
       expect(guest.open).toBe(true);
@@ -3518,7 +3516,6 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         deckData: { player: { main_deck: [row.name], sideboard: [], printings: [row] } },
       });
       await flushPromises(20);
-      expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledWith([row]);
       expect(mocks.admitDeckPrintings).toHaveBeenCalledWith([row]);
       await adapter.initializeGame();
       const [outgoing] = mockInitializeHostGame.mock.calls[0] as unknown as [unknown];
@@ -3555,7 +3552,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       printing: { set_code: "aaa", collector_number: "001" } }]);
     ownerArt.face.mockClear();
     ownerArt.printings.mockClear();
-    mocks.checkDeckPrintingsBounds.mockClear();
+    mocks.admitDeckPrintings.mockClear();
     const { peer, onGuestConnected, emitConnection } = createFakePeer();
     nativeWebSocketMocks.real = transport === "native";
     const adapter = new P2PHostAdapter(
@@ -3590,8 +3587,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         }];
         expect(outgoing.player).toEqual(player);
         expect(outgoing.opponent).toEqual(guest);
-        expect(outgoing.ai_decks[0]).toEqual(ownerless);
-        expect(outgoing.ai_decks[0]).not.toHaveProperty("printings");
+        expect(outgoing.ai_decks[0]).toEqual({ ...ownerless, printings: [] });
       } else {
         expect(AuditSocket.sockets[0].sent).toContainEqual(expect.objectContaining({
           type: "CreateGameWithSettings", data: expect.objectContaining({ deck: player }),
@@ -3600,10 +3596,10 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           type: "JoinGameWithPassword", data: expect.objectContaining({ deck: guest }),
         }));
         expect(AuditSocket.sockets[2].sent).toContainEqual(expect.objectContaining({
-          type: "JoinGameWithPassword", data: expect.objectContaining({ deck: ownerless }),
+          type: "JoinGameWithPassword", data: expect.objectContaining({ deck: { ...ownerless, printings: [] } }),
         }));
       }
-      expect(mocks.checkDeckPrintingsBounds.mock.calls).toEqual([[guest.printings], [undefined]]);
+      expect(mocks.admitDeckPrintings.mock.calls).toEqual([[guest.printings], [undefined]]);
       expect(ownerArt.face).not.toHaveBeenCalled();
       expect(ownerArt.printings).not.toHaveBeenCalled();
     } finally {
@@ -3613,7 +3609,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   });
 
   it("fails closed: a failing sidecar check kicks the guest instead of admitting it unchecked", async () => {
-    mocks.checkDeckPrintingsBounds.mockRejectedValueOnce("engine worker unavailable");
+    mocks.admitDeckPrintings.mockRejectedValueOnce("engine worker unavailable");
     const { adapter, emitConnection } = makeHost(2);
     await adapter.initialize();
 
@@ -3623,7 +3619,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
     await flushPromises(20);
 
-    expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledTimes(1);
+    expect(mocks.admitDeckPrintings).toHaveBeenCalledTimes(1);
     expect(await guest.getSentMessages()).toContainEqual(
       expect.objectContaining({
         type: "kick",
@@ -3639,7 +3635,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const { adapter, emitConnection } = makeNativeHost();
     nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
     nativeWebSocketMocks.initializePregame.mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT);
-    mocks.checkDeckPrintingsBounds.mockRejectedValueOnce(
+    mocks.admitDeckPrintings.mockRejectedValueOnce(
       new Error("printings must contain at most 2048 entries"),
     );
     await adapter.initialize();
@@ -3652,7 +3648,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
     await flushPromises(20);
 
-    expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledWith(GUEST_PRINTINGS);
+    expect(mocks.admitDeckPrintings).toHaveBeenCalledWith(GUEST_PRINTINGS);
     // No native "join" was constructed for the refused guest.
     expect(nativeWebSocketMocks.initializePregame).toHaveBeenCalledTimes(1);
     expect(await guest.getSentMessages()).toContainEqual(
@@ -3680,14 +3676,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         .mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT)
         .mockResolvedValueOnce(NATIVE_GUEST_ATTACHMENT);
       await adapter.initialize();
-      const check = deferred<undefined>();
-      mocks.checkDeckPrintingsBounds.mockImplementationOnce(() => check.promise);
+      const check = deferred<typeof GUEST_PRINTINGS>();
+      mocks.admitDeckPrintings.mockImplementationOnce(() => check.promise);
       persistenceMocks.saveP2PHostSession.mockClear();
       const guest = await joinGuest(emitConnection, {
         type: "guest_deck",
         deckData: { player: { main_deck: ["Plains"], sideboard: [], printings: GUEST_PRINTINGS } },
       });
-      await vi.waitFor(() => expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(mocks.admitDeckPrintings).toHaveBeenCalledTimes(1));
       const host = adapter as unknown as {
         authority: { sessionKey: string };
         guestSessions: Map<number, unknown>;
@@ -3702,13 +3698,17 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       expect(nativeWebSocketMocks.initializePregame).toHaveBeenCalledTimes(1);
       expect(host.guestSessions.has(1)).toBe(false);
 
-      check.resolve(undefined);
+      const admitted = GUEST_PRINTINGS.slice(0, 1);
+      check.resolve(admitted);
       await flushPromises(20);
 
       // Reach guard for the negatives below: the native attach and adoption run once
       // the await settles.
       expect(nativeWebSocketMocks.initializePregame).toHaveBeenCalledTimes(2);
       expect(host.guestSessions.has(1)).toBe(true);
+      expect(host.guestDecks.get(1)).toMatchObject({ printings: admitted });
+      const { WebSocketAdapter } = await import("../ws-adapter");
+      expect(vi.mocked(WebSocketAdapter).mock.calls.at(-1)?.[2]).toMatchObject({ printings: admitted });
       expect(sentTypes(await guest.getSentMessages())).not.toContain("kick");
       adapter.dispose();
     });
@@ -3718,7 +3718,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         const { adapter, guest, check, host } = await parkedAdmission();
 
         claimP2PHostLease(host.authority.sessionKey);
-        if (verdict === "admitting") check.resolve(undefined);
+        if (verdict === "admitting") check.resolve(GUEST_PRINTINGS);
         else check.reject(new Error("printings must contain at most 2048 entries"));
         await flushPromises(20);
 
@@ -3735,7 +3735,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         const { adapter, guest, check, host } = await parkedAdmission();
 
         guest.simulateClose();
-        if (verdict === "admitting") check.resolve(undefined);
+        if (verdict === "admitting") check.resolve(GUEST_PRINTINGS);
         else check.reject(new Error("printings must contain at most 2048 entries"));
         await flushPromises(20);
 

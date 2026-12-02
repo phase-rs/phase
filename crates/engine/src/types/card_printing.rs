@@ -4,6 +4,7 @@
 //! game play, so a printing is display data and no rules path reads these types.
 
 use std::fmt;
+use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::num::NonZeroU8;
 use std::sync::Arc;
@@ -309,8 +310,95 @@ where
     })
 }
 
+const MAX_FINISH_BYTES: usize = 256;
+const MAX_FINISH_DEPTH: usize = 8;
+
+fn validate_finish_bounds(finish: &Value) -> Result<(), String> {
+    fn walk(value: &Value, depth_left: usize, nodes_left: &mut usize) -> Result<(), String> {
+        *nodes_left = nodes_left.checked_sub(1).ok_or_else(finish_size_error)?;
+        let children: &mut dyn Iterator<Item = &Value> = match value {
+            Value::Array(items) => &mut items.iter(),
+            Value::Object(fields) => &mut fields.values(),
+            _ => return Ok(()),
+        };
+        let depth_left = depth_left.checked_sub(1).ok_or_else(|| {
+            format!("must have at most {MAX_FINISH_DEPTH} nested array/object levels")
+        })?;
+        for child in children {
+            walk(child, depth_left, nodes_left)?;
+        }
+        Ok(())
+    }
+
+    fn finish_size_error() -> String {
+        format!("must be at most {MAX_FINISH_BYTES} compact JSON bytes")
+    }
+
+    struct BudgetWriter(usize);
+
+    impl Write for BudgetWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| io::Error::other("finish byte budget exceeded"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut nodes_left = MAX_FINISH_BYTES;
+    walk(finish, MAX_FINISH_DEPTH, &mut nodes_left)?;
+    serde_json::to_writer(BudgetWriter(MAX_FINISH_BYTES), finish).map_err(|_| finish_size_error())
+}
+
+/// Check every printing in the engine's serialized projection of a decoded
+/// saved state. Both printing codecs emit objects, regardless of input shape.
+pub fn validate_saved_state_finish_bounds(
+    state: &crate::types::game_state::GameState,
+) -> Result<(), String> {
+    fn walk(value: &Value, path: &mut String) -> Result<(), String> {
+        use std::fmt::Write as _;
+
+        let depth = path.len();
+        match value {
+            Value::Object(fields) => {
+                let is_printing =
+                    fields.contains_key("set_code") && fields.contains_key("collector_number");
+                for (key, child) in fields {
+                    write!(path, ".{key}").expect("writing to a String cannot fail");
+                    if is_printing && key == "finish" {
+                        // The finish is opaque. Its own bounds include everything nested in it.
+                        validate_finish_bounds(child)
+                            .map_err(|reason| format!("{path} {reason}"))?;
+                    } else {
+                        walk(child, path)?;
+                    }
+                    path.truncate(depth);
+                }
+            }
+            Value::Array(items) => {
+                for (index, child) in items.iter().enumerate() {
+                    write!(path, "[{index}]").expect("writing to a String cannot fail");
+                    walk(child, path)?;
+                    path.truncate(depth);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    let serialized = serde_json::to_value(state)
+        .map_err(|error| format!("Failed to inspect imported GameState: {error}"))?;
+    walk(&serialized, &mut String::from("state"))
+}
+
 /// Resource bounds on a deck list's printings sidecar: at most
-/// `MAX_DECK_PRINTING_ENTRIES` entries and byte caps on its three strings. Only abuse is
+/// `MAX_DECK_PRINTING_ENTRIES` entries and size limits on printing metadata. Only abuse is
 /// refused; an empty, control-character, unknown-section, zero-count or unknown-name
 /// annotation is a validity problem that normalization drops and is never an error here.
 /// The single authority for every ingress: the server guard, P2P admission and WASM
@@ -333,7 +421,7 @@ pub fn validate_deck_printings_bounds(
                 CardPrinting {
                     set_code,
                     collector_number,
-                    finish: _,
+                    finish,
                     automatic_art_catalog_version: _,
                 },
         } = entry;
@@ -351,6 +439,10 @@ pub fn validate_deck_printings_bounds(
             return Err(format!(
                 "{field}[{index}].printing.collector_number must be at most {MAX_PRINTING_COLLECTOR_NUMBER_LEN} bytes"
             ));
+        }
+        if let Some(finish) = finish {
+            validate_finish_bounds(finish)
+                .map_err(|reason| format!("{field}[{index}].printing.finish {reason}"))?;
         }
     }
     Ok(())
@@ -1122,6 +1214,70 @@ mod tests {
             &[entry(&multibyte_over, "M21", "1")]
         )
         .is_err());
+    }
+
+    #[test]
+    fn finish_bounds_cover_both_wire_forms_and_count_compact_json() {
+        fn rows(finish: &Value, positional: bool) -> Vec<DeckPrinting> {
+            let mut deck = serde_json::json!({
+                "main_deck": ["Forest"],
+                "printings": [{
+                    "section": "main_deck", "name": "Forest", "count": 1,
+                    "printing": {"set_code": "m21", "collector_number": "272", "finish": finish}
+                }]
+            });
+            if positional {
+                deck["printings"][0] =
+                    serde_json::json!(["main_deck", "Forest", 1, ["m21", "272", finish]]);
+            }
+            let deck: crate::game::deck_loading::PlayerDeckList =
+                serde_json::from_value(deck).expect("decode supported sidecar shape");
+            assert_eq!(deck.printings.len(), 1);
+            assert_eq!(deck.printings[0].printing.finish.as_ref(), Some(finish));
+            deck.printings
+        }
+
+        fn nested(depth: usize) -> Value {
+            (0..depth).fold(Value::Null, |child, level| {
+                if level % 2 == 0 {
+                    serde_json::json!([child])
+                } else {
+                    serde_json::json!({"a": child})
+                }
+            })
+        }
+
+        let cases = [
+            (Value::String("a".repeat(254)), true),
+            (Value::String("a".repeat(255)), false),
+            (Value::String("é".repeat(127)), true),
+            (Value::String("é".repeat(128)), false),
+            (Value::String("\"".repeat(127)), true),
+            (Value::String("\"".repeat(128)), false),
+            (serde_json::json!({ "\"".repeat(125): 0 }), true),
+            (serde_json::json!({ "\"".repeat(126): 0 }), false),
+            (nested(8), true),
+            (nested(9), false),
+            (Value::Array(vec![Value::Null; 256]), false),
+            (Value::Null, true),
+        ];
+        for positional in [false, true] {
+            for (finish, accepted) in &cases {
+                let verdict =
+                    validate_deck_printings_bounds("deck.printings", &rows(finish, positional));
+                if *accepted {
+                    verdict.expect("finish fits the bounds");
+                } else {
+                    assert!(verdict
+                        .unwrap_err()
+                        .starts_with("deck.printings[0].printing.finish "));
+                }
+            }
+            let mut malformed = rows(&serde_json::json!({"foil": 7}), positional);
+            validate_deck_printings_bounds("deck.printings", &malformed).unwrap();
+            admit_validated_deck_printings(&mut malformed);
+            assert_eq!(malformed[0].printing.finish, None);
+        }
     }
 
     /// P2-V2 / R1: validity-only problems are never refused by the resource bound.

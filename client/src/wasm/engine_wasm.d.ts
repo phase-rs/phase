@@ -484,6 +484,11 @@ export function get_viewer_transition_snapshot_js(player_id: number, events: any
 export function has_replay_recording(): boolean;
 
 /**
+ * Restore user-provided saved state after checking retained printing finishes.
+ */
+export function import_game_state(json_str: string): void;
+
+/**
  * Infers a commander from counted main-deck rows.
  */
 export function inferCommander(main: any, selected_format?: string | null): any;
@@ -551,8 +556,11 @@ export function initialize_game(deck_data: any, seed: number | null | undefined,
  *    stray `restore_game_state` (undo) would be accepted, and no window where
  *    a failed init leaves the flag set on an engine it never took. Mirrors
  *    `resume_multiplayer_host_state`, the resume-side sibling of this call.
+ *
+ * The last argument remains positional for older clients. All ordinary host
+ * starts admit fresh deck printings regardless of its value.
  */
-export function initialize_multiplayer_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count?: number | null, first_player?: number | null, retained_deck_printings?: boolean | null): any;
+export function initialize_multiplayer_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count?: number | null, first_player?: number | null, _retained_deck_printings?: boolean | null): any;
 
 /**
  * Whether the named card can serve as this format's command-zone leader.
@@ -981,6 +989,7 @@ export interface InitOutput {
     readonly get_viewer_snapshot_js: (a: number) => any;
     readonly get_viewer_transition_snapshot_js: (a: number, b: any) => any;
     readonly has_replay_recording: () => number;
+    readonly import_game_state: (a: number, b: number) => [number, number];
     readonly inferCommander: (a: any, b: number, c: number) => [number, number, number];
     readonly init_panic_hook: () => void;
     readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;

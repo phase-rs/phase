@@ -35,6 +35,7 @@ import init, {
   get_legal_actions_for_viewer_js,
   get_viewer_snapshot_js,
   get_viewer_transition_snapshot_js,
+  import_game_state,
   restore_game_state,
   resume_restored_game_state,
   resume_multiplayer_host_state,
@@ -172,7 +173,7 @@ type EngineRequest =
       clock: LlmClockReading;
     }
   | { type: "llmProviderCatalog"; id: number }
-  | { type: "restoreState"; id: number; stateJson: string }
+  | { type: "restoreState"; id: number; stateJson: string; source?: "external" }
   | { type: "resumeRestoredGameState"; id: number; viewerId: number }
   | { type: "resumeMultiplayerHostState"; id: number; viewerId: number; stateJson: string }
   | { type: "exportState"; id: number }
@@ -837,7 +838,8 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "restoreState": {
-        restore_game_state(msg.stateJson);
+        if (msg.source === "external") import_game_state(msg.stateJson);
+        else restore_game_state(msg.stateJson);
         result(msg.id, null);
         break;
       }
