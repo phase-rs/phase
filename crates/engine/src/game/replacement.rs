@@ -13432,7 +13432,7 @@ pub(super) fn self_enter_optional_replacements(
 /// continues with ([`EventModifiers::first_non_modifier_ability`]).
 pub(super) struct AcquiredCopyReplacementParts<'a> {
     /// CR 701.26a/b: the self tap/untap modifier ("enter tapped as a copy").
-    pub enter_tapped: Option<bool>,
+    pub enter_tapped: EtbTapState,
     /// The copy step and the rest of its chain.
     pub work: &'a AbilityDefinition,
 }
@@ -13464,12 +13464,10 @@ pub(super) fn acquired_copy_replacement_parts<'a>(
     {
         return None;
     }
-    let enter_tapped = match modifiers.etb_tap_state {
-        EtbTapState::Unspecified => None,
-        EtbTapState::Tapped => Some(true),
-        EtbTapState::Untapped => Some(false),
-    };
-    Some(AcquiredCopyReplacementParts { enter_tapped, work })
+    Some(AcquiredCopyReplacementParts {
+        enter_tapped: modifiers.etb_tap_state,
+        work,
+    })
 }
 
 /// CR 616.1c + CR 616.1f + CR 614.12a: park the optional copy replacement an

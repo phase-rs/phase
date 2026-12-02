@@ -6018,14 +6018,14 @@ fn answer_acquired_copy_offer(
         })
         .flatten();
     if let Some((enter_tapped, execute)) = accepted {
-        if let Some(tapped) = enter_tapped {
+        if !enter_tapped.is_unspecified() {
             // CR 701.26a: route the entry tap through the single object-status
             // authority, as zone delivery does for an entry that enters tapped.
             crate::game::object_state::resolve_and_apply_object_edit(
                 state,
                 entrant,
                 crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
-                tapped,
+                enter_tapped.is_tapped(),
             )
             .map_err(|error| EngineError::InvalidAction(format!("{error:?}")))?;
         }
