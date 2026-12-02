@@ -74,6 +74,9 @@
     "saveMine": "Enregistrer ma version"
   },
   "card": {
+    "finishFoil": "Premium",
+    "finishEtched": "Premium gravé",
+    "finishSurge": "Surge Foil",
     "moveToSideboard": "Déplacer un {{name}} vers la réserve",
     "moveToMain": "Déplacer un {{name}} vers le deck principal",
     "removeOne": "Retirer un {{name}}",
@@ -260,6 +263,10 @@
     "banned": "Banni",
     "restricted": "Restreint",
     "notLegal": "Non légal"
+  },
+  "finish": {
+    "label": "Finition",
+    "normal": "Normale"
   },
   "contextMenu": {
     "chooseArt": "Choisir l'illustration…",

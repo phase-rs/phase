@@ -18,7 +18,8 @@ import type { ParticleCanvasHandle } from "../ParticleCanvas.tsx";
 import { MillRevealAnimation } from "../MillRevealAnimation.tsx";
 import { RippleRevealAnimation } from "../RippleRevealAnimation.tsx";
 import { RevealOverlay } from "../RevealOverlay.tsx";
-import { visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
+import type { OwnerImageFace } from "../../../hooks/useCardImage.ts";
+import { ResolvedAnimationImage, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
 import { applyScreenShake } from "../ScreenShake.tsx";
 
 const imageMock = vi.hoisted(() => ({
@@ -29,6 +30,7 @@ const imageMock = vi.hoisted(() => ({
     isRotated: boolean;
     isFlip: boolean;
     advanceFailedSource?: (src: string) => void;
+    ownerFace?: OwnerImageFace;
   }>(),
 }));
 
@@ -680,4 +682,35 @@ describe("visual-pack animation consumers", () => {
       expect.objectContaining({ size: "small", oracleId: "secret-reveal" }),
     );
   });
+});
+
+it("retires the loaded animation face with its snapshotted image", () => {
+  const name = "Eternal Witness";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const printed_ref = { oracle_id: oracleId, face_name: name };
+  const image = { src, isLoading: false, isRotated: false, isFlip: false };
+  const ownerFace = { printing, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src } } as const;
+
+  const object = visibleObject({ name, printed_ref, printing });
+  imageMock.results.set(oracleId, { ...image, ownerFace });
+  const { container, unmount } = render(<ResolvedAnimationImage snapshot={snapshot(object)} alt={name} size="normal" fallback={null} />);
+  const node = screen.getByAltText(name);
+
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src, configurable: true },
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 680, configurable: true },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+
+  unmount();
+  fireEvent.load(node);
+  fireEvent.error(node);
+  expect(container.querySelector("[data-card-foil]")).toBeNull();
 });

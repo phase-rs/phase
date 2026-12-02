@@ -232,6 +232,7 @@ mod first_creature_spell_flash;
 mod first_family_union_color_count;
 mod fixture_deck_size_conformance;
 mod flame_spill_excess_damage;
+mod flames_of_the_blood_hand_unpreventable_damage;
 mod flamewar_intel_counter_return;
 mod flamewar_mtmte_export;
 mod flare_of_faith_parent_target;

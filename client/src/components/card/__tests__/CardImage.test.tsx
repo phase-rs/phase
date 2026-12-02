@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { CardPrinting } from "../../../adapter/types.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useGameStore } from "../../../stores/gameStore";
@@ -367,6 +368,58 @@ describe("CardImage face-down marker (#7532)", () => {
 
     expect(screen.getByRole("img")).toHaveAttribute("src", "card-back.png");
   });
+});
+
+it("qualifies the selected exact rung, clears at the same URL for nonfoil, and retires ordinary art", () => {
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const small = src.replace("/normal/", "/small/");
+  const standard: CardPrinting = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } };
+  const image = { src, isLoading: false, isRotated: false, isFlip: false };
+  const setPrinting = (printing: CardPrinting) => mockUseCardImage.mockReturnValue({
+    ...image,
+    ownerFace: { printing, oracleId, printingId, faceIndex: 0, generation: "witness", source: { kind: "remote", src } },
+  });
+  const card = (ownerPrinting: CardPrinting) => <CardImage cardName="Eternal Witness" oracleId={oracleId} ownerPrinting={ownerPrinting} />;
+  setPrinting(standard);
+  const { container, rerender } = render(card(standard));
+  const foil = () => container.querySelector("[data-card-foil]")?.getAttribute("data-card-foil");
+  const node = screen.getByRole("img", { name: "Eternal Witness" });
+  expect(node).toHaveAttribute("src", src);
+  expect(node).toHaveAttribute("srcset", `${small} 146w, ${src} 488w`);
+  expect(foil()).toBeUndefined();
+  Object.defineProperties(node, {
+    decode: { value: undefined },
+      currentSrc: { value: small },
+    complete: { value: true },
+    naturalWidth: { value: 146 },
+    naturalHeight: { value: 204 },
+  });
+  fireEvent.load(node);
+  expect(foil()).toBe("standard");
+
+  const nonfoil = { ...standard, resolved_finish: "nonfoil" } as const;
+  setPrinting(nonfoil);
+  rerender(card(nonfoil));
+  expect(screen.getByRole("img", { name: "Eternal Witness" })).toBe(node);
+  expect(foil()).toBeUndefined();
+  setPrinting(standard);
+  rerender(card(standard));
+  expect(foil()).toBe("standard");
+
+  const etched = { ...standard, resolved_finish: "etched" } as const;
+  setPrinting(etched);
+  rerender(card(etched));
+  expect(screen.getByRole("img", { name: "Eternal Witness" })).toBe(node);
+  expect(foil()).toBe("etched");
+
+  mockUseCardImage.mockReturnValue(image);
+  rerender(card(standard));
+  expect(screen.getByRole("img", { name: "Eternal Witness" })).not.toBe(node);
+  fireEvent.load(node);
+  fireEvent.error(node);
+  expect(foil()).toBeUndefined();
 });
 
 it("uses per-seat private images while respecting the opponent sleeve preference", () => {
