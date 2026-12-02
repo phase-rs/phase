@@ -11265,7 +11265,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             enter_with_counters,
             attach_host,
         } => {
-            // CR 303.4f: a host is installed as an `Attach` sub by
+            // CR 303.4i: a host is installed as an `Attach` sub by
             // `lower_imperative_family_ast`, the only producer of this AST's
             // lowering, which intercepts every `attach_host: Some(_)` first.
             debug_assert!(
@@ -19285,7 +19285,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         // Intercepted here (rather than in lower_zone_counter_ast which returns
         // a bare Effect) because the chain requires a sub_ability linkage that
         // only ParsedEffectClause can express.
-        // CR 303.4f + CR 608.2c: "put <Aura card> onto the battlefield attached
+        // CR 303.4i + CR 608.2c: "put <Aura card> onto the battlefield attached
         // to it" inside a per-member iteration (Liberated Livestock). The bare
         // `Effect` lowering cannot carry the Attach sub — nest it here exactly
         // as the `ReturnToBattlefield { attach_host: Some(_) }` arm does, so
@@ -36302,7 +36302,7 @@ mod put_attach_host_lowering_tests {
         })
     }
 
-    /// CR 303.4f + CR 608.2c: a counted put with the member host keeps
+    /// CR 303.4i + CR 608.2c: a counted put with the member host keeps
     /// its resolution-choice cardinality AND gains the `Attach` sub. The host
     /// arm intercepts every `attach_host: Some(_)` whatever its
     /// `choice_count`, so dropping `multi_target` would lower a counted put as

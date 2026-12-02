@@ -60627,14 +60627,14 @@ pub(super) struct PutZoneChangeParts {
     /// stores the full spec on the IR and the lowering site decides between a
     /// bound controller and an honest `Effect::unimplemented`.
     pub(super) enters_under: EntersUnderSpec,
-    /// CR 303.4f + CR 608.2c: the object the moved permanent enters attached to
+    /// CR 303.4i + CR 608.2c: the object the moved permanent enters attached to
     /// — `Some` only for "... onto the battlefield attached to it" inside a
     /// per-member iteration, where "it" is the iterated member
     /// ([`ParseContext::iterated_member_ref`]).
     pub(super) attach_host: Option<TargetFilter>,
 }
 
-/// CR 303.4f + CR 608.2c: the post-destination tail "[tapped] [under your
+/// CR 303.4i + CR 608.2c: the post-destination tail "[tapped] [under your
 /// control] attached to it" of a put-onto-the-battlefield clause, consumed to
 /// the end of the clause. Only the iteration-member "it" is recognized; a
 /// self-reference or named host ("attached to this creature") is not.
@@ -60993,7 +60993,7 @@ fn try_parse_put_zone_change_parts(
                     attach_host: None,
                 });
             }
-            // CR 303.4f + CR 608.2c: "put <Aura card> onto the battlefield
+            // CR 303.4i + CR 608.2c: "put <Aura card> onto the battlefield
             // attached to it" under a per-member iteration — the host is the
             // iterated member. Tried only when an iterated member exists, so
             // every other put clause lowers exactly as before.
@@ -69377,7 +69377,7 @@ mod token_population_walk_tests {
         );
     }
 
-    /// CR 303.4f: the put host tail recognizes only the iteration member "it",
+    /// CR 303.4i: the put host tail recognizes only the iteration member "it",
     /// to the end of the clause.
     #[test]
     fn put_attach_tail_recognizes_only_the_member_pronoun() {

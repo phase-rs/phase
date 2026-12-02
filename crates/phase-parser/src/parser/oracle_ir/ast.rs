@@ -2204,7 +2204,7 @@ pub(crate) enum PutImperativeAst {
         /// (e.g., "with two additional +1/+1 counters on it"). Each entry is
         /// `(counter_type, count)`.
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
-        /// CR 303.4f + CR 608.2c: the object the moved permanent enters
+        /// CR 303.4i + CR 608.2c: the object the moved permanent enters
         /// attached to ("… onto the battlefield attached to it"), mirroring
         /// `TargetedImperativeAst::ReturnToBattlefield.attach_host`. `Some`
         /// only for the iteration member of a per-member for-each

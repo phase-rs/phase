@@ -1468,7 +1468,7 @@ fn r3_decline_all_moves_nothing() {
     );
 }
 
-/// R4 (CR 303.4f: the host is specified; CR 608.2c): each Aura attaches to
+/// R4 (CR 303.4i: the host is specified; CR 608.2c): each Aura attaches to
 /// the token whose iteration picked it, from hand and from graveyard, with no
 /// host prompt; a moved Aura is not offered again.
 #[test]
@@ -1724,7 +1724,7 @@ fn rs4_member_host_after_a_drained_creation_pause() {
 // Parse identity and the reveal-before-creation fixture
 // ---------------------------------------------------------------------------
 
-/// R-EQ (CR 608.2c, CR 608.2d, CR 303.4f): the production parse of Liberated
+/// R-EQ (CR 608.2c, CR 608.2d, CR 303.4i): the production parse of Liberated
 /// Livestock's second sentence is the reviewed instrument, every field but
 /// `description` equal (the consumer subtree under the creation instruction).
 #[test]

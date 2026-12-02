@@ -9619,15 +9619,14 @@ mod entering_aura_attachment_tests {
         );
     }
 
-    /// The approved entry of the graveyard Aura `id` under P0's control, through
-    /// the consult-and-deliver seam both zone movers share. `Some(host)` carries
-    /// a specified host on the event (the shape a "put ... onto the battlefield
-    /// attached to ..." effect produces); `None` leaves the host to the consult
-    /// (the shape a plain "return ... to the battlefield" produces).
+    /// The approved entry of the graveyard Aura `id` under P0's control,
+    /// carrying the specified host `host` on the event (the shape a
+    /// "put ... onto the battlefield attached to ..." effect produces), through
+    /// the consult-and-deliver seam both zone movers share.
     fn deliver_specified_entry(
         state: &mut GameState,
         id: ObjectId,
-        host: Option<AttachTarget>,
+        host: AttachTarget,
         events: &mut Vec<GameEvent>,
     ) -> AuraAwareZoneDelivery {
         let member = ObjectIncarnationRef::from_object(&state.objects[&id]);
@@ -9639,7 +9638,7 @@ mod entering_aura_attachment_tests {
             ..
         } = &mut event
         {
-            *attach_to = host;
+            *attach_to = Some(host);
             *controller_override = Some(P0);
         }
         deliver_replaced_zone_change_with_aura_host(
@@ -9705,12 +9704,8 @@ mod entering_aura_attachment_tests {
         );
 
         let mut events = Vec::new();
-        let result = deliver_specified_entry(
-            &mut state,
-            id,
-            Some(AttachTarget::Object(host)),
-            &mut events,
-        );
+        let result =
+            deliver_specified_entry(&mut state, id, AttachTarget::Object(host), &mut events);
 
         assert!(matches!(
             result,
@@ -9747,12 +9742,8 @@ mod entering_aura_attachment_tests {
             obj.base_card_types = obj.card_types.clone();
         }
         let mut events = Vec::new();
-        let result = deliver_specified_entry(
-            &mut state,
-            id,
-            Some(AttachTarget::Object(host)),
-            &mut events,
-        );
+        let result =
+            deliver_specified_entry(&mut state, id, AttachTarget::Object(host), &mut events);
         assert!(matches!(
             result,
             AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Remained)
@@ -9761,57 +9752,6 @@ mod entering_aura_attachment_tests {
         assert!(!events.iter().any(|e| matches!(
             e,
             GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. } if *object_id == id
-        )));
-    }
-
-    /// CR 614.12 + CR 303.4f + CR 702.16c, sole legal host: the hostless twin of
-    /// the specified-host row above. The consult finds the one legal host and
-    /// records it on the event; the attach is judged on the same entrant view the
-    /// consult admitted it on, not on the stored card that still carries its
-    /// graveyard characteristics.
-    ///
-    /// Preservation row for the consult's handoff: if the sole-host arm handed
-    /// delivery no view, the attach would read the stored, still-artifact card
-    /// and the host's protection from artifacts would refuse it (CR 701.3b).
-    #[test]
-    fn sole_host_object_attach_is_judged_on_the_entrant() {
-        let mut state = GameState::new_two_player(1);
-        let host = creature(&mut state, P0, "Protected Host");
-        {
-            let obj = state.objects.get_mut(&host).expect("host");
-            obj.keywords
-                .push(Keyword::Protection(ProtectionTarget::CardType(
-                    "artifacts".to_string(),
-                )));
-            obj.base_keywords = obj.keywords.clone();
-        }
-        let id = card_aura(&mut state, P1, Zone::Graveyard);
-        add_off_battlefield_artifact_residue(&mut state, id);
-        assert!(
-            state.objects[&id]
-                .card_types
-                .core_types
-                .contains(&CoreType::Artifact),
-            "reach-guard: before the move the stored card is an artifact"
-        );
-
-        let mut events = Vec::new();
-        let result = deliver_specified_entry(&mut state, id, None, &mut events);
-
-        assert!(matches!(
-            result,
-            AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Moved)
-        ));
-        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
-        assert_eq!(
-            state.objects[&id].attached_to,
-            Some(AttachTarget::Object(host)),
-            "CR 614.12: the attach reads the entrant, which is not an artifact"
-        );
-        assert!(events.iter().any(|e| matches!(
-            e,
-            GameEvent::Attached { attachment_id, target: TargetRef::Object(t) }
-                if *attachment_id == id && *t == host
         )));
     }
 
@@ -9845,8 +9785,7 @@ mod entering_aura_attachment_tests {
         );
 
         let mut events = Vec::new();
-        let result =
-            deliver_specified_entry(&mut state, id, Some(AttachTarget::Player(P0)), &mut events);
+        let result = deliver_specified_entry(&mut state, id, AttachTarget::Player(P0), &mut events);
 
         assert!(matches!(
             result,

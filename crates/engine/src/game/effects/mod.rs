@@ -22031,7 +22031,7 @@ fn has_member_driven_repeat(ability: &ResolvedAbility) -> bool {
         || has_tracked_set_unless_member_loop(ability)
 }
 
-/// CR 303.4f + CR 608.2c: an instruction whose moved object enters attached to
+/// CR 303.4i + CR 608.2c: an instruction whose moved object enters attached to
 /// the iteration member ("For each of those tokens, you may put an Aura card
 /// … onto the battlefield attached to it" — Liberated Livestock): a
 /// `forward_result` move whose `Attach { SelfRef }` sub hosts the parent
