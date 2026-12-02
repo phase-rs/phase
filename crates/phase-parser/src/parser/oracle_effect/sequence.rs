@@ -8421,8 +8421,10 @@ pub(super) fn parse_intrinsic_continuation_ast(
             // "search their library for a basic land card, put it onto the
             // battlefield, then shuffle"). Use full_lower so we scan across the
             // whole sentence rather than only the chunk containing "search".
+            // CR 701.23a: No stated destination means the found card is not moved.
+            let destination = super::search::parse_stated_search_destination(&full_lower)?;
             Some(ContinuationAst::SearchDestination {
-                destination: super::parse_search_destination(&full_lower),
+                destination,
                 enter_tapped,
                 // CR 110.2a: the SAME span (`full_lower`) as the
                 // single-literal `scan_contains` this replaces — no widening.
@@ -12011,7 +12013,8 @@ mod tests {
             "Each player reveals it.",
             "Draw a card. Reveal it.",
         ] {
-            let text = format!("Search your library for a basic land card. {tail}");
+            let text =
+                format!("Search your library for a basic land card, put it into your hand. {tail}");
             let ir = super::super::parse_effect_chain_ir(
                 &text,
                 AbilityKind::Spell,
@@ -12032,7 +12035,7 @@ mod tests {
         // CR 608.2c: the existing splitter separates this conjunction, so the
         // pure reveal may bind while its independent life-gain instruction stays.
         let ir = super::super::parse_effect_chain_ir(
-            "Search your library for a basic land card. Reveal it and gain 2 life.",
+            "Search your library for a basic land card, put it into your hand. Reveal it and gain 2 life.",
             AbilityKind::Spell,
             &mut ParseContext::default(),
         );
@@ -13285,7 +13288,10 @@ mod tests {
 
         // Positive reach guard for the negative grammar case: an ordinary
         // search still receives the intrinsic Library -> Hand destination.
-        let ordinary = parse_effect_chain("Search your library for a card.", AbilityKind::Spell);
+        let ordinary = parse_effect_chain(
+            "Search your library for a card and put it into your hand.",
+            AbilityKind::Spell,
+        );
         let effects = effects_in_order(&ordinary);
         assert_eq!(
             effects.len(),

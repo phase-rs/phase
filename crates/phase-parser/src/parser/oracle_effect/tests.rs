@@ -113983,3 +113983,36 @@ fn each_of_them_binding_preserves_adjacent_target_shapes() {
         }
     }
 }
+
+/// CR 701.23a + CR 701.20a: a search that only reveals the found card never
+/// moves it (Grim Reminder). Without a stated destination there is no
+/// `ChangeZone`; with one ("put it into your hand") there still is.
+#[test]
+fn search_without_stated_destination_does_not_move_the_card() {
+    fn chain_has_change_zone(def: &AbilityDefinition) -> bool {
+        matches!(&*def.effect, Effect::ChangeZone { .. })
+            || def
+                .sub_ability
+                .as_deref()
+                .is_some_and(chain_has_change_zone)
+    }
+    let reveal_only = parse_effect_chain(
+        "Search your library for a nonland card and reveal it. Then shuffle.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            &*reveal_only.effect,
+            Effect::SearchLibrary { reveal: true, .. }
+        ),
+        "{:?}",
+        reveal_only.effect
+    );
+    assert!(!chain_has_change_zone(&reveal_only), "{reveal_only:?}");
+
+    let tutor = parse_effect_chain(
+        "Search your library for a nonland card, reveal it, put it into your hand, then shuffle.",
+        AbilityKind::Spell,
+    );
+    assert!(chain_has_change_zone(&tutor), "{tutor:?}");
+}
