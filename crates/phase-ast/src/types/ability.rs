@@ -43056,6 +43056,9 @@ pub enum CoAttackerScope {
     /// CR 506.5 + CR 702.83a + CR 702.149a: Any other declared attacker
     /// controlled by the trigger's controller across combat ("attacks alone",
     /// Exalted, Battalion, Training).
+    /// CR 506.5 counts every declared attacker, so in a shared team turn a
+    /// teammate's attacker (CR 805.10b) should count too; this arm does not
+    /// count it.
     #[default]
     Any,
     /// CR 506.6 + CR 508.1b + CR 805.10b: Any other declared attacker
