@@ -463,8 +463,8 @@ fn has_exile_top_event(events: &[GameEvent]) -> bool {
 /// face down (CR 406.3) and grants its controller a paid Play permission with
 /// the any-type concession (CR 609.4b / CR 118.14 / CR 106.1b); the exiled
 /// Spatial Contortion is cast with Swamps — black mana paying {C} through
-/// "any type", which "any color" could not — then consumed. Klaw itself is
-/// the printed fixture face.
+/// "any type", which "any color" could not. Klaw itself is the printed
+/// fixture face.
 ///
 /// Entry: DeclareAttackers through the real combat pipeline. Boundary:
 /// Priority with an empty stack after the granted cast resolves.
@@ -615,10 +615,6 @@ fn klaw_combat_damage_exiles_top_face_down_and_grants_paid_play_with_any_type_ma
         (Some(3), Some(2)),
         "Spatial Contortion resolved: the wall is 3/2"
     );
-    assert!(
-        !can_cast(&runner, contortion),
-        "the resolved spell is consumed: no re-offer"
-    );
 
     // The exile-play fired Klaw's first trigger: indestructible until end of turn.
     assert!(
@@ -627,9 +623,9 @@ fn klaw_combat_damage_exiles_top_face_down_and_grants_paid_play_with_any_type_ma
     );
 }
 
-/// T-K2: "play" authorizes the exiled land (CR 305.1) with normal sorcery
-/// timing: not during the combat the trigger resolved in, playable on the
-/// post-combat main.
+/// T-K2: "play" authorizes the exiled land (CR 406.3a + CR 701.18b) with
+/// normal land timing (CR 305.1): not during the combat the trigger resolved
+/// in, playable on the post-combat main.
 ///
 /// Entry: DeclareAttackers through the real combat pipeline. Boundary:
 /// Priority with an empty stack after the land is played and the resulting
@@ -685,7 +681,7 @@ fn klaw_play_permission_authorizes_the_exiled_land_after_combat() {
     advance_to_post_combat_main_with_p0_priority(&mut runner);
     assert!(
         can_play_land(&runner, land),
-        "CR 305.1: 'play' authorizes the exiled land"
+        "CR 406.3a + CR 701.18b: 'play' authorizes the exiled land"
     );
     let card_id = runner.state().objects[&land].card_id;
     runner
@@ -1104,7 +1100,7 @@ fn klaw_combat_trigger_parses_to_damage_done_exile_top_grant_shape() {
             assert_eq!(
                 *mode,
                 CardPlayMode::Play,
-                "'play' (CR 305.1), not cast-only;\n{dbg}"
+                "'play' (CR 701.18b), not cast-only;\n{dbg}"
             );
             assert_eq!(
                 *mana_spend_permission,

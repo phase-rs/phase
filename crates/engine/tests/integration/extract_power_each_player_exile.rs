@@ -541,7 +541,7 @@ fn advance_to_main_of(runner: &mut GameRunner, player: PlayerId) {
     panic!("did not reach {player:?}'s next main phase");
 }
 
-/// T-E2: "play" authorizes the exiled land (CR 305.1): P1's top card is a
+/// T-E2: "play" authorizes the exiled land (CR 406.3a + CR 701.18b): P1's top card is a
 /// land, Extract Power exiles it face down, and P0 plays it as their land
 /// drop. (Scope across seats is proved by T-E1; this proves the land mode.)
 /// Extract Power is the printed fixture face, cast paid ({5}{U}, CR 601.2h).
@@ -607,7 +607,7 @@ fn extract_power_play_permission_authorizes_the_exiled_land() {
 
     assert!(
         can_play_land(&runner, land),
-        "CR 305.1: 'play' authorizes the exiled land"
+        "CR 406.3a + CR 701.18b: 'play' authorizes the exiled land"
     );
     let card_id = runner.state().objects[&land].card_id;
     runner
