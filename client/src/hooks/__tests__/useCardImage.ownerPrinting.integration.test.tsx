@@ -23,6 +23,7 @@ import { restoreGameState } from "../../game/dispatch";
 import { PrintingPickerModal } from "../../components/deck-builder/PrintingPickerModal";
 import { CardImage } from "../../components/card/CardImage";
 import { CardPreview, type CardHoverInfo } from "../../components/card/CardPreview";
+import { MyDecks } from "../../components/menu/MyDecks";
 import { ACTIVE_DECK_KEY, loadActiveDeck, loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { addOneCopy, parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
@@ -163,6 +164,10 @@ const minstrelCanonical = commanderPrinting("77bc419d-ff69-4e7c-afe6-faca383a5ed
 const minstrelFoil = commanderPrinting("f39b9892-9b82-4dea-bae0-e1735618341e", "fin", "403", ["nonfoil", "foil"]);
 const rograkhCanonical = commanderPrinting("a4fab67f-00c2-4125-9262-d21a29411797", "cmr", "197", ["nonfoil", "foil"]);
 const rograkhEtched = commanderPrinting("c7e7c27a-47e4-47d1-90b3-88a936839cbc", "cmr", "575", ["etched"]);
+const gandalfName = "Gandalf the Grey";
+const gandalfOracle = "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e";
+const gandalfPinned = commanderPrinting("e2b975e6-e709-481f-bfbc-41a832508283", "ltr", "207", ["nonfoil", "foil"]);
+const gandalfPicked = commanderPrinting("d0ff7dea-1ed2-4987-b42a-6d1d8c493f5a", "ltr", "322", ["nonfoil", "foil"]);
 
 const ardennName = "Ardenn, Intrepid Archaeologist";
 const ardennOracle = "7c521612-21c6-4c4b-b10e-66e70928609b";
@@ -187,6 +192,7 @@ function response(input: string) {
       [forestOracle]: [...entries, canonicalForest], [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
       [palinchronOracle]: [palinchronDigital, palinchronPaper],
       [minstrelOracle]: [minstrelCanonical, minstrelFoil], [rograkhOracle]: [rograkhCanonical, rograkhEtched],
+      [gandalfOracle]: [gandalfPinned, gandalfPicked],
       [ardennOracle]: [ardennEtchedPrinting], [wilsonOracle]: [wilsonFoilPrinting], [giantsOracle]: [giantsEtchedPrinting, giantsFoilPrinting],
       [medallionOracle]: [medallionPrinting, normalMedallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
     });
@@ -201,6 +207,10 @@ function response(input: string) {
     [witnessOracle]: canonicalEntry(witnessName, witnessOracle, witnessPrinting.id),
     [huatliOracle]: canonicalEntry(huatliName, huatliOracle, huatliId),
     [minstrelOracle]: canonicalEntry(minstrelName, minstrelOracle, minstrelCanonical.id),
+    [gandalfOracle]: canonicalEntry(gandalfName, gandalfOracle, gandalfPinned.id),
+    [gandalfName.toLowerCase()]: {
+      ...canonicalEntry(gandalfName, gandalfOracle, gandalfPinned.id), cmc: 5,
+    },
     [rograkhOracle]: canonicalEntry(rograkhName, rograkhOracle, rograkhCanonical.id),
     [rograkhName.toLowerCase()]: { ...canonicalEntry(rograkhName, rograkhOracle, rograkhCanonical.id), cmc: 0 },
     [ardennName.toLowerCase()]: { ...canonicalEntry(ardennName, ardennOracle, ardennEtchedPrinting.id), cmc: 3 },
@@ -1478,6 +1488,75 @@ const minstrelExpected: CardPrinting = { set_code: "fin", collector_number: "403
 const rograkhExpected: CardPrinting = { set_code: "cmr", collector_number: "575", finish: "etched" };
 const rograkhDefault: CardPrinting = { set_code: "cmr", collector_number: "197" };
 const rograkhFoil: CardPrinting = { ...rograkhDefault, finish: standardFoil };
+
+it("shows and launches the saved Gandalf picker choice over a competing pin", async () => {
+  const deckName = "Saved Gandalf picker choice";
+  const pin = { scryfallId: gandalfPinned.id, setCode: "ltr", collectorNumber: "207" };
+  for (const printing of [gandalfPinned, gandalfPicked]) {
+    locations.set(
+      encodeCandidateKey("english_printing", [printing.id, 0, "art_crop", "art_crop"]),
+      `/gandalf-${printing.collector_number}-crop.jpg`,
+    );
+  }
+
+  const adapter = getSharedAdapter();
+  await adapter.warmCardDatabase();
+  load_card_database(JSON.stringify(await realFinishCards(gandalfName, "Island", "Mountain")));
+  await resetSavedDeckLibraryForTests();
+  installFifoWebLocks();
+  try {
+    usePreferencesStore.getState().setArtOverride(gandalfOracle, pin);
+    const seed = renderHook(() => useDeckBuilder({
+      format: "Commander", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    act(() => {
+      seed.result.current.handleImport(parseMtgaDeck(`Commander\n1 ${gandalfName}\nDeck\n50 Island\n49 Mountain`));
+      seed.result.current.handleDeckNameChange(deckName);
+    });
+    await act(async () => expect(await seed.result.current.handleSave()).toBe("saved"));
+    seed.unmount();
+
+    const editor = render(<MemoryRouter>
+      <DeckBuilder format="Commander" onFormatChange={vi.fn()} initialDeckName={deckName}
+        searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()} />
+    </MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: `Choose art for ${gandalfName}` }));
+    const picker = await screen.findByRole("dialog", { name: "Choose Art" });
+    fireEvent.click(await within(picker).findByRole("button", { name: /#322/ }));
+    fireEvent.click(within(picker).getByRole("button", { name: "Foil" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(loadSavedDeck(deckName)?.commander).toEqual([{
+      name: gandalfName, sourcePrinting: { setCode: "ltr", collectorNumber: "322", selection: "explicit" },
+      finishIntent: "foil",
+    }]));
+    editor.unmount();
+
+    const library = render(<MemoryRouter><MyDecks mode="manage" /></MemoryRouter>);
+    const title = await screen.findByText(deckName);
+    expect(title).toBeVisible();
+    const tile = title.closest('[role="button"]');
+    await waitFor(() => expect(tile?.querySelector('img[alt=""]')).toHaveAttribute("src", "/gandalf-322-crop.jpg"));
+    library.unmount();
+    expect(usePreferencesStore.getState().artOverrides[gandalfOracle]).toEqual(pin);
+
+    const player = await submitParsedDeck(loadSavedDeck(deckName)!);
+    await adapter.initializeGame({ player, opponent: player }, FORMAT_DEFAULTS.Commander, 2, undefined, 0);
+    const state = commanderState();
+    expect(state.waiting_for.type).toBe("MulliganDecision");
+    // CR 903.6: Each player's designated commander starts in the command zone.
+    const commanders = designatedObjects(state, "command_zone");
+    expect(commanders.map(({ name }) => name)).toEqual([gandalfName]);
+    await expectCommanderArt(
+      commanders[0], { set_code: "ltr", collector_number: "322", finish: standardFoil }, gandalfPicked.id, "standard",
+    );
+  } finally {
+    cleanup();
+    uninstallWebLocks();
+    await resetSavedDeckLibraryForTests();
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
 
 it.each([
   { name: minstrelName, set: "FIN", collector: "403", marker: "*F*", main: "50 Forest\n49 Island",

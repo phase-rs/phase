@@ -40,6 +40,7 @@ import { FEED_REGISTRY } from "../../data/feedRegistry";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ManaSymbol } from "../mana/ManaSymbol";
 import { useCardImage } from "../../hooks/useCardImage";
+import { useDeckEntryPrinting } from "../deck-builder/deckGrouping";
 import { commanderNames, isCommanderEntryArray, representativeDeckVisual, type DeckVisualIdentity } from "../../services/deckParser";
 import {
   describeUnsupportedGaps,
@@ -201,8 +202,11 @@ function savedPreconMatchesSetFilter(deckName: string, setFilter: string): boole
 }
 
 function DeckArtTile({ visual }: { visual: DeckVisualIdentity | null }) {
-  const { src, isLoading, advanceFailedSource } = useCardImage(visual?.name ?? "", {
+  const name = visual?.name ?? "";
+  const { scryfallId } = useDeckEntryPrinting({ name, count: 1, sourcePrinting: visual?.sourcePrinting });
+  const { src, isLoading, advanceFailedSource } = useCardImage(name, {
     size: "art_crop",
+    scryfallId,
     sourcePrinting: visual?.sourcePrinting,
   });
 
