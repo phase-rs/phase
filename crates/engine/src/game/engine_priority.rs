@@ -1009,51 +1009,11 @@ pub(super) fn unclaimed_delayed_trigger_input(
 /// CR 603.2c: exact cost occurrences still retained by their typed payment
 /// owner, including suspended parent mana cursors, await that owner's scan.
 pub(crate) fn retained_cost_events(state: &GameState) -> Vec<GameEvent> {
-    let mut retained = Vec::new();
-    match state.pending_cost_move_resume.as_ref() {
-        Some(
-            PendingCostMoveResume::Cast {
-                deferred_cost_events,
-                ..
-            }
-            | PendingCostMoveResume::SacrificeForCost {
-                deferred_cost_events,
-                ..
-            }
-            | PendingCostMoveResume::TurnFaceUpCostMove {
-                deferred_cost_events,
-                ..
-            },
-        ) => {
-            retained.extend(deferred_cost_events.iter().cloned());
-        }
-        Some(PendingCostMoveResume::ManaAbilityPayment { cursor, .. }) => {
-            let mut cursor = cursor;
-            loop {
-                retained.extend(cursor.deferred_cost_events.iter().cloned());
-                let Some(parent) = cursor.parent.as_ref() else {
-                    break;
-                };
-                cursor = parent.cursor.as_ref();
-            }
-        }
-        Some(
-            PendingCostMoveResume::WardSacrificePayment { .. }
-            | PendingCostMoveResume::ReplacementMayCost { .. }
-            | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
-            | PendingCostMoveResume::Foretell { .. }
-            | PendingCostMoveResume::CollectEvidencePayment { .. }
-            | PendingCostMoveResume::UnlessBouncePayment { .. }
-            | PendingCostMoveResume::ActivationMillPayment { .. }
-            | PendingCostMoveResume::CounterCostRemovalPayment { .. }
-            | PendingCostMoveResume::LoyaltyActivation { .. }
-            | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
-            | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
-            | PendingCostMoveResume::PlayerScopeUnlessSettlement(_),
-        )
-        | None => {}
-    }
-    retained
+    state
+        .pending_cost_move_resume
+        .as_ref()
+        .map(PendingCostMoveResume::retained_cost_events)
+        .unwrap_or_default()
 }
 
 /// CR 603.3b: place a priority boundary's one batch, returning the prompt it
@@ -1785,6 +1745,14 @@ mod tests {
         );
     }
 
+    /// CR 603.2c: synthetic occurrence-bookkeeping unit probe for equal events
+    /// spanning the SBA-choice branch, `check_exile_returns`, and the paused-exit
+    /// delayed scan. Uses a hand-installed repeating `Destroyed` watcher on a
+    /// synthetic `Watcher Emblem` plus a pre-seeded duplicate `CreatureDestroyed`
+    /// event so occurrence 0 vs occurrence 1 rebasing is directly observable;
+    /// Death Frenzy ("Whenever a creature dies this turn, you gain 1 life.") is
+    /// the nearest printed repeating death watcher, exercised through public game
+    /// actions in `trigger_batch_after_sba::sba_death_with_exile_return_fires_death_frenzy_once_behind_legend_choice`.
     #[test]
     fn sba_choice_preserves_full_buffer_occurrence_for_repeating_delayed_triggers() {
         let setup = |seed: u64| -> (GameState, ObjectId, ObjectId, GameEvent) {
