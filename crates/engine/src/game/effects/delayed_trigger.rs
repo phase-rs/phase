@@ -248,7 +248,15 @@ pub fn resolve(
     // preference above stays for payloads that merely inherit a referent
     // (`ParentTarget`) instead of naming the set.
     let tracked_set_id = if uses_tracked_set {
-        if matches!(
+        if let Some(id) = effect_def
+            .effect
+            .zone_move_tracked_set_id()
+            .filter(|id| id.0 != 0)
+        {
+            // CR 706.3b + CR 603.7c: a captured result-table operand keeps
+            // the creating resolution's population through replacement choices.
+            Some(id)
+        } else if matches!(
             &*effect_def.effect,
             Effect::ChangeZone {
                 target: TargetFilter::SelfRef,

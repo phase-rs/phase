@@ -10504,6 +10504,44 @@ fn bind_linked_exile_returns_on_line(
     }
 }
 
+/// CR 706.3b + CR 608.2c: every result starts with the same preceding
+/// exile. A producer in a result supersedes it on that result's line alone.
+pub(crate) fn refresh_die_row_exile_demand(
+    def: &mut AbilityDefinition,
+    entering_exile: bool,
+    inside_row: bool,
+) {
+    if !stays_on_resolution_line(def) || def.reads_return_result.is_some() {
+        return;
+    }
+    if let Effect::RollDie { results, .. } = def.effect.as_mut() {
+        for row in results {
+            refresh_die_row_exile_demand(&mut row.effect, entering_exile, true);
+        }
+    }
+    if inside_row && entering_exile {
+        if let Effect::CreateDelayedTrigger {
+            effect,
+            uses_tracked_set: false,
+            ..
+        } = def.effect.as_ref()
+        {
+            if effect.effect.zone_move_tracked_set_id()
+                == Some(crate::types::identifiers::TrackedSetId(0))
+            {
+                def.effect.refresh_delayed_creation_demand(Some(
+                    crate::types::identifiers::TrackedSetId(0),
+                ));
+            }
+        }
+    }
+    if let Some(next) = def.sub_ability.as_deref_mut() {
+        let after = def.effect.publishes_exiled_cause_at_resolution()
+            || (entering_exile && !def.effect.publishes_direct_tracked_set());
+        refresh_die_row_exile_demand(next, after, inside_row);
+    }
+}
+
 /// CR 607.2a: settle one definition's mark against its chain's prior publishers and the
 /// host that holds it. The rewrite applies only while the return still has the shape the
 /// clause lowered to (the sentinel on a `Bounce`, `ChangeZone` or `ChangeZoneAll`); a

@@ -1,4 +1,5 @@
 # These rows are the final 'broken' verdicts from a two-pass model census, not human review. Of 3,208 final-broken faces, 3,160 were judged broken in both passes, 47 changed from unsure to broken, and one had a failed first pass followed by a broken verdict (census summary).
+# Labeled manual rows supplement that historical census with observed runtime failures.
 # Source-evidence limitations: approximately 82.6% confirmation in the associated
 # check and approximately 6% undercount; not a claim of present-day engine accuracy.
 # Clauses contain census-cited clause text, not necessarily current Oracle sentences.
@@ -1229,6 +1230,8 @@ face = [
   { key = "labro bot", class = "dropped_qualifier", clauses = ["When this creature enters, return target host card or card with augment from your graveyard to your hand."] },
   { key = "labyrinth raptor", class = "dropped_qualifier", clauses = ["Whenever a creature you control with menace becomes blocked, defending player sacrifices a creature of their choice that's blocking it."] },
   { key = "ladies' knight", class = "condition_wrong", clauses = ["Spells cast by players wearing at least one item of women's clothing cost {1} less to cast."] },
+  # Manual #8862: the seed-15 Lae'zel's Acrobatics integration fixture offers only one of two exiled cards.
+  { key = "lae'zel's acrobatics", class = "wrong_count", clauses = ["10—20 | Return those cards to the battlefield under their owner's control, then exile them again."] },
   { key = "lae'zel, vlaakith's champion", class = "dropped_qualifier", clauses = ["If you would put one or more counters on a creature or planeswalker you control or on yourself, put that many plus one of each of those kinds of counters on that permanent or player instead."] },
   { key = "lake silencio", class = "wrong_object", clauses = ["If a creature dealt damage this way would die this turn, exile it instead."] },
   { key = "lancers en-kor", class = "wrong_duration", clauses = ["{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead."] },

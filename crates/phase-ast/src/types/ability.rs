@@ -33354,6 +33354,21 @@ impl Effect {
             || body.delayed_body_reads_creating_set(contextual)
     }
 
+    /// The whole population named by a movement instruction.
+    pub fn zone_move_tracked_set_id(&self) -> Option<TrackedSetId> {
+        match self {
+            Self::ChangeZone {
+                target: TargetFilter::TrackedSet { id },
+                ..
+            }
+            | Self::ChangeZoneAll {
+                target: TargetFilter::TrackedSet { id },
+                ..
+            } => Some(*id),
+            _ => None,
+        }
+    }
+
     /// Whether this instruction supplies the affected objects for a later anaphor.
     pub fn publishes_direct_tracked_set(&self) -> bool {
         self.publishes_exiled_cause_at_resolution()
