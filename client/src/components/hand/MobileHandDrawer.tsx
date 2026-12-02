@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo } from "react";
+import { memo, useCallback, useEffect, useId, useMemo } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -33,6 +33,7 @@ interface MobileHandDrawerProps {
 
 export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDrawerProps) {
   const { t } = useTranslation(["game", "common"]);
+  const titleId = useId();
   const isOpen = useUiStore((s) => s.mobileHandOpen);
   const setOpen = useUiStore((s) => s.setMobileHandOpen);
   const playerId = usePerspectivePlayerId();
@@ -161,7 +162,12 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
             onPointerDown={() => setOpen(false)}
           />
 
+          {/* Covers the board until closed, so it is a modal dialog; that also
+              keeps Enter/Space on its controls instead of the game shortcuts. */}
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
             className="fixed inset-x-0 top-0 bottom-0 z-[91] flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
             style={{
               paddingTop: "env(safe-area-inset-top)",
@@ -182,7 +188,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
           >
             <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-white/80">
+                <span id={titleId} className="text-sm font-semibold text-white/80">
                   {t("hand.handTitle", { count: handCardIds.length })}
                 </span>
                 <button

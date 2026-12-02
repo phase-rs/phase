@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { Trans, useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
@@ -50,6 +50,7 @@ interface EngineLostSnapshot {
 export function EngineLostModal() {
   const { t } = useTranslation(["game", "common"]);
   const navigate = useNavigate();
+  const titleId = useId();
   const [snapshot, setSnapshot] = useState<EngineLostSnapshot | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -175,10 +176,15 @@ export function EngineLostModal() {
       data-engine-lost-reason={reason}
     >
       <div className="absolute inset-0 bg-black/80" />
-      <div className="relative z-10 max-w-lg rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-rose-700/60">
+      <div
+        className="relative z-10 max-w-lg rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-rose-700/60"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
         {isPanic ? (
           <>
-            <h2 className="mb-3 text-xl font-bold text-white">
+            <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
               {t("engineLost.crashTitle")}
             </h2>
             <p className="mb-4 text-sm text-gray-300">
@@ -194,7 +200,7 @@ export function EngineLostModal() {
           </>
         ) : isTimeout ? (
           <>
-            <h2 className="mb-3 text-xl font-bold text-white">
+            <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
               {t("engineLost.timeoutTitle")}
             </h2>
             <p className="mb-4 text-sm text-gray-300">
@@ -203,7 +209,7 @@ export function EngineLostModal() {
           </>
         ) : (
           <>
-            <h2 className="mb-3 text-xl font-bold text-white">
+            <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
               {t("engineLost.connectionTitle")}
             </h2>
             <p className="mb-4 text-sm text-gray-300">

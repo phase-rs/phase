@@ -3,6 +3,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -2584,6 +2585,7 @@ function MulliganPanel({
   // mulligan modal out of the way to see the table — identical collapse
   // muscle-memory to engine dialogs, via the shared slide math + tab components.
   const { peeked, togglePeek, setPeeked, isNarrow, slideTransform } = useModalPeek();
+  const titleId = useId();
 
   return (
     <>
@@ -2600,8 +2602,12 @@ function MulliganPanel({
         {/* Grow with the card row so a whole hand shows without scrolling when
             the viewport fits it; never narrower than 72rem (or the viewport),
             never wider than the viewport (the row scrolls again below that). */}
+        {/* A non-modal dialog, so useKeyboardShortcuts leaves Enter/Space to
+            the panel's controls; no aria-modal because it can be peeked away. */}
         <motion.div
           className="card-scale-reset pointer-events-auto relative z-10 w-fit min-w-[min(100%,72rem)] max-w-full"
+          role="dialog"
+          aria-labelledby={titleId}
           initial={{ opacity: 0, y: 18, scale: 0.98 }}
           animate={{ opacity: 1, scale: 1, ...slideTransform }}
           transition={{ duration: 0.24, ease: "easeOut" }}
@@ -2611,7 +2617,7 @@ function MulliganPanel({
               <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500">
                 {eyebrow}
               </div>
-              <h2 className="font-semibold text-white">
+              <h2 id={titleId} className="font-semibold text-white">
                 {title}
               </h2>
               <p className="modal-subtitle max-w-2xl text-slate-400">

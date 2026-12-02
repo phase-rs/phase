@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
 interface CardDataMissingModalProps {
@@ -6,11 +7,17 @@ interface CardDataMissingModalProps {
 
 export function CardDataMissingModal({ onContinue }: CardDataMissingModalProps) {
   const { t } = useTranslation("game");
+  const titleId = useId();
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/70" />
-      <div className="relative z-10 max-w-md rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-gray-700">
-        <h2 className="mb-3 text-xl font-bold text-white">
+      <div
+        className="relative z-10 max-w-md rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-gray-700"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
+        <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
           {t("cardDataMissing.title")}
         </h2>
         <p className="mb-4 text-sm text-gray-300">
