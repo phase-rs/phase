@@ -8,6 +8,7 @@ import {
   SET_AUTO_PASS,
   renderWithShortcuts,
   setShortcutGameState,
+  pressActivationKeysAfterBackdropClick,
   snapshotShortcutEnvironment,
 } from "../../../test/helpers/shortcutBoundaryHarness.tsx";
 import { UnhandledWaitingForModal } from "../UnhandledWaitingForModal.tsx";
@@ -139,5 +140,21 @@ describe("UnhandledWaitingForModal global activation boundary", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Outside shortcuts" }), { key: "Enter" });
 
     expect(dispatchActionMock.mock.calls).toEqual([[SET_AUTO_PASS]]);
+  });
+
+  // A stray click on the backdrop must not leave focus on the page, where the
+  // next Enter or Space would reach the game's shortcuts behind the dialog.
+  it("ignores a backdrop click and keeps the next Enter and Space from the game", async () => {
+    const user = userEvent.setup();
+    const onExit = await mountUnhandled();
+    const copy = screen.getByRole("button", { name: "Copy diagnostic" });
+    await waitFor(() => expect(copy).toHaveFocus());
+
+    await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
+
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(storeDispatch).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+    expect(copy).toHaveFocus();
   });
 });

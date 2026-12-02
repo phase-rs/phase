@@ -194,7 +194,13 @@ export function EngineLostModal() {
           data-engine-lost-reason={reason}
           onKeyDown={onKeyDown}
         >
-          <div className="absolute inset-0 bg-black/80" />
+          {/* The backdrop has no action. Keep a press on it from moving focus
+              out of the dialog to the page, where Enter and Space would reach
+              the game's shortcuts. */}
+          <div
+            className="absolute inset-0 bg-black/80"
+            onMouseDown={(event) => event.preventDefault()}
+          />
           <div
             ref={dialogRef}
             className="relative z-10 max-w-lg rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-rose-700/60"

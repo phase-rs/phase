@@ -12,6 +12,7 @@ import {
   SET_AUTO_PASS,
   renderWithShortcuts,
   setShortcutGameState,
+  pressActivationKeysAfterBackdropClick,
   snapshotShortcutEnvironment,
 } from "../../../test/helpers/shortcutBoundaryHarness.tsx";
 import { EngineLostModal } from "../EngineLostModal.tsx";
@@ -168,5 +169,21 @@ describe("EngineLostModal global activation boundary", () => {
 
     expect(dispatchActionMock.mock.calls).toEqual([[action]]);
     expect(screen.getByRole("button", { name: "Continue waiting" })).toBeInTheDocument();
+  });
+
+  // A stray click on the backdrop must not leave focus on the page, where the
+  // next Enter or Space would reach the game's shortcuts behind the dialog.
+  it("ignores a backdrop click on the lost-engine prompt and keeps the next Enter and Space from the game", async () => {
+    const user = userEvent.setup();
+    await mountModal(() => notifyEngineLost("submitAction"));
+    const reload = screen.getByRole("button", { name: "Reload" });
+    expect(reload).toHaveFocus();
+
+    await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
+
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(storeDispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Engine connection lost" })).toBeInTheDocument();
+    expect(reload).toHaveFocus();
   });
 });

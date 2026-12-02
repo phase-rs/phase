@@ -11,6 +11,7 @@ import {
   SET_AUTO_PASS,
   renderWithShortcuts,
   setShortcutGameState,
+  pressActivationKeysAfterBackdropClick,
   snapshotShortcutEnvironment,
 } from "../../../test/helpers/shortcutBoundaryHarness.tsx";
 import { CardDataMissingModal } from "../CardDataMissingModal.tsx";
@@ -123,5 +124,24 @@ describe("CardDataMissingModal global activation boundary", () => {
     fireEvent.keyDown(outside, { key });
 
     expect(dispatchActionMock.mock.calls).toEqual([[action]]);
+  });
+
+  // A stray click on the backdrop must not leave focus on the page, where the
+  // next Enter or Space would reach the game's shortcuts behind the dialog.
+  // The parent here keeps the notice open after onContinue, so the keys that
+  // follow the click still have the notice in front of the game.
+  it("continues on a backdrop click and keeps the next Enter and Space from the game", async () => {
+    const user = userEvent.setup();
+    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build(), storeDispatch);
+    const onContinue = vi.fn();
+    renderWithShortcuts(<CardDataMissingModal onContinue={onContinue} />);
+    await act(() => new Promise<number>(requestAnimationFrame));
+
+    await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
+
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(storeDispatch).not.toHaveBeenCalled();
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Close Card Data Missing" })).toHaveFocus();
   });
 });

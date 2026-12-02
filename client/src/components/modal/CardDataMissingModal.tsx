@@ -8,11 +8,12 @@ interface CardDataMissingModalProps {
 }
 
 export function CardDataMissingModal({ onContinue }: CardDataMissingModalProps) {
-  const { t } = useTranslation("game");
+  const { t } = useTranslation(["game", "common"]);
   const titleId = useId();
   const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const continueRef = useRef<HTMLButtonElement>(null);
+  const title = t("cardDataMissing.title");
   return (
     <FocusScope
       active
@@ -27,7 +28,12 @@ export function CardDataMissingModal({ onContinue }: CardDataMissingModalProps) 
           className="fixed inset-0 z-50 flex items-center justify-center"
           onKeyDown={onKeyDown}
         >
-          <div className="absolute inset-0 bg-black/70" />
+          <button
+            type="button"
+            className="absolute inset-0 bg-black/70"
+            onClick={onContinue}
+            aria-label={t("common:actions.closeNamed", { name: title })}
+          />
           <div
             ref={dialogRef}
             className="relative z-10 max-w-md rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-gray-700"
@@ -37,7 +43,7 @@ export function CardDataMissingModal({ onContinue }: CardDataMissingModalProps) 
             tabIndex={-1}
           >
             <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
-              {t("cardDataMissing.title")}
+              {title}
             </h2>
             <p className="mb-4 text-sm text-gray-300">
               <Trans

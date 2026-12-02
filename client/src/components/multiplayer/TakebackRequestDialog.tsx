@@ -24,7 +24,8 @@ interface TakebackRequestDialogProps {
  * when the parent observes `TakebackResolved` and sets `isOpen` to false.
  * Focus moves in and stays in the dialog while it is open. It starts on the
  * choice that leaves the game as it is (Cancel for the requester, Decline for
- * everyone else), which Escape also picks, so a stray key never rewinds a turn.
+ * everyone else), which Escape and a backdrop click also pick, so a stray key
+ * never rewinds a turn.
  */
 export function TakebackRequestDialog({
   isOpen,
@@ -34,18 +35,22 @@ export function TakebackRequestDialog({
   onDecline,
   onCancel,
 }: TakebackRequestDialogProps) {
-  const { t } = useTranslation("multiplayer");
+  const { t } = useTranslation(["multiplayer", "common"]);
   const titleId = useId();
   const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const keepGameRef = useRef<HTMLButtonElement>(null);
+  const keepGame = isOwnRequest ? onCancel : onDecline;
+  const title = isOwnRequest
+    ? t("takebackDialog.ownTitle")
+    : t("takebackDialog.requestedTitle", { name: requesterName });
   return (
     <FocusScope
       active={isOpen}
       containerRef={dialogRef}
       ownerRef={overlayRef}
       initialFocusRef={keepGameRef}
-      onEscape={isOwnRequest ? onCancel : onDecline}
+      onEscape={keepGame}
     >
       {({ onKeyDown }) => (
         <AnimatePresence>
@@ -55,11 +60,14 @@ export function TakebackRequestDialog({
               className="fixed inset-0 z-50 flex items-center justify-center"
               onKeyDown={onKeyDown}
             >
-              <motion.div
+              <motion.button
+                type="button"
                 className="absolute inset-0 bg-black/70"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
+                onClick={keepGame}
+                aria-label={t("common:actions.closeNamed", { name: title })}
               />
               <motion.div
                 ref={dialogRef}
@@ -76,7 +84,7 @@ export function TakebackRequestDialog({
                 {isOwnRequest ? (
                   <>
                     <h2 id={titleId} className="mb-2 text-xl font-bold text-white">
-                      {t("takebackDialog.ownTitle")}
+                      {title}
                     </h2>
                     <p className="mb-6 text-sm text-gray-400">{t("takebackDialog.ownMessage")}</p>
                     <div className="flex justify-center gap-3">
@@ -92,7 +100,7 @@ export function TakebackRequestDialog({
                 ) : (
                   <>
                     <h2 id={titleId} className="mb-2 text-xl font-bold text-white">
-                      {t("takebackDialog.requestedTitle", { name: requesterName })}
+                      {title}
                     </h2>
                     <p className="mb-6 text-sm text-gray-400">
                       {t("takebackDialog.requestedMessage")}

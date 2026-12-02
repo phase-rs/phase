@@ -9,6 +9,7 @@ import {
   SET_AUTO_PASS,
   renderWithShortcuts,
   setShortcutGameState,
+  pressActivationKeysAfterBackdropClick,
   snapshotShortcutEnvironment,
 } from "../../../test/helpers/shortcutBoundaryHarness.tsx";
 import { TakebackRequestDialog } from "../TakebackRequestDialog.tsx";
@@ -160,5 +161,20 @@ describe("TakebackRequestDialog global activation boundary", () => {
 
     expect(dispatchActionMock.mock.calls).toEqual([[action]]);
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+  });
+
+  // A stray click on the backdrop must not leave focus on the page, where the
+  // next Enter or Space would reach the game's shortcuts behind the dialog.
+  it("declines on a backdrop click and keeps the next Enter and Space from the game", async () => {
+    const user = userEvent.setup();
+    const { handlers } = await mountTakeback(false);
+
+    await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
+
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(storeDispatch).not.toHaveBeenCalled();
+    expect(handlers.onDecline).toHaveBeenCalledTimes(1);
+    expect(handlers.onApprove).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Close Opp requests a takeback" })).toHaveFocus();
   });
 });

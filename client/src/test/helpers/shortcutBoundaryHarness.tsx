@@ -1,4 +1,5 @@
-import { render, renderHook } from "@testing-library/react";
+import { fireEvent, render, renderHook } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { act, type ReactNode } from "react";
 
 import type { GameAction, GameState } from "../../adapter/types";
@@ -38,6 +39,25 @@ export function renderWithShortcuts(ui: ReactNode) {
   );
   const result = render(withOutside(ui));
   return { ...result, rerender: (next: ReactNode) => result.rerender(withOutside(next)) };
+}
+
+/**
+ * Clicks the backdrop behind `dialog`, then presses Enter and Space wherever
+ * that click left focus, as a player would after a stray click. The backdrop is
+ * the dialog's preceding sibling; on surfaces with no dismissal it has no role
+ * to query by. The keys are plain keydowns, so they test whether the game's
+ * shortcuts see them without also activating whatever control holds focus.
+ */
+export async function pressActivationKeysAfterBackdropClick(
+  user: UserEvent,
+  dialog: HTMLElement,
+): Promise<void> {
+  const backdrop = dialog.previousElementSibling;
+  if (!(backdrop instanceof HTMLElement)) throw new Error("dialog has no backdrop before it");
+  await user.click(backdrop);
+  const focused = document.activeElement ?? document.body;
+  fireEvent.keyDown(focused, { key: "Enter" });
+  fireEvent.keyDown(focused, { key: " " });
 }
 
 /**

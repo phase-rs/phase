@@ -9,6 +9,7 @@ import {
   SET_AUTO_PASS,
   renderWithShortcuts,
   setShortcutGameState,
+  pressActivationKeysAfterBackdropClick,
   snapshotShortcutEnvironment,
 } from "../../../test/helpers/shortcutBoundaryHarness.tsx";
 import { DisconnectChoiceDialog } from "../DisconnectChoiceDialog.tsx";
@@ -146,5 +147,21 @@ describe("DisconnectChoiceDialog global activation boundary", () => {
 
     expect(dispatchActionMock.mock.calls).toEqual([[action]]);
     expect(screen.getByRole("button", { name: "Pause and wait" })).toBeInTheDocument();
+  });
+
+  // A stray click on the backdrop must not leave focus on the page, where the
+  // next Enter or Space would reach the game's shortcuts behind the dialog.
+  it("dismisses on a backdrop click and keeps the next Enter and Space from the game", async () => {
+    const user = userEvent.setup();
+    const { handlers } = await mountDisconnect();
+
+    await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
+
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(storeDispatch).not.toHaveBeenCalled();
+    expect(handlers.onDismiss).toHaveBeenCalledTimes(1);
+    expect(handlers.onPauseAndWait).not.toHaveBeenCalled();
+    expect(handlers.onContinueWithout).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Close Opp disconnected" })).toHaveFocus();
   });
 });

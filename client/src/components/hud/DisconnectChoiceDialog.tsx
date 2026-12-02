@@ -36,7 +36,8 @@ interface DisconnectChoiceDialogProps {
  * them" while the dialog is up. The parent unmounts (sets `isOpen=false`)
  * when the player reconnects, dismissing the dialog naturally. Focus moves in
  * and stays in the dialog while it is open, starting on "Pause and wait";
- * Escape dismisses it the way expiry does, waiting without conceding.
+ * Escape or a backdrop click dismisses it the way expiry does, waiting
+ * without conceding.
  */
 export function DisconnectChoiceDialog({
   isOpen,
@@ -46,11 +47,12 @@ export function DisconnectChoiceDialog({
   onContinueWithout,
   onDismiss,
 }: DisconnectChoiceDialogProps) {
-  const { t } = useTranslation("game");
+  const { t } = useTranslation(["game", "common"]);
   const titleId = useId();
   const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const pauseRef = useRef<HTMLButtonElement>(null);
+  const title = t("disconnectDialog.title", { name: playerLabel });
   const [secondsRemaining, setSecondsRemaining] = useState(
     Math.ceil(gracePeriodMs / 1000),
   );
@@ -90,11 +92,14 @@ export function DisconnectChoiceDialog({
               className="fixed inset-0 z-50 flex items-center justify-center"
               onKeyDown={onKeyDown}
             >
-              <motion.div
+              <motion.button
+                type="button"
                 className="absolute inset-0 bg-black/70"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
+                onClick={onDismiss}
+                aria-label={t("common:actions.closeNamed", { name: title })}
               />
               <motion.div
                 ref={dialogRef}
@@ -109,7 +114,7 @@ export function DisconnectChoiceDialog({
                 transition={{ type: "spring", stiffness: 300, damping: 25 }}
               >
                 <h2 id={titleId} className="mb-2 text-xl font-bold text-white">
-                  {t("disconnectDialog.title", { name: playerLabel })}
+                  {title}
                 </h2>
                 <p className="mb-6 text-sm text-gray-400">
                   <Trans
