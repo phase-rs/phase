@@ -2860,18 +2860,29 @@ fn answer_player_is_live(state: &GameState, target: Option<&TargetRef>) -> bool 
     }
 }
 
-/// CR 115.1 + CR 601.2c: a flat assignment starts a target declaration; it
-/// cannot replace answers already made, including repaired answers now in the
-/// prefix. CR 603.3d: the same declaration procedure applies to triggers.
+/// CR 115.1 + CR 601.2c: A flat list cannot replace an announced answer or
+/// an answer held for repair. CR 603.3d: Triggers follow the same procedure.
+/// A fresh prompt can already contain an auto-skipped optional slot (CR 115.6:
+/// zero targets allowed) or an auto-filled binder, as in the five Childhood
+/// Barn bulk-selection tests in `galadriels_dismissal_kicked_phasing.rs`.
 pub(super) fn require_pristine_target_selection(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
     selection: &TargetSelectionProgress,
 ) -> Result<(), EngineError> {
-    if selection.repair.is_some() || !selection.selected_slots.is_empty() {
-        return Err(EngineError::InvalidAction(
-            "An in-progress target announcement must be answered one slot at a time".to_string(),
-        ));
+    if selection.repair.is_none() {
+        let fresh = begin_target_selection_for_ability(state, ability, target_slots, constraints)?;
+        if selection.current_slot == fresh.current_slot
+            && selection.selected_slots == fresh.selected_slots
+        {
+            return Ok(());
+        }
     }
-    Ok(())
+    Err(EngineError::InvalidAction(
+        "An in-progress target announcement must be answered one slot at a time".to_string(),
+    ))
 }
 
 /// CR 601.2c + CR 115.3: a hole reopens its own declaration, not a later,

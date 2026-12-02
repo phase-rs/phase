@@ -394,7 +394,13 @@ pub(crate) fn handle_select_targets(
             selection,
             ..
         } => {
-            require_pristine_target_selection(selection)?;
+            require_pristine_target_selection(
+                state,
+                &pending_cast.ability,
+                target_slots,
+                &pending_cast.target_constraints,
+                selection,
+            )?;
             // CR 601.2c + CR 115.1: when any slot is announced by a player other
             // than the controller ("of an opponent's choice"), the bulk SelectTargets
             // action (which submits every slot at once on the controller's behalf)

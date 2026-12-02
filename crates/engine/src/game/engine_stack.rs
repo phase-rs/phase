@@ -235,14 +235,10 @@ pub(super) fn handle_trigger_target_selection_select_targets(
     targets: Vec<TargetRef>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    require_pristine_target_selection(selection)?;
-    restamp_pending_die_result(state);
     let Some(pending) = state.pending_trigger.as_ref() else {
         return Err(EngineError::InvalidAction("No pending trigger".to_string()));
     };
-    let mut ability = pending.ability.clone();
-    // Read the firing batch's subject count out of `pending` before any mutation
-    // of `state`, so the shared borrow of `state.pending_trigger` ends here.
+    // Read the firing batch before pushing its context into `state`.
     let pending_trigger_event = pending.trigger_event.clone();
     let pending_trigger_events = if state.pending_trigger_event_batch.is_empty() {
         pending_trigger_event.iter().cloned().collect::<Vec<_>>()
@@ -254,10 +250,10 @@ pub(super) fn handle_trigger_target_selection_select_targets(
     // where X is the number milled this way") is fixed when the ability is put on
     // the stack and does not change. Re-stamp the full firing event context into
     // resolution scope so target legality recomputation sees the same event player
-    // and subject count as the original prompt. This must wrap BOTH validation and
-    // assignment: each recomputes `target_slot_specs`. Save/restore (not a bare
-    // stamp) because trigger context is resolution-local and must not leak into the
-    // next action. Mirrors the choose-target walk and the auto-target path's
+    // and subject count as the original prompt. Wrap the pristine check,
+    // validation, and assignment: each can recompute `target_slot_specs`.
+    // Restore the resolution-local trigger context even on rejection. This
+    // mirrors the choose-target walk and the auto-target path's
     // push/restore_trigger_event_context in triggers.rs.
     let context_snapshot = super::triggers::push_trigger_event_context(
         state,
@@ -265,18 +261,35 @@ pub(super) fn handle_trigger_target_selection_select_targets(
         &pending_trigger_events,
         pending_match_count,
     );
-    let select_result = match validate_selected_targets_for_ability(
-        state,
-        &ability,
-        target_slots,
-        &targets,
-        target_constraints,
-    ) {
-        Ok(()) => assign_targets_in_chain(state, &mut ability, &targets),
-        Err(e) => Err(e),
-    };
+    // The pristine check can depend on the die result too. Keep the restamp
+    // inside the snapshot until the submission has passed all checks.
+    restamp_pending_die_result(state);
+    let select_result = (|| {
+        let pending = state
+            .pending_trigger
+            .as_ref()
+            .expect("pushing the event context preserves the pending trigger");
+        require_pristine_target_selection(
+            state,
+            &pending.ability,
+            target_slots,
+            target_constraints,
+            selection,
+        )?;
+        validate_selected_targets_for_ability(
+            state,
+            &pending.ability,
+            target_slots,
+            &targets,
+            target_constraints,
+        )?;
+        let mut ability = pending.ability.clone();
+        assign_targets_in_chain(state, &mut ability, &targets)?;
+        Ok::<_, EngineError>(ability)
+    })();
     super::triggers::restore_trigger_event_context(state, context_snapshot);
-    select_result?;
+    let ability = select_result?;
+    restamp_pending_die_result(state);
     // CR 603.3d: Consume the pending trigger only after the fallible assignment
     // succeeds. `apply()` does not roll back on Err and `sync_waiting_for` never
     // runs after an Err, so taking the trigger before assignment would strand
