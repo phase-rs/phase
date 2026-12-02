@@ -673,14 +673,24 @@ mod tests {
     use super::*;
     use crate::game::deck_loading::load_deck_into_state;
     use crate::game::deck_loading::PlayerDeckPayload;
-    use crate::game::engine::{apply_as_current, start_game, start_game_winner_plays_first};
+    use crate::game::derived_views::ClientGameStateRef;
+    use crate::game::engine::{
+        apply, apply_as_current, start_game, start_game_skip_mulligan,
+        start_game_winner_plays_first, start_game_with_starting_player,
+    };
+    use crate::game::stickers::{available_sticker_candidates, sticker_registration};
+    use crate::test_support::shared_card_db;
     use crate::types::ability::ControlWindow;
-    use crate::types::actions::GameAction;
+    use crate::types::actions::{GameAction, MulliganChoice};
     use crate::types::card::CardFace;
     use crate::types::card_type::{CardType, CoreType, Supertype};
     use crate::types::format::FormatConfig;
-    use crate::types::game_state::{ActivePlayerControl, PersistedGameState, ScheduledTurnControl};
+    use crate::types::game_state::{
+        ActivePlayerControl, CompanionDeclaration, PersistedGameState, ScheduledTurnControl,
+    };
     use crate::types::mana::ManaCost;
+    use crate::types::stickers::StickerKind;
+    use std::collections::BTreeSet;
 
     fn basic_land(name: &str) -> CardFace {
         CardFace {
@@ -1558,6 +1568,9 @@ mod tests {
                 ..Default::default()
             },
         );
+        start_game_with_starting_player(&mut state, PlayerId(0));
+        // Exercise reconstruction of all seats using the existing three-seat Bo3 fixture.
+        state.match_config.match_type = MatchType::Bo3;
         state
     }
 
@@ -1585,56 +1598,526 @@ mod tests {
         assert_eq!(state.match_phase, MatchPhase::InGame);
     }
 
+    fn printed_entry(name: &str, count: u32) -> DeckEntry {
+        DeckEntry {
+            card: shared_card_db().get_face_by_name(name).unwrap().clone(),
+            count,
+        }
+    }
+
+    fn sticker_deck(land: &str, count: u32, sticker_sheets: Vec<String>) -> PlayerDeckPayload {
+        PlayerDeckPayload {
+            main_deck: vec![printed_entry(land, count)],
+            sticker_sheets,
+            ..Default::default()
+        }
+    }
+
+    fn restore_setup(state: &GameState) -> GameState {
+        let mut captured = state.clone();
+        captured.capture_rng_word_pos();
+        serde_json::from_value::<PersistedGameState>(
+            serde_json::to_value(PersistedGameState::capture(captured)).unwrap(),
+        )
+        .unwrap()
+        .into_game_state()
+        .unwrap()
+    }
+
+    fn active_sheets(state: &GameState) -> Vec<Vec<String>> {
+        state
+            .players
+            .iter()
+            .map(|p| p.sticker_sheets.clone())
+            .collect()
+    }
+
     #[test]
     fn bo3_constructed_retains_ten_registered_sheets_across_games() {
-        let sheets: Vec<String> = SUPPLEMENTARY_SEATS
-            .iter()
-            .flat_map(|(_, _, _, sheets)| *sheets)
-            .chain(["Sticky Kavu Daredevil"])
-            .map(str::to_owned)
-            .collect();
-        let deck = |name: &str| {
-            let mut land = entry(name, 60);
-            land.card.card_type.supertypes = vec![Supertype::Basic];
-            land.card.card_type.subtypes = vec![name.to_string()];
-            PlayerDeckPayload {
-                main_deck: vec![land],
-                ..Default::default()
-            }
-        };
-        let mut state = GameState::new(FormatConfig::standard(), 2, 7);
-        state.match_config.match_type = MatchType::Bo3;
-        load_deck_into_state(
-            &mut state,
-            &DeckPayload {
-                player: PlayerDeckPayload {
-                    sticker_sheets: sheets.clone(),
-                    ..deck("Plains")
+        let sheets = sticker_registration(0, 10);
+        let play = |seed| {
+            let mut state = GameState::new(FormatConfig::standard(), 2, seed);
+            state.match_config.match_type = MatchType::Bo3;
+            load_deck_into_state(
+                &mut state,
+                &DeckPayload {
+                    player: sticker_deck("Plains", 60, sheets.clone()),
+                    opponent: sticker_deck("Island", 60, vec![]),
+                    ..Default::default()
                 },
-                opponent: deck("Island"),
-                ..Default::default()
-            },
-        );
-        let check_registration = |state: &GameState| {
+            );
             assert_eq!(
                 state.deck_pools[0].registered_sticker_sheets.as_deref(),
                 Some(&sheets)
             );
-            let active = &state.players[0].sticker_sheets;
-            assert_eq!(active.len(), 3);
-            assert!(active.iter().all(|name| sheets.contains(name)));
-            assert!(state.players[1].sticker_sheets.is_empty());
+            assert!(state.players[0].sticker_sheets.is_empty());
+            start_game_with_starting_player(&mut state, PlayerId(0));
+            let selection = |state: &GameState| {
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::MulliganDecision { .. }
+                ));
+                assert_eq!(
+                    state.deck_pools[0].registered_sticker_sheets.as_deref(),
+                    Some(&sheets)
+                );
+                assert_eq!(
+                    deck_payload_from_current_pools(state)
+                        .unwrap()
+                        .player
+                        .sticker_sheets,
+                    sheets
+                );
+                let active = &state.players[0].sticker_sheets;
+                assert_eq!(active.iter().collect::<BTreeSet<_>>().len(), 3);
+                assert!(active.iter().all(|name| sheets.contains(name)));
+                assert!(state.players[1].sticker_sheets.is_empty());
+                (active.clone(), state.rng.get_word_pos())
+            };
+            let first = selection(&state);
+            submit_supplementary_match_sideboards(&mut state, 2, 60);
+            (first, selection(&state))
         };
-        check_registration(&state);
-        assert_eq!(
-            deck_payload_from_current_pools(&state)
-                .unwrap()
-                .player
-                .sticker_sheets,
-            sheets
+        let mut memberships = BTreeSet::new();
+        let mut redrew = false;
+        for seed in 0..4 {
+            let (first, second) = play(seed);
+            assert_eq!(play(seed), (first.clone(), second.clone()));
+            memberships.insert(first.0.iter().cloned().collect::<BTreeSet<_>>());
+            redrew |= second.0.iter().any(|name| !first.0.contains(name));
+        }
+        assert!(redrew && memberships.len() > 1);
+    }
+
+    #[test]
+    fn contest_withholds_registrations_until_the_sheet_step_for_every_seat() {
+        let first = sticker_registration(0, 12);
+        let second = sticker_registration(12, 12);
+        for registered_seat in [0, 1] {
+            let setup = |register: bool| {
+                let deck = |seat, name, sheets: &[String]| {
+                    sticker_deck(
+                        name,
+                        60,
+                        if register && (seat == registered_seat || seat == 2) {
+                            sheets.to_vec()
+                        } else {
+                            vec![]
+                        },
+                    )
+                };
+                let mut state = GameState::new(FormatConfig::standard(), 3, 9);
+                load_deck_into_state(
+                    &mut state,
+                    &DeckPayload {
+                        player: deck(0, "Plains", &first),
+                        opponent: deck(1, "Island", &first),
+                        ai_decks: vec![deck(2, "Forest", &second)],
+                        ..Default::default()
+                    },
+                );
+                state
+            };
+            let mut state = setup(true);
+            let mut control = setup(false);
+            assert_eq!(state.rng.outcome_draws(), control.rng.outcome_draws());
+            assert!(state.players.iter().all(|p| p.sticker_sheets.is_empty()));
+            assert!(available_sticker_candidates(
+                &state,
+                PlayerId(2),
+                Some(StickerKind::Name),
+                Some(0),
+                false
+            )
+            .is_empty());
+            assert_eq!(
+                start_game(&mut state).events,
+                start_game(&mut control).events
+            );
+            assert_eq!(state.waiting_for, control.waiting_for);
+            assert_eq!(state.rng.get_word_pos(), control.rng.get_word_pos());
+            let WaitingFor::ChooseStartingPlayer { player, .. } = state.waiting_for else {
+                panic!("contest")
+            };
+            let starter = PlayerId((player.0 + 1) % 3);
+            for viewer in [None, Some(PlayerId((1 - registered_seat) as u8))] {
+                let public =
+                    serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+                for seat in [registered_seat, 2] {
+                    assert!(public["state"]["deck_pools"][seat]
+                        .get("registered_sticker_sheets")
+                        .is_none());
+                }
+            }
+            let mut restored = restore_setup(&state);
+            for candidate in [&mut state, &mut restored, &mut control] {
+                apply(
+                    candidate,
+                    player,
+                    GameAction::ChooseStartingPlayer { player: starter },
+                )
+                .unwrap();
+            }
+            assert_eq!(state.current_starting_player, starter);
+            assert_eq!(state.waiting_for, restored.waiting_for);
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::MulliganDecision { .. }
+            ));
+            assert_eq!(state.rng.get_word_pos(), restored.rng.get_word_pos());
+            assert_eq!(active_sheets(&state), active_sheets(&restored));
+            assert_eq!(state.rng.outcome_draws(), control.rng.outcome_draws() + 2);
+            assert!(!state.players[1 - registered_seat].library.is_empty());
+            for (seat, pool) in [(registered_seat, &first), (2, &second)] {
+                let active = &state.players[seat].sticker_sheets;
+                let candidates: BTreeSet<_> = available_sticker_candidates(
+                    &state,
+                    PlayerId(seat as u8),
+                    Some(StickerKind::Name),
+                    Some(0),
+                    false,
+                )
+                .into_iter()
+                .map(|s| s.sticker.locator().sheet.clone())
+                .collect();
+                assert_eq!(candidates.len(), 3);
+                assert_eq!(candidates, active.iter().cloned().collect());
+                assert!(active.iter().all(|s| pool.contains(s)));
+                let viewer = Some(PlayerId((1 - registered_seat) as u8));
+                for viewer in [None, viewer] {
+                    let public =
+                        serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+                    assert_eq!(
+                        public["state"]["deck_pools"][seat]["registered_sticker_sheets"],
+                        serde_json::json!(pool)
+                    );
+                    assert_eq!(
+                        public["state"]["players"][seat]["sticker_sheets"],
+                        serde_json::json!(active)
+                    );
+                }
+            }
+            assert!([(registered_seat, &first), (2, &second)]
+                .into_iter()
+                .any(|(i, pool)| state.players[i]
+                    .sticker_sheets
+                    .iter()
+                    .any(|s| !pool[..3].contains(s))));
+        }
+    }
+
+    #[test]
+    fn pregame_bypasses_select_only_participating_registrations() {
+        for skip_mulligan in [true, false] {
+            let run = |names| {
+                let mut state = GameState::new(FormatConfig::standard(), 2, 11);
+                let deck = |land, sheets| {
+                    if skip_mulligan {
+                        sticker_deck(land, 60, sheets)
+                    } else {
+                        PlayerDeckPayload {
+                            sticker_sheets: sheets,
+                            ..Default::default()
+                        }
+                    }
+                };
+                load_deck_into_state(
+                    &mut state,
+                    &DeckPayload {
+                        player: deck("Plains", names),
+                        opponent: deck("Island", vec![]),
+                        ..Default::default()
+                    },
+                );
+                if skip_mulligan {
+                    start_game_skip_mulligan(&mut state);
+                } else {
+                    start_game_with_starting_player(&mut state, PlayerId(1));
+                }
+                assert_eq!(
+                    state.current_starting_player,
+                    PlayerId(if skip_mulligan { 0 } else { 1 })
+                );
+                assert!(state.turn_number >= 1);
+                state
+            };
+            let registration = sticker_registration(0, 12);
+            let state = run(registration.clone());
+            assert_eq!(
+                state.rng.outcome_draws(),
+                run(vec![]).rng.outcome_draws() + 1
+            );
+            assert_eq!(
+                state.players[0]
+                    .sticker_sheets
+                    .iter()
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                3
+            );
+            assert!(state.players[0]
+                .sticker_sheets
+                .iter()
+                .all(|s| registration.contains(s)));
+        }
+    }
+
+    #[test]
+    fn limited_sheet_choices_preserve_physical_copies_without_rng() {
+        let sheets = sticker_registration(0, 2);
+        let picks = vec![
+            sheets[0].to_lowercase(),
+            sheets[0].clone(),
+            sheets[1].clone(),
+        ];
+        for format in [FormatConfig::limited(), FormatConfig::commander_draft()] {
+            let run = |names| {
+                let mut state = GameState::new(format.clone(), 2, 19);
+                load_deck_into_state(
+                    &mut state,
+                    &DeckPayload {
+                        player: sticker_deck("Plains", 60, names),
+                        opponent: sticker_deck("Island", 60, vec![]),
+                        ..Default::default()
+                    },
+                );
+                assert!(state.players[0].sticker_sheets.is_empty());
+                start_game_with_starting_player(&mut state, PlayerId(0));
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::MulliganDecision { .. }
+                ));
+                assert!(!state.players[0].library.is_empty());
+                state
+            };
+            let selected = run(picks.clone());
+            let blank = run(vec![]);
+            assert_eq!(
+                selected.players[0].sticker_sheets,
+                [sheets[0].clone(), sheets[0].clone(), sheets[1].clone()]
+            );
+            assert_eq!(selected.rng.get_word_pos(), blank.rng.get_word_pos());
+            assert_eq!(selected.rng.outcome_draws(), blank.rng.outcome_draws());
+        }
+    }
+
+    #[test]
+    fn companion_reveals_and_saved_prompts_select_constructed_sheets_once() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 37);
+        let deck = |name, offset| PlayerDeckPayload {
+            sideboard: vec![printed_entry("Lurrus of the Dream-Den", 1)],
+            ..sticker_deck(name, 60, sticker_registration(offset, 12))
+        };
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: deck("Plains", 0),
+                opponent: deck("Island", 12),
+                ..Default::default()
+            },
         );
-        submit_supplementary_match_sideboards(&mut state, 2, 60);
-        check_registration(&state);
+        state.match_config.match_type = MatchType::Bo3;
+        start_game_with_starting_player(&mut state, PlayerId(1));
+        let mut ended = state.clone();
+        apply(
+            &mut ended,
+            PlayerId(1),
+            GameAction::Concede {
+                player_id: PlayerId(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(ended.match_phase, MatchPhase::BetweenGames);
+        assert_eq!(ended.rng.outcome_draws(), state.rng.outcome_draws());
+        assert!(ended.players.iter().all(|p| p.sticker_sheets.is_empty()));
+
+        for seat in [1, 0] {
+            let WaitingFor::CompanionReveal {
+                player,
+                ref eligible_companions,
+            } = state.waiting_for
+            else {
+                panic!("companion offer")
+            };
+            assert_eq!(player, PlayerId(seat));
+            assert_eq!(eligible_companions[0].name, "Lurrus of the Dream-Den");
+            let choice = if seat == 1 {
+                CompanionDeclaration::Reveal(eligible_companions[0].clone())
+            } else {
+                CompanionDeclaration::Decline
+            };
+            let public = serde_json::to_value(ClientGameStateRef::wrap(&state, None)).unwrap();
+            assert!(state.players.iter().all(|p| p.sticker_sheets.is_empty()));
+            assert!(public["state"]["deck_pools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|pool| pool.get("registered_sticker_sheets").is_none()));
+            let mut restored = restore_setup(&state);
+            let before = state.rng.outcome_draws();
+            for candidate in [&mut state, &mut restored] {
+                apply(
+                    candidate,
+                    player,
+                    GameAction::DeclareCompanion {
+                        choice: choice.clone(),
+                    },
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                state.rng.outcome_draws() - before,
+                if seat == 0 { 2 } else { 0 }
+            );
+            assert_eq!(state.rng.get_word_pos(), restored.rng.get_word_pos());
+            assert_eq!(active_sheets(&state), active_sheets(&restored));
+            assert_eq!(state.waiting_for, restored.waiting_for);
+        }
+        assert!(state.players[1].companion.is_some());
+        assert!(state.players[0].companion.is_none());
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+        let selected = active_sheets(&state);
+        assert!(selected.iter().all(|s| s.len() == 3));
+        let mut restored = restore_setup(&state);
+        for candidate in [&mut state, &mut restored] {
+            apply(
+                candidate,
+                PlayerId(0),
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            )
+            .unwrap();
+            assert_eq!(active_sheets(candidate), selected);
+        }
+        assert_eq!(state.rng.get_word_pos(), restored.rng.get_word_pos());
+        assert_eq!(state.waiting_for, restored.waiting_for);
+    }
+
+    #[test]
+    fn departed_companion_chooser_has_no_sheet_draw() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 17);
+        let deck = |name, offset| sticker_deck(name, 60, sticker_registration(offset, 12));
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: PlayerDeckPayload {
+                    sideboard: vec![printed_entry("Lurrus of the Dream-Den", 1)],
+                    ..deck("Plains", 0)
+                },
+                opponent: deck("Island", 12),
+                ai_decks: vec![deck("Forest", 24)],
+                ..Default::default()
+            },
+        );
+        start_game_with_starting_player(&mut state, PlayerId(0));
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::CompanionReveal {
+                player: PlayerId(0),
+                ..
+            }
+        ));
+        let before = state.rng.outcome_draws();
+        apply(
+            &mut state,
+            PlayerId(0),
+            GameAction::Concede {
+                player_id: PlayerId(0),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+        assert_eq!(state.rng.outcome_draws(), before + 2);
+        assert!(state.players[0].is_eliminated && state.players[0].sticker_sheets.is_empty());
+        assert!(state.players[1..]
+            .iter()
+            .all(|p| p.sticker_sheets.len() == 3));
+    }
+
+    #[test]
+    fn agenda_decisions_and_departure_keep_revealed_sheets() {
+        let mut state = GameState::new(FormatConfig::limited_with_command_zone(), 3, 13);
+        let deck = |name, offset| PlayerDeckPayload {
+            commander: vec![printed_entry("Brago's Favor", 1)],
+            ..sticker_deck(name, 40, sticker_registration(offset, 3))
+        };
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: deck("Plains", 0),
+                opponent: deck("Island", 3),
+                ai_decks: vec![deck("Forest", 6)],
+                ..Default::default()
+            },
+        );
+        state.all_card_names = vec!["Plains".to_owned()].into();
+        start_game_with_starting_player(&mut state, PlayerId(0));
+        let selections = active_sheets(&state);
+        assert!(selections.iter().all(|s| s.len() == 3));
+        let before = state.rng.outcome_draws();
+        for index in 0..3 {
+            let WaitingFor::SecretAgendaChoice { player, .. } = state.waiting_for else {
+                panic!("agenda {index}")
+            };
+            let action = if index == 1 {
+                GameAction::Concede { player_id: player }
+            } else {
+                GameAction::ChooseSecretAgendaNames {
+                    names: vec!["Plains".to_owned()],
+                }
+            };
+            apply(&mut state, player, action).unwrap();
+            assert_eq!(state.rng.outcome_draws(), before);
+            for seat in state.players.iter().filter(|p| !p.is_eliminated) {
+                assert_eq!(seat.sticker_sheets, selections[seat.id.0 as usize]);
+            }
+        }
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+    }
+
+    #[test]
+    fn constructed_restart_preserves_unknown_pool_without_spending_a_draw() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 41);
+        state.match_config.match_type = MatchType::Bo3;
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: sticker_deck("Plains", 60, sticker_registration(0, 12)),
+                opponent: sticker_deck("Island", 60, sticker_registration(12, 12)),
+                ..Default::default()
+            },
+        );
+        start_game_with_starting_player(&mut state, PlayerId(0));
+        state.deck_pools[0].registered_sticker_sheets = None;
+        state.players[0].sticker_sheets = vec![
+            "playable delusionary hydra".into(),
+            "Historic insert".into(),
+        ];
+        let historical = state.players[0].sticker_sheets.clone();
+        let mut control = state.clone();
+        control.players[0].sticker_sheets.clear();
+        for candidate in [&mut state, &mut control] {
+            submit_supplementary_match_sideboards(candidate, 2, 60);
+            assert!(candidate.deck_pools[0].registered_sticker_sheets.is_none());
+            assert_eq!(candidate.players[1].sticker_sheets.len(), 3);
+            assert_eq!(candidate.rng.outcome_draws(), 1);
+        }
+        assert_eq!(state.players[0].sticker_sheets, historical);
+        assert_eq!(state.rng.get_word_pos(), control.rng.get_word_pos());
+        assert_eq!(
+            state.players[1].sticker_sheets,
+            control.players[1].sticker_sheets
+        );
     }
 
     #[test]

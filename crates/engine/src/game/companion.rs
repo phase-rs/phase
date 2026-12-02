@@ -587,12 +587,7 @@ pub(super) fn companion_reveals_or_agenda(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> WaitingFor {
-    check_all_companion_reveals(state).unwrap_or_else(|| {
-        // CR 100.4b + CR 702.139a: no reveal is offered, so the window closes
-        // now and any unrevealed Limited designation returns to the sideboard.
-        close_companion_reveals(state);
-        super::conspiracy::agenda_choices_or_mulligan(state, events)
-    })
+    check_all_companion_reveals(state).unwrap_or_else(|| finish_companion_step(state, events))
 }
 
 /// CR 702.139a: Move past `current_player` to the next living player's
@@ -624,9 +619,14 @@ pub(super) fn advance_companion_reveal(
         }
     }
 
-    // All players done — close the reveal window (CR 100.4b + CR 702.139a),
-    // then proceed to the conspiracy agenda step, then mulligans.
+    finish_companion_step(state, events)
+}
+
+// CR 103.2b + CR 103.2d + CR 103.2e: sheets are selected after the last
+// companion decision and before the first conspiracy decision.
+fn finish_companion_step(state: &mut GameState, events: &mut Vec<GameEvent>) -> WaitingFor {
     close_companion_reveals(state);
+    super::stickers::select_pregame_sticker_sheets(state);
     super::conspiracy::agenda_choices_or_mulligan(state, events)
 }
 

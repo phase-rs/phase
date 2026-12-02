@@ -2212,6 +2212,14 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
     {
         let player = PlayerId(seat as u8);
         let previous = registration.previous_pool(player);
+        if let Some(seat) = state.players.iter_mut().find(|seat| seat.id == player) {
+            if previous.is_some_and(|pool| pool.registered_sticker_sheets.is_none()) {
+                // Older matches retained only the exact active selection.
+                seat.sticker_sheets.clone_from(&deck.sticker_sheets);
+            } else {
+                seat.sticker_sheets.clear();
+            }
+        }
         let (sideboard, companion) =
             allocate_companion_and_sideboard(&deck.sideboard, &deck.companion);
         let main = Arc::new(main_deck_for(deck));
@@ -2390,24 +2398,6 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
     for (i, ai_deck) in creation_payload.ai_decks.iter().enumerate() {
         load_player_contraption_deck(state, ai_deck, PlayerId((2 + i) as u8));
     }
-    crate::game::stickers::set_player_sticker_sheets(
-        state,
-        PlayerId(0),
-        &creation_payload.player.sticker_sheets,
-    );
-    crate::game::stickers::set_player_sticker_sheets(
-        state,
-        PlayerId(1),
-        &creation_payload.opponent.sticker_sheets,
-    );
-    for (i, ai_deck) in creation_payload.ai_decks.iter().enumerate() {
-        crate::game::stickers::set_player_sticker_sheets(
-            state,
-            PlayerId((2 + i) as u8),
-            &ai_deck.sticker_sheets,
-        );
-    }
-
     if state.format_config.format == crate::types::format::GameFormat::Oathbreaker {
         // Oathbreaker RC: Place signature spells in the command zone at game start.
         for (seat, deck) in std::iter::once(&creation_payload.player)
