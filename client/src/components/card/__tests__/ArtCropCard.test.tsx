@@ -613,7 +613,7 @@ it("applies the foil only to the completed owner crop and clears when the back c
   const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
   const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
   const src = `https://cards.scryfall.io/art_crop/front/3/9/${printingId}.jpg?1783915632`;
-  const printing = { set_code: "cmm", collector_number: "286", finish: { foil: "standard" } } as const;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
   const object: GameObject = {
     ...transformedPermanent(), transformed: false, back_face: null, name: "Eternal Witness",
     printed_ref: { oracle_id: oracleId, face_name: "Eternal Witness" }, printing,

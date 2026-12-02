@@ -341,7 +341,7 @@ it("qualifies the selected exact rung, clears at the same URL for nonfoil, and r
   const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
   const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
   const small = src.replace("/normal/", "/small/");
-  const standard: CardPrinting = { set_code: "cmm", collector_number: "286", finish: { foil: "standard" } };
+  const standard: CardPrinting = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } };
   const image = { src, isLoading: false, isRotated: false, isFlip: false };
   const setPrinting = (printing: CardPrinting) => mockUseCardImage.mockReturnValue({
     ...image,
@@ -365,7 +365,7 @@ it("qualifies the selected exact rung, clears at the same URL for nonfoil, and r
   fireEvent.load(node);
   expect(foil()).toBe("standard");
 
-  const nonfoil = { ...standard, finish: "nonfoil" } as const;
+  const nonfoil = { ...standard, resolved_finish: "nonfoil" } as const;
   setPrinting(nonfoil);
   rerender(card(nonfoil));
   expect(screen.getByRole("img", { name: "Eternal Witness" })).toBe(node);
@@ -374,7 +374,7 @@ it("qualifies the selected exact rung, clears at the same URL for nonfoil, and r
   rerender(card(standard));
   expect(foil()).toBe("standard");
 
-  const etched = { ...standard, finish: "etched" } as const;
+  const etched = { ...standard, resolved_finish: "etched" } as const;
   setPrinting(etched);
   rerender(card(etched));
   expect(screen.getByRole("img", { name: "Eternal Witness" })).toBe(node);

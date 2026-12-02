@@ -929,7 +929,7 @@ describe("CardPreview attack target flag", () => {
 it("retires the exact NEO 34 front before independently loading the back", () => {
   const oracleId = "9d9b52b2-2edc-4f7f-a8d9-e024b1398847";
   const printingId = "a11a33ae-e7fa-4bd4-8cd8-3a3239a29bcc";
-  const printing = { set_code: "neo", collector_number: "34", finish: { foil: "standard" } } as const;
+  const printing = { set_code: "neo", collector_number: "34", resolved_finish: { foil: "standard" } } as const;
   const frontName = "The Restoration of Eiganjo";
   const backName = "Architect of Restoration";
   const url = (side: string) => `https://cards.scryfall.io/normal/${side}/a/1/${printingId}.jpg?1783923920`;
@@ -985,7 +985,7 @@ it.each(["modal", "compact"] as const)("paints the admitted face in the mobile %
   const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
   const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
   const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
-  const printing = { set_code: "cmm", collector_number: "286", finish: { foil: "standard" } } as const;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
   const object = battlefieldObject({ name, printing, printed_ref: { oracle_id: oracleId, face_name: name } });
   useGameStore.setState({ gameState: gameStateWithObject(object) });
   const mock = vi.mocked(useCardImage);

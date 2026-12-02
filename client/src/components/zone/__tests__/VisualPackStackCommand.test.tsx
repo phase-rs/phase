@@ -329,9 +329,9 @@ describe("visual-pack stack and command surfaces", () => {
 it("checks each stack, dock, and command image independently before showing its foil", () => {
   function project(
     object: GameObject, id: string, oracle: string, set_code: string, collector_number: string,
-    finish: CardPrinting["finish"], rung: "normal" | "art_crop" = "normal", query?: string,
+    resolved_finish: CardPrinting["resolved_finish"], rung: "normal" | "art_crop" = "normal", query?: string,
   ) {
-    const printing = { set_code, collector_number, finish };
+    const printing = { set_code, collector_number, resolved_finish };
     const printed_ref = { oracle_id: oracle, face_name: object.name };
     const src = `https://cards.scryfall.io/${rung}/front/${id[0]}/${id[1]}/${id}.jpg${query ? `?${query}` : ""}`;
     imageMock.results.set(object.name, {

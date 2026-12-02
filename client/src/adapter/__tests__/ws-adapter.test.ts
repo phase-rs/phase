@@ -11682,6 +11682,10 @@ function exactFoilUrl(index: number, back: boolean) {
   return `https://cards.scryfall.io/normal/${back ? "back" : "front"}/${row.path}/${row.id}.jpg?${row.query}`;
 }
 
+function resolvedFinish(expected: "standard" | "surge" | null): CardPrinting["resolved_finish"] {
+  return expected === null ? "nonfoil" : { foil: expected };
+}
+
 function projectedFoils() {
   // Use the same displayed name on both NEO faces to isolate the grouping
   // key's face identity from its existing name and characteristics.
@@ -11692,8 +11696,10 @@ function projectedFoils() {
   ] as const;
   return specs.map(([index, face, finish, expected], offset) => {
     const row = foilCatalog[index];
+    // The engine projects `resolved_finish` from the retained raw value.
     const printing: CardPrinting = {
-      set_code: row.set, collector_number: row.collector, ...(finish === undefined ? {} : { finish }),
+      set_code: row.set, collector_number: row.collector,
+      ...(finish === undefined ? {} : { finish, resolved_finish: resolvedFinish(expected) }),
     };
     return {
       expected, url: exactFoilUrl(index, face === 1),

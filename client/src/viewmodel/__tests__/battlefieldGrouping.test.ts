@@ -856,16 +856,17 @@ describe("owner-printing battlefield identity", () => {
 it("groups the same Eternal Witness printing by its canonical displayed finish when owner art is enabled", () => {
   const row = { set_code: "cmm", collector_number: "286" };
   const copies = [
-    row, { ...row, finish: "nonfoil" }, { ...row, finish: { foil: 7 } },
-    { ...row, finish: { foil: "standard" } }, { ...row, finish: { foil: "future-treatment" } },
-    { ...row, finish: null }, { ...row, finish: ["surge"] }, { ...row, finish: "surge" },
-    { ...row, finish: { foil: "surge", extra: true } },
+    row,
+    { ...row, finish: { foil: "surge" }, resolved_finish: "nonfoil" as const },
+    { ...row, finish: { foil: 7 }, resolved_finish: "nonfoil" as const },
+    { ...row, finish: { foil: "standard" }, resolved_finish: { foil: "standard" } as const },
+    { ...row, finish: { foil: "future-treatment" }, resolved_finish: { foil: "standard" } as const },
   ].map((printing, index) => makeGameObject({
     id: index + 1, name: "Eternal Witness",
     printed_ref: { oracle_id: "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c", face_name: "Eternal Witness" },
     printing,
   }));
   const ids = (enabled: boolean) => groupByName(copies, undefined, undefined, undefined, enabled).map((group) => group.ids);
-  expect(ids(true)).toEqual([[1, 2, 3, 6, 7, 8, 9], [4, 5]]);
+  expect(ids(true)).toEqual([[1, 2, 3], [4, 5]]);
   expect(ids(false)).toEqual([copies.map(({ id }) => id)]);
 });

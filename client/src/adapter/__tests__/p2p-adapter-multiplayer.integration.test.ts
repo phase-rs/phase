@@ -200,8 +200,12 @@ it("delivers assigned art through fresh setup, live updates and reconnect", asyn
   }
 }, 30_000);
 
-it.each(["over-limit positional", "positional", "named"] as const)(
-  "checks %s guest printings before host start", async (shape) => {
+const guestPrintingCases = (["positional outer", "positional inner", "named"] as const).flatMap((shape) => [
+  { shape, admission: "fresh join", rejectFirst: false },
+  { shape, admission: "replacement after refusal", rejectFirst: true },
+]);
+
+it.each(guestPrintingCases)("checks $shape guest printings on $admission", async ({ shape, rejectFirst }) => {
   vi.stubGlobal("Worker", class {
     constructor() { throw new Error("force the production main-thread fallback"); }
   });
@@ -223,38 +227,36 @@ it.each(["over-limit positional", "positional", "named"] as const)(
   host.onEvent((event) => { if (event.type === "roomFull") joined(); });
   let refusedGuest: P2PGuestAdapter | undefined;
   let validGuest: P2PGuestAdapter | undefined;
-  const guestDeck = (printing: unknown) => ({
-    player: { ...opponent, main_deck: Array<string>(7).fill("Forest"), printings: [
-      { section: "main_deck", name: "Forest", count: 7, printing },
-    ] },
-  });
+  const guestDeck = (finish: unknown) => {
+    const pair = ["m21", "273", finish];
+    const named = { set_code: "m21", collector_number: "273", finish };
+    const row = shape === "positional outer"
+      ? ["main_deck", "Forest", 7, pair]
+      : { section: "main_deck", name: "Forest", count: 7, printing: shape === "positional inner" ? pair : named };
+    return { player: { ...opponent, main_deck: Array<string>(7).fill("Forest"), printings: [row] } };
+  };
   try {
     await host.initialize();
-    if (shape === "over-limit positional") {
+    if (rejectFirst) {
       const rejected = connectPair(accept);
-      refusedGuest = new P2PGuestAdapter(
-        guestDeck(["m21", "273", "a".repeat(255)]), peer, peer.id, rejected.guest,
-      );
+      refusedGuest = new P2PGuestAdapter(guestDeck("a".repeat(255)), peer, peer.id, rejected.guest);
       await refusedGuest.initialize();
       const rejectedStart = refusedGuest.initializeGame().catch((error: unknown) => error);
       await vi.waitFor(async () => {
         expect(await rejected.host.getSentMessages()).toContainEqual(expect.objectContaining({
-          type: "kick", reason: expect.stringContaining(".printing.finish"),
+          type: "kick", reason: expect.stringContaining(".printing.finish must be at most 256 compact JSON bytes"),
         }));
       });
       expect(joined).not.toHaveBeenCalled();
       expect(host.getPlayerSlots()[1].kind.type).toBe("WaitingHuman");
       expect(initHost).not.toHaveBeenCalled();
-      expect(String(await rejectedStart)).toContain(".printing.finish");
+      expect(String(await rejectedStart)).toContain(".printing.finish must be at most 256 compact JSON bytes");
     }
 
     const accepted = connectPair(accept);
-    const finish = shape !== "named" ? { foil: "standard" } : { foil: "surge" };
-    const input = shape !== "named"
-      ? ["m21", "273", { foil: "future-treatment" }]
-      : { set_code: "m21", collector_number: "273", finish };
+    const finish = { foil: "standard" };
     const admitted = { set_code: "m21", collector_number: "273", finish };
-    validGuest = new P2PGuestAdapter(guestDeck(input), peer, peer.id, accepted.guest);
+    validGuest = new P2PGuestAdapter(guestDeck({ foil: "future-treatment" }), peer, peer.id, accepted.guest);
     await validGuest.initialize();
     await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
     await host.initializeGame();
@@ -276,7 +278,7 @@ it.each(["over-limit positional", "positional", "named"] as const)(
       const state = await validGuest!.getState();
       const cards = state.players[1].hand.map((id) => state.objects[id]);
       expect(cards).toHaveLength(7);
-      expect(cards[0]).toMatchObject({ owner: 1, name: "Forest", printing: admitted });
+      expect(cards[0]).toMatchObject({ owner: 1, name: "Forest", printing: { ...admitted, resolved_finish: finish } });
     });
   } finally {
     validGuest?.dispose();

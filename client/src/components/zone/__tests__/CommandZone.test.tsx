@@ -652,8 +652,8 @@ it("partitions identical Garruk emblems by finish and waits for the finished sou
   admitCatalog();
   const sourcePrinting: CardPrinting = { set_code: "eld", collector_number: "191" };
   const emblems = [
-    { ...sourcePrinting, finish: { foil: "standard" } as const },
-    { ...sourcePrinting, finish: "nonfoil" as const },
+    { ...sourcePrinting, resolved_finish: { foil: "standard" } as const },
+    { ...sourcePrinting, resolved_finish: "nonfoil" as const },
     sourcePrinting,
   ].map((printing, index) => ({
     ...makeEmblem({ id: 760 + index }),

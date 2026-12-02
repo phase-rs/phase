@@ -16,18 +16,40 @@ use serde_json::{Map, Number, Value};
 use crate::types::card::CardFace;
 
 /// One printing of a card, with its automatic catalog provenance when assigned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CardPrinting {
     pub set_code: String,
     pub collector_number: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub automatic_art_catalog_version: Option<NonZeroU8>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_finish"
-    )]
+    #[serde(default, deserialize_with = "present_finish")]
     pub finish: Option<Value>,
+}
+
+impl Serialize for CardPrinting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct PrintingView<'a> {
+            set_code: &'a str,
+            collector_number: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            automatic_art_catalog_version: Option<NonZeroU8>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            finish: Option<&'a Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            resolved_finish: Option<CardFinish>,
+        }
+
+        let finish = self.finish.as_ref();
+        PrintingView {
+            set_code: &self.set_code,
+            collector_number: &self.collector_number,
+            automatic_art_catalog_version: self.automatic_art_catalog_version,
+            finish,
+            resolved_finish: finish.map(resolve_retained_finish),
+        }
+        .serialize(serializer)
+    }
 }
 
 impl CardPrinting {
@@ -175,18 +197,26 @@ impl SubmittedDeckPrinting {
         ) {
             row.printing.finish = None;
         }
-        let finish = match row.printing.finish.take() {
-            Some(Value::String(value)) if value == "etched" => CardFinish::Etched,
-            Some(Value::Object(fields)) if fields.len() == 1 => match fields.get("foil") {
-                Some(Value::String(value)) if value == "surge" => {
-                    CardFinish::Foil(FoilTreatment::Surge)
-                }
-                Some(Value::String(_)) => CardFinish::Foil(FoilTreatment::Standard),
-                _ => CardFinish::Nonfoil,
-            },
-            _ => CardFinish::Nonfoil,
-        };
+        let finish = row
+            .printing
+            .finish
+            .as_ref()
+            .map_or(CardFinish::Nonfoil, resolve_retained_finish);
         Self { row, finish }
+    }
+}
+
+fn resolve_retained_finish(finish: &Value) -> CardFinish {
+    match finish {
+        Value::String(value) if value == "etched" => CardFinish::Etched,
+        Value::Object(fields) if fields.len() == 1 => match fields.get("foil") {
+            Some(Value::String(value)) if value == "surge" => {
+                CardFinish::Foil(FoilTreatment::Surge)
+            }
+            Some(Value::String(_)) => CardFinish::Foil(FoilTreatment::Standard),
+            _ => CardFinish::Nonfoil,
+        },
+        _ => CardFinish::Nonfoil,
     }
 }
 

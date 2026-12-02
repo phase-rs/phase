@@ -39,13 +39,13 @@ export function automaticArtCatalogVersion(printing: CardPrinting | null | undef
 export type DisplayFinish = "standard" | "etched" | "surge";
 
 export function displayFinish(printing: CardPrinting | null | undefined): DisplayFinish | undefined {
-  const finish = printing?.finish;
-  if (finish === "etched") return "etched";
-  if (!finish || typeof finish !== "object" || Array.isArray(finish)) return undefined;
-  const keys = Reflect.ownKeys(finish);
-  if (keys.length !== 1 || keys[0] !== "foil" || !("foil" in finish)) return undefined;
-  if (typeof finish.foil !== "string") return undefined;
-  return finish.foil === "surge" ? "surge" : "standard";
+  const finish = printing?.resolved_finish;
+  switch (finish) {
+    case "etched": return "etched";
+    case "nonfoil":
+    case undefined: return undefined;
+    default: return finish.foil;
+  }
 }
 
 export function printingComparison(

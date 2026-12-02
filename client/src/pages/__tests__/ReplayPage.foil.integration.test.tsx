@@ -64,25 +64,28 @@ it("shares the route clock across finished battlefield faces reached through the
   const rows = [
     ...[forest, pearl].map((card) => ({ name: card.name, count: 1, section: "main_deck" as const,
       printing: { set_code: card.set, collector_number: card.collector } })),
-    ...[["cmm", "286"], ["cmr", "425"], ["uma", "163"]].map(([set_code, collector_number]) => ({ name, count: 1, section: "main_deck" as const,
+    ...[["cmm", "286"], ["cmr", "425"], ["uma", "163"], ["2x2", "145"]].map(([set_code, collector_number]) => ({ name, count: 1, section: "main_deck" as const,
       printing: { set_code, collector_number } })),
   ];
   const decks = {
     player: {
-      main_deck: ["Forest", pearl.name, name, name, name, ...Array<string>(6).fill("Plains")],
+      main_deck: ["Forest", pearl.name, name, name, name, name, ...Array<string>(5).fill("Plains")],
       sideboard: [], printings: rows,
     },
     opponent: { main_deck: Array<string>(16).fill("Plains"), sideboard: [] },
   };
-  const initial = initialize_game(decks, 22, FORMAT_DEFAULTS.Freeform, null, 2, 0);
+  const initial = initialize_game(decks, 98, FORMAT_DEFAULTS.Freeform, null, 2, 0);
   expect(initial.error).toBeUndefined();
   const opening: GameState = get_game_state().state;
   const printedOpening = opening.players[0].hand.map((id) => opening.objects[id]);
-  for (const row of rows) {
-    expect(printedOpening).toContainEqual(expect.objectContaining({
-      name: row.name, printing: row.printing,
-    }));
-  }
+  // Use distinct input art to identify each copy before replay gives the witnesses identical art.
+  const rowIds = rows.map((row) => {
+    const copies = printedOpening.filter((card) => card.name === row.name
+      && card.printing?.set_code === row.printing.set_code
+      && card.printing?.collector_number === row.printing.collector_number);
+    expect(copies).toHaveLength(1);
+    return copies[0].id;
+  });
   const keep: GameAction = { type: "MulliganDecision", data: { choice: { type: "Keep" } } };
   for (const seat of [0, 1]) {
     expect(get_legal_actions_for_viewer_js(seat).actions).toContainEqual(keep);
@@ -122,11 +125,16 @@ it("shares the route clock across finished battlefield faces reached through the
 
   const recorded = JSON.parse(export_replay_log());
   const live = export_game_state_json();
-  const finishes: unknown[] = [{ foil: "future-treatment" }, "etched", { foil: 7 }, null, undefined];
+  const finishes = [{ foil: "future-treatment" }, "etched", { foil: "standard" },
+    { foil: "future-witness-treatment" }, { foil: 7 }, undefined] as const;
+  const resolved = [{ foil: "standard" }, "etched", { foil: "standard" },
+    { foil: "standard" }, "nonfoil", undefined] as const;
   expect(recorded.header.deck_data.player.printings).toEqual(rows);
   rows.forEach((row, index) => {
-    if (finishes[index] !== undefined) recorded.header.deck_data.player.printings[index].printing.finish = finishes[index];
-    expect(recorded.header.deck_data.player.printings[index].name).toBe(row.name);
+    const input = recorded.header.deck_data.player.printings[index];
+    expect(input.name).toBe(row.name);
+    if (row.name === name) input.printing = { set_code: "cmm", collector_number: "286" };
+    if (finishes[index] !== undefined) input.printing.finish = finishes[index];
   });
 
   const originalPost = self.postMessage;
@@ -191,16 +199,20 @@ it("shares the route clock across finished battlefield faces reached through the
     const state = useGameStore.getState().gameState!;
     expect(state.battlefield).toEqual(expect.arrayContaining([forestId, pearlId, controlId]));
     rows.forEach((row, index) => {
-      const copies = Object.values(state.objects).filter((object) => object.owner === 0 && object.name === row.name
-        && object.printing?.set_code === row.printing.set_code
-        && object.printing?.collector_number === row.printing.collector_number);
-      expect(copies).toHaveLength(1);
-      expect(displayFinish(copies[0].printing)).toBe(["standard", "etched", undefined, undefined, undefined][index]);
-      expect(Object.hasOwn(copies[0].printing!, "finish")).toBe(finishes[index] !== undefined);
-      expect(copies[0].printing?.finish).toEqual(finishes[index]);
+      const object = state.objects[rowIds[index]];
+      const input = recorded.header.deck_data.player.printings[index].printing;
+      expect(object).toMatchObject({ id: rowIds[index], owner: 0, name: row.name, printing: input });
+      expect(Object.hasOwn(object.printing!, "finish")).toBe(finishes[index] !== undefined);
+      expect(Object.hasOwn(object.printing!, "resolved_finish")).toBe(resolved[index] !== undefined);
+      expect(object.printing?.resolved_finish).toEqual(resolved[index]);
+      expect(displayFinish(object.printing)).toBe(["standard", "etched", "standard", "standard", undefined, undefined][index]);
     });
-    expect(groupByName([state.objects[forestId!], state.objects[pearlId!]], undefined, undefined, undefined, true)
-      .map((group) => group.ids)).toEqual([[forestId], [pearlId]]);
+    const witnessIds = rowIds.slice(2);
+    const witnesses = witnessIds.map((id) => state.objects[id]);
+    const groups = (showOwnerPrintings: boolean) =>
+      groupByName(witnesses, undefined, undefined, undefined, showOwnerPrintings).map((group) => group.ids);
+    expect(groups(true)).toEqual([witnessIds.slice(0, 2), witnessIds.slice(2)]);
+    expect(groups(false)).toEqual([witnessIds]);
 
     const smallUrl = (card: typeof forest) => url(card).replace("/normal/", "/small/");
     const node = (id: number | undefined) => container.querySelector<HTMLImageElement>(`[data-object-id="${id}"] img`);

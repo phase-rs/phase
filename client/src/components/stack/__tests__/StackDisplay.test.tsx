@@ -587,13 +587,13 @@ describe("StackDisplay real grouped surfaces", () => {
 
 it("splits mixed CMM 286 stack groups and keeps canonically equal groups together", () => {
   const plain = { set_code: "cmm", collector_number: "286" };
-  const foil: CardPrinting = { ...plain, finish: { foil: "standard" } };
+  const foil: CardPrinting = { ...plain, resolved_finish: { foil: "standard" } };
   const previous = usePreferencesStore.getState().showOwnerPrintings;
   usePreferencesStore.setState({ showOwnerPrintings: true });
   try {
     for (const [printings, expected] of [
       [[plain, foil], [10, 11]],
-      [[plain, { ...plain, finish: "nonfoil" as const }], [10]],
+      [[plain, { ...plain, resolved_finish: "nonfoil" as const }], [10]],
       [[foil, { ...foil }], [10]],
     ] as const) {
       const state = seed({ printings: [...printings], departed: true });

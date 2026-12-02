@@ -14,12 +14,12 @@ const stylesheet = readFileSync(resolve(__dirname, "../cardFoil.css"), "utf8");
 
 function face(
   oracleId: string, printingId: string, set_code: string, collector_number: string,
-  finish: CardPrinting["finish"], path: string, revision: string,
+  resolved_finish: CardPrinting["resolved_finish"], path: string, revision: string,
 ): OwnerImageFace {
   const src = `https://cards.scryfall.io/normal/front/${path}/${printingId}.jpg?${revision}`;
   return {
     generation: printingId, oracleId, printingId, faceIndex: 0,
-    source: { kind: "remote", src }, printing: { set_code, collector_number, finish },
+    source: { kind: "remote", src }, printing: { set_code, collector_number, resolved_finish },
   };
 }
 

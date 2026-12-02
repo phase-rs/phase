@@ -291,7 +291,7 @@ it("gates the drawer face before pickup and the companion face while admitted", 
   const oracleId = "3bc757c1-3adb-4321-8832-8e1cc9e687f7";
   const printingId = "c2c9065c-54e5-473b-b2cd-f2826d92bc17";
   const src = `https://cards.scryfall.io/normal/front/c/2/${printingId}.jpg?1783916788`;
-  const printing = { set_code: "mul", collector_number: "181z", finish: { foil: "standard" } } as const;
+  const printing = { set_code: "mul", collector_number: "181z", resolved_finish: { foil: "standard" } } as const;
   const hand = buildGameObject({
     id: 31, owner: 0, controller: 0, zone: "Hand", name, printing,
     printed_ref: { oracle_id: oracleId, face_name: name },

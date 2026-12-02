@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within, waitFor } 
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import init, {
   clear_game_state, clear_replay_playback, export_game_state_json, export_replay_log,
-  get_game_state, get_legal_actions_for_viewer_js, initialize_game, initialize_multiplayer_host_game, load_card_database,
+  get_filtered_game_state, get_game_state, get_legal_actions_for_viewer_js, initialize_game,
+  initialize_multiplayer_host_game, load_card_database,
   load_replay_for_playback, replay_header_js, replay_seek_js, restore_game_state, set_multiplayer_mode, submit_action,
 } from "@wasm/engine";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
@@ -227,8 +228,17 @@ it("restores raw and trusted finish values on both objects and detached printing
     const id = visible.players[0].hand.find((id) => visible.objects[id].name === witnessName);
     expect(id).toBeDefined();
     const before = export_game_state_json();
-    for (const finish of [{ foil: "future-treatment" }, { foil: 7 }, null, undefined,
-      { foil: "standard" }, "etched", { foil: "surge" }, "a".repeat(255)]) {
+    for (const [finish, resolved] of [
+      [{ foil: "future-treatment" }, { foil: "standard" }],
+      [{ foil: 7 }, "nonfoil"],
+      [null, "nonfoil"],
+      [{ foil: "surge", extension: true }, "nonfoil"],
+      [undefined, undefined],
+      [{ foil: "standard" }, { foil: "standard" }],
+      ["etched", "etched"],
+      [{ foil: "surge" }, { foil: "surge" }],
+      ["a".repeat(255), "nonfoil"],
+    ] as const) {
       for (const envelope of ["raw", "trusted"]) {
         const input = JSON.parse(before);
         const objectPrinting = input.state.objects[id!].printing;
@@ -239,13 +249,21 @@ it("restores raw and trusted finish values on both objects and detached printing
           objectPrinting.finish = finish;
           poolRow.printing.finish = finish;
         }
+        const expected = { ...objectPrinting };
+        if (resolved !== undefined) expected.resolved_finish = resolved;
+        objectPrinting.resolved_finish = resolved === "etched" ? "nonfoil" : "etched";
         clear_game_state();
         restore_game_state(JSON.stringify(envelope === "raw" ? input.state : input));
-        const restored = get_game_state().state as GameState;
+        const restored = get_filtered_game_state(0).state as GameState;
         expect(restored.players[0].hand).toContain(id);
-        expect(restored.objects[id!].printing).toEqual(objectPrinting);
+        expect(restored.objects[id!]).toMatchObject({ id, owner: 0, zone: "Hand", name: witnessName });
+        expect(restored.objects[id!].printing).toEqual(expected);
+        const sibling = get_filtered_game_state(1).state as GameState;
+        expect(sibling.objects[id!]).toMatchObject({ id, owner: 0, zone: "Hand", name: "Hidden Card" });
+        expect(sibling.objects[id!].printing).toBeUndefined();
+        expect(sibling.objects[id!]).not.toHaveProperty("base_printing");
         const exported = JSON.parse(export_game_state_json()).state;
-        expect(exported.objects[id!].printing).toEqual(objectPrinting);
+        expect(exported.objects[id!].printing).toEqual(expected);
         expect(exported.deck_pools.find((pool: { player: number }) => pool.player === 0).printings.rows[0]).toEqual(poolRow);
       }
     }
@@ -501,7 +519,7 @@ it("renders the foil on the loaded opening-hand image of a real paper singleton"
     const state = get_game_state().state as GameState;
     const hand = state.players[0].hand.map((id) => state.objects[id]);
     const card = hand.find((card) => card.name === singletonName)!;
-    expect(card.printing).toEqual(printing);
+    expect(card.printing).toEqual({ ...printing, resolved_finish: printing.finish });
     expect(await getCardPrintings(singletonOracle)).toEqual([]);
 
     useConnectivityStore.setState({ forcedOffline: false });
@@ -554,7 +572,7 @@ it("carries the fixed foil for name-added Huatli XLN 285 into the opening hand w
     expect(initial.error).toBeUndefined();
     const state = get_game_state().state as GameState;
     const card = state.players[0].hand.map((id) => state.objects[id]).find(({ name }) => name === huatliName);
-    expect(card?.printing).toEqual({ set_code: "xln", collector_number: "285", finish: { foil: "standard" } });
+    expect(card?.printing).toEqual({ set_code: "xln", collector_number: "285", finish: { foil: "standard" }, resolved_finish: { foil: "standard" } });
     render(<CardImage cardName={huatliName} {...imageProps(card!)} />);
     await waitFor(() => expect(screen.getByRole("img", { name: huatliName })).toHaveAttribute("src", baselineArt));
   } finally {
@@ -668,19 +686,38 @@ it("projects the unmarked LTR 785 commander as Surge and unmarked opening-hand f
     ]);
 
     const initial = initialize_game({
-      player: deck,
+      player: {
+        ...deck,
+        printings: [
+          ...(deck.printings ?? []).map((row) => row.name === witnessName
+            ? { ...row, printing: { ...row.printing, finish: { foil: 7 } } }
+            : row),
+          printingRow("m21", "272", 4),
+        ],
+      },
       opponent: { main_deck: Array<string>(7).fill("Forest"), sideboard: [], commander: [shelobName] },
     }, 42, FORMAT_DEFAULTS.FreeformCommander, null, 2, 0);
     expect(initial.error).toBeUndefined();
     const state = get_game_state().state as GameState;
-    const hand = state.players[0].hand.map((id) => state.objects[id]);
-    expect(hand.find((card) => card.name === signetName)?.printing).toEqual(standard);
-    expect(hand.find((card) => card.name === medallionName)?.printing).toEqual(etched);
-    expect(hand.find((card) => card.name === witnessName)?.printing).toEqual(nonfoil);
-    const commander = state.command_zone?.map((id) => state.objects[id])
-      .find((card) => card.owner === 0 && card.name === shelobName);
-    expect(commander?.printing).toEqual(surge);
-    expect(commander).toHaveProperty("base_printing", surge);
+    for (const [name, printing] of [
+      [signetName, { ...standard, resolved_finish: standard.finish }],
+      [medallionName, { ...etched, resolved_finish: etched.finish }],
+      [witnessName, nonfoil],
+      ["Forest", printingRow("m21", "272", 4).printing],
+    ] as const) {
+      const id = state.players[0].hand.find((id) => state.objects[id].name === name);
+      expect(id).toBeDefined();
+      expect(state.objects[id!]).toMatchObject({ id, owner: 0, zone: "Hand", name });
+      expect(state.objects[id!].printing).toEqual(printing);
+    }
+    const commanderId = state.command_zone?.find((id) =>
+      state.objects[id].owner === 0 && state.objects[id].name === shelobName);
+    expect(commanderId).toBeDefined();
+    const commander = state.objects[commanderId!];
+    const surgeView = { ...surge, resolved_finish: surge.finish };
+    expect(commander).toMatchObject({
+      id: commanderId, owner: 0, zone: "Command", printing: surgeView, base_printing: surgeView,
+    });
 
     install(shelobPrinting.id, "/shelob-surge.jpg");
     render(<CardImage cardName={shelobName} {...imageProps(commander!)} />);
@@ -998,7 +1035,7 @@ it.each(["menu", "picker"] as const)("requires a Forest art choice before offeri
     }, plain);
     const explicit = { ...printingRow("mdd", "301", 1).printing, finish: { foil: "standard" } };
     expect(submitted.printings).toEqual([{ ...printingRow("mdd", "301", 1), printing: explicit }]);
-    expect((await initializeDeck(submitted)).map((card) => card.printing)).toContainEqual(explicit);
+    expect((await initializeDeck(submitted)).map((card) => card.printing)).toContainEqual({ ...explicit, resolved_finish: explicit.finish });
   }
 });
 
