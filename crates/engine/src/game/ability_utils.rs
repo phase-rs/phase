@@ -43,6 +43,7 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATI
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use rand::seq::IndexedRandom;
+use serde::{Deserialize, Serialize};
 
 use super::engine::EngineError;
 use super::players;
@@ -1784,11 +1785,12 @@ pub enum TargetSelectionAdvance {
 /// distinct objects or players; slots with DIFFERENT ids are separate instances
 /// that may reuse the same object or player ("Destroy target artifact and
 /// target land").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
 struct TargetInstanceId(usize);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TargetSlotSpec {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct TargetSlotSpec {
     filter: TargetFilter,
     optional: bool,
     instance: TargetInstanceId,
@@ -2177,6 +2179,36 @@ pub(crate) fn prompt_actor_for_selection(
         .unwrap_or(default_actor)
 }
 
+/// CR 800.4g + CR 601.2c: an answer already made for its own declaration
+/// while the caster elects a replacement for a choice still owed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnnouncingTargetAnswer {
+    spec: TargetSlotSpec,
+    target: Option<TargetRef>,
+}
+
+pub(super) fn park_announcing_prefix(
+    specs: Vec<TargetSlotSpec>,
+    selected_slots: Vec<Option<TargetRef>>,
+) -> Box<[AnnouncingTargetAnswer]> {
+    debug_assert!(selected_slots.len() <= specs.len());
+    selected_slots
+        .into_iter()
+        .zip(specs)
+        .map(|(target, spec)| AnnouncingTargetAnswer { spec, target })
+        .collect()
+}
+
+pub(super) fn has_departed_target_announcer(
+    state: &GameState,
+    slots: &[TargetSelectionSlot],
+) -> bool {
+    slots.iter().any(|slot| {
+        slot.chooser
+            .is_some_and(|chooser| !players::is_alive(state, chooser))
+    })
+}
+
 /// Batch-local proof for the answered portion of one live announcement.
 pub(super) struct DepartureTargetAnswers {
     ability: ResolvedAbility,
@@ -2307,29 +2339,35 @@ struct TargetDeclarationAddress<'a> {
     instance_position: (TargetInstanceId, usize),
 }
 
-fn target_declaration_addresses(
-    specs: &[TargetSlotSpec],
-) -> impl Iterator<Item = (TargetDeclarationAddress<'_>, &TargetSlotSpec)> {
-    specs.iter().scan((None, 0), |(instance, position), spec| {
-        *position = if *instance == Some(spec.instance) {
-            *position + 1
-        } else {
-            0
-        };
-        *instance = Some(spec.instance);
-        Some((
-            TargetDeclarationAddress {
-                path: &spec.path,
-                instance_position: (spec.instance, *position),
-            },
-            spec,
-        ))
-    })
+fn target_declaration_addresses<'a>(
+    specs: impl IntoIterator<Item = &'a TargetSlotSpec>,
+) -> impl Iterator<Item = (TargetDeclarationAddress<'a>, &'a TargetSlotSpec)> {
+    specs
+        .into_iter()
+        .scan((None, 0), |(instance, position), spec| {
+            *position = if *instance == Some(spec.instance) {
+                *position + 1
+            } else {
+                0
+            };
+            *instance = Some(spec.instance);
+            Some((
+                TargetDeclarationAddress {
+                    path: &spec.path,
+                    instance_position: (spec.instance, *position),
+                },
+                spec,
+            ))
+        })
 }
 
 pub(super) enum RebuiltDepartureTargetSelection {
     Empty,
-    Walk(Vec<TargetSelectionSlot>, TargetSelectionProgress),
+    Walk {
+        slots: Vec<TargetSelectionSlot>,
+        selection: TargetSelectionProgress,
+        checked_specs: Option<Vec<TargetSlotSpec>>,
+    },
 }
 
 /// CR 601.2c + CR 115.3 + CR 800.4a: replay answers only for their original
@@ -2365,16 +2403,26 @@ pub(super) fn rebuild_target_selection_progress(
     if slots.is_empty() {
         return Ok(Some(RebuiltDepartureTargetSelection::Empty));
     }
-    let specs = specs.unwrap_or_else(|| target_slot_specs(state, ability));
+    let unchecked_specs;
+    let walk_specs = if let Some(specs) = &specs {
+        specs
+    } else {
+        unchecked_specs = target_slot_specs(state, ability);
+        &unchecked_specs
+    };
     Ok(rebuild_target_selection_progress_for_slots(
         state,
         ability,
         &slots,
-        &specs,
+        walk_specs,
         constraints,
         answers,
     )?
-    .map(|selection| RebuiltDepartureTargetSelection::Walk(slots, selection)))
+    .map(|selection| RebuiltDepartureTargetSelection::Walk {
+        slots,
+        selection,
+        checked_specs: specs,
+    }))
 }
 
 fn rebuild_target_selection_progress_for_slots(
@@ -2437,6 +2485,68 @@ fn rebuild_target_selection_progress_for_slots(
         Vec::new(),
     )
     .map(Some)
+}
+
+/// CR 601.2c + CR 800.4a + CR 800.4g: after the election, retain the longest
+/// legal prefix at the same declaration addresses on the current board.
+/// Unlike departure reconciliation, never match an answer past a changed slot.
+pub(super) fn replay_announcing_prefix(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    constraints: &[TargetSelectionConstraint],
+    prefix: &[AnnouncingTargetAnswer],
+) -> Result<Option<RebuiltDepartureTargetSelection>, EngineError> {
+    let Some(CheckedTargetSlots { slots, specs }) =
+        checked_departure_target_slots(state, ability, distribute)?
+    else {
+        return Ok(None);
+    };
+    if slots.is_empty() {
+        return Ok(Some(RebuiltDepartureTargetSelection::Empty));
+    }
+
+    let old = target_declaration_addresses(prefix.iter().map(|answer| &answer.spec));
+    let mut len = old
+        .zip(target_declaration_addresses(&specs))
+        .zip(prefix)
+        .take_while(|(((old_address, old_spec), (address, spec)), answer)| {
+            old_address == address
+                && old_spec == spec
+                && match &answer.target {
+                    Some(TargetRef::Player(player)) => {
+                        players::player_exists_for_choice(state, *player)
+                    }
+                    Some(TargetRef::Object(_)) | None => true,
+                }
+        })
+        .count();
+
+    loop {
+        let selected = prefix[..len]
+            .iter()
+            .map(|answer| answer.target.clone())
+            .collect();
+        match build_target_selection_progress_with_specs(
+            state,
+            ability,
+            &specs,
+            &slots,
+            constraints,
+            len,
+            selected,
+        ) {
+            Ok(selection) => {
+                return Ok(Some(RebuiltDepartureTargetSelection::Walk {
+                    slots,
+                    selection,
+                    checked_specs: Some(specs),
+                }));
+            }
+            Err(error) if len == 0 => return Err(error),
+            Err(_) => len -= 1,
+        }
+    }
 }
 
 pub fn auto_select_targets(
@@ -32723,8 +32833,9 @@ mod tests {
         old: &TargetSelectionProgress,
         answers: Option<&DepartureTargetAnswers>,
     ) -> (Vec<TargetSelectionSlot>, TargetSelectionProgress) {
-        let Some(RebuiltDepartureTargetSelection::Walk(slots, selection)) =
-            rebuild_target_selection_progress(state, ability, None, &[], old, answers).unwrap()
+        let Some(RebuiltDepartureTargetSelection::Walk {
+            slots, selection, ..
+        }) = rebuild_target_selection_progress(state, ability, None, &[], old, answers).unwrap()
         else {
             panic!("expected a rebuilt walk");
         };

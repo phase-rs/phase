@@ -22701,6 +22701,7 @@ fn continue_with_prepared(
                     choice_count: choice.count,
                     target_type: choice.target_type,
                     pending_cast: Box::new(pending),
+                    resume_target_prefix: None,
                 });
             }
         }

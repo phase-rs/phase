@@ -377,14 +377,14 @@ pub(crate) fn unambiguous_announcer_replacement(
 /// walk or an unfinished ordinary spell announcement can reopen the election.
 ///
 /// `decided_slots` is the number of leading slots already answered: a group
-/// whose slots are all decided is not re-asked. The copy walk passes its
-/// replayed prefix. Cast reconciliation passes `0` before replay for a singleton
-/// replacement, or after replay when a new election restarts the whole walk.
+/// whose slots are all decided is not re-asked. Copy and spell walks pass
+/// their replayed cursor; a spell's singleton prepass passes `0` before replay.
+/// Returns whether any nomination changed.
 pub(crate) fn reelect_departed_announcers(
     state: &GameState,
     ability: &mut ResolvedAbility,
     decided_slots: usize,
-) -> Result<(), EngineError> {
+) -> Result<bool, EngineError> {
     let baseline = build_target_slots(state, ability)?;
     // A group's slots are the ones whose announcer changes when only that
     // group's announcer is set to the controller (the CR 601.2c default).
@@ -415,7 +415,7 @@ pub(crate) fn reelect_departed_announcers(
         }
     }
     if unanswered.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let replacement = unambiguous_announcer_replacement(state, ability.controller);
     for path in unanswered {
@@ -423,7 +423,7 @@ pub(crate) fn reelect_departed_announcers(
             link.context.announcing_opponent = replacement;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// CR 800.4a + CR 800.4g + CR 601.2c + CR 115.1: reconcile a copy

@@ -1931,8 +1931,7 @@ fn capture_cast_target_answers(state: &GameState) -> Option<PendingCastDeparture
 /// record a singleton replacement before replay. If an unfinished spell walk
 /// still owes a target from a departed announcer and there are multiple
 /// candidates, reopen the controller's election before publishing the walk.
-/// The deferred election has no target progress, so the new walk starts at
-/// slot zero even if replay retained a legal prefix.
+/// Validated answers remain parked with the election until it can resume.
 ///
 /// Preconditions: `waiting_for` is `TargetSelection` and the pending cast's
 /// controller is alive — `abandon_pending_casts` already removed a departing
@@ -1997,8 +1996,13 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         // The only answer would already have completed the original walk.
         // Reopen the declaration even if exactly one legal target survives.
         let slots = vec![slot];
-        ability_utils::begin_target_selection(&slots, &[])
-            .map(|selection| Some(RebuiltDepartureTargetSelection::Walk(slots, selection)))
+        ability_utils::begin_target_selection(&slots, &[]).map(|selection| {
+            Some(RebuiltDepartureTargetSelection::Walk {
+                slots,
+                selection,
+                checked_specs: None,
+            })
+        })
     } else {
         // CR 800.4g: a singleton replacement is known before replay. With
         // multiple candidates, let replay prove an unfinished walk before
@@ -2016,8 +2020,12 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             answers,
         )
     };
-    let (target_slots, selection) = match rebuilt {
-        Ok(Some(RebuiltDepartureTargetSelection::Walk(slots, selection))) => (slots, selection),
+    let (target_slots, selection, checked_specs) = match rebuilt {
+        Ok(Some(RebuiltDepartureTargetSelection::Walk {
+            slots,
+            selection,
+            checked_specs,
+        })) => (slots, selection, checked_specs),
         Ok(Some(RebuiltDepartureTargetSelection::Empty)) => {
             return complete_rebuilt_cast_target_selection(state, &pending_cast, &[], events);
         }
@@ -2083,29 +2091,31 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     // a living chooser at the cursor can precede a departed one.
     let controller = pending_cast.ability.controller;
     if pending_cast.activation_ability_index.is_none()
-        && target_slots[selection.current_slot..].iter().any(|slot| {
-            slot.chooser
-                .is_some_and(|chooser| !players::is_alive(state, chooser))
-        })
+        && ability_utils::has_departed_target_announcer(
+            state,
+            &target_slots[selection.current_slot..],
+        )
         && players::choosable_opponents(state, controller).len() >= 2
-        // The helper clears only the groups whose announcer left and keeps live
-        // nominations. The election restarts from zero, so none of the rebuilt
-        // target answers are carried into it.
+        // Fully answered groups and living nominations stand.
         && super::effects::copy_choice::reelect_departed_announcers(
             state,
             &mut pending_cast.ability,
-            0,
+            selection.current_slot,
         )
         .is_ok()
         && super::casting_costs::next_announcing_opponent_choice(&pending_cast.ability).is_some()
     {
         pending_cast.deferred_target_selection = true;
+        let resume_target_prefix = checked_specs
+            .filter(|_| !selection.selected_slots.is_empty())
+            .map(|specs| ability_utils::park_announcing_prefix(specs, selection.selected_slots));
         // The candidate and unassigned-group guards guarantee the election
         // return, before this routine can build slots or enter payment.
-        state.waiting_for = super::casting_costs::begin_deferred_target_selection(
+        state.waiting_for = super::casting_costs::continue_deferred_target_selection(
             state,
             controller,
             *pending_cast,
+            resume_target_prefix,
             events,
         )
         .expect("a cast with multiple candidates and an unassigned group reopens the election");

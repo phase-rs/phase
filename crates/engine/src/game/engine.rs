@@ -13375,7 +13375,8 @@ fn apply_non_priority_pass_action(
     let parked_combat_damage_answer =
         super::combat_damage::ParkedCombatDamageAnswer::begin(state, events.len());
     // Validate and process action against current WaitingFor
-    let waiting_for = match (&state.waiting_for.clone(), action) {
+    let waiting_for_before = state.waiting_for.clone();
+    let waiting_for = match (&waiting_for_before, action) {
         (
             WaitingFor::Priority { player },
             GameAction::BeginResolveAll {
@@ -15837,10 +15838,7 @@ fn apply_non_priority_pass_action(
         // now routes that slot's chooser to the controller-selected opponent.
         (
             WaitingFor::ChooseAnnouncingOpponent {
-                player,
-                candidates,
-                pending_cast,
-                ..
+                player, candidates, ..
             },
             GameAction::ChooseAnnouncingOpponent { opponent },
         ) => {
@@ -15850,19 +15848,32 @@ fn apply_non_priority_pass_action(
                 )));
             }
             let caster = *player;
-            let chosen = opponent;
-            let mut pending = (**pending_cast).clone();
+            let WaitingFor::ChooseAnnouncingOpponent {
+                pending_cast,
+                resume_target_prefix,
+                ..
+            } = waiting_for_before
+            else {
+                unreachable!("matched the election above");
+            };
+            let mut pending = *pending_cast;
             // CR 601.2c + CR 115.1: Record the announcer for the FIRST still-
             // unassigned "of an opponent's choice" slot group only. Each such
-            // effect is decided independently; `begin_deferred_target_selection`
-            // re-prompts for any remaining groups, so the controller may pick the
+            // effect is decided independently; the continuation re-prompts for
+            // any remaining groups, so the controller may pick the
             // same or different opponents per effect (Volcanic Offering).
-            if !casting_costs::assign_next_announcing_opponent(&mut pending.ability, chosen) {
+            if !casting_costs::assign_next_announcing_opponent(&mut pending.ability, opponent) {
                 return Err(EngineError::InvalidAction(
                     "No opponent-choice effect is awaiting an announcing opponent".to_string(),
                 ));
             }
-            casting_costs::begin_deferred_target_selection(state, caster, pending, &mut events)?
+            casting_costs::continue_deferred_target_selection(
+                state,
+                caster,
+                pending,
+                resume_target_prefix,
+                &mut events,
+            )?
         }
         // CR 601.2 + CR 115.10a: caster chose the opponent for the prompt's purpose.
         (
@@ -19926,7 +19937,9 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
     super::engine_stack::restamp_pending_die_result(state);
     use ability_utils::RebuiltDepartureTargetSelection::{Empty, Walk};
     let (target_slots, selection) = match rebuilt {
-        Ok(Some(Walk(target_slots, selection))) => (target_slots, selection),
+        Ok(Some(Walk {
+            slots, selection, ..
+        })) => (slots, selection),
         Ok(Some(Empty)) => return complete_departed_trigger_target_step(state, &[], events),
         Ok(None) => return true,
         Err(error) => {

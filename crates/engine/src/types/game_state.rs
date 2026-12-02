@@ -25639,6 +25639,9 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_type: Option<crate::types::card_type::CoreType>,
         pending_cast: Box<PendingCast>,
+        /// Checked declarations already answered before a departure reopened the election.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_target_prefix: Option<Box<[crate::game::ability_utils::AnnouncingTargetAnswer]>>,
     },
     /// CR 701.30c: After a clash, each player puts their revealed card on top or
     /// bottom of their library. Choices are made in APNAP order. `remaining` holds
@@ -70852,6 +70855,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             choice_count: 2,
             target_type: Some(crate::types::card_type::CoreType::Land),
             pending_cast: pending.clone(),
+            resume_target_prefix: None,
         };
         assert!(announcing_opponent.pending_cast_ref().is_some());
         assert!(announcing_opponent.has_pending_cast());
