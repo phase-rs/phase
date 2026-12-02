@@ -459,20 +459,15 @@ fn resolve_attachment_members(
     };
 
     for (index, attachment_id) in attachment_ids.iter().copied().enumerate() {
-        // CR 303.4j: If an effect attempts to attach an Aura on the battlefield to an
-        // object it can't legally enchant, the Aura doesn't move. Delegate to the single
-        // COMPLETE legality authority (sba::is_valid_attachment_target) — attachment_illegality
-        // (protection/prohibition) + the Aura's Enchant filter + the zone gate. A bespoke
-        // Enchant-only check would silently miss zone/protection mismatches. Scoped to Aura
-        // attachments so Equipment/Fortification resolution is unchanged.
-        let attacher_is_aura = state
-            .objects
-            .get(&attachment_id)
-            .is_some_and(|obj| obj.card_types.subtypes.iter().any(|s| s == "Aura"));
-        if attacher_is_aura
-            && !crate::game::sba::is_valid_attachment_target(state, attachment_id, target_id)
-        {
-            // CR 303.4j: the aura doesn't move.
+        // CR 701.3b + CR 303.4j: an attachment that can't legally move there, or
+        // that is already attached to it, doesn't move. Reject it before the Attach
+        // is proposed, so no Attached replacement or post-effect runs for it.
+        if !can_move_attachment_to_object(
+            state,
+            attachment_id,
+            target_id,
+            AttachmentAuthority::Stored,
+        ) {
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id,
@@ -2340,6 +2335,32 @@ pub fn attach_to(
     attach_to_with_authority(state, attachment_id, target_id, AttachmentAuthority::Stored)
 }
 
+/// CR 701.3b: A same-host or illegal attach attempt does not move the attachment.
+fn can_move_attachment_to_object(
+    state: &GameState,
+    attachment_id: ObjectId,
+    target_id: ObjectId,
+    authority: AttachmentAuthority<'_>,
+) -> bool {
+    if attachment_current_host(state, attachment_id) == Some(target_id)
+        || !can_attach_to_object_with_authority(state, attachment_id, target_id, authority)
+    {
+        return false;
+    }
+    match authority {
+        AttachmentAuthority::Stored => {
+            crate::game::sba::is_valid_attachment_target(state, attachment_id, target_id)
+        }
+        AttachmentAuthority::Projected(projection) => {
+            // CR 702.5c: the host must match every enchant instance.
+            let ctx =
+                FilterContext::from_source_with_controller(attachment_id, projection.controller);
+            crate::game::keywords::enchant_restrictions(projection)
+                .all(|enchant_filter| matches_target_filter(state, target_id, enchant_filter, &ctx))
+        }
+    }
+}
+
 /// CR 701.3a + CR 701.3b + CR 603.2e: Attach `attachment_id` to `target_id` judged against `authority`,
 /// recording `GameEvent::Unattached` (if moving from a prior host) and `GameEvent::Attached` into `events`.
 /// Returns `true` only on a successful transition to a new host (a same-host re-attach or illegal attach does nothing).
@@ -2350,33 +2371,8 @@ pub(crate) fn attach_to_with_authority_and_events(
     authority: AttachmentAuthority<'_>,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    let attachment_object = state.objects.get(&attachment_id);
-    let prior_host = attachment_object
-        .and_then(|obj| obj.attached_to)
-        .map(target_ref_from_attach_target);
-    // CR 701.3b: Attaching to the object or player it is already attached to does nothing.
-    if prior_host == Some(TargetRef::Object(target_id)) {
+    if !can_move_attachment_to_object(state, attachment_id, target_id, authority) {
         return false;
-    }
-    if !can_attach_to_object_with_authority(state, attachment_id, target_id, authority) {
-        return false;
-    }
-    match authority {
-        AttachmentAuthority::Stored => {
-            if !crate::game::sba::is_valid_attachment_target(state, attachment_id, target_id) {
-                return false;
-            }
-        }
-        AttachmentAuthority::Projected(projection) => {
-            // CR 702.5c: the host must match every enchant instance.
-            let ctx =
-                FilterContext::from_source_with_controller(attachment_id, projection.controller);
-            if !crate::game::keywords::enchant_restrictions(projection)
-                .all(|enchant_filter| matches_target_filter(state, target_id, enchant_filter, &ctx))
-            {
-                return false;
-            }
-        }
     }
     let old_target = attach_to_with_authority(state, attachment_id, target_id, authority);
     if let Some(old_target) = old_target {

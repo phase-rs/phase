@@ -12,7 +12,8 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::keywords::{Keyword, ProtectionTarget};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::proposed_event::ProposedEvent;
 use engine::types::replacements::ReplacementEvent;
@@ -272,6 +273,70 @@ fn choosing_no_equipment_or_only_a_same_host_attachment_creates_no_reflexive() {
 }
 
 #[test]
+fn sanctuary_blade_already_on_thorins_host_keeps_its_protection_color() {
+    let Board {
+        mut scenario,
+        thorin,
+        host,
+        ..
+    } = board(false);
+    scenario.with_mana_pool(
+        P0,
+        std::iter::repeat_n(ManaType::Colorless, 6)
+            .chain([ManaType::Red])
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let sanctuary = equipment(&mut scenario, SANCTUARY_BLADE);
+    let mut runner = scenario.build();
+
+    runner.activate(sanctuary, 0).target_object(host).resolve();
+    let WaitingFor::NamedChoice {
+        player: P0,
+        choice_type: ChoiceType::Color { .. },
+        options,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Sanctuary Blade's equip to prompt for a color, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let blue = options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case("blue"))
+        .expect("blue is a legal choice")
+        .clone();
+    runner
+        .act(GameAction::ChooseOption { choice: blue })
+        .expect("choose protection from blue");
+    assert_finished(&runner);
+    assert_eq!(
+        runner.state().objects[&sanctuary].attached_to,
+        Some(AttachTarget::Object(host))
+    );
+    assert_eq!(
+        runner.state().objects[&sanctuary].current_chosen_color(),
+        Some(ManaColor::Blue)
+    );
+
+    announce_attach(&mut runner, thorin, host, &[sanctuary]);
+
+    // CR 701.3b: A same-host attempt leaves the color choice and stack untouched.
+    assert_finished(&runner);
+    assert_eq!(
+        runner.state().objects[&sanctuary].current_chosen_color(),
+        Some(ManaColor::Blue)
+    );
+    assert!(runner.state().objects[&host]
+        .keywords
+        .contains(&Keyword::Protection(ProtectionTarget::Color(
+            ManaColor::Blue
+        ))));
+}
+
+#[test]
 fn sanctuary_blade_pause_preserves_delivery_with_or_without_a_remaining_no_op() {
     for pause_on_final_member in [false, true] {
         let Board {
@@ -350,8 +415,9 @@ fn replacement_ordering_collects_only_its_own_replay_or_later_member() {
             .id();
         let later = equipment(&mut scenario, SHORT_SWORD);
         let mut runner = scenario.build();
-        let same_host = if success_on_replay { later } else { first };
-        seed_attachment(&mut runner, same_host, host);
+        if success_on_replay {
+            seed_attachment(&mut runner, later, host);
+        }
         announce_attach(&mut runner, thorin, host, &[first, later]);
         assert!(matches!(
             runner.state().waiting_for,
@@ -359,6 +425,10 @@ fn replacement_ordering_collects_only_its_own_replay_or_later_member() {
         ));
         let fresh = if success_on_replay { first } else { later };
         assert_eq!(runner.state().objects[&fresh].attached_to, None);
+        if !success_on_replay {
+            // Simulate the host becoming current after the valid proposal parked.
+            seed_attachment(&mut runner, first, host);
+        }
         let incarnation = runner.state().objects[&fresh].incarnation;
         if foreign_replay {
             // Inject a delivery from a different producer at the replay boundary.
@@ -485,7 +555,6 @@ fn an_unrelated_attach_of_the_same_selected_incarnation_cannot_create_the_reflex
         )
         .id();
     let mut runner = scenario.build();
-    seed_attachment(&mut runner, equipment, host);
     let incarnation = runner.state().objects[&equipment].incarnation;
     announce_attach(&mut runner, thorin, host, &[equipment]);
     let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
@@ -498,6 +567,9 @@ fn an_unrelated_attach_of_the_same_selected_incarnation_cannot_create_the_reflex
         .iter()
         .position(|candidate| candidate.description == description)
         .expect("the competing replacement can move the Equipment");
+    // Make replay a no-op after the valid proposal has parked. The nested move
+    // may deliver the same Equipment, but it belongs to its own operation.
+    seed_attachment(&mut runner, equipment, host);
     runner
         .act(GameAction::ChooseReplacement { index })
         .expect("order the Attached replacement");
