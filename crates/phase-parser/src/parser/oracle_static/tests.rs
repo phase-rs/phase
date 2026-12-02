@@ -25,6 +25,7 @@ use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::statics::{
     AdditionalCostTaxAction, CostModifyMode, CrewAction, CrewContributionKind,
 };
+use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
 fn dynamic_power_value(modification: &ContinuousModification) -> Option<&QuantityExpr> {
@@ -10926,12 +10927,12 @@ fn static_unlicensed_hearse_counts_cards_exiled_with_it() {
         vec![
             ContinuousModification::SetDynamicPower {
                 value: QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
                 },
             },
             ContinuousModification::SetDynamicToughness {
                 value: QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
                 },
             },
         ]
@@ -18794,8 +18795,10 @@ fn counter_linked_exile_play_permission_tinybones_clause() {
     assert_eq!(typed.controller, None);
     assert_eq!(typed.properties.len(), 2);
     assert!(
-        typed.properties.contains(&FilterProp::Owned {
-            controller: ControllerRef::Opponent,
+        typed.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You
+            }),
         }),
         "affected must carry the don't-own prop, got {:?}",
         typed.properties
@@ -26461,6 +26464,137 @@ fn cant_attack_opponent_cast_spell_this_turn() {
         Some(ParsedCondition::YouCastSpellThisTurn { filter: None }),
     );
     assert_eq!(def.condition, None);
+}
+
+#[test]
+fn prahv_exact_oracle_preserves_restrictions_and_chaos_hand_size_trigger() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "If you cast a spell this turn, you can't attack with creatures.\n\
+         If you attacked with creatures this turn, you can't cast spells.\n\
+         Whenever chaos ensues, you gain life equal to the number of cards in your hand.",
+        "Prahv",
+        &[],
+        &["Plane".to_string()],
+        &[],
+    );
+
+    let attack = parsed
+        .statics
+        .iter()
+        .find(|def| def.mode == StaticMode::CantAttack)
+        .expect("Prahv must emit the attack restriction");
+    assert_eq!(
+        attack.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(
+        attack.per_player_condition,
+        Some(ParsedCondition::YouCastSpellThisTurn { filter: None })
+    );
+    assert_eq!(attack.condition, None);
+
+    let cast = parsed
+        .statics
+        .iter()
+        .find(|def| matches!(def.mode, StaticMode::CantBeCast { .. }))
+        .expect("Prahv must emit the cast restriction");
+    assert_eq!(
+        cast.mode,
+        StaticMode::CantBeCast {
+            who: ProhibitionScope::Controller
+        }
+    );
+    assert_eq!(cast.affected, None);
+    assert_eq!(
+        cast.per_player_condition,
+        Some(ParsedCondition::YouAttackedThisTurn)
+    );
+    assert_eq!(cast.condition, None);
+
+    let chaos = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.mode == TriggerMode::ChaosEnsues)
+        .expect("Prahv must preserve its chaos trigger");
+    let execute = chaos.execute.as_deref().expect("chaos trigger execute");
+    assert!(matches!(
+        execute.effect.as_ref(),
+        Effect::GainLife {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::HandSize {
+                    player: PlayerScope::Controller
+                }
+            },
+            player: TargetFilter::Controller,
+        }
+    ));
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "warnings: {:?}",
+        parsed.parse_warnings
+    );
+}
+
+// Synthetic boundary case: no printed card has this exact paid-tail shape;
+// Prahv is the nearest printed witness. This checks parser ownership and
+// fail-closed rejection, not support for a card's semantics.
+#[test]
+fn unsupported_leading_if_attack_restriction_does_not_become_unconditional() {
+    let def = parse_static_line(
+        "If you cast a spell this turn, you can't attack with creatures unless you pay {1}.",
+    );
+    assert!(
+        def.is_none(),
+        "unsupported leading-if restriction must stay deferred, got {def:?}"
+    );
+}
+
+/// Unstickerify's exact Oracle text must not lower its enchanted-permanent
+/// leading-if restriction to unconditional SelfRef combat statics. The printed
+/// line is the nearest real witness for the non-controller subject boundary;
+/// the unsupported conditional clause remains an honest parser gap.
+#[test]
+fn unstickerify_does_not_make_its_conditional_combat_clause_unconditional() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Enchant permanent\nIf enchanted permanent isn't a stickered playtest card, it can't attack or block.\nIf enchanted permanent is a stickered playtest card, treat it as the card beneath its sticker. If it's unclear without peeling the sticker, treat it as a Wastes. (Mystery Booster playtest cards count as stickered.)",
+        "Unstickerify",
+        &[],
+        &["Enchantment".to_string(), "Aura".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.abilities.iter().any(|ability| {
+            matches!(
+                ability.effect.as_ref(),
+                Effect::Unimplemented {
+                    description: Some(description),
+                    ..
+                } if description.contains(
+                    "If enchanted permanent isn't a stickered playtest card, it can't attack or block"
+                )
+            )
+        }),
+        "Unstickerify's conditional clause must reach the explicit gap marker: {:?}",
+        parsed.abilities
+    );
+    assert!(
+        !parsed.abilities.iter().any(|ability| {
+            matches!(
+                ability.effect.as_ref(),
+                Effect::GenericEffect {
+                    static_abilities,
+                    ..
+                } if static_abilities.iter().any(|def| matches!(
+                    def.mode,
+                    StaticMode::CantAttack | StaticMode::CantBlock
+                ))
+            )
+        }),
+        "Unstickerify's conditional combat clause must not become unconditional: {:?}",
+        parsed.abilities
+    );
 }
 
 // --- Group A: Enchanted land type changes ---

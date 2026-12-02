@@ -2604,24 +2604,6 @@ fn assert_owned_by_you(filter: &TargetFilter) {
     }
 }
 
-fn assert_owned_by_opponent(filter: &TargetFilter) {
-    match filter {
-        TargetFilter::Typed(typed) => assert!(
-            typed.properties.contains(&FilterProp::Owned {
-                controller: ControllerRef::Opponent,
-            }),
-            "expected Owned(Opponent) property in {typed:?}"
-        ),
-        TargetFilter::Or { filters } => {
-            assert!(!filters.is_empty(), "expected non-empty Or filter");
-            for filter in filters {
-                assert_owned_by_opponent(filter);
-            }
-        }
-        other => panic!("expected Typed or Or filter, got {other:?}"),
-    }
-}
-
 #[test]
 fn parse_post_spell_modifier_creature_type_does_not_share_reference() {
     use crate::types::ability::{FilterProp, SharedQuality, SharedQualityRelation, TargetFilter};
@@ -14372,11 +14354,32 @@ fn trigger_a_player_casts_spell_they_dont_own() {
     );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::TriggeringPlayer));
-    assert_owned_by_opponent(
-        def.valid_card
-            .as_ref()
-            .expect("spell they don't own must carry valid_card"),
-    );
+    assert!(matches!(
+        def.valid_card,
+        Some(TargetFilter::Typed(ref filter))
+            if filter.properties.contains(&FilterProp::Not {
+                prop: Box::new(FilterProp::Owned {
+                    controller: ControllerRef::TriggeringPlayer,
+                }),
+            })
+    ));
+}
+
+fn assert_not_owned_by_you(filter: &TargetFilter) {
+    match filter {
+        TargetFilter::Typed(typed) => assert!(typed.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You,
+            }),
+        })),
+        TargetFilter::Or { filters } => {
+            assert!(!filters.is_empty());
+            for filter in filters {
+                assert_not_owned_by_you(filter);
+            }
+        }
+        other => panic!("expected Typed or Or filter, got {other:?}"),
+    }
 }
 
 #[test]
@@ -14387,7 +14390,7 @@ fn trigger_you_cast_spell_you_dont_own() {
         );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
-    assert_owned_by_opponent(
+    assert_not_owned_by_you(
         def.valid_card
             .as_ref()
             .expect("spell you don't own must carry valid_card"),
@@ -14406,7 +14409,7 @@ fn trigger_you_cast_instant_or_sorcery_spell_you_dont_own() {
         .valid_card
         .as_ref()
         .expect("instant or sorcery spell you don't own must carry valid_card");
-    assert_owned_by_opponent(valid_card);
+    assert_not_owned_by_you(valid_card);
 }
 
 #[test]
@@ -38373,11 +38376,12 @@ fn agent_of_treachery_end_step_draw_is_gated_by_not_owned_count() {
         "the counted permanents are ones YOU control (CR 109.4)"
     );
     assert!(
-        tf.properties.contains(&FilterProp::Owned {
-            controller: ControllerRef::Opponent,
+        tf.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You
+            }),
         }),
-        "the counted permanents are ones you DON'T own — Owned{{Opponent}} \
-             (runtime: owner != controller); got {:?}",
+        "the counted permanents must negate Owned{{You}}; got {:?}",
         tf.properties
     );
 
@@ -40357,7 +40361,7 @@ fn bare_you_attack_trigger_stays_you_attack_without_defender_scope() {
 fn cards_exiled_by_source_cmp(comparator: Comparator, value: i32) -> TriggerCondition {
     TriggerCondition::QuantityComparison {
         lhs: QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource,
+            qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
         },
         comparator,
         rhs: QuantityExpr::Fixed { value },
@@ -40516,7 +40520,7 @@ fn u9_ge_zero_never_entails() {
 fn u10_non_fixed_rhs_never_entails() {
     let condition = TriggerCondition::QuantityComparison {
         lhs: QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource,
+            qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
         },
         comparator: Comparator::GE,
         rhs: QuantityExpr::Ref {
@@ -40650,7 +40654,7 @@ fn valakut_exploration_end_step_trigger_hoists_gate_and_keeps_damage_shape() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
@@ -40753,7 +40757,7 @@ fn evercoat_ursine_combat_damage_gate_binds_and_swallow_warning_clears() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
@@ -40844,7 +40848,7 @@ fn search_the_city_no_cards_exiled_gate_attaches_to_sacrifice_clause() {
         Some(AbilityCondition::QuantityCheck {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::EQ,
             rhs: QuantityExpr::Fixed { value: 0 },
@@ -40889,7 +40893,7 @@ fn the_mysterious_sphere_sweep_binds_to_pool_and_create_stays_red() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 3 },
@@ -40995,7 +40999,7 @@ fn river_songs_diary_singular_it_keeps_parent_target_chain() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 4 },

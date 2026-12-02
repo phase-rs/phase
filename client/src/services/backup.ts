@@ -4,12 +4,11 @@
  *
  * Design note — each field is a raw JSON string (or null) rather than a
  * decoded object. Manual export/import round-trips the exact on-disk
- * representation. Cloud sync additionally projects out device-local feed
- * cache material while leaving each store's own versioning machinery in
- * charge of the restored serialized data.
+ * representation for portable values. Cloud sync also projects out device-local
+ * feed caches and leaves each store in charge of its own versioning.
  *
- * IndexedDB caches (feed cache, audio cache, game state checkpoints) are
- * intentionally NOT exported — they rehydrate at runtime from source.
+ * IndexedDB data stays on the device, including custom sleeve images and
+ * game checkpoints.
  */
 import {
   ACTIVE_DECK_KEY,
@@ -21,12 +20,14 @@ import {
   FEED_SUBSCRIPTIONS_KEY,
   isDraftAutosaveSlot,
   isUserOwnedStorageKey,
+  loadDeckMetaMap,
   PREFERENCES_KEY,
   STORAGE_KEY_PREFIX,
   type DeckFolder,
   type DeckMeta,
 } from "../constants/storage";
 import { withSavedDeckLibrary, type SavedDeckTxn } from "./savedDeckTransaction";
+import { readDeckSleeve, readProfileSleeve, type DeckSleeveRecord, type ProfileSleeve, type SleeveStyle } from "./sleeves.ts";
 import type { FeedSubscription } from "../types/feed";
 
 /** Versioned envelope. Future shapes go in a `PhaseBackupV2 | …` union. */
@@ -148,28 +149,24 @@ function isDeckMeta(value: unknown): value is DeckMeta {
   );
 }
 
-/**
- * Strip draft-autosave ownership from every entry in `names` inside a raw
- * deck-metadata JSON blob, so foreign metadata can never hand autosave
- * ownership to a deck the local profile already held. Returns `raw`
- * unchanged when it is `null`, `names` is empty, or `raw` fails to parse as
- * a record — `applyBackup`'s own `writeValidated` call handles an
- * unparseable value as it already does today.
- */
-function withoutAutosaveOwnership(raw: string | null, names: ReadonlySet<string>): string | null {
-  if (raw === null || names.size === 0) return raw;
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return raw;
+/** Validate imported sleeve choices and remove foreign autosave ownership from existing decks. */
+function normalizeImportedDeckMetadata(raw: string | null, names: ReadonlySet<string>): string | null {
+  if (raw === null) return raw;
+  const entries = parseRecord(raw);
+  if (!entries) return raw;
+  let changed = false;
+  for (const [name, entry] of Object.entries(entries)) {
+    if (!isRecord(entry)) continue;
+    if (names.has(name) && "autosaveSlot" in entry) {
+      delete entry.autosaveSlot;
+      changed = true;
+    }
+    if ("sleeve" in entry && !readDeckSleeve(entry.sleeve)) {
+      delete entry.sleeve;
+      changed = true;
+    }
   }
-  if (!isRecord(value)) return raw;
-  for (const name of names) {
-    const entry = value[name];
-    if (isRecord(entry)) delete entry.autosaveSlot;
-  }
-  return JSON.stringify(value);
+  return changed ? JSON.stringify(entries) : raw;
 }
 
 function isDeckFolder(value: unknown): value is DeckFolder {
@@ -236,12 +233,21 @@ function mergeDeckMetadata(
 
   for (const [name, meta] of Object.entries(cloud)) {
     const mergedName = cloudDeckNames.get(name);
-    if (mergedName === undefined || local[mergedName] !== undefined) continue;
+    if (mergedName === undefined) continue;
+    const localMeta = Object.prototype.hasOwnProperty.call(local, mergedName) ? local[mergedName] : undefined;
+    const cloudSleeve = readDeckSleeve(meta.sleeve);
+    if (localMeta !== undefined) {
+      const localSleeve = readDeckSleeve(localMeta.sleeve);
+      if (heldLocally.has(name) && cloudSleeve && (!localSleeve || cloudSleeve.updatedAt > localSleeve.updatedAt)) {
+        local[mergedName] = { ...localMeta, sleeve: cloudSleeve };
+      }
+      continue;
+    }
     const folderId = meta.folderId === undefined ? undefined : (folderIds.get(meta.folderId) ?? meta.folderId);
     const entry: DeckMeta = { ...meta, ...(folderId === undefined ? {} : { folderId }) };
-    // The local profile already held this deck: cloud metadata may describe
-    // the cloud device's own autosave slot, which must not transfer here.
     if (heldLocally.has(name)) delete entry.autosaveSlot;
+    if (cloudSleeve) entry.sleeve = cloudSleeve;
+    else delete entry.sleeve;
     local[mergedName] = entry;
   }
   return JSON.stringify(local);
@@ -264,6 +270,42 @@ function mergeDeckRecord<T>(
   return JSON.stringify(local);
 }
 
+function matchingOverlay(incoming: SleeveStyle, local: ProfileSleeve): string | undefined {
+  return local?.pattern === incoming.pattern && local.color === incoming.color ? local.custom : undefined;
+}
+
+function restoreDeckOverlay(incoming: DeckSleeveRecord, local: DeckSleeveRecord | undefined): DeckSleeveRecord {
+  if (incoming.choice === "profileDefault" || !local || local.choice === "profileDefault") return incoming;
+  const custom = matchingOverlay(incoming.choice, local.choice);
+  return custom ? { ...incoming, choice: { ...incoming.choice, custom } } : incoming;
+}
+
+function portableSleevePreferences(raw: string | null): string | null {
+  const preferences = parseRecord(raw);
+  if (!preferences || !isRecord(preferences.state) || !("defaultSleeve" in preferences.state)) return raw;
+  const sleeve = readProfileSleeve(preferences.state.defaultSleeve);
+  preferences.state.defaultSleeve = sleeve ? { pattern: sleeve.pattern, color: sleeve.color } : null;
+  return JSON.stringify(preferences);
+}
+
+function portableSleeveMetadata(raw: string | null): string | null {
+  const metadata = parseRecord(raw);
+  if (!metadata) return raw;
+  let changed = false;
+  for (const entry of Object.values(metadata)) {
+    if (!isRecord(entry) || !("sleeve" in entry)) continue;
+    const sleeve = readDeckSleeve(entry.sleeve);
+    if (!sleeve) delete entry.sleeve;
+    else if (sleeve.choice === "profileDefault") entry.sleeve = sleeve;
+    else {
+      const { pattern, color } = sleeve.choice;
+      entry.sleeve = { choice: { pattern, color }, updatedAt: sleeve.updatedAt };
+    }
+    changed = true;
+  }
+  return changed ? JSON.stringify(metadata) : raw;
+}
+
 /** Build a backup envelope by snapshotting all user-owned localStorage keys. */
 export function buildBackup(): PhaseBackupV1 {
   const decks: Record<string, string> = {};
@@ -278,10 +320,10 @@ export function buildBackup(): PhaseBackupV1 {
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
-    preferences: localStorage.getItem(PREFERENCES_KEY),
+    preferences: portableSleevePreferences(localStorage.getItem(PREFERENCES_KEY)),
     draftWorkspacePreferences: localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY),
     decks,
-    deckMetadata: localStorage.getItem(DECK_METADATA_KEY),
+    deckMetadata: portableSleeveMetadata(localStorage.getItem(DECK_METADATA_KEY)),
     deckFolders: localStorage.getItem(DECK_FOLDERS_KEY),
     activeDeck: localStorage.getItem(ACTIVE_DECK_KEY),
     feedSubscriptions: localStorage.getItem(FEED_SUBSCRIPTIONS_KEY),
@@ -327,6 +369,11 @@ function projectCloudSubscriptions(raw: string | null): string | null {
  * Manual file exports intentionally retain the complete local profile.
  */
 export function projectCloudBackup(backup: PhaseBackup): PhaseBackupV1 {
+  backup = {
+    ...backup,
+    preferences: portableSleevePreferences(backup.preferences),
+    deckMetadata: portableSleeveMetadata(backup.deckMetadata),
+  };
   const origins = parseRecord(backup.feedDeckOrigins, (value): value is string => typeof value === "string");
   if (origins === null) {
     return {
@@ -449,7 +496,16 @@ export function applyBackup(
   txn: SavedDeckTxn,
   backup: PhaseBackupV1,
   mode: ImportMode,
+  origin: "file" | "cloud" = "file",
 ): ImportResult {
+  const localPreferences = parseRecord(localStorage.getItem(PREFERENCES_KEY));
+  const localProfile = localPreferences && isRecord(localPreferences.state)
+    ? readProfileSleeve(localPreferences.state.defaultSleeve) : null;
+  const localMetadata = loadDeckMetaMap();
+  const matchingLocalDecks = mode === "overwrite" ? Object.entries(localMetadata).filter(([name, meta]) =>
+    typeof meta?.sleeve?.choice === "object" && meta.sleeve.choice.custom &&
+    Object.prototype.hasOwnProperty.call(backup.decks, name) && localStorage.getItem(STORAGE_KEY_PREFIX + name) === backup.decks[name]) : [];
+
   if (mode === "overwrite") {
     const toRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -479,7 +535,7 @@ export function applyBackup(
   const malformedKeys: string[] = [];
   for (const [name, raw] of Object.entries(backup.decks)) {
     const storageKey = STORAGE_KEY_PREFIX + name;
-    if (mode === "merge" && localStorage.getItem(storageKey) != null) continue;
+    if (localDeckNamesBeforeImport.has(name)) continue;
     if (!isParseableJson(raw)) {
       decksSkippedMalformed += 1;
       malformedKeys.push(storageKey);
@@ -506,9 +562,23 @@ export function applyBackup(
     return true;
   };
 
+  let preferences = portableSleevePreferences(backup.preferences);
+  if (localProfile?.custom) {
+    const incoming = parseRecord(preferences);
+    if (incoming && isRecord(incoming.state)) {
+      const sleeve = readProfileSleeve(incoming.state.defaultSleeve);
+      const custom = sleeve && matchingOverlay(sleeve, localProfile);
+      if (custom) {
+        incoming.state.defaultSleeve = { ...sleeve, custom };
+        preferences = JSON.stringify(incoming);
+      }
+    } else if (origin === "cloud" && preferences === null) {
+      preferences = JSON.stringify(localPreferences);
+    }
+  }
   const preferencesReplaced = writeValidated(
     PREFERENCES_KEY,
-    backup.preferences,
+    preferences,
     true,
   );
   writeValidated(
@@ -516,11 +586,37 @@ export function applyBackup(
     backup.draftWorkspacePreferences ?? null,
     true,
   );
-  writeValidated(
-    DECK_METADATA_KEY,
-    withoutAutosaveOwnership(backup.deckMetadata, localDeckNamesBeforeImport),
-    true,
-  );
+  let metadata = normalizeImportedDeckMetadata(portableSleeveMetadata(backup.deckMetadata), localDeckNamesBeforeImport);
+  if (matchingLocalDecks.length > 0) {
+    const incoming = parseRecord(metadata, isDeckMeta);
+    if (incoming) {
+      for (const [name, entry] of matchingLocalDecks) {
+        const remote = Object.prototype.hasOwnProperty.call(incoming, name) ? incoming[name] : undefined;
+        const remoteSleeve = readDeckSleeve(remote?.sleeve);
+        if (remote && remoteSleeve) remote.sleeve = restoreDeckOverlay(remoteSleeve, entry.sleeve);
+      }
+      metadata = JSON.stringify(incoming);
+    }
+  }
+  if (metadata !== null && localDeckNamesBeforeImport.size > 0) {
+    const incoming = parseRecord<unknown>(metadata);
+    if (incoming) {
+      const entries = new Map(Object.entries(incoming));
+      for (const name of localDeckNamesBeforeImport) {
+        const local = Object.hasOwn(localMetadata, name) ? localMetadata[name] : undefined;
+        const sleeve = readDeckSleeve(local?.sleeve);
+        const remote = entries.get(name);
+        if (isRecord(remote)) {
+          if (sleeve) remote.sleeve = sleeve;
+          else delete remote.sleeve;
+        } else if (local && sleeve) {
+          entries.set(name, { addedAt: local.addedAt, sleeve });
+        }
+      }
+      metadata = JSON.stringify(Object.fromEntries(entries));
+    }
+  }
+  writeValidated(DECK_METADATA_KEY, metadata, true);
   writeValidated(DECK_FOLDERS_KEY, backup.deckFolders ?? null, true);
   writeValidated(ACTIVE_DECK_KEY, backup.activeDeck, false);
   writeValidated(FEED_SUBSCRIPTIONS_KEY, backup.feedSubscriptions, true);

@@ -1,10 +1,12 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::types::ability::{
-    AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef, DamageKindFilter,
-    DestinationConstraint, DieResultFilter, EffectKind, ManaAbilityProducedFilter,
-    OriginConstraint, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
+    rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
+    DamageKindFilter, DestinationConstraint, DieResultFilter, EffectKind, FilterProp,
+    ManaAbilityProducedFilter, OriginConstraint, TargetFilter, TargetRef, TriggerDefinition,
+    TypedFilter,
 };
 use crate::types::events::{
     BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
@@ -2415,16 +2417,22 @@ pub(super) fn match_spell_cast(
         }
     }
 
-    // Check valid_card filter on the spell object.
-    if trigger.valid_card.is_some()
-        && !valid_card_matches(trigger, state, *object_id, source_context)
-    {
+    // CR 108.3 + CR 601.2a: Bind ownership qualifiers to the caster named by the
+    // event before comparing the spell's owner.
+    let valid_card = trigger.valid_card.as_ref().map(|filter| match class {
+        SpellOnStackClass::Cast => {
+            Cow::Owned(bind_triggering_player_controller(filter, *controller))
+        }
+        SpellOnStackClass::Copy => Cow::Borrowed(filter),
+    });
+    if valid_card.as_deref().is_some_and(|filter| {
+        !target_filter_matches_object(state, *object_id, filter, source_context)
+    }) {
         return false;
     }
     // CR 115.9a / CR 115.9c: a single target, counted as the requirement says.
-    if let Some(count) = trigger
-        .valid_card
-        .as_ref()
+    if let Some(count) = valid_card
+        .as_deref()
         .and_then(super::filter::single_target_count)
     {
         let targets = state
@@ -2439,9 +2447,8 @@ pub(super) fn match_spell_cast(
         }
     }
     // CR 115.9b: Check "that targets [X]" constraint (.any() semantics).
-    if let Some(targets_filter) = trigger
-        .valid_card
-        .as_ref()
+    if let Some(targets_filter) = valid_card
+        .as_deref()
         .and_then(super::filter::extract_targets)
     {
         if !stack_entry_targets_any(state, *object_id, &targets_filter, source_context) {
@@ -6578,32 +6585,39 @@ fn activation_valid_card(
     Some(filter)
 }
 
-/// CR 109.4 + CR 602.2a: Lower a filter's `ControllerRef::TriggeringPlayer` to
-/// the concrete player the triggering event names (the documented lowered form,
-/// `ControllerRef::SpecificPlayer`). Distributes through `Or` / `And` / `Not`.
+/// CR 108.3 + CR 601.2a + CR 602.2a: Bind event-relative ownership and control
+/// to the concrete player who cast the spell or activated the ability.
 fn bind_triggering_player_controller(filter: &TargetFilter, player: PlayerId) -> TargetFilter {
-    match filter {
-        TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::TriggeringPlayer) => {
-            let mut typed = typed.clone();
-            typed.controller = Some(ControllerRef::SpecificPlayer { id: player });
-            TargetFilter::Typed(typed)
-        }
-        TargetFilter::Or { filters } => TargetFilter::Or {
-            filters: filters
-                .iter()
-                .map(|filter| bind_triggering_player_controller(filter, player))
-                .collect(),
+    let mut bound = filter.clone();
+    let mut complete = true;
+    rewrite_filter_props::<()>(
+        &mut bound,
+        &mut |node, _, _| {
+            if let TargetFilter::Typed(TypedFilter {
+                controller: Some(controller @ ControllerRef::TriggeringPlayer),
+                ..
+            }) = node
+            {
+                *controller = ControllerRef::SpecificPlayer { id: player };
+            }
         },
-        TargetFilter::And { filters } => TargetFilter::And {
-            filters: filters
-                .iter()
-                .map(|filter| bind_triggering_player_controller(filter, player))
-                .collect(),
+        &mut |prop| {
+            if let FilterProp::Owned {
+                controller: controller @ ControllerRef::TriggeringPlayer,
+            } = prop
+            {
+                *controller = ControllerRef::SpecificPlayer { id: player };
+            }
         },
-        TargetFilter::Not { filter } => TargetFilter::Not {
-            filter: Box::new(bind_triggering_player_controller(filter, player)),
-        },
-        other => other.clone(),
+        &mut |_| {},
+        &mut complete,
+        false,
+        None,
+    );
+    if complete {
+        bound
+    } else {
+        TargetFilter::None
     }
 }
 
@@ -7007,6 +7021,24 @@ mod tests {
     use crate::types::keywords::Keyword;
     use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::zones::Zone;
+
+    #[test]
+    fn bind_triggering_player_controller_rewrites_negated_ownership() {
+        let player = PlayerId(2);
+        let not_owned_by = |controller| {
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Not {
+                prop: Box::new(FilterProp::Owned { controller }),
+            }]))
+        };
+
+        assert_eq!(
+            bind_triggering_player_controller(
+                &not_owned_by(ControllerRef::TriggeringPlayer),
+                player
+            ),
+            not_owned_by(ControllerRef::SpecificPlayer { id: player }),
+        );
+    }
 
     fn setup() -> GameState {
         GameState::new_two_player(42)

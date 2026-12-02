@@ -484,6 +484,71 @@ mod tests {
         )
     }
 
+    #[test]
+    fn tournament_submitted_sleeves_reach_the_hosted_game() {
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        use serde_json::json;
+
+        let env = FakeEnv::new();
+        let db = forest_db();
+        let combos = ComboTable::default();
+        let hosting = TournamentHostingManager::new();
+        for (sleeve, expected) in [
+            (
+                Some(json!({"type": "Pattern", "pattern": "Panel", "color": "#171E2A"})),
+                Some(SleeveRef::Pattern {
+                    pattern: SleevePattern::Panel,
+                    color: SleeveColor::from_rgb(0x171e2a),
+                }),
+            ),
+            (None, None),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Future", "color": "#171e2a"})),
+                None,
+            ),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Panel", "color": null})),
+                None,
+            ),
+        ] {
+            let mut tournaments = ready_tournament(&env, 2);
+            let mut submitted =
+                json!({"main_deck": vec!["Forest"; 60], "sideboard": vec!["Forest"; 15]});
+            if let Some(sleeve) = sleeve {
+                submitted["sleeve"] = sleeve;
+            }
+            tournaments
+                .submit_deck("T", "p00", serde_json::from_value(submitted).unwrap(), &env)
+                .unwrap();
+            let mut game_mgr = SessionManager::new();
+            let spawns = TournamentHostingManager::spawn_ready_matches(
+                "T",
+                hosting.unserved_ready_matches("T", &tournaments),
+                &mut game_mgr,
+                &db,
+                &combos,
+                1,
+            );
+            let [spawn] = spawns.as_slice() else {
+                panic!("expected one hosted pairing")
+            };
+            let session = game_mgr.try_session(&spawn.game_code).unwrap();
+            for seat in &spawn.seats {
+                let expected = if seat.player_key == "p00" {
+                    expected
+                } else {
+                    None
+                };
+                let viewer = PlayerId(1 - seat.game_player.0);
+                let state = crate::filter::filter_state_for_player(&session.state, viewer);
+                assert_eq!(
+                    *state.players[seat.game_player.0 as usize].sleeve.get(),
+                    expected
+                );
+            }
+        }
+    }
+
     /// Capacity is enforced against the live registry: at the ceiling, no game
     /// is created even for a ready pairing.
     #[test]

@@ -2015,14 +2015,14 @@ pub fn player_has_protection_from_everything(state: &GameState, player_id: Playe
 /// Seht's Tiger, Faith's Shield, Eon Frolicker) or as
 /// `AddStaticMode { mode: PlayerProtection(quality) }` (the static-shaped form
 /// installed by the same binding path). The quality is matched against
-/// `source` by `keywords::source_matches_protection_target_for_player`, the
-/// player bearer of the object protection authority, so the two cannot drift.
+/// `source` by the same characteristic matcher as permanent protection.
 /// Honours the transient gates (CR 611.2b + CR 611.3a) exactly as
 /// [`player_has_protection_from_everything`] does.
 fn transient_player_protection_from(
     state: &GameState,
     player_id: PlayerId,
-    source: &crate::game::game_object::GameObject,
+    source: crate::game::keywords::ProtectionSourceRef<'_>,
+    stack_ability_controller: Option<PlayerId>,
 ) -> bool {
     for tce in &state.transient_continuous_effects {
         let TargetFilter::SpecificPlayer { id: affected_id } = tce.affected else {
@@ -2046,8 +2046,16 @@ fn transient_player_protection_from(
                 } => quality,
                 _ => continue,
             };
-            if crate::game::keywords::source_matches_protection_target_for_player(
-                state, quality, player_id, source,
+            if crate::game::keywords::protection_quality_matches(
+                state,
+                quality,
+                crate::game::keywords::ProtectionBearer::Player {
+                    state,
+                    id: player_id,
+                },
+                source,
+                None,
+                stack_ability_controller,
             ) {
                 return true;
             }
@@ -2069,6 +2077,21 @@ pub fn player_has_hexproof_from(
     player_id: PlayerId,
     source: &crate::game::game_object::GameObject,
 ) -> bool {
+    player_has_hexproof_from_source(
+        state,
+        player_id,
+        crate::game::keywords::ProtectionSourceRef::Live(source),
+    )
+}
+
+fn player_has_hexproof_from_source(
+    state: &GameState,
+    player_id: PlayerId,
+    source: crate::game::keywords::ProtectionSourceRef<'_>,
+) -> bool {
+    if matches!(source, crate::game::keywords::ProtectionSourceRef::NameOnly) {
+        return false;
+    }
     for tce in &state.transient_continuous_effects {
         let TargetFilter::SpecificPlayer { id: affected_id } = tce.affected else {
             continue;
@@ -2084,7 +2107,7 @@ pub fn player_has_hexproof_from(
         let grants_hexproof_from = tce.modifications.iter().any(|m| match m {
             ContinuousModification::AddKeyword {
                 keyword: Keyword::HexproofFrom(filter),
-            } => crate::game::keywords::source_matches_hexproof_filter(filter, source),
+            } => crate::game::keywords::source_ref_matches_hexproof_filter(filter, source),
             _ => false,
         });
         if grants_hexproof_from {
@@ -2169,6 +2192,29 @@ pub fn player_cannot_be_targeted_by_with_source_name(
     source_controller: PlayerId,
     source_name: Option<&str>,
 ) -> bool {
+    use crate::game::keywords::ProtectionSourceRef;
+
+    let source = state
+        .targeting_source_object(source_id)
+        .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live);
+    player_cannot_be_targeted_from(
+        state,
+        player_id,
+        source_controller,
+        source,
+        source_name,
+        None,
+    )
+}
+
+pub(crate) fn player_cannot_be_targeted_from(
+    state: &GameState,
+    player_id: PlayerId,
+    source_controller: PlayerId,
+    source: crate::game::keywords::ProtectionSourceRef<'_>,
+    source_name: Option<&str>,
+    stack_ability_controller: Option<PlayerId>,
+) -> bool {
     // CR 702.18a: shroud on a player — can't be the target of spells or abilities
     // from any player.
     if player_has_shroud(state, player_id) {
@@ -2189,15 +2235,19 @@ pub fn player_cannot_be_targeted_by_with_source_name(
     // quality (Veil of Summer). The opponent gate uses the authoritative
     // `source_controller`, mirroring the plain-hexproof arm above; CR 702.11e's
     // IgnoreHexproof carve-out is creature-scoped and does not apply here.
-    if crate::game::players::is_opponent(state, player_id, source_controller) {
-        if let Some(source_obj) = state.objects.get(&source_id) {
-            if player_has_hexproof_from(state, player_id, source_obj) {
-                return true;
-            }
-        }
+    if crate::game::players::is_opponent(state, player_id, source_controller)
+        && player_has_hexproof_from_source(state, player_id, source)
+    {
+        return true;
     }
     // CR 702.16b + CR 702.16j: protection from the source.
-    player_protection_from_with_source_name(state, player_id, Some(source_id), source_name)
+    player_protection_from_source(
+        state,
+        player_id,
+        source,
+        source_name,
+        stack_ability_controller,
+    )
 }
 
 /// CR 702.16: Single authority for player-scoped protection enforcement.
@@ -2230,7 +2280,7 @@ pub fn player_protection_from_with_source_name(
     player_protection_from_object_with_source_name(
         state,
         player_id,
-        source.and_then(|id| state.objects.get(&id)),
+        source.and_then(|id| state.targeting_source_object(id)),
         source_name,
     )
 }
@@ -2260,15 +2310,42 @@ pub fn player_protection_from_object_with_source_name(
     source: Option<&crate::game::game_object::GameObject>,
     source_name: Option<&str>,
 ) -> bool {
-    use crate::game::keywords::source_matches_card_type;
+    use crate::game::keywords::ProtectionSourceRef;
+
+    player_protection_from_source(
+        state,
+        player_id,
+        source.map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+        source_name,
+        None,
+    )
+}
+
+fn player_protection_from_source(
+    state: &GameState,
+    player_id: PlayerId,
+    source: crate::game::keywords::ProtectionSourceRef<'_>,
+    source_name: Option<&str>,
+    stack_ability_controller: Option<PlayerId>,
+) -> bool {
+    use crate::game::keywords::{
+        protection_quality_matches, source_ref_matches_card_type, ProtectionBearer,
+        ProtectionSourceRef,
+    };
     use crate::types::keywords::ProtectionTarget;
 
     // CR 702.16j: protection from everything covers every source.
     if player_has_protection_from_everything(state, player_id) {
         return true;
     }
-    let effective_name = source_name.or_else(|| source.map(|o| o.name.as_str()));
-    if source.is_none() && effective_name.is_none() {
+    let source_name = match source {
+        ProtectionSourceRef::Lki(lki) => Some(lki.name.as_str()),
+        _ => source_name,
+    };
+    if matches!(source, ProtectionSourceRef::NameOnly)
+        && source_name.is_none()
+        && stack_ability_controller.is_none()
+    {
         return false;
     }
     // CR 702.16b + CR 702.16e + CR 702.16c: a resolution-created "you gain
@@ -2276,10 +2353,8 @@ pub fn player_protection_from_object_with_source_name(
     // from that player" (Eon Frolicker) is a player-bound transient effect, not
     // a battlefield static; read it before the static scan so targeting, damage
     // prevention and Aura legality all see it through this one authority.
-    if let Some(source_obj) = source {
-        if transient_player_protection_from(state, player_id, source_obj) {
-            return true;
-        }
+    if transient_player_protection_from(state, player_id, source, stack_ability_controller) {
+        return true;
     }
     let context = StaticCheckContext {
         player_id: Some(player_id),
@@ -2315,19 +2390,21 @@ pub fn player_protection_from_object_with_source_name(
                 ProtectionTarget::Everything => false,
                 // CR 702.16 + CR 205.2: protection from the card type
                 // chosen as the granting permanent (e.g. Serra's Emissary) entered.
-                ProtectionTarget::ChosenCardType => source.is_some_and(|source_obj| {
-                    src_obj
-                        .chosen_card_type()
-                        .and_then(|ct| ct.protection_quality_str())
-                        .is_some_and(|quality| source_matches_card_type(source_obj, quality))
-                }),
+                ProtectionTarget::ChosenCardType => src_obj
+                    .chosen_card_type()
+                    .and_then(|ct| ct.protection_quality_str())
+                    .is_some_and(|quality| source_ref_matches_card_type(source, quality)),
                 // CR 702.16a + CR 702.16e + CR 608.2h + CR 201.2: protection from the card name
                 // chosen as the granting permanent (e.g. Runed Halo) entered. Evaluates against
                 // the effective source name (LKI name for departed sources, live object name
                 // for live sources).
                 ProtectionTarget::ChosenCardName => {
                     src_obj.chosen_card_name().is_some_and(|chosen| {
-                        crate::game::filter::source_has_chosen_name(source, source_name, chosen)
+                        crate::game::filter::source_has_chosen_name(
+                            source.live(),
+                            source_name,
+                            chosen,
+                        )
                     })
                 }
                 // CR 702.16 + CR 702.16k: every concrete quality ("protection
@@ -2344,11 +2421,17 @@ pub fn player_protection_from_object_with_source_name(
                 | ProtectionTarget::Filter(_)
                 | ProtectionTarget::FromPlayer(_)
                 | ProtectionTarget::RingBearers
-                | ProtectionTarget::EachColor(_) => source.is_some_and(|source_obj| {
-                    crate::game::keywords::source_matches_protection_target_for_player(
-                        state, target, player_id, source_obj,
-                    )
-                }),
+                | ProtectionTarget::EachColor(_) => protection_quality_matches(
+                    state,
+                    target,
+                    ProtectionBearer::Player {
+                        state,
+                        id: player_id,
+                    },
+                    source,
+                    source_name,
+                    stack_ability_controller,
+                ),
             };
             if protects {
                 return true;
@@ -2362,7 +2445,9 @@ pub fn player_protection_from_object_with_source_name(
 /// player-scope protection ability sheltering `player_id` from `source`.
 /// First-match-wins like the object path: the damage gate claims each event
 /// for this ability, and the batch tally keys by this quality plus the
-/// recipient, so disjoint abilities publish separate applications.
+/// recipient, so disjoint abilities publish separate applications. CR 702.16i:
+/// "protection from each of your opponents" resolves to the CONCRETE opponent,
+/// so simultaneous hits from two opponents are two applications.
 pub fn preventing_player_protection_quality(
     state: &GameState,
     player_id: PlayerId,
@@ -2382,8 +2467,10 @@ pub fn preventing_player_protection_quality(
 }
 
 /// CR 616.1 (Matt R10-F1): EVERY resolved quality sheltering `player_id`
-/// from `source`, in scan order, deduplicated. Same-quality grants collapse
-/// to one entry (unobservable distinction — both key the same tally entry).
+/// from `source`, in scan order, deduplicated. Same-quality grants from the
+/// SAME opponent collapse to one entry (unobservable distinction — both key
+/// the same tally entry); CR 702.16i resolves different opponents to distinct
+/// `Player` keys, so their simultaneous hits stay separate applications.
 /// The single-match fns delegate to this enumeration's head.
 pub fn all_preventing_player_protection_qualities(
     state: &GameState,
@@ -2395,9 +2482,50 @@ pub fn all_preventing_player_protection_qualities(
     all_matching_player_protections(state, player_id, source, source_incarnation, source_name)
 }
 
+/// CR 108.4a + CR 109.4 + CR 702.16k: the controller a source stands behind.
+/// A card outside the battlefield and stack has no controller (CR 109.4), so
+/// anything asking for it uses the owner (CR 108.4a); CR 702.16k
+/// independently gives "protection from [a player]" reach over every object
+/// that player owns and no other player controls, which an owner read
+/// satisfies for a discarded channel card. For a channeled card the activator
+/// is its owner, so the owner equals the ability's controller here; other
+/// routes (a stolen card discarded as a cost) are out of scope.
+///
+/// CR 400.7 + CR 608.2h: applies only to the fail-closed name-only read — a
+/// pinned incarnation with no live match and no exit last-known information,
+/// and no latched name. `zones::apply_zone_exit_cleanup`'s `capture_exit_lki`
+/// records an exit snapshot for every departure from Battlefield, Exile, and
+/// Graveyard, and for a Stack departure unless the incarnation already has
+/// one, so `NameOnly` with a live storage object of a different incarnation
+/// means no exit snapshot exists for the pinned incarnation: it left a zone
+/// `capture_exit_lki` does not record (the witnessed case is a Channel card
+/// discarded from hand), so its controller cannot be read. The storage object
+/// under the same
+/// `ObjectId` is the same card, whose owner never changes, so a pinned hand
+/// incarnation reanimated by Shallow Grave in response to its Channel ability
+/// still answers with its owner.
+fn hidden_zone_source_owner(
+    state: &GameState,
+    source: Option<ObjectId>,
+    source_ref: crate::game::keywords::ProtectionSourceRef<'_>,
+    source_name: Option<&str>,
+) -> Option<PlayerId> {
+    if !matches!(
+        source_ref,
+        crate::game::keywords::ProtectionSourceRef::NameOnly
+    ) || source_name.is_some()
+    {
+        return None;
+    }
+    let object = state.objects.get(&source?)?;
+    Some(object.owner)
+}
+
 /// Collecting authority behind the single-match fns: every resolved
 /// quality, `Everything` first, then granting statics in scan order,
-/// deduplicated.
+/// deduplicated. CR 702.16i: a player-level opponent protection emits the
+/// concrete opposing controller, never a shared scope, so the batch tally can
+/// distinguish two opponents.
 fn all_matching_player_protections(
     state: &GameState,
     player_id: PlayerId,
@@ -2425,6 +2553,10 @@ fn all_matching_player_protections(
     // A departed source must never silently lose name protection (Runed Halo
     // over a dead Clone keeps stopping that name).
     let source_ref = crate::game::keywords::protection_source(state, source, source_incarnation);
+    // CR 108.4a + CR 109.4 + CR 702.16k: resolved once for both the transient
+    // and static arms below, so a hidden-zone source answers the same
+    // controller on every path.
+    let hidden_zone_owner = hidden_zone_source_owner(state, source, source_ref, source_name);
     // CR 702.16b + CR 702.16e: resolution-created "you gain protection from
     // [quality]" (Seht's Tiger, Faith's Shield) and "protection from that
     // player" (Eon Frolicker) are player-bound transient grants, not
@@ -2453,13 +2585,20 @@ fn all_matching_player_protections(
                 } => quality,
                 _ => continue,
             };
-            if let Some(resolved) = crate::game::keywords::matching_protection_quality(
-                state,
-                quality,
-                crate::game::keywords::ProtectionBearer::Player(player_id),
-                source_ref,
-                source_name,
-            ) {
+            if let Some(resolved) =
+                crate::game::keywords::matching_protection_quality_with_controller(
+                    state,
+                    quality,
+                    crate::game::keywords::ProtectionBearer::Player {
+                        state,
+                        id: player_id,
+                    },
+                    Some(source_ref),
+                    source_name,
+                    hidden_zone_owner.or_else(|| source_ref.controller()),
+                )
+                .map(crate::game::keywords::ProtectionMatch::prevention_key)
+            {
                 if !out.contains(&resolved) {
                     out.push(resolved);
                 }
@@ -2528,21 +2667,26 @@ fn all_matching_player_protections(
                     }),
                 // CR 702.16k: "Protection from [a player]" at the player level — the
                 // protected player has protection from each object the specified
-                // player(s) control. "Each of your opponents" (CR 702.16i) → the
-                // `Opponent` scope: any source NOT controlled by the protected
-                // player is an opponent's object in 1v1 and free-for-all. Mirrors the
-                // object-level arm in `game/keywords.rs::source_matches_protection_target`.
+                // player(s) control. CR 702.16i + CR 102.3: "each of your
+                // opponents" excludes teammates.
                 ProtectionTarget::FromPlayer(scope) => {
-                    // CR 608.2h: live controller, else last-known; unknown fails closed.
+                    // CR 608.2h: live controller, else last-known. CR 108.4a +
+                    // CR 109.4 + CR 702.16k: a hidden-zone source has no
+                    // controller and its owner answers; otherwise unknown
+                    // fails closed.
                     let controller = match source_ref {
                         ProtectionSourceRef::Live(object) => Some(object.controller),
                         ProtectionSourceRef::Lki(lki) => Some(lki.controller),
-                        ProtectionSourceRef::NameOnly => None,
+                        ProtectionSourceRef::NameOnly => hidden_zone_owner,
                     };
                     controller.and_then(|controller| match scope {
-                        ControllerRef::Opponent => (controller != player_id).then_some(
-                            MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
-                        ),
+                        // CR 702.16i: "protection from each of your opponents"
+                        // resolves to the concrete opponent per application, so
+                        // two opponents' simultaneous hits stay distinct.
+                        ControllerRef::Opponent => {
+                            crate::game::players::is_opponent(state, player_id, controller)
+                                .then_some(MatchedProtectionQuality::Player(controller))
+                        }
                         ControllerRef::You => (controller == player_id).then_some(
                             MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::You),
                         ),
@@ -2567,9 +2711,18 @@ fn all_matching_player_protections(
                 ProtectionTarget::EachColor(_) => None,
                 // CR 701.54b: the designation reads the same way for a player
                 // bearer as for an object (`keywords::matching_protection_quality`).
-                ProtectionTarget::RingBearers => source_ref
-                    .is_ring_bearer(state)
-                    .then_some(MatchedProtectionQuality::RingBearers),
+                ProtectionTarget::RingBearers => {
+                    crate::game::keywords::matching_protection_quality(
+                        state,
+                        target,
+                        crate::game::keywords::ProtectionBearer::Player {
+                            state,
+                            id: player_id,
+                        },
+                        source_ref,
+                        source_name,
+                    )
+                }
             };
             if let Some(quality) = matched {
                 if !out.contains(&quality) {
@@ -4381,12 +4534,12 @@ mod tests {
     fn player_protection_from_opponent_grants_against_opponent_sources() {
         let mut state = setup();
 
-        // The granting permanent, controlled by PlayerId(0), carries the static.
+        // Synthetic: this bare object carries only the static below, not a real card.
         let grantor = create_object(
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Absolute Virtue".to_string(),
+            "Synthetic Opponent-Protection Grantor".to_string(),
             Zone::Battlefield,
         );
         state
@@ -4429,6 +4582,240 @@ mod tests {
         assert!(
             !player_protection_from(&state, PlayerId(1), Some(own_source)),
             "the opponent gains no protection — affected is the controller only"
+        );
+    }
+
+    /// CR 702.16i: "protection from each of your opponents" keys the prevention
+    /// application by the CONCRETE opponent. Two opponents resolve to distinct
+    /// keys, two sources of one opponent share a key, and a 2HG teammate
+    /// resolves to nothing.
+    #[test]
+    fn opponent_player_protection_keys_each_opponent_separately() {
+        use crate::types::keywords::MatchedProtectionQuality;
+
+        let mut state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        // Synthetic: this bare object carries only the static below, not a real card.
+        let grantor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Synthetic Opponent-Protection Grantor".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&grantor)
+            .unwrap()
+            .static_definitions
+            .push(
+                StaticDefinition::new(StaticMode::PlayerProtection(
+                    crate::types::keywords::ProtectionTarget::FromPlayer(ControllerRef::Opponent),
+                ))
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                )),
+            );
+
+        let p2_source = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(2),
+            "Opponent Two".to_string(),
+            Zone::Battlefield,
+        );
+        let p2_second_source = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(2),
+            "Opponent Two's Second".to_string(),
+            Zone::Battlefield,
+        );
+        let p3_source = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(3),
+            "Opponent Three".to_string(),
+            Zone::Battlefield,
+        );
+        let teammate_source = create_object(
+            &mut state,
+            CardId(5),
+            PlayerId(1),
+            "Teammate".to_string(),
+            Zone::Battlefield,
+        );
+
+        let qualities = |source: ObjectId| {
+            all_preventing_player_protection_qualities(
+                &state,
+                PlayerId(0),
+                Some(source),
+                None,
+                None,
+            )
+        };
+        assert_eq!(
+            qualities(p2_source),
+            vec![MatchedProtectionQuality::Player(PlayerId(2))]
+        );
+        assert_eq!(
+            qualities(p3_source),
+            vec![MatchedProtectionQuality::Player(PlayerId(3))],
+            "a second opponent is a distinct application key"
+        );
+        assert_eq!(
+            qualities(p2_second_source),
+            qualities(p2_source),
+            "two sources of one opponent share the application key"
+        );
+        assert!(
+            qualities(teammate_source).is_empty(),
+            "a 2HG teammate is not an opponent"
+        );
+    }
+
+    /// CR 108.4a + CR 109.4 + CR 702.16k: a channeled card discarded from hand
+    /// has no controller, so its owner supplies the "protection from [a player]"
+    /// match. The announced incarnation no longer matches the live storage
+    /// object and no exit last-known information survives — the fail-closed
+    /// `NameOnly` shape — whether that object still sits in the graveyard or
+    /// has since been reanimated.
+    #[test]
+    fn hidden_zone_source_owner_answers_player_protection() {
+        use crate::types::keywords::{MatchedProtectionQuality, ProtectionTarget};
+
+        let mut state = setup();
+        let grantor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Synthetic Opponent-Protection Grantor".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&grantor)
+            .unwrap()
+            .static_definitions
+            .push(
+                StaticDefinition::new(StaticMode::PlayerProtection(ProtectionTarget::FromPlayer(
+                    ControllerRef::Opponent,
+                )))
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                )),
+            );
+        // Synthetic missing-incarnation fixture: no printed card combines this
+        // hand-discard shape with the later return under another controller.
+        // Nearest printed route: Ghost-Lit Raider, "Channel — {3}{R}, Discard
+        // this card: It deals 4 damage to target creature." Its public activation
+        // is covered by redirected_channel_damage_from_a_discarded_card_is_prevented.
+        let discarded = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Synthetic Discarded Channel Card".to_string(),
+            Zone::Graveyard,
+        );
+        let announced = state.objects[&discarded].incarnation;
+        let qualities = |state: &GameState, source_name: Option<&str>| {
+            all_preventing_player_protection_qualities(
+                state,
+                PlayerId(0),
+                Some(discarded),
+                Some(announced + 1),
+                source_name,
+            )
+        };
+
+        assert_eq!(
+            qualities(&state, None),
+            vec![MatchedProtectionQuality::Player(PlayerId(1))],
+            "CR 108.4a + CR 702.16k: the discarded card's owner is its source player"
+        );
+        assert!(
+            qualities(&state, Some("Synthetic Discarded Channel Card")).is_empty(),
+            "a latched source name is not the fail-closed shape; no owner fallback"
+        );
+
+        // CR 400.7 + CR 108.4a: a return under another controller does not change
+        // the original card's owner. The pinned missing hand incarnation has no
+        // exit record; this tests the static FromPlayer NameOnly owner fallback,
+        // not the transient continuous-effect controller branch.
+        let returned = state.objects.get_mut(&discarded).unwrap();
+        returned.zone = Zone::Battlefield;
+        returned.controller = PlayerId(0);
+        assert_eq!(returned.owner, PlayerId(1));
+        assert_eq!(returned.controller, PlayerId(0));
+        assert_ne!(returned.owner, returned.controller);
+        assert_eq!(
+            qualities(&state, None),
+            vec![MatchedProtectionQuality::Player(PlayerId(1))],
+            "CR 400.7 + CR 108.4a: the pinned source is the original card, owned by P1"
+        );
+    }
+
+    /// CR 400.7 + CR 608.2h: a stolen permanent that died answers through the
+    /// exit last-known information's controller, never the owner. The `Lki`
+    /// arm is the authority for a departed source; the hidden-zone owner
+    /// fallback must not reach it.
+    #[test]
+    fn dead_stolen_permanent_answers_from_lki_controller_not_owner() {
+        use crate::types::keywords::{
+            MatchedProtectionQuality, ProtectionPlayerScope, ProtectionTarget,
+        };
+
+        let mut state = setup();
+        let grantor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Synthetic Opponent-Protection Grantor".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&grantor)
+            .unwrap()
+            .static_definitions
+            .push(
+                StaticDefinition::new(StaticMode::PlayerProtection(ProtectionTarget::FromPlayer(
+                    ControllerRef::You,
+                )))
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                )),
+            );
+        // Owned by P1, but stolen and controlled by P0 while it was on the
+        // battlefield.
+        let stolen = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Synthetic Stolen Permanent".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&stolen).unwrap().controller = PlayerId(0);
+        let dead_incarnation = state.objects[&stolen].incarnation;
+        crate::game::zones::move_to_zone(&mut state, stolen, Zone::Graveyard, &mut Vec::new());
+
+        let qualities = all_preventing_player_protection_qualities(
+            &state,
+            PlayerId(0),
+            Some(stolen),
+            Some(dead_incarnation),
+            None,
+        );
+        assert_eq!(
+            qualities,
+            vec![MatchedProtectionQuality::FromPlayer(
+                ProtectionPlayerScope::You
+            )],
+            "CR 608.2h: the dead permanent's LKI controller (P0) answers; its owner (P1) does not"
         );
     }
 

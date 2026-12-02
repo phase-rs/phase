@@ -1825,34 +1825,36 @@ fn latch_referent_color_protection(
     let Some(&id) = ids.first() else {
         return Vec::new();
     };
-    let colors = match ability.occurrence_pin_for(id) {
+    let grants = |colors: &[crate::types::mana::ManaColor]| {
+        colors
+            .iter()
+            .map(|&color| ContinuousModification::AddKeyword {
+                keyword: crate::types::keywords::Keyword::Protection(
+                    crate::types::keywords::ProtectionTarget::Color(color),
+                ),
+            })
+            .collect()
+    };
+    match ability.occurrence_pin_for(id) {
         // A targeted referent: the incarnation announced for it, live while it
         // is still that object, else its exit snapshot.
         Some(pin) => {
             crate::game::keywords::protection_source(state, Some(id), Some(pin.incarnation))
-                .colors()
+                .with_colors(grants)
         }
         // An unpinned referent (a forwarded result) is read live only while it
         // is still on the battlefield; once gone, from its last known colors.
         None => match state.objects.get(&id) {
             Some(object) if object.zone == crate::types::zones::Zone::Battlefield => {
-                object.effective_colors()
+                object.with_effective_colors(grants)
             }
             _ => state
                 .lki_cache
                 .get(&id)
-                .map(|lki| lki.colors.clone())
+                .map(|lki| grants(&lki.colors))
                 .unwrap_or_default(),
         },
-    };
-    colors
-        .into_iter()
-        .map(|color| ContinuousModification::AddKeyword {
-            keyword: crate::types::keywords::Keyword::Protection(
-                crate::types::keywords::ProtectionTarget::Color(color),
-            ),
-        })
-        .collect()
+    }
 }
 
 /// CR 611.2d: A resolving spell/ability that creates a continuous effect with a

@@ -1,4 +1,5 @@
 import type { GameState, ManaColor, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
+import { libraryBack, objectBack, type BackPresentation } from "../../../services/sleeves.ts";
 import { batchDelayMs } from "../../../animation/batchTiming.ts";
 import { resolvingEntry } from "../../../animation/damageCause.ts";
 import type { AnimationEvent } from "../../../animation/types.ts";
@@ -18,6 +19,7 @@ export interface CardFlightRoute {
   from: Zone;
   to: FlightDestination;
   ownerId: PlayerId;
+  libraryPileSeat?: PlayerId;
 }
 
 /** The zone changes a card flight presents, by origin. A move between zones
@@ -132,6 +134,8 @@ export interface CardFlightSpec {
   startFace: AnimationImageSnapshot | null;
   /** The face the viewer may see after the event; `null` shows the card back. */
   endFace: AnimationImageSnapshot | null;
+  startBack?: BackPresentation;
+  endBack?: BackPresentation;
   /** The engine's colours for the card after the event, or `null` when the
    *  viewer may not see its face. */
   endColors: readonly ManaColor[] | null;
@@ -286,12 +290,27 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const endFace = visibleAnimationImageSnapshot(endObject);
   // A token has no face before it exists; it comes out of its source already showing it.
   const startFace = routed.sourceId === objectId ? visibleAnimationImageSnapshot(pre?.objects[objectId]) : endFace;
+  const { from, to } = routed.route;
+  const libraryPile = event.type === "ZoneChanged"
+    ? event.data.record?.library_pile_seat
+    : post?.derived?.stack_library_pile_seats?.[objectId];
+  const prePileBack = libraryBack(pre, libraryPile);
+  const postPileBack = libraryBack(post, libraryPile);
+  const startBack = from === "Library"
+    ? prePileBack
+    : objectBack(pre, routed.sourceId);
+  const endBack = to === "Library"
+    ? postPileBack
+    : objectBack(post, objectId);
   const sweep = tsunamiOf(routed.route, context);
   return {
     kind: "flight",
     ...routed,
+    route: libraryPile === undefined ? routed.route : { ...routed.route, libraryPileSeat: libraryPile },
     startFace,
     endFace,
+    startBack,
+    endBack,
     endColors: endFace && endObject ? endObject.color : null,
     pace,
     owningStepMs,

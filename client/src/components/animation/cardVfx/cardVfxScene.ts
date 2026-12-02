@@ -23,10 +23,12 @@ import {
 } from "three";
 
 import type { ManaColor, ObjectId } from "../../../adapter/types.ts";
+import { resolveBack, type BackPresentation } from "../../../services/sleeves.ts";
 import type { CardPose } from "./cardAnchors.ts";
 import {
   type CardFlight,
   type CardFlightParams,
+  type FlightBackImage,
   cardFlightKind,
   createCardFlight,
   createPlaceholderTexture,
@@ -109,8 +111,14 @@ export function fitPixelCamera(camera: PerspectiveCamera, w: number, h: number):
 /** A card flight to start. `from` is the measured source; `null` continues the
  *  object's unreleased flight. `landingColors` tints the dust a battlefield
  *  landing kicks up at `full`; `null` is plain dust. */
-export interface CardFlightRequest extends Omit<CardFlightParams, "from" | "back"> {
+export interface CardFlightRequest extends Omit<CardFlightParams, "from" | "back" | "startBack" | "endBack"> {
   from: CardPose | null;
+  departureBack?: BackPresentation;
+  arrivalBack?: BackPresentation;
+  viewer: number | null;
+  showOpponentsSleeves: boolean;
+  departureLocalImage?: string;
+  arrivalLocalImage?: string;
   landingColors: readonly ManaColor[] | null;
 }
 
@@ -162,6 +170,7 @@ export interface CardVfxScene {
   /** Life and counter changes play over their surface and veil nothing. */
   startLifeChange(request: LifeChangeParams): void;
   startCounterChange(request: CounterChangeParams): void;
+  releaseSleeveTexture(url: string): void;
   add(effect: SceneEffect): void;
   dispose(): void;
 }
@@ -319,6 +328,51 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     return texture;
   }
 
+  private readonly sleeveTextures = new Map<string, {
+    element: HTMLImageElement;
+    image: FlightBackImage["image"];
+  }>();
+
+  releaseSleeveTexture(url: string): void {
+    const cached = this.sleeveTextures.get(url);
+    if (!cached) return;
+    this.sleeveTextures.delete(url);
+    const { element, image } = cached;
+    element.onload = null;
+    element.onerror = null;
+    element.removeAttribute("src");
+    image.texture?.dispose();
+    // Active flights share this image and use the regular back on the next frame.
+    image.texture = null;
+    image.loading = false;
+  }
+
+  private loadFlightBack(back: BackPresentation | undefined, viewer: number | null, showOpponents: boolean, localImage?: string): FlightBackImage | undefined {
+    const src = resolveBack(back, viewer, showOpponents, localImage);
+    if (!back || !src) return undefined;
+    const presentation = { seat: back.seat, ...(src === localImage && { local: true as const }) };
+    const cached = this.sleeveTextures.get(src);
+    if (cached) return { ...presentation, image: cached.image };
+
+    const element = new Image();
+    const image: FlightBackImage["image"] = { loading: true, texture: null };
+    this.sleeveTextures.set(src, { element, image });
+    element.onload = () => {
+      const texture = this.uploadFace(element);
+      if (presentation.local) {
+        // The flight shader uses the repeat factors to crop around the texture center.
+        const sourceAspect = element.naturalWidth / element.naturalHeight;
+        const sleeveAspect = 488 / 680;
+        texture.repeat.set(Math.min(1, sleeveAspect / sourceAspect), Math.min(1, sourceAspect / sleeveAspect));
+      }
+      image.texture = texture;
+      image.loading = false;
+    };
+    element.onerror = () => { image.loading = false; };
+    element.src = src;
+    return { ...presentation, image };
+  }
+
   hasBack() {
     return this.backTexture !== null;
   }
@@ -346,16 +400,33 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
         ? previous.currentState()
         : request.from && restingState(request.from, request.flip);
     if (!from) return false;
+    const handedOff = previous && !previous.isReleased();
+    const { departureBack, arrivalBack, viewer, showOpponentsSleeves, departureLocalImage, arrivalLocalImage, landingColors, ...params } = request;
+    const canShowBack = !params.front || params.flip !== "none" || from.flip !== 0;
+    let startBack: FlightBackImage | undefined;
+    let endBack: FlightBackImage | undefined;
+    if (canShowBack) {
+      if (handedOff) {
+        const inheritedBack = previous.shownBack();
+        if (inheritedBack && (inheritedBack.seat === viewer || (showOpponentsSleeves && !inheritedBack.local))) {
+          startBack = inheritedBack;
+        }
+      } else {
+        startBack = this.loadFlightBack(departureBack, viewer, showOpponentsSleeves, departureLocalImage);
+      }
+      endBack = this.loadFlightBack(arrivalBack, viewer, showOpponentsSleeves, arrivalLocalImage);
+    }
     if (previous) {
       // One object, one flight.
       this.active.delete(previous);
       previous.dispose(true);
     }
-    const { landingColors, ...params } = request;
     const flight = createCardFlight(this, {
       ...params,
       from,
       back: this.backTexture,
+      startBack,
+      endBack,
       onRelease: (reason) => {
         if (reason === "land" && request.route.to === "Battlefield" && request.tier === "full") {
           this.add(
@@ -456,6 +527,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     for (const material of materials) material.dispose();
     this.placeholderTexture.dispose();
     this.backTexture?.dispose();
+    for (const url of this.sleeveTextures.keys()) this.releaseSleeveTexture(url);
     this.scene.clear();
     this.warmUpObjects = null;
     this.renderer.dispose();

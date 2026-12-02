@@ -2583,6 +2583,10 @@
     "dontAskAgainForSameCard": "Use this choice for every copy of this card this game"
   },
   "keywordDetail": {
+    "protectionOr": " or ",
+    "protectionYouControl": "{{quality}} you control",
+    "protectionOpponentsControl": "{{quality}} your opponents control",
+    "protectionFrom": "from {{quality}}",
     "selfManaCost": "its mana cost",
     "selfManaValue": "its mana value",
     "manaCostReduced": "its mana cost reduced by {{reduction}}",

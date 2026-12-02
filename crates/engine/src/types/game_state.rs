@@ -67,7 +67,7 @@ use super::mana::{
 };
 use super::match_config::{MatchConfig, MatchForfeitResult, MatchPhase, MatchScore};
 use super::object_map::ObjectMap;
-use super::phase::{Phase, PhaseStop, TurnDirection, TurnSegment};
+use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment};
 use super::player::{Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
     AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
@@ -2359,6 +2359,12 @@ pub struct ZoneChangeRecord {
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
+    /// Display key for the library endpoint of this move. Shared piles have no seat key.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub library_pile_seat: crate::types::display_only::DisplayOnly<Option<PlayerId>>,
     /// Owner and controller the destination object holds; equals the departure pair unless an entry rebind or a CR 110.2a override installed another.
     pub arrival: ArrivalIdentity,
     /// CR 603.6a + CR 111.1: `None` when the object was created directly in the
@@ -2570,6 +2576,8 @@ struct ZoneChangeRecordWire {
     owner: PlayerId,
     #[serde(default)]
     arrival: Option<ArrivalIdentity>,
+    #[serde(default)]
+    library_pile_seat: crate::types::display_only::DisplayOnly<Option<PlayerId>>,
     from_zone: Option<Zone>,
     #[serde(default)]
     cast_from_zone: Option<Zone>,
@@ -2627,6 +2635,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             controller,
             owner,
             arrival,
+            library_pile_seat,
             from_zone,
             cast_from_zone,
             played_from_zone,
@@ -2665,6 +2674,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             controller,
             owner,
             arrival: arrival.unwrap_or(ArrivalIdentity { owner, controller }),
+            library_pile_seat,
             from_zone,
             cast_from_zone,
             played_from_zone,
@@ -3218,6 +3228,7 @@ impl ZoneChangeRecord {
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
+            library_pile_seat: Default::default(),
             arrival: ArrivalIdentity {
                 owner: PlayerId(0),
                 controller: PlayerId(0),
@@ -4622,7 +4633,7 @@ mod player_scope_tail_serde_tests {
 /// Drained by `drain_pending_continuation` after the per-iteration
 /// `pending_continuation` chain fully drains. Each resumed iteration may
 /// itself pause and re-stash this struct (recursive drive).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingRepeatIteration {
     pub ability: Box<crate::types::ability::ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4648,6 +4659,26 @@ pub struct PendingRepeatIteration {
         alias = "copy_order_fixed"
     )]
     pub order_fixed: Option<usize>,
+    /// CR 608.2f + CR 707.10c: ordered copies awaiting simultaneous publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_copies: Option<Vec<StagedSpellCopy>>,
+    /// CR 608.2h: original spell choices survive the provisional copies that
+    /// first read them, including when the resolving spell changes controller.
+    /// Snapshots are sorted by their unique stack entry IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spell_copy_sources: Vec<DepartedStackSpell>,
+    /// Base repetitions per eligible spell before copy-count replacements.
+    /// Older saves without base counts only carry the adjusted iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StagedSpellCopy {
+    pub(crate) entry: StackEntry,
+    pub(crate) object: Option<Box<GameObject>>,
+    pub(crate) original_id: ObjectId,
+    pub(crate) copied_trigger_firing: Option<TriggerFiring>,
 }
 
 /// CR 705.2: The controller-relevant result of the most recent coin flip
@@ -13921,6 +13952,50 @@ impl PendingCostMoveResume {
         }
     }
 
+    /// CR 603.2c: exact cost occurrences still retained by this typed payment
+    /// owner, including suspended parent mana cursors, awaiting that owner's
+    /// settlement scan. Exhaustive so a new owner has to be classified.
+    pub(crate) fn retained_cost_events(&self) -> Vec<GameEvent> {
+        let mut retained = Vec::new();
+        match self {
+            Self::Cast {
+                deferred_cost_events,
+                ..
+            }
+            | Self::SacrificeForCost {
+                deferred_cost_events,
+                ..
+            }
+            | Self::TurnFaceUpCostMove {
+                deferred_cost_events,
+                ..
+            } => retained.extend(deferred_cost_events.iter().cloned()),
+            Self::ManaAbilityPayment { cursor, .. } => {
+                let mut cursor = cursor;
+                loop {
+                    retained.extend(cursor.deferred_cost_events.iter().cloned());
+                    let Some(parent) = cursor.parent.as_ref() else {
+                        break;
+                    };
+                    cursor = parent.cursor.as_ref();
+                }
+            }
+            Self::WardSacrificePayment { .. }
+            | Self::ReplacementMayCost { .. }
+            | Self::ReplacementMayCostInnerChoice { .. }
+            | Self::Foretell { .. }
+            | Self::CollectEvidencePayment { .. }
+            | Self::UnlessBouncePayment { .. }
+            | Self::ActivationMillPayment { .. }
+            | Self::CounterCostRemovalPayment { .. }
+            | Self::LoyaltyActivation { .. }
+            | Self::CounterAdditionUnlessPayment { .. }
+            | Self::RandomDiscardUnlessPayment(_)
+            | Self::PlayerScopeUnlessSettlement(_) => {}
+        }
+        retained
+    }
+
     /// CR 601.2h + CR 602.2b: the payment slot and completion of a root the
     /// cost payer parked before its caller could attach the paused cast or
     /// activation. `None` for an attached root and for every root that never
@@ -22482,7 +22557,311 @@ impl GameState {
             };
             return Err(PersistedRestoreError::UnsupportedStackObject(reason));
         }
+
         Ok(())
+    }
+
+    /// Staged copies reserve identities until publication inserts them into the
+    /// live game. Check every frame before any restored work can resume.
+    fn validate_persisted_staged_copy_ids(&self) -> Result<(), PersistedRestoreError> {
+        let mut staged_ids = HashSet::new();
+        for frame in self.resolution_stack.iter() {
+            let ResolutionFrame::RepeatFor(repeat) = frame else {
+                continue;
+            };
+            for copy in repeat.staged_copies.iter().flatten() {
+                let copy_id = copy.entry.id;
+                if copy_id.0 >= self.next_object_id
+                    || !staged_ids.insert(copy_id)
+                    || self.objects.contains_key(&copy_id)
+                    || self
+                        .stack
+                        .iter()
+                        .chain(&self.resolving_stack_entry)
+                        .any(|entry| entry.id == copy_id)
+                    || copy
+                        .object
+                        .as_ref()
+                        .is_some_and(|object| object.id != copy_id)
+                {
+                    return Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// CR 405.2 + CR 107.3a + CR 800.1: When restoring a legacy persisted state
+    /// (written by a release that predates the field, v0.138.0 included) that
+    /// carries a live `resolving_stack_entry`
+    /// without `resolving_stack_metadata`, recover the metadata where the
+    /// persisted record uniquely establishes it, or refuse when stack order or
+    /// paid facts cannot be proved.
+    ///
+    /// - Multiplayer games (`players.len() > 2`, CR 800.1) run CR 800.4a
+    ///   departure rather than duel terminal stack restoration, so the
+    ///   metadata is never read.
+    /// - A resolving spell whose card has already left `Zone::Stack` is not
+    ///   restorable to the terminal stack, so the metadata is never read.
+    /// - In a duel (`players.len() <= 2`), `stack_index` is recovered only when
+    ///   every remaining entry on `state.stack` is provably either below the
+    ///   resolving entry (CR 405.2 / CR 603.3) or cast during its resolution
+    ///   (CR 608.2g) in a monotone `[Below*, Above*]` partition; any unproved
+    ///   or contradictory entry is refused explicitly.
+    /// - Paid facts follow [`legacy_resolving_spell_paid_record`]: a spell
+    ///   represented by a card is reconstructed from the spell entry + stack
+    ///   object whenever no unpersisted cost flag could be lost, an uncast
+    ///   copy gets none, and a cast copy is refused.
+    ///
+    /// [`legacy_resolving_spell_paid_record`]: Self::legacy_resolving_spell_paid_record
+    fn recover_or_refuse_legacy_resolving_stack_metadata(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        if self.resolving_stack_metadata.is_some() {
+            return Ok(());
+        }
+        let Some(entry) = self.resolving_stack_entry.as_ref() else {
+            return Ok(());
+        };
+        if self.players.len() > 2 {
+            return Ok(());
+        }
+        if !crate::game::elimination::resolving_entry_is_restorable_to_stack(self, entry) {
+            return Ok(());
+        }
+        let stack_index = self
+            .recover_legacy_resolving_stack_index(entry)
+            .ok_or(PersistedRestoreError::MissingResolutionMetadata)?;
+
+        let (paid_facts, trigger_event_batch) = match &entry.kind {
+            StackEntryKind::Spell {
+                ability,
+                casting_variant,
+                actual_mana_spent,
+                ..
+            } => {
+                let obj = self
+                    .objects
+                    .get(&entry.id)
+                    .ok_or(PersistedRestoreError::MissingResolutionMetadata)?;
+                let snapshot = match Self::legacy_resolving_spell_paid_record(obj)? {
+                    LegacySpellPaidRecord::NeverPaid => None,
+                    LegacySpellPaidRecord::Cast => Some(Self::legacy_cast_spell_paid_snapshot(
+                        obj,
+                        ability.as_deref(),
+                        *casting_variant,
+                        *actual_mana_spent,
+                    )?),
+                };
+                (snapshot, None)
+            }
+            StackEntryKind::TriggeredAbility { .. } => {
+                let batch = (!self.current_trigger_events.is_empty())
+                    .then(|| self.current_trigger_events.clone());
+                (None, batch)
+            }
+            StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => (None, None),
+        };
+
+        self.resolving_stack_metadata = Some(ResolvingStackMetadata {
+            stack_index,
+            paid_facts,
+            trigger_event_batch,
+        });
+        Ok(())
+    }
+
+    /// CR 601.2i + CR 707.10 + CR 707.12: Classify what a legacy record proves
+    /// about a resolving spell's paid snapshot. Live play writes a paid
+    /// snapshot in `finalize_cast`. The copy path `push_copy_to_stack` and the
+    /// copy-cast finalizer `commit_copy_cast` leave that snapshot absent.
+    ///
+    /// The entry's payment-shaped fields are not proof of a cast: CR 707.10
+    /// says a copy copies the original's decisions and "a copy of a spell
+    /// isn't cast", and the copy effects clone the original entry's
+    /// `actual_mana_spent`, X, kicker, additional-cost and casting-variant
+    /// fields. Only the identity of the spell object decides:
+    ///
+    /// - A spell represented by a card was cast (CR 601.2a: casting is how a
+    ///   card moves to the stack), so live play paid it.
+    /// - A copy with no cast occurrence was put onto the stack, not cast
+    ///   (CR 707.10), so live play holds no snapshot for it.
+    /// - A copy with a cast occurrence was cast (CR 707.12). The occurrence
+    ///   stamp alone cannot distinguish `finalize_cast` from
+    ///   `commit_copy_cast`, so this recovery refuses the save.
+    fn legacy_resolving_spell_paid_record(
+        obj: &GameObject,
+    ) -> Result<LegacySpellPaidRecord, PersistedRestoreError> {
+        match (
+            obj.is_represented_by_a_card(),
+            obj.cast_occurrence.is_some(),
+        ) {
+            (true, _) => Ok(LegacySpellPaidRecord::Cast),
+            (false, false) => Ok(LegacySpellPaidRecord::NeverPaid),
+            (false, true) => Err(PersistedRestoreError::MissingResolutionMetadata),
+        }
+    }
+
+    /// CR 601.2b + CR 601.2f + CR 601.2h + CR 107.3a: Rebuild the paid snapshot
+    /// of a cast spell represented by a card from its legacy stack entry and
+    /// stack object, refusing when an unpersisted cost decision could be lost.
+    fn legacy_cast_spell_paid_snapshot(
+        obj: &GameObject,
+        ability: Option<&ResolvedAbility>,
+        casting_variant: CastingVariant,
+        actual_mana_spent: u32,
+    ) -> Result<StackPaidSnapshot, PersistedRestoreError> {
+        // A permanent spell with `ability: None` drops `ability.context.additional_cost_paid`
+        // on finalization; if the card declares an additional cost or casting option
+        // without a counted payment stamp on the object, whether it was paid cannot
+        // be proved from the legacy record.
+        if ability.is_none()
+            && (obj.additional_cost.is_some() || !obj.casting_options.is_empty())
+            && obj.additional_cost_payment_count == 0
+            && obj.kickers_paid.is_empty()
+        {
+            return Err(PersistedRestoreError::MissingResolutionMetadata);
+        }
+        let kickers_paid = ability
+            .map(|a| a.context.kickers_paid.len())
+            .unwrap_or(obj.kickers_paid.len());
+        let additional_cost_payment_count = obj
+            .additional_cost_payment_count
+            .max(ability.map_or(0, |a| a.context.additional_cost_payment_count));
+        let additional_cost_payments = if !obj.additional_cost_payments.is_empty() {
+            obj.additional_cost_payments.clone()
+        } else {
+            ability
+                .map(|a| a.context.additional_cost_payments.clone())
+                .unwrap_or_default()
+        };
+        let additional_cost_paid = ability.is_some_and(|a| a.context.additional_cost_paid)
+            || additional_cost_payment_count > 0
+            || kickers_paid > 0;
+        Ok(StackPaidSnapshot {
+            actual_mana_spent,
+            x_value: ability.and_then(|a| a.chosen_x).or(obj.cost_x_paid),
+            distinct_colors_spent: obj.colors_spent_to_cast.distinct_colors() as u32,
+            kickers_paid,
+            additional_cost_payment_count,
+            additional_cost_payments,
+            additional_cost_paid,
+            casting_variant,
+            cast_transformed: false,
+            convoked_creatures: obj.convoked_creatures.len(),
+        })
+    }
+
+    /// CR 500.2: Return the per-turn zone-change index of a non-token spell's
+    /// current entry onto `Zone::Stack`, only when its final recorded zone
+    /// change this turn was into `Zone::Stack`.
+    fn current_stack_zone_change_index(&self, object_id: ObjectId) -> Option<usize> {
+        let obj = self.objects.get(&object_id)?;
+        if obj.zone != Zone::Stack || obj.is_token {
+            return None;
+        }
+        let last = self
+            .zone_changes_this_turn
+            .iter()
+            .rev()
+            .find(|record| record.object_id == object_id)?;
+        (last.to_zone == Zone::Stack && last.recorded_turn_number == self.turn_number)
+            .then_some(last.turn_zone_change_index)
+    }
+
+    /// CR 405.2 + CR 405.5 + CR 603.3 + CR 608.1 + CR 608.2g: Recover the exact
+    /// pre-resolution stack index of `resolving` in a legacy duel save when the
+    /// persisted turn records uniquely prove whether each entry on `self.stack`
+    /// sat below `resolving` or was placed on the stack during its resolution.
+    fn recover_legacy_resolving_stack_index(&self, resolving: &StackEntry) -> Option<usize> {
+        if self.stack.is_empty() {
+            return Some(0);
+        }
+
+        let resolving_zc = match resolving.kind {
+            StackEntryKind::Spell { .. } => self.current_stack_zone_change_index(resolving.id),
+            _ => None,
+        };
+
+        // CR 603.3: a trigger caused by casting `trigger_spell_id` went on the
+        // stack strictly above that spell (and thus above every entry below it).
+        let (trigger_spell_idx, trigger_spell_zc) = match &resolving.kind {
+            StackEntryKind::TriggeredAbility {
+                trigger_event: Some(GameEvent::SpellCast { object_id, .. }),
+                ..
+            } if !self.last_zone_changed_ids.contains(object_id) => {
+                let idx = self.stack.iter().position(|entry| {
+                    entry.id == *object_id && matches!(entry.kind, StackEntryKind::Spell { .. })
+                });
+                let zc = idx.and_then(|_| self.current_stack_zone_change_index(*object_id));
+                (idx, zc)
+            }
+            _ => (None, None),
+        };
+
+        // `resolve_ability_chain` clears `last_zone_changed_ids` at depth 0
+        // before any triggered or activated ability can pause for a prompt or
+        // cast a spell during resolution, so while an ability is paused mid-
+        // resolution (not sitting at `Priority`), any non-token spell currently
+        // in `Zone::Stack` whose id is in `last_zone_changed_ids` entered the
+        // stack during this resolution (CR 608.2g).
+        let ability_cleared_zone_ledger =
+            matches!(
+                resolving.kind,
+                StackEntryKind::TriggeredAbility { .. } | StackEntryKind::ActivatedAbility { .. }
+            ) && !matches!(self.waiting_for, WaitingFor::Priority { .. });
+
+        let mut split_index = 0usize;
+        let mut seen_above = false;
+
+        for (idx, entry) in self.stack.iter().enumerate() {
+            let mut below = false;
+            let mut above = false;
+
+            if trigger_spell_idx.is_some_and(|t_idx| idx <= t_idx) {
+                below = true;
+            }
+
+            if matches!(entry.kind, StackEntryKind::Spell { .. }) {
+                if let Some(e_zc) = self.current_stack_zone_change_index(entry.id) {
+                    if let Some(r_zc) = resolving_zc {
+                        // CR 405.2 + CR 405.5 + CR 608.1: because `resolving`
+                        // was the topmost stack object when it popped, any
+                        // still-stacked spell cast before it sits below it, and
+                        // any still-stacked spell cast after it was cast during
+                        // its resolution (CR 608.2g).
+                        if e_zc < r_zc {
+                            below = true;
+                        } else if e_zc > r_zc {
+                            above = true;
+                        }
+                    }
+                    if ability_cleared_zone_ledger
+                        && self.last_zone_changed_ids.contains(&entry.id)
+                        && trigger_spell_zc.is_none_or(|t_zc| e_zc > t_zc)
+                    {
+                        above = true;
+                    }
+                }
+            }
+
+            match (below, above) {
+                (true, false) => {
+                    if seen_above {
+                        return None;
+                    }
+                    split_index += 1;
+                }
+                (false, true) => {
+                    seen_above = true;
+                }
+                _ => return None,
+            }
+        }
+
+        Some(split_index)
     }
 
     /// A `Dispatching` replacement drain has no synchronous dispatch handle at
@@ -22599,6 +22978,19 @@ pub struct PreparedPersistedGameState {
     recovered_terminal_rest: bool,
 }
 
+/// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
+/// installed a paid snapshot for a resolving spell. A record that proves
+/// neither is refused rather than classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacySpellPaidRecord {
+    /// The spell was cast through the casting process, which records a paid
+    /// snapshot.
+    Cast,
+    /// The spell is a copy put onto the stack without being cast, so live
+    /// play holds no paid snapshot for it.
+    NeverPaid,
+}
+
 /// A persisted state reached a priority window with unresolved resolution
 /// ownership and no exact engine-owned terminal repair.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -22631,6 +23023,11 @@ pub enum PersistedRestoreError {
     /// malformed (its mode, decided picks, cursor or copy disagree).
     #[error("persisted copy target walk cannot be restored: {0}")]
     InvalidCopyTargetWalk(String),
+    /// A staged spell copy (not yet on the stack) reuses an identity that a
+    /// sibling, a live object or a stack entry already holds, or one the
+    /// allocator hasn't issued.
+    #[error("persisted staged spell copy has an invalid or conflicting identity: {copy_id:?}")]
+    InvalidStagedCopyIdentity { copy_id: ObjectId },
     /// CR 601.2c + CR 722.3c: a parked fresh-copy announcement (an old save,
     /// reconstructed) has no legal announcement on the restored board. The
     /// copy's cast is already recorded (CR 733.1), so it is neither resumable
@@ -22671,6 +23068,11 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
+    /// CR 405.2 + CR 107.3a: a persisted state has a resolving stack entry but
+    /// lacks the metadata (stack index, paid facts) needed to restore it at the
+    /// terminal boundary. This occurs in saves from v0.137.0 and earlier.
+    #[error("persisted state has a resolving stack entry without resolution metadata and cannot be restored")]
+    MissingResolutionMetadata,
 }
 
 /// CR 118.12 + CR 400.7: the object-naming prompts a staged payment parks
@@ -23024,6 +23426,14 @@ impl PersistedGameState {
         finalization: PersistedRestoreFinalization,
     ) -> Result<PreparedPersistedGameState, PersistedRestoreError> {
         let mut state = self.into_game_state_unchecked();
+        state.validate_persisted_staged_copy_ids()?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            checkpoint.state.validate_persisted_staged_copy_ids()?;
+        }
         state
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
@@ -23083,6 +23493,19 @@ impl PersistedGameState {
         // dispatch handle at the persistence boundary, wherever it sits in the
         // typed frame stack or within one PostReplacement frame's drain stack.
         state.refuse_ownerless_post_replacement_dispatch()?;
+        // CR 405.2 + CR 107.3a: recover unambiguous resolution metadata for
+        // legacy saves or refuse when duel stack order / paid facts cannot be
+        // proved, on both the primary state and any staged recovery checkpoint.
+        state.recover_or_refuse_legacy_resolving_stack_metadata()?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            checkpoint
+                .state
+                .recover_or_refuse_legacy_resolving_stack_metadata()?;
+        }
         Ok(PreparedPersistedGameState {
             state,
             finalization,
@@ -28851,6 +29274,32 @@ pub struct DepartedStackSpell {
     pub object: Box<GameObject>,
 }
 
+impl DepartedStackSpell {
+    pub(crate) fn find_source(sources: &[Self], spell: ObjectId) -> Option<&Self> {
+        sources
+            .binary_search_by_key(&spell, |snapshot| snapshot.entry.id)
+            .ok()
+            .map(|index| &sources[index])
+    }
+
+    pub(crate) fn insert_source_if_absent(
+        sources: &mut Vec<Self>,
+        spell: ObjectId,
+        snapshot: impl FnOnce() -> Self,
+    ) {
+        if let Err(index) = sources.binary_search_by_key(&spell, |snapshot| snapshot.entry.id) {
+            sources.insert(index, snapshot());
+        }
+    }
+
+    pub(crate) fn matches_stack_spell(&self, spell: ObjectId) -> bool {
+        self.entry.id == spell
+            && self.object.id == spell
+            && self.object.zone == Zone::Stack
+            && matches!(self.entry.kind, StackEntryKind::Spell { .. })
+    }
+}
+
 impl PartialEq for DepartedStackSpell {
     fn eq(&self, other: &Self) -> bool {
         self.entry == other.entry && object_content_eq(&self.object, &other.object)
@@ -29189,6 +29638,29 @@ pub struct StackPaidSnapshot {
     pub cast_transformed: bool,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub convoked_creatures: usize,
+}
+
+/// CR 405.2 + CR 107.3a: Position, paid-cost snapshot, and trigger event batch
+/// carried off `state.stack` when `stack::resolve_top` pops an entry into
+/// `resolving_stack_entry`.
+///
+/// Paired with `resolving_stack_entry` (installed on pop in `stack::resolve_top`
+/// and cleared by `stack::finish_resolving_stack_entry`). When a duel ends before
+/// a resolving spell or ability finishes (CR 104.1),
+/// `elimination::retire_finished_game_resolution` restores the entry at
+/// `stack_index` (keeping CR 608.2g spells cast during its resolution above it),
+/// restores `paid_facts` into `state.stack_paid_facts`, and restores
+/// `trigger_event_batch` into `state.stack_trigger_event_batches`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ResolvingStackMetadata {
+    /// Zero-based index in `state.stack` from which the entry was popped (0 = bottom).
+    pub stack_index: usize,
+    /// Paid-cost snapshot removed from `state.stack_paid_facts` on pop (CR 107.3a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_facts: Option<StackPaidSnapshot>,
+    /// Trigger event batch removed from `state.stack_trigger_event_batches` on pop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_event_batch: Option<Vec<GameEvent>>,
 }
 
 /// CR 603.2: Maintained index from `TriggerEventKey` to the candidate set of
@@ -30446,6 +30918,9 @@ declare_game_state! {
     pub active_player: PlayerId,
     pub phase: Phase,
     pub players: Vec<Player>,
+    /// Viewer-projected references to the seat providing each decorated object back.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none", skip_deserializing)]
+    pub card_back_seats: DisplayOnly<Option<std::collections::BTreeMap<ObjectId, PlayerId>>>,
     pub priority_player: PlayerId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_decision_controller: Option<PlayerId>,
@@ -31381,7 +31856,8 @@ declare_game_state! {
     /// empty blockers during Declare Blockers, so users can pause the step to
     /// activate instants / Ninjutsu even when no legal blockers exist. Each stop
     /// carries a `PhaseStopScope` (all turns / own turn / opponents' turns),
-    /// resolved against `active_player` (CR 102.1) by `phase_stop_hit`.
+    /// resolved against the owner's team turn (CR 102.1 + CR 805.4/CR 805.4a)
+    /// by `phase_stop_hit`.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub phase_stops: HashMap<PlayerId, Vec<PhaseStop>>,
@@ -33205,6 +33681,11 @@ declare_game_state! {
     /// survives a mid-resolution pause, like `resolving_spell_final_part`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resolving_stack_object: Option<ObjectIncarnationRef>,
+    /// CR 405.2 + CR 107.3a: Stack position and paid-cost snapshot paired with
+    /// `resolving_stack_entry`. Serialized because the carrier survives
+    /// mid-resolution pauses (CR 608.2d/g choices, replacement prompts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resolving_stack_metadata: Option<ResolvingStackMetadata>,
     /// CR 603.3b + CR 608.2g: a terminal resolution batch (currently Ripple)
     /// has settled, but its final spell is still completing announcement. Keep
     /// the provenance until the post-announcement priority pipeline can collect
@@ -39402,6 +39883,18 @@ impl GameState {
         self.resolution_stack.active_repeat_for()
     }
 
+    /// CR 707.10c + CR 702.16b: targets are chosen using the copy's source
+    /// characteristics before it enters the stack. Only source reads use
+    /// this projection; zone membership and target enumeration stay live.
+    pub(crate) fn targeting_source_object(&self, source_id: ObjectId) -> Option<&GameObject> {
+        self.objects.get(&source_id).or_else(|| {
+            let copy = self.active_repeat_for()?.staged_copies.as_ref()?.last()?;
+            copy.object
+                .as_deref()
+                .filter(|object| object.id == source_id)
+        })
+    }
+
     /// Mutably accesses only the active repeat-for iteration frame.
     pub fn active_repeat_for_mut(&mut self) -> Option<&mut PendingRepeatIteration> {
         self.resolution_stack.active_repeat_for_mut()
@@ -42300,13 +42793,27 @@ impl GameState {
     /// on the current turn. Consulted at every engine-driven auto-pass site so the
     /// user's preference is respected whether or not an auto-pass session is active.
     ///
-    /// CR 102.1: scope (`AllTurns` / `OwnTurn` / `OpponentsTurns`) is resolved
-    /// against `active_player` (the player whose turn it is).
+    /// CR 102.1 + CR 102.3 + CR 805.4a: scope (`AllTurns` / `OwnTurn` /
+    /// `OpponentsTurns`) is matched against `is_turn_player` /
+    /// `is_opponents_turn` — seat equality on individual turns, team
+    /// membership on shared team turns. The two directional scopes are NOT
+    /// complements: CR 800.4j (a turn with no active player continues without
+    /// one) means a departed-active-player turn is no one's turn, so both
+    /// predicates read false and both directional scopes stay quiet.
     pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
         self.phase_stops.get(&player).is_some_and(|stops| {
-            stops
-                .iter()
-                .any(|stop| stop.phase == self.phase && stop.applies(player, self.active_player))
+            stops.iter().any(|stop| {
+                stop.phase == self.phase
+                    && match stop.scope {
+                        PhaseStopScope::AllTurns => true,
+                        PhaseStopScope::OwnTurn => {
+                            crate::game::players::is_turn_player(self, player)
+                        }
+                        PhaseStopScope::OpponentsTurns => {
+                            crate::game::players::is_opponents_turn(self, player)
+                        }
+                    }
+            })
         })
     }
 
@@ -42636,6 +43143,7 @@ impl GameState {
             active_player: starting_player,
             phase: Phase::Untap,
             players,
+            card_back_seats: DisplayOnly::default(),
             priority_player: starting_player,
             turn_decision_controller: None,
             turn_decision_control_timestamp: None,
@@ -42984,6 +43492,7 @@ impl GameState {
             resolving_trigger_firing: None,
             resolving_spell_final_part: None,
             resolving_stack_object: None,
+            resolving_stack_metadata: None,
             pending_resolution_completion: None,
             resolution_source_relatch: None,
             current_trigger_events: Vec::new(),
@@ -45373,6 +45882,7 @@ impl GameState {
                 is_suspected: _,
                 was_prepared: _,
                 departure: _,
+                library_pile_seat: _,
             } = record;
             let minted_by = *object_id;
             attachment_incarnations(attachments, incarnations);
@@ -46829,6 +47339,7 @@ impl GameState {
             active_player: _,
             phase: _,
             players: _,
+            card_back_seats: _,
             priority_player: _,
             turn_decision_controller: _,
             turn_decision_control_timestamp: _,
@@ -47123,6 +47634,7 @@ impl GameState {
             resolving_trigger_firing: _,
             resolving_spell_final_part: _,
             resolving_stack_object: _,
+            resolving_stack_metadata: _,
             pending_resolution_completion: _,
             lki_copiable_values: _,
             linked_exile_lki: _,
@@ -48434,6 +48946,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_player: _,
         phase: _,
         players: _,
+        card_back_seats: _,
         priority_player: _,
         turn_decision_controller: _,
         turn_decision_control_timestamp: _,
@@ -48815,6 +49328,10 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // every iteration; excluding it cannot hide growth (`resolution_source_relatch`
         // precedent).
         resolving_stack_object: _,
+        // `resolving_stack_metadata` (CR 405.2 + CR 107.3a pop position and paid
+        // facts): EXCLUDED like `resolving_stack_entry` and `resolving_stack_object`
+        // — a companion to the live carrier, cleared whenever it settles.
+        resolving_stack_metadata: _,
         pending_resolution_completion: _,
         current_trigger_events: _,
         stack_trigger_event_batches: _,
@@ -76665,6 +77182,9 @@ mod restored_exact_attack_authority_tests {
                     next_iteration: 0,
                     total_iterations: 1,
                     order_fixed: None,
+                    staged_copies: None,
+                    spell_copy_sources: Default::default(),
+                    spell_copy_base_counts: None,
                 }),
                 1 => ResolutionFrame::RepeatUntil(PendingRepeatUntil {
                     ability: node.clone(),

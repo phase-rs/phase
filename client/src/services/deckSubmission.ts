@@ -6,6 +6,9 @@ import {
   type ArtChainEntry,
   type CardArtOverride,
 } from "../stores/preferencesStore";
+import { ACTIVE_DECK_KEY, getDeckMeta, loadSavedDeck, loadSavedDeckBracket, loadSavedDeckComboDeclaration } from "../constants/storage";
+import { UNDECLARED_COMBO } from "../types/bracketEstimate";
+import { sleeveRef, type ProfileSleeve, type SleeveRef } from "./sleeves";
 import { selectSubmissionPrinting } from "./artSelection";
 import { expandParsedDeck, type ExpandedDeck, type ParsedDeck } from "./deckParser";
 import { getCardPrintings, type PrintingEntry } from "./scryfall";
@@ -21,8 +24,56 @@ export type SubmissionDeck = {
   sideboard: string[];
   sticker_sheets?: string[];
   printings?: DeckPrinting[];
+  sleeve?: SleeveRef;
 } & Partial<Record<Exclude<CardSection, "main_deck" | "sideboard">, string[]>>;
-export type SubmittedDeck<T> = T & { printings?: DeckPrinting[] };
+export type SubmittedDeck<T> = T & { printings?: DeckPrinting[]; sleeve?: SleeveRef };
+
+function captureSleeve(selection: ProfileSleeve, secondaryCustom?: string): {
+  presentation: Pick<SubmissionDeck, "sleeve">;
+  localSleeve?: string[];
+} {
+  const sleeve = sleeveRef(selection);
+  if (!sleeve) return { presentation: {} };
+  const localSleeve = [selection?.custom, selection?.custom ? secondaryCustom : undefined]
+    .filter((hash): hash is string => hash !== undefined);
+  return {
+    presentation: { sleeve },
+    ...(localSleeve.length > 0 && { localSleeve: [...new Set(localSleeve)] }),
+  };
+}
+
+export function captureSeatSleeve(savedDeckName: string | null = null): ReturnType<typeof captureSleeve> {
+  const choice = savedDeckName ? getDeckMeta(savedDeckName)?.sleeve?.choice : undefined;
+  const profile = usePreferencesStore.getState().defaultSleeve;
+  return captureSleeve(choice && choice !== "profileDefault" ? choice : profile, profile?.custom);
+}
+
+/** AI seats inherit only the saved deck's explicit choice. */
+export function captureAiDeckSleeve(savedDeckName: string): ReturnType<typeof captureSleeve> {
+  const choice = getDeckMeta(savedDeckName)?.sleeve?.choice;
+  return captureSleeve(choice && choice !== "profileDefault" ? choice : null);
+}
+
+export function captureSubmissionSleeve(savedDeckName: string | null = null): Pick<SubmissionDeck, "sleeve"> {
+  return captureSeatSleeve(savedDeckName).presentation;
+}
+
+export function captureActiveDeckSleeve(): Pick<SubmissionDeck, "sleeve"> {
+  return captureSubmissionSleeve(localStorage.getItem(ACTIVE_DECK_KEY));
+}
+
+/** A saved list and its seat metadata, read synchronously at launch. */
+export function captureLaunchDeck(name: string | null, sleeveDeckName = name) {
+  return {
+    name,
+    parsedDeck: name ? loadSavedDeck(name) : null,
+    bracket: name ? loadSavedDeckBracket(name) : null,
+    combo: name ? loadSavedDeckComboDeclaration(name) : UNDECLARED_COMBO,
+    ...captureSeatSleeve(sleeveDeckName),
+  };
+}
+
+export type LaunchDeckSnapshot = ReturnType<typeof captureLaunchDeck>;
 
 const CARD_SECTIONS = [
   "main_deck", "sideboard", "commander", "companion", "attraction_deck",
@@ -71,8 +122,9 @@ function listContexts(deck: SubmissionDeck): EntryContext[] {
 export function submitParsedDeck(
   deck: ParsedDeck,
   snapshot: SubmissionArtSnapshot = captureSubmissionArtPreferences(),
+  presentation: Pick<SubmissionDeck, "sleeve"> = {},
 ): Promise<SubmittedDeck<ExpandedDeck>> {
-  const expanded = copySections(expandParsedDeck(deck));
+  const expanded = copySections({ ...expandParsedDeck(deck), ...presentation });
   const contexts: EntryContext[] = [];
   for (const [section, entries] of [["main_deck", deck.main], ["sideboard", deck.sideboard]] as const) {
     for (const entry of entries) {
