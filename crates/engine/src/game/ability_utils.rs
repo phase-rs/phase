@@ -5525,20 +5525,23 @@ fn collect_target_slots_inner(
         ..
     } = &ability.effect
     {
+        // CR 115.6: zero-target authority is `targeting_is_optional()` — a
+        // min-zero `multi_target` ("up to one target …", Heroic Sacrifice)
+        // announces a declinable slot exactly like `optional_targeting`.
         for filter in move_counter_stack_target_filters(source, target, *selection) {
             if filter.is_context_ref() {
                 continue;
             }
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -7768,7 +7771,9 @@ fn collect_target_slot_specs(
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
                     filter: filter.clone(),
-                    optional: ability.optional_targeting,
+                    // CR 115.6: mirror the slot-collection arm — a min-zero
+                    // `multi_target` announces a declinable slot.
+                    optional: ability.targeting_is_optional(),
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
@@ -10933,7 +10938,7 @@ fn assign_targets_recursive(
             if let Some(target) = targets.get(*next_target) {
                 ability.push_chosen_target(target.clone());
                 *next_target += 1;
-            } else if !ability.optional_targeting {
+            } else if !ability.targeting_is_optional() {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
                 ));
@@ -11351,7 +11356,8 @@ fn assign_selected_slots_recursive(
             };
             match selected_slot {
                 Some(target) => ability.push_chosen_target(target.clone()),
-                None if ability.optional_targeting => {}
+                // CR 115.6: a min-zero `multi_target` declines like `optional_targeting`.
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -13697,7 +13703,8 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         ..
     } = &ability.effect
     {
-        if ability.optional_targeting {
+        // CR 115.6: a min-zero `multi_target` declares no required targets.
+        if ability.targeting_is_optional() {
             0
         } else {
             move_counter_stack_target_filters(source, target, *selection)

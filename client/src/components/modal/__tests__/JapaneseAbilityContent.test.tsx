@@ -35,9 +35,11 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 // one engine trigger. In particular, Guide also has a separate attack trigger.
 const guideText = "これでないクリーチャー１体があなたのコントロール下で戦場に出るたび、１点のライフと {E} （エネルギー・カウンター１個）.を得る。\nあなたが攻撃するたび、{E}{E}{E}を支払ってもよい。そうしたとき、攻撃クリーチャー１体を対象とする。それの上に＋１/＋１カウンター２個と飛行カウンター１個を置く。それは他のタイプに加えて天使になる。";
 const companionText = "神憑く相棒が戦場に出たとき、カード１枚を引く。";
+const deepFiendText = "瞬速\n現出{5}{U}{U}（あなたはこの呪文を、クリーチャー１体を生け贄に捧げるとともに{X}だけ減らした現出コストを支払って唱えてもよい。Ｘはそのクリーチャーの点数で見たマナ・コストに等しい。）\nあなたが老いたる深海鬼を唱えたとき、パーマネント最大４つを対象とし、それらをタップする。";
 const locale = new Map<string, LocalizedFace>([
   ["guide of souls", { name: "魂の導き手", oracle_text: guideText }],
   ["spirited companion", { name: "神憑く相棒", oracle_text: companionText }],
+  ["elder deep-fiend", { name: "老いたる深海鬼", oracle_text: deepFiendText }],
 ]);
 
 function showPrompt(names = ["Guide of Souls", "Spirited Companion"]) {
@@ -161,12 +163,12 @@ it("shows the engine's kind_label verbatim when no typed ability kind is sent", 
   expect(screen.queryByText("誘発型能力")).not.toBeInTheDocument();
 });
 
-it("keeps the printed-text button a 44px target clear of the controller avatar and of ChooseTarget", async () => {
+it("opens the printed text without choosing the eligible stack entry", async () => {
   const entry = buildStackEntry({
     id: 7,
     kind: {
       type: "TriggeredAbility",
-      data: { source_id: 2, source_name: "Spirited Companion", ability: { targets: [] } },
+      data: { source_id: 2, source_name: "Elder Deep-Fiend", ability: { targets: [] } },
     },
   });
   const waitingFor = targetSelectionWaitingForFactory
@@ -176,16 +178,26 @@ it("keeps the printed-text button a 44px target clear of the controller avatar a
   act(() => {
     useGameStore.setState({ gameState, waitingFor });
   });
-  render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ source_name: "Spirited Companion", kind_label: "Triggered ability", ability_kind: { type: "Triggered" } }} />);
+  render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{
+    source_name: "Elder Deep-Fiend", kind_label: "Triggered ability", ability_kind: { type: "Triggered" },
+    ability_description: "When you cast this spell, tap up to four target permanents.",
+    targets: [90, 91, 92].map((id) => ({ target: { Object: id }, label: "Snow-Covered Mountain" })),
+  }} />);
   const button = await screen.findByTestId("stack-read-ability");
   // Reach guard: the entry really is an eligible target in this scenario.
   expect(document.querySelector('[data-stack-entry="7"] div.overflow-hidden')!.className).toContain("ring-cyan-300");
-  expect(button.className).toMatch(/\bmin-h-11\b/);
-  expect(button.className).toMatch(/\bmin-w-11\b/);
-  // The non-spell controller avatar sits at bottom-1 right-1; the button must not share that corner.
-  expect(button.className).not.toMatch(/\bbottom-1\b|\bright-1\b/);
-  const avatar = screen.getByTitle(new RegExp(`^(${japanese.stack.controllerYou}|${japanese.stack.controllerOpp})$`));
-  expect(avatar.className).toMatch(/\bbottom-1 right-1\b/);
+  expect(screen.getByTestId("stack-controller-name")).toBeInTheDocument();
+  const row = button.closest<HTMLElement>("[data-stack-entry]")!;
+  expect(row).toHaveAttribute("role", "group");
+  const controls = [
+    within(row).getByRole("button", { name: "能力の原文とカード本文を見る" }),
+    within(row).getByRole("button", { name: i18n.t("game:stack.moreTargets", { count: 1 }) }),
+    within(row).getByRole("button", { name: i18n.t("game:priorityYield.menuButton") }),
+    within(row).getByRole("button", { name: screen.getByTestId("stack-controller-name").getAttribute("aria-label")! }),
+  ];
+  for (const control of controls) {
+    expect(control.parentElement?.closest('[role="button"], button')).toBeNull();
+  }
   fireEvent.click(button);
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(dispatchActionMock).not.toHaveBeenCalled();

@@ -2031,7 +2031,30 @@ def artifact_profile(
         not_applicable_method = bool(
             re.fullmatch(r"Method: not-applicable\s+[—-]\s+\S.+", method_record)
         )
-        method_valid = engine_method or (not_applicable_method and not backend_surface)
+        # These records establish syntax only. A reviewer verifies provenance or
+        # the maintainer grant; neither record waives the current-head gates.
+        takeover_method = bool(
+            re.fullmatch(
+                r"Method: contributor-takeover upstream=https://github\.com/"
+                r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*"
+                r" inherited=[0-9a-f]{40}",
+                method_record,
+            )
+        )
+        retrospective_method = bool(
+            re.fullmatch(
+                r"Method: retrospective-wip grant=https://github\.com/"
+                r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:pull|issues)/[1-9][0-9]*"
+                r"#issuecomment-[1-9][0-9]*",
+                method_record,
+            )
+        )
+        method_valid = (
+            engine_method
+            or takeover_method
+            or retrospective_method
+            or (not_applicable_method and not backend_surface)
+        )
     claimed_text = section_text(sections, "claimed parse impact")
     claimed_cards = []
     if claimed_text.casefold().rstrip(".") != "none":

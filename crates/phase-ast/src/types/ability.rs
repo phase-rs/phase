@@ -7603,6 +7603,17 @@ pub enum CombatRelationSubject {
     /// one). It opens no target slot: the word "target" does not identify it here.
     /// `ParentTarget` is the same-instruction form that does open one (Trial).
     AnaphoricTarget,
+    /// CR 509.1g + CR 608.2c: the object the current trigger event binds to the
+    /// `ParentTarget` anaphor ("that Hero", "it") — read through the same
+    /// `targeting::blocked_attacker_from_event` authority the effect target
+    /// uses, so a count and its sibling target can never diverge
+    /// (She-Hulk, Wallbreaker; Spined Sliver). Unlike `ParentTarget`, which
+    /// reads ANNOUNCED targets, this reads the UNANNOUNCED event narrowing, so
+    /// it applies exactly where no target slot was opened. Yields nothing
+    /// outside a trigger resolution or for a non-block event; the subject is
+    /// pinned to its live battlefield incarnation (a departed subject's count
+    /// is moot — its sibling effect target is gone with it).
+    EventParentTarget,
 }
 
 /// CR 701.3a + CR 303.4b: What a [`FilterProp::AttachedTo`] candidate must be
@@ -25650,11 +25661,15 @@ pub enum Effect {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
     },
-    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card
-    /// face down and link it to the source in the `exile_links` pool. Chained as
+    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card(s)
+    /// face down and link them to the source in the `exile_links` pool. Chained as
     /// a `sub_ability` after the `Effect::Dig` of a Hideaway ETB ability
     /// (`database/hideaway.rs`); `target` is `ParentTarget` (the card the Dig
-    /// continuation exiled), never announced. Resolver: `game/effects/hideaway.rs`.
+    /// continuation exiled), never announced. After a look-then-exile-all
+    /// `Effect::ExileTop` rewrite the same step targets the just-published set
+    /// (`TrackedSetId(0)` sentinel — ExileTop publishes a set but binds no
+    /// targets) to keep the CR 406.3 look the rewrite erased. Resolver:
+    /// `game/effects/hideaway.rs`.
     HideawayConceal {
         #[serde(default = "default_target_filter_parent")]
         target: TargetFilter,
@@ -32520,6 +32535,14 @@ impl TargetFilter {
                 | TargetFilter::TriggeringSpellOwner
                 | TargetFilter::TriggeringPlayer
                 | TargetFilter::TriggeringSource
+                // CR 603.2 + CR 115.1: the controller of the object that caused
+                // the trigger is read from the triggering event at resolution,
+                // never announced as a target. Without this arm the targeting
+                // layer builds a slot for it, finds zero legal candidates
+                // (there is no such player to choose while the trigger goes on
+                // the stack) and removes the whole ability for lack of a legal
+                // target before it can resolve.
+                | TargetFilter::TriggeringSourceController
                 | TargetFilter::EventTarget
                 | TargetFilter::DefendingPlayer { .. }
                 // CR 506.3 + CR 115.10a: read from combat at resolution, never declared.
@@ -40989,6 +41012,9 @@ pub enum AbilityCondition {
         filter: TargetFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<crate::types::zones::Zone>,
+        /// CR 110.2: when present, test a directly forwarded entry's recorded controller.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arrival_controller: Option<ControllerRef>,
     },
     /// CR 117.1 + CR 400.7j + CR 608.2k: "if you sacrificed/exiled/discarded a
     /// [filter] this way" checks the object paid as a cost for this resolving
@@ -43242,14 +43268,22 @@ pub enum ReplacementCondition {
     /// "twice that many of each of those kinds of counters" doubling
     /// replacement) is the canonical case.
     ClassLevelGE { level: u8 },
-    /// CR 502.3 + CR 502.4: True only during the untap step. Permanents untap as
-    /// a turn-based action during the untap step (502.3) and no player receives
-    /// priority then (502.4), so the only `ProposedEvent::Untap` raised during
-    /// this phase is the turn-based untap. Gates an untap replacement ("if [X]
-    /// would untap during [its controller's / your] untap step, [effect]
-    /// instead" — Freyalise's Winds, Edge of Malacol) so it does NOT apply to
-    /// effect-untaps ("untap target creature") at other times.
-    DuringUntapStep,
+    /// CR 502.3 + CR 502.4 + CR 614.1a: True only during the untap step of the
+    /// named step owner (when `step_owner` is `Some`), or any untap step (when
+    /// `None`). Permanents untap as a turn-based action during the untap step
+    /// (CR 502.3) and no player receives priority then (CR 502.4), so this
+    /// gates untap replacements ("if [X] would untap during [its controller's /
+    /// your] untap step, [effect] instead" — Freyalise's Winds, Edge of
+    /// Malacol) so they apply neither to effect-untaps nor to opponent-step
+    /// untap grants (Teferi's emblem, Seedborn Muse).
+    /// - `Some(PlayerScope::Controller)`: `"during your untap step"` (Edge of Malacol)
+    /// - `Some(PlayerScope::RecipientController)`: `"during its controller's untap step"` (Freyalise's Winds)
+    /// - `Some(PlayerScope::Opponent { .. })`: `"during an opponent's untap step"`
+    /// - `None`: any untap step (also backwards-compatible serde default).
+    DuringUntapStep {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step_owner: Option<PlayerScope>,
+    },
     /// CR 504.1 + CR 614.1a: Replacement applies only during the draw step.
     /// Used by Island Sanctuary ("If you would draw a card during your draw
     /// step..."). `active_player_req` scopes whose draw step: `Some(You)` gates
@@ -43330,7 +43364,7 @@ impl ReplacementCondition {
             | Self::ExceptFirstDrawInDrawStep
             | Self::IfControlsMatching { .. }
             | Self::ClassLevelGE { .. }
-            | Self::DuringUntapStep
+            | Self::DuringUntapStep { .. }
             | Self::DuringDrawStep { .. }
             | Self::ControllerControlsSource { .. } => None,
         }

@@ -189,6 +189,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -1553,6 +1554,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::SubmitSideboard { .. }
         | GameAction::ChoosePlayDraw { .. }
         | GameAction::ChooseStartingPlayer { .. }
+        | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
@@ -2883,6 +2885,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // only hidden-info legal targets are rewritten above.
                     repetition_bound: schema.repetition_bound,
                     deliverable_capacity: schema.deliverable_capacity,
+                    // Whether that capacity was measured is a fact about the engine's own
+                    // derivation, public for the same reason.
+                    headroom: schema.headroom,
                     points,
                     convoke_tappable_count,
                 },
@@ -15741,6 +15746,7 @@ mod tests {
                 iteration_count: IterationCount::Fixed(3),
                 repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
                 deliverable_capacity: 3,
+                headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                 points: vec![DecisionPoint {
                     slot: slot.clone(),
                     kind: DecisionPointKind::Targets {
@@ -16170,6 +16176,7 @@ mod tests {
                 leading_aims: Vec::new(),
                 counted_take: Default::default(),
                 period: Default::default(),
+                deliverable_capacity: Some(3),
             },
         };
         state

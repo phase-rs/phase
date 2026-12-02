@@ -916,6 +916,18 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
                 )
             })
             .collect(),
+        WaitingFor::ChooseDrawStepOrder {
+            player, candidates, ..
+        } => candidates
+            .iter()
+            .map(|seat| {
+                candidate(
+                    GameAction::ChooseDrawStepPlayer { player: *seat },
+                    TacticalClass::Selection,
+                    Some(*player),
+                )
+            })
+            .collect(),
         // CR 103.5 + 103.5b: For simultaneous mulligan, generate candidates
         // for each pending player. AI search iterates over the cross-product;
         // the engine accepts them in any arrival order. Serum Powder and
@@ -3915,6 +3927,7 @@ pub fn candidate_actions_broad_with_probe(
         | WaitingFor::PhysicalContest { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::OrderTriggers { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. } => Vec::new(),
@@ -4049,9 +4062,16 @@ pub fn candidate_actions_broad_with_probe(
             proposer,
             schema,
             declaration,
+            certificate,
             period,
             ..
         } => {
+            let unprovable = schema.headroom
+                == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+                && certificate.per_cycle.is_none()
+                && period.is_empty()
+                && schema.iteration_count
+                    != crate::analysis::decision_template::IterationCount::WithoutEnd;
             // Emit only the quantity choices the offer can actually take. A bounded offer gets
             // `Fixed` at the published capacity below when its pin set permits a
             // `template: None` declaration; where neither applies, `DeclineShortcut` really is
@@ -4107,7 +4127,8 @@ pub fn candidate_actions_broad_with_probe(
                 crate::analysis::decision_template::IterationCount::WithoutEnd => None,
             };
             if let Some(n) = suggested.filter(|_| {
-                schema.is_bounded()
+                !unprovable
+                    && schema.is_bounded()
                     && (schema.points.is_empty() || declaration.is_some() || !period.is_empty())
             }) {
                 v.push(candidate(
@@ -11002,6 +11023,7 @@ mod tests {
                 iteration_count: IterationCount::Fixed(5),
                 repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
                 deliverable_capacity: 5,
+                headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                 points: vec![DecisionPoint {
                     slot: DecisionSlot::first(d6n_source(), ChoicePoint::AnnouncedTarget),
                     kind: DecisionPointKind::Targets {
