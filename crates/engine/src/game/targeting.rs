@@ -4933,6 +4933,7 @@ impl<'a> TargetingProtectionSource<'a> {
 
         let read_unpinned = || {
             let live = state.objects.get(&id);
+            #[expect(clippy::disallowed_methods, reason = "latest incarnation")]
             let name = if live.is_none() {
                 state.lki_by_incarnation.get(&id).and_then(|history| {
                     history

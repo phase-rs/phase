@@ -35,11 +35,11 @@ use crate::game::triggers::{
 };
 use crate::game::{filter, layers, quantity};
 use crate::types::ability::{
-    CharacteristicSetRef, Comparator, CopyEffectInstanceRef, CostPaidObjectRecord,
-    CostPaidObjectSnapshot, Effect, ForwardedResultContext, GameRestriction, KeywordAction,
-    NotedManaPayment, PendingForwardedZoneResult, QuantityExpr, ReplacementDefinition,
-    ResolvedAbility, ResolvedCoinBranches, RestrictionScope, SpellContext, TargetFilter, TargetRef,
-    ThisWayCause, TriggerDefinition, TriggerDefinitionRef,
+    BattlefieldArrival, CharacteristicSetRef, Comparator, CopyEffectInstanceRef,
+    CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext, GameRestriction,
+    KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr,
+    ReplacementDefinition, ResolvedAbility, ResolvedCoinBranches, RestrictionScope, SpellContext,
+    TargetFilter, TargetRef, ThisWayCause, TriggerDefinition, TriggerDefinitionRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
@@ -829,6 +829,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         resolving_trigger_firing,
         resolving_spell_final_part,
         resolving_stack_object,
+        resolving_stack_metadata,
         pending_resolution_completion,
         announced_source_x,
         turn_up_paid_cost_source,
@@ -984,7 +985,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         deferred_step_trigger_resume, step_entry_resume, pending_team_draw_step,
         pending_draw_step_teams, pending_untap_declines, current_trigger_event, current_trigger_match_count,
         resolving_stack_entry, resolving_trigger_firing, resolving_spell_final_part,
-        resolving_stack_object, pending_resolution_completion, announced_source_x,
+        resolving_stack_object, resolving_stack_metadata, pending_resolution_completion,
+        announced_source_x,
         turn_up_paid_cost_source, resolution_source_relatch, current_trigger_events,
         last_discover_value, cost_payment_failed_flag, current_triggered_mana_override,
         pending_cost_move_resume, pending_deferred_life_cost_resume, pending_triggered_mana_resume,
@@ -3959,12 +3961,24 @@ impl AdvanceOperands for ZoneChangeRecord {
 impl AdvanceOperands for ForwardedResultContext {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            battlefield_arrivals,
             targets,
             object_incarnations,
             phase_population: _,
         } = self;
+        battlefield_arrivals.operands(f);
         targets.operands(f);
         object_incarnations.operands(f);
+    }
+}
+
+impl AdvanceOperands for BattlefieldArrival {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            object,
+            controller: _,
+        } = self;
+        object.operands(f);
     }
 }
 

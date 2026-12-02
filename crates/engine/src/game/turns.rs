@@ -2214,7 +2214,8 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // gates returned above). Arm "until the end of that player's next turn"
     // prohibitions and casting permissions now, not at the untap step: a skipped
     // untap step (Stasis, SkipNextStep) still begins this turn. Idempotent. After
-    // the journal reset, so the arming is journaled in the turn it begins.
+    // the journal reset, so the prohibitions' arming is journaled in the turn it
+    // begins.
     arm_next_turn_restrictions(state, state.active_player);
     super::layers::arm_grantee_next_turn_casting_permissions(state, state.active_player);
     // CR 602.2: Reset the per-turn activated-ability journal ("the first

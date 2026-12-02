@@ -22960,11 +22960,11 @@ impl GameState {
             | StackEntryKind::CombatDamage { .. } => (None, None),
         };
 
-        self.resolving_stack_metadata = Some(ResolvingStackMetadata {
+        self.resolving_stack_metadata = Some(Box::new(ResolvingStackMetadata {
             stack_index,
             paid_facts,
             trigger_event_batch,
-        });
+        }));
         Ok(())
     }
 
@@ -33948,7 +33948,7 @@ declare_game_state! {
     /// `resolving_stack_entry`. Serialized because the carrier survives
     /// mid-resolution pauses (CR 608.2d/g choices, replacement prompts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) resolving_stack_metadata: Option<ResolvingStackMetadata>,
+    pub(crate) resolving_stack_metadata: Option<Box<ResolvingStackMetadata>>,
     /// CR 603.3b + CR 608.2g: a terminal resolution batch (currently Ripple)
     /// has settled, but its final spell is still completing announcement. Keep
     /// the provenance until the post-announcement priority pipeline can collect

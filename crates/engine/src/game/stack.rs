@@ -2701,11 +2701,12 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // facts, and trigger event batch on the resolution carrier so a duel-ending
     // interruption can restore it below any CR 608.2g spells cast during its
     // resolution.
-    state.resolving_stack_metadata = Some(crate::types::game_state::ResolvingStackMetadata {
-        stack_index,
-        paid_facts: paid_snapshot.clone(),
-        trigger_event_batch: trigger_event_batch.clone(),
-    });
+    state.resolving_stack_metadata =
+        Some(Box::new(crate::types::game_state::ResolvingStackMetadata {
+            stack_index,
+            paid_facts: paid_snapshot.clone(),
+            trigger_event_batch: trigger_event_batch.clone(),
+        }));
 
     // CR 113.3b: Activated keyword abilities (Equip / Crew / Saddle / Station)
     // resolve via their typed payload — they have no ResolvedAbility and no

@@ -2,9 +2,8 @@
 //! `GameState` stack frame.
 //!
 //! Not a rules invariant — a stack-budget one. `phase-server` moves `GameState`
-//! by value through the action + AI path (`pre_action_state` in
-//! `server-core/session.rs` and `boundary_snapshot` in `game/engine.rs` are
-//! live simultaneously), so inline size is multiplied by every live slot. A
+//! by value through the action + AI path, so inline size is multiplied by
+//! every live slot. A
 //! silent size regression there is an uncatchable guard-page abort in release,
 //! not a catchable panic: `[profile.server-release]` is `panic = "unwind"`, and
 //! unwinding cannot contain a stack overflow.
@@ -243,6 +242,14 @@
 //! x86_64-pc-windows-msvc (`nightly-2026-11-18`) at 16,432 B with a const
 //! `size_of` probe; the rule keeps the ceiling at
 //! 16,432.next_multiple_of(256) + 256 = 16,896.
+//!
+//! `GameState` measured on x86_64-unknown-linux-gnu (`nightly-2026-11-19`) at
+//! 16,912 B, with a const `size_of` probe, when the resolving entry's stack
+//! position and paid snapshot (`resolving_stack_metadata`, 128 B inline)
+//! landed. It is set only while a popped stack entry resolves, from
+//! `stack::resolve_top` to `stack::finish_resolving_stack_entry`, so it is
+//! boxed; `GameState` then measures 16,784 B, under the unchanged 16,896
+//! ceiling.
 //!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
