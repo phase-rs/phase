@@ -6327,10 +6327,12 @@ fn live_batch_owners(value: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
         .filter(|frame| frame["type"] == "BatchDelivery")
         .filter_map(|frame| frame.get("data"))
+        // The legacy delivery roots come from the v1 census, the one place that names them.
         .chain(
-            ["pending_batch_deliveries", "pending_mill_deliveries"]
-                .into_iter()
-                .filter_map(|key| value.get(key))
+            LEGACY_LIVE_ZONE_CHANGED_EVENT_ROOTS
+                .iter()
+                .filter(|key| key.ends_with("_deliveries"))
+                .filter_map(|key| value.get(*key))
                 .filter(|owner| !owner.is_null()),
         )
 }
