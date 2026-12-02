@@ -72,7 +72,7 @@
   },
   "comboDetector": {
     "label": "Wykrywacz combosów (eksperymentalne)",
-    "title": "Wykrywaj nieskończone pętle: automatycznie kończ obowiązkowe pętle i pokazuj zasoby ∞ (domyślnie wyłączone)",
+    "title": "Wykrywaj nieskończone pętle: automatycznie kończ obowiązkowe pętle, proponuj skróty dla pętli kontrolowanych przez gracza i pokazuj zasoby ∞ (domyślnie wyłączone)",
     "off": "Wył.",
     "interactive": "Interaktywny"
   },
@@ -132,6 +132,8 @@
     "waiting": "Oczekiwanie…",
     "seatLabel": "Miejsce {{id}}",
     "addAi": "Dodaj AI",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Usuń",
     "human": "Człowiek",
     "kick": "Wyrzuć",
@@ -457,5 +459,66 @@
   },
   "savedDeckChanged": {
     "description": "Ta talia zmieniła się, zanim Twoja akcja została wykonana, więc nic nie zostało zmienione. Sprawdź talię i spróbuj ponownie."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "Zmień nazwę: {{name}}",
+    "custom": "Własny obraz {{number}}",
+    "library": "Własne koszulki",
+    "uploadImages": "Prześlij własne obrazy w sekcji Ustawienia → Dane",
+    "manageImages": "Zarządzaj własnymi obrazami w sekcji Ustawienia → Dane",
+    "delete": "Usuń",
+    "deleteNamed": "Usuń: {{name}}",
+    "deleteTitle": "Usunąć własną koszulkę?",
+    "deleteMessage": "Usunąć ten obraz z urządzenia?",
+    "deleteUsed": "Ten obraz jest używany przez {{uses}}. Powiązane ustawienia użyją innego rewersu karty.",
+    "upload": "Prześlij obraz koszulki",
+    "saving": "Zapisywanie koszulki…",
+    "errors": {
+      "secureContext": "Własne koszulki wymagają bezpiecznego połączenia (HTTPS lub localhost).",
+      "limit": "Możesz przechowywać do 3 własnych obrazów. Usuń jeden przed dodaniem następnego.",
+      "type": "Wybierz obraz PNG, JPEG lub WebP.",
+      "size": "Wybierz obraz o rozmiarze do 5 MB.",
+      "dimensions": "Wybierz obraz o wymiarach do 4096 pikseli na każdym boku.",
+      "decode": "Nie udało się odczytać obrazu lub przekonwertować go na WebP.",
+      "storage": "Nie udało się zapisać koszulki na tym urządzeniu."
+    },
+    "title": "Koszulki na karty",
+    "deck": "Koszulka talii",
+    "profile": "Koszulka profilu",
+    "inherit": "Użyj domyślnej z profilu",
+    "default": "Domyślny rewers karty",
+    "showOpponents": "Pokazuj koszulki przeciwników",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Łupek",
+      "coral": "Koral",
+      "lagoon": "Laguna",
+      "moss": "Mech",
+      "dune": "Wydma",
+      "frost": "Szron",
+      "orbit": "Orbita",
+      "lattice": "Krata"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

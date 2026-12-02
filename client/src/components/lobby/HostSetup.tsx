@@ -1,3 +1,4 @@
+import type { GameSleeveBindings } from "../../services/gameSleeves";
 import { LanServers } from "./LanServers";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,7 +13,7 @@ import type {
 } from "../../adapter/types";
 import { U8_MAX } from "../../adapter/types";
 import { AI_DIFFICULTIES, isAiDifficulty } from "../../constants/ai";
-import { FORMAT_REGISTRY, formatSuppliesDeck, isPlanechaseFamilyFormat } from "../../data/formatRegistry";
+import { FORMAT_REGISTRY, formatSuppliesDeck, isArchenemyFamilyFormat, isPlanechaseFamilyFormat } from "../../data/formatRegistry";
 import {
   directoryLobbySources,
   FORMAT_DEFAULTS,
@@ -860,6 +861,12 @@ export function HostSetup({
     }
     // Remove AI seats that exceed the new count (seat 0 is always the host)
     setAiSeats((prev) => prev.filter((s) => s.seatIndex < count));
+    // A picked archenemy seat strands when the table shrinks below it. Clamp
+    // to the last seat (a guest seat), preserving the "someone else is the
+    // archenemy" intent rather than silently handing the role to the host.
+    if (isArchenemyFamilyFormat(formatConfig.format) && (formatConfig.archenemy_player ?? 0) >= count) {
+      setLocalFormatConfig((prev) => ({ ...prev, archenemy_player: count - 1 }));
+    }
   };
 
   // A format whose MINIMUM exceeds the P2P ceiling cannot be clamped into
@@ -943,7 +950,7 @@ export function HostSetup({
    *  discards it and injects the challenge library at load — so they stay out
    *  of the catalog draw (which has nothing Horde-tagged to offer and would
    *  hand back `undefined` over an empty catalog). */
-  const resolveCatalogAiSeats = async (): Promise<AiSeatConfig[]> => {
+  const resolveCatalogAiSeats = async (localSleeves: GameSleeveBindings): Promise<AiSeatConfig[]> => {
     const snapshot = captureSubmissionArtPreferences();
     const ordered = [...effectiveAiSeats].sort((a, b) => a.seatIndex - b.seatIndex);
     const catalogOrdered = ordered.filter((seat) => !hordeReservedSeat(seat.seatIndex));
@@ -965,7 +972,9 @@ export function HostSetup({
         deckId: requestedDeckIds[i],
         deck: {
           type: "DeckList" as const,
-          data: await submitCandidateSeatDeck(picks[i], snapshot),
+          data: await submitCandidateSeatDeck(picks[i], snapshot, requestedDeckIds[i], (hashes) => {
+            localSleeves[seat.seatIndex] = hashes;
+          }),
         },
       });
     }));
@@ -985,12 +994,21 @@ export function HostSetup({
     setIsSubmitting(true);
     try {
       // The submission uses the chosen count; persistence keeps the format ceiling.
-      const finalConfig = { ...formatConfig, max_players: playerCount };
+      let finalConfig = { ...formatConfig, max_players: playerCount };
+      // Belt-and-braces: a stranded archenemy seat (a click beating the
+      // clamp to the commit boundary) must not submit past the table edge.
+      if (
+        isArchenemyFamilyFormat(finalConfig.format) &&
+        (finalConfig.archenemy_player ?? 0) >= playerCount
+      ) {
+        finalConfig = { ...finalConfig, archenemy_player: playerCount - 1 };
+      }
       // Resolve Random locally: the server uses a different starter-deck pool.
       // The batch captures one art authority, while remembered seats stay selections.
+      const localSleeves: GameSleeveBindings = {};
       const submittedAiSeats: AiSeatConfig[] = suppliesDeck
         ? effectiveAiSeats.map((seat) => ({ ...seat, deck: suppliedAiDeckChoice().choice }))
-        : await resolveCatalogAiSeats();
+        : await resolveCatalogAiSeats(localSleeves);
       // A newer page action can supersede this still-mounted form.
       // Fence both remembered selections and delegation into a new page attempt.
       if (attempt !== preparationAttempt.current || parentAttempt !== preparationEpoch.current) return;
@@ -1029,6 +1047,7 @@ export function HostSetup({
           matchType: effectiveMatchType,
           loopDetection,
           aiSeats: submittedAiSeats,
+          ...(Object.keys(localSleeves).length > 0 && { localSleeves }),
           startWhenFull,
           ranked: false,
           roomName: resolvedRoomName,
@@ -1298,6 +1317,26 @@ export function HostSetup({
               </Field>
             )}
 
+            {/* Archenemy seat (Archenemy family only). Seat numbers are 1-based
+                to match the seat panel below and the lobby's `Player N` names;
+                seat 0 is always the host. */}
+            {isArchenemyFamilyFormat(formatConfig.format) && (
+              <Field label={t("hostSetup.archenemySeat")}>
+                <div className={segWrap}>
+                  {Array.from({ length: playerCount }, (_, seat) => (
+                    <button
+                      type="button"
+                      key={seat}
+                      onClick={() => setLocalFormatConfig((prev) => ({ ...prev, archenemy_player: seat }))}
+                      className={seg((formatConfig.archenemy_player ?? 0) === seat)}
+                    >
+                      {seat === 0 ? t("hostSetup.youHost") : t("hostSetup.seat", { number: seat + 1 })}
+                    </button>
+                  ))}
+                </div>
+              </Field>
+            )}
+
             <Field label={t("hostSetup.matchType")}>
               <div className={segWrap}>
                 <button type="button" onClick={() => setMatchType("Bo1")} className={seg(effectiveMatchType === "Bo1")}>
@@ -1365,6 +1404,7 @@ export function HostSetup({
                 id="host-setup-cmd-dmg"
                 value={formatConfig.commander_damage_threshold ?? 21}
                 min={1}
+                max={255}
                 onCommit={(threshold) =>
                   setLocalFormatConfig((prev) => ({
                     ...prev,

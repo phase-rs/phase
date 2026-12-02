@@ -1,25 +1,30 @@
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_until};
-use nom::combinator::{all_consuming, map, opt, rest, value};
+use nom::bytes::complete::{tag, tag_no_case, take_until};
+use nom::combinator::{all_consuming, map, opt, peek, rest, value, verify};
 use nom::multi::separated_list1;
 use nom::sequence::{preceded, separated_pair, terminated};
 use nom::Parser;
 
 use super::oracle_classifier::lower_starts_with;
-use super::oracle_cost::{parse_gerund_cost, parse_oracle_cost};
+use super::oracle_cost::{
+    parse_blight_operand, parse_gerund_cost, parse_oracle_cost, BlightOperand,
+};
 use super::oracle_modal::{
     label_names_rules_term, split_short_label_prefix, FLAVOR_WORD_COST_LABEL_MAX_WORDS,
 };
 use super::oracle_nom::condition::parse_you_cast_another_spell_filter_this_turn;
 use super::oracle_nom::primitives as nom_primitives;
+use super::oracle_nom::target::CostChannel;
+use super::oracle_quantity::parse_toughness_cap;
 use super::oracle_saga::is_saga_chapter;
 use super::oracle_util::{parse_mana_symbols, parse_ordinal, TextPair};
 use crate::parser::oracle_condition::parse_restriction_condition;
+use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AbilityCost, AdditionalCost, CastingRestriction, Comparator, CountScope, ParsedCondition,
-    QuantityExpr, QuantityRef, SpellCastingOption, TargetFilter,
+    AbilityCost, AdditionalCost, BlightCount, CastingRestriction, Comparator, CountScope,
+    ParsedCondition, QuantityExpr, QuantityRef, SpellCastingOption, TargetFilter,
 };
 use crate::types::mana::ManaColor;
 
@@ -46,7 +51,7 @@ pub fn additional_cost_line_text(line: &str) -> Option<&str> {
     // CR 207.2c + CR 207.2d: only an ability word or flavor word is read past. A label that
     // names a rules term, or a Saga chapter (CR 714.2b), keeps the line on its own route.
     (lower_starts_with(&rest.to_lowercase(), THIS_SPELL_ADDITIONAL_COST_PREFIX)
-        && !is_saga_chapter(&line.to_lowercase())
+        && !is_saga_chapter(line)
         && !label_names_rules_term(&label.to_lowercase()))
     .then_some(rest)
 }
@@ -72,7 +77,7 @@ pub(crate) fn split_additional_cost_trailing_spell_reduction<'a>(
 /// Recognized patterns:
 /// - "you may blight N" → `Optional(Blight { count: N })`
 /// - "blight N or pay {M}" → `Choice([Blight { count: N }, Mana { cost: M }])`
-/// - General "X or Y or Z..." → `Choice([X, Y, Z])` using `parse_single_cost`
+/// - General "X or Y or Z..." → `Choice([X, Y, Z])` using `parse_single_cost_in`
 ///   for each leg
 /// - "X and Y" → `Required(Composite[X, Y])`
 /// - Anything no arm can read → an honest `Unimplemented` cost (`Optional` for a
@@ -96,12 +101,36 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     let body_lower = tp.lower;
     let body_raw = tp.original;
 
+    // CR 601.2b: Soul Immolation announces the bounded X while casting.
+    if names_this_spell && peek(parse_blight_x).parse(after_prefix).is_ok() {
+        let parsed = all_consuming(terminated(
+            separated_pair(
+                parse_blight_x,
+                tag(". "),
+                preceded(tag("x can't be greater than "), parse_toughness_cap),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(after_prefix);
+        return Some(AdditionalCost::Required(match parsed {
+            Ok((_, (_, maximum))) => AbilityCost::Blight {
+                count: BlightCount::AnnouncedX {
+                    maximum: Box::new(maximum),
+                },
+            },
+            Err(_) => AbilityCost::Unimplemented {
+                description: body_raw.to_string(),
+            },
+        }));
+    }
+
     // CR 701.4a: A spelled-out "choose … you control or reveal … from your hand"
     // behold cost (Monstrous Emergence) is a single cohesive cost whose internal
     // " or " separates the two legs of ONE behold action — not two independent
     // alternative costs. It must be recognized as a whole BEFORE the general
     // "X or Y" split below would fragment it into a spurious `Choice`.
-    let behold = super::oracle_cost::parse_single_cost(body_raw);
+    let behold =
+        super::oracle_cost::parse_single_cost_in(body_raw, CostChannel::SpellAdditionalCost);
     if matches!(behold, AbilityCost::Behold { .. }) {
         return Some(AdditionalCost::Required(behold));
     }
@@ -128,7 +157,8 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // "you may [cost]" → Optional wrapping
     if let Ok((opt_lower, _)) = tag::<_, _, OracleError<'_>>("you may ").parse(body_lower) {
         let opt_raw = &body_raw[body_raw.len() - opt_lower.len()..];
-        let cost = super::oracle_cost::parse_single_cost(opt_raw);
+        let cost =
+            super::oracle_cost::parse_single_cost_in(opt_raw, CostChannel::SpellAdditionalCost);
         if !matches!(cost, AbilityCost::Unimplemented { .. }) {
             return Some(AdditionalCost::Optional {
                 cost,
@@ -141,7 +171,8 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // is read from the case-preserving body so mana symbols keep their case, and
     // a trailing reminder sentence is tolerated exactly as before: the mana-leg
     // authority (`parse_mana_symbols`) reads the symbols it is given. Nom owns
-    // the split; `parse_single_cost` stays the authority for the other leg.
+    // the split; `parse_single_cost_in` on `SpellAdditionalCost` stays the
+    // authority for the other leg.
     if let Ok((_, (left_lower, right_lower))) = all_consuming(separated_pair(
         take_until::<_, _, OracleError<'_>>(" or pay "),
         tag(" or pay "),
@@ -151,7 +182,10 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     {
         let right_raw = &body_raw[body_raw.len() - right_lower.len()..];
         if let Some((mana_cost, _)) = parse_mana_symbols(right_raw.trim()) {
-            let cost_a = super::oracle_cost::parse_single_cost(left_lower.trim());
+            let cost_a = super::oracle_cost::parse_single_cost_in(
+                left_lower.trim(),
+                CostChannel::SpellAdditionalCost,
+            );
             if !matches!(cost_a, AbilityCost::Unimplemented { .. }) {
                 return Some(AdditionalCost::Choice(vec![
                     cost_a,
@@ -162,19 +196,22 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     }
 
     // General alternative-cost choice: an Oxford-comma list ("A, B, or C") or a
-    // two-way "A or B". Nom owns the list grammar; `parse_single_cost` stays the
-    // authority for each leg's cost.
+    // two-way "A or B". Nom owns the list grammar; `parse_single_cost_in` on
+    // `SpellAdditionalCost` stays the authority for each leg's cost.
     if let Some(costs) = parse_additional_cost_alternatives(body_raw) {
         return Some(AdditionalCost::Choice(costs));
     }
 
-    if let Some(cost) = super::oracle_cost::parse_binary_cost_conjunction_nom(body_lower) {
+    if let Some(cost) = super::oracle_cost::parse_binary_cost_conjunction_nom_in(
+        body_lower,
+        CostChannel::SpellAdditionalCost,
+    ) {
         return Some(AdditionalCost::Required(cost));
     }
 
     // Mandatory single cost: "sacrifice a creature", "discard a card", "pay 3 life", etc.
-    // Delegates to parse_single_cost which handles all standard cost patterns.
-    let cost = super::oracle_cost::parse_single_cost(body_raw);
+    // Delegates to parse_single_cost_in which handles all standard cost patterns.
+    let cost = super::oracle_cost::parse_single_cost_in(body_raw, CostChannel::SpellAdditionalCost);
     if !matches!(cost, AbilityCost::Unimplemented { .. }) {
         return Some(AdditionalCost::Required(cost));
     }
@@ -218,6 +255,13 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     None
 }
 
+fn parse_blight_x(input: &str) -> OracleResult<'_, BlightOperand> {
+    verify(parse_blight_operand, |operand| {
+        *operand == BlightOperand::AnnouncedX
+    })
+    .parse(input)
+}
+
 /// CR 601.2b + CR 601.2h: Parse an additional-cost body that names alternative
 /// costs the caster chooses among, returning every alternative in printed order.
 ///
@@ -231,13 +275,17 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
 ///   the alternative boundary, leftmost first, and the first split whose two
 ///   sides are both readable costs wins.
 ///
-/// Each leg is read by `parse_single_cost`, the cost authority; a list with any
-/// unreadable leg declines rather than emitting a partial choice.
+/// Each leg is read by `parse_single_cost_in` on `SpellAdditionalCost`, the cost
+/// authority; a list with any unreadable leg declines rather than emitting a
+/// partial choice.
 fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
     fn read_all(legs: &[&str]) -> Option<Vec<AbilityCost>> {
         legs.iter()
             .map(|leg| {
-                let cost = super::oracle_cost::parse_single_cost(leg.trim());
+                let cost = super::oracle_cost::parse_single_cost_in(
+                    leg.trim(),
+                    CostChannel::SpellAdditionalCost,
+                );
                 (!matches!(cost, AbilityCost::Unimplemented { .. })).then_some(cost)
             })
             .collect()
@@ -303,6 +351,25 @@ fn is_choose_behold_prefix(body_lower: &str) -> bool {
         Ok((i, ()))
     }
     parse(body_lower).is_ok()
+}
+
+/// A conditional payment to cast this spell replaces its mana cost (CR 118.9).
+/// Consume the entire line, including the condition and any final punctuation.
+pub(super) fn parse_conditional_self_payment(text: &str) -> Option<SpellCastingOption> {
+    let (_, (_, condition, _, cost, _, _)) = all_consuming((
+        tag_no_case::<_, _, OracleError<'_>>("as long as "),
+        take_until(", "),
+        tag_no_case(", you may pay "),
+        nom_primitives::parse_mana_cost,
+        tag_no_case(" to cast this spell"),
+        opt(tag(".")),
+    ))
+    .parse(text)
+    .ok()?;
+    Some(
+        SpellCastingOption::alternative_cost(AbilityCost::Mana { cost })
+            .condition(parse_restriction_condition(condition)?),
+    )
 }
 
 pub fn parse_spell_casting_option_line(text: &str, card_name: &str) -> Option<SpellCastingOption> {
@@ -775,7 +842,7 @@ pub fn parse_casting_restriction_line(text: &str) -> Option<Vec<CastingRestricti
 /// "you've cast another [<filter>] spell this turn" (Illusory Angel, Talara's
 /// Battalion) is checked BEFORE the spell is cast (CR 601.3), when the spell
 /// being cast is not yet in this turn's spell history. The shared condition
-/// grammar reads the phrase as `SpellsCastThisTurn >= 2`, which is right where
+/// grammar reads the phrase as `SpellsCast >= 2`, which is right where
 /// the condition is evaluated on resolution (the resolving spell is already
 /// recorded) but asks for TWO earlier spells here — so the card was never
 /// castable. Same shape as the ETB "unless you've cast another spell" route in
@@ -786,9 +853,10 @@ fn parse_casting_condition(condition_text: &str) -> Option<ParsedCondition> {
         if rest.trim().is_empty() {
             return Some(ParsedCondition::QuantityComparison {
                 lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::SpellsCastThisTurn {
+                    qty: QuantityRef::SpellsCast {
                         scope: CountScope::Controller,
                         filter: Some(TargetFilter::with_own_cast_exclusion(filter)),
+                        window: TurnWindow::ThisTurn,
                     },
                 },
                 comparator: Comparator::GE,
@@ -1128,6 +1196,22 @@ mod tests {
     use crate::types::zones::Zone;
 
     #[test]
+    fn conditional_self_payment_reads_the_full_condition_price_and_sentence() {
+        assert!(parse_conditional_self_payment(
+            "As long as you've discarded a card this turn, you may pay {B/R} to cast this spell."
+        )
+        .is_some());
+        for line in [
+            "As long as you've discarded a card this turn and the moon is full, you may pay {B/R} to cast this spell.",
+            "As long as you've discarded a card this turn, you may pay {B/R}{unknown} to cast this spell.",
+            "As long as you've discarded a card this turn, you may pay {B/R} to cast this spell from exile.",
+            "As long as you've discarded a card this turn, you may pay {B/R} to cast this spell. Draw a card.",
+        ] {
+            assert!(parse_conditional_self_payment(line).is_none(), "{line}");
+        }
+    }
+
+    #[test]
     fn cant_spend_mana_to_cast_this_spell_parses() {
         // Hogaak, Arisen Necropolis (issue #1095).
         let restrictions =
@@ -1393,9 +1477,10 @@ Trample";
                     lhs:
                         QuantityExpr::Ref {
                             qty:
-                                QuantityRef::SpellsCastThisTurn {
+                                QuantityRef::SpellsCast {
                                     scope: CountScope::Controller,
                                     filter: Some(filter),
+                                    window: TurnWindow::ThisTurn,
                                 },
                         },
                     comparator: Comparator::GE,
@@ -1456,9 +1541,10 @@ Trample";
                 [CastingRestriction::RequiresCondition {
                     condition: Some(ParsedCondition::QuantityComparison {
                         lhs: QuantityExpr::Ref {
-                            qty: QuantityRef::SpellsCastThisTurn {
+                            qty: QuantityRef::SpellsCast {
                                 scope: CountScope::Controller,
                                 filter: None,
+                                window: TurnWindow::ThisTurn
                             }
                         },
                         comparator: Comparator::GE,
@@ -1526,7 +1612,7 @@ Trample";
                 [CastingRestriction::RequiresCondition {
                     condition: Some(ParsedCondition::QuantityComparison {
                         lhs: QuantityExpr::Ref {
-                            qty: QuantityRef::LifeLostThisTurn { .. }
+                            qty: QuantityRef::LifeLost { .. }
                         },
                         comparator: Comparator::GE,
                         rhs: QuantityExpr::Fixed { value: 1 },
@@ -1588,7 +1674,9 @@ Trample";
             assert_eq!(
                 result,
                 Some(AdditionalCost::Optional {
-                    cost: AbilityCost::Blight { count },
+                    cost: AbilityCost::Blight {
+                        count: BlightCount::Fixed(count),
+                    },
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 }),
                 "blight {count}"
@@ -1773,7 +1861,9 @@ Trample";
                 Some(AdditionalCost::Choice(costs)) => {
                     assert_eq!(costs.len(), 2);
                     match &costs[0] {
-                        AbilityCost::Blight { count } => {
+                        AbilityCost::Blight {
+                            count: BlightCount::Fixed(count),
+                        } => {
                             assert_eq!(*count, blight);
                         }
                         _ => panic!("Expected Blight as first choice"),
@@ -1805,7 +1895,9 @@ Trample";
         let result = parse_additional_cost_line(lower, raw);
         assert_eq!(
             result,
-            Some(AdditionalCost::Required(AbilityCost::Blight { count: 2 }))
+            Some(AdditionalCost::Required(AbilityCost::Blight {
+                count: BlightCount::Fixed(2),
+            }))
         );
     }
 
@@ -2033,6 +2125,32 @@ Trample";
                 filter: None,
             }))
         );
+    }
+
+    #[test]
+    fn parse_additional_cost_exile_x_typed_creature_cards_from_graveyard() {
+        let lower =
+            "as an additional cost to cast this spell, exile x creature cards from your graveyard.";
+        let raw =
+            "As an additional cost to cast this spell, exile X creature cards from your graveyard.";
+        match parse_additional_cost_line(lower, raw) {
+            Some(AdditionalCost::Required(AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            })) => {
+                assert_eq!(count, crate::types::ability::EXILE_COST_X);
+                assert_eq!(zone, Some(Zone::Graveyard));
+                let Some(TargetFilter::Typed(tf)) = filter else {
+                    panic!("the creature restriction must survive as a typed filter");
+                };
+                assert!(tf.type_filters.contains(&TypeFilter::Creature));
+                assert!(tf.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Graveyard
+                }));
+            }
+            other => panic!("Expected Required(Exile X creature cards), got {other:?}"),
+        }
     }
 
     #[test]
@@ -3051,7 +3169,7 @@ Trample";
                     assert!(
                         tf.properties
                             .iter()
-                            .any(|p| matches!(p, FilterProp::Attacking { defender: None })),
+                            .any(|p| matches!(p, FilterProp::Attacking { defender: None, .. })),
                         "expected Attacking filter, got {tf:?}"
                     );
                 } else {
@@ -3082,8 +3200,12 @@ Trample";
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::ObjectCount {
                         filter: TargetFilter::Typed(
-                            crate::types::ability::TypedFilter::creature()
-                                .properties(vec![FilterProp::Attacking { defender: None }]),
+                            crate::types::ability::TypedFilter::creature().properties(vec![
+                                FilterProp::Attacking {
+                                    scope: Default::default(),
+                                    defender: None
+                                }
+                            ]),
                         ),
                     },
                 },
@@ -3140,7 +3262,7 @@ Trample";
                     assert!(
                         tf.properties
                             .iter()
-                            .any(|p| matches!(p, FilterProp::Attacking { defender: None })),
+                            .any(|p| matches!(p, FilterProp::Attacking { defender: None, .. })),
                         "expected Attacking filter, got {tf:?}"
                     );
                 } else {
@@ -3199,7 +3321,7 @@ Trample";
                     assert!(
                         tf.properties
                             .iter()
-                            .any(|p| matches!(p, FilterProp::Attacking { defender: None })),
+                            .any(|p| matches!(p, FilterProp::Attacking { defender: None, .. })),
                         "expected Attacking filter, got {tf:?}"
                     );
                 } else {

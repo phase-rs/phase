@@ -1,24 +1,27 @@
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till, take_till1, take_while1};
-use nom::character::complete::{multispace0, one_of, satisfy, space1};
-use nom::combinator::{eof, map, map_opt, not, opt, peek, success, value, verify};
+use nom::character::complete::{multispace0, one_of, satisfy, space0, space1};
+use nom::combinator::{
+    all_consuming, cut, eof, map, map_opt, not, opt, peek, success, value, verify,
+};
 use nom::multi::{many0, many_till};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    AggregateFunction, AttachmentKind, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
-    ChoiceType, CombatHistoryScope, CombatRelation, CombatRelationSubject, Comparator,
-    ControllerRef, CostCategory, CountScope, CrewRelation, DamageKindFilter, FilterProp,
-    NameStickerSet, ObjectProperty, ObjectScope, Parity, ParitySource, PlayerFilter,
-    PlayerRelation, PropertyAggregate, PtStat, PtValueScope, QuantityExpr, QuantityRef,
-    SeatDirection, SharedQuality, SharedQualityRelation, TargetFilter, TargetSelectionMode,
-    ThisWayCause, TypeFilter, TypedFilter,
+    AggregateFunction, AttachmentKind, AttachmentReferent, AttackDefenderMatch, BlockPairDirection,
+    CardTypeSetSource, ChoiceType, CombatHistoryScope, CombatRelation, CombatRelationSubject,
+    Comparator, ControllerRef, CostCategory, CountScope, CrewRelation, DamageKindFilter,
+    FilterProp, LinkedExileReturn, NameStickerSet, ObjectProperty, ObjectScope, Parity,
+    ParitySource, PlayerFilter, PlayerRelation, PropertyAggregate, ProtectionSourceRead, PtStat,
+    PtValueScope, QuantityExpr, QuantityRef, SeatDirection, SharedQuality, SharedQualityRelation,
+    TargetFilter, TargetSelectionMode, ThisWayCause, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{noncreature_subtype_set, SubtypeSet, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
-use crate::types::keywords::KeywordKind;
+use crate::types::keywords::{protection_card_type_is_satisfiable, KeywordKind, ProtectionTarget};
 use crate::types::mana::ManaColor;
 use crate::types::zones::Zone;
 
@@ -26,8 +29,10 @@ use super::oracle_effect::{
     is_bare_object_pronoun, parse_multi_target_count_expr, parse_search_name_reference_suffix,
     resolve_it_pronoun,
 };
+use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
-    bind_controller_phrase, ChosenColorQualifierScope, ParseContext, SpellAnaphorBinding,
+    bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, ParseContext,
+    SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
@@ -46,11 +51,12 @@ use super::oracle_util::{
 };
 use crate::types::text_grammar::{
     parse_color_prefix, parse_color_quality_prefix, parse_core_type, parse_exile_visibility_prefix,
-    parse_leading_keyword_match, parse_leading_pt_designation, parse_token_suffix,
-    separator_continues_enclosing_list, starts_with_type_phrase_lead, KeywordMatch,
+    parse_leading_keyword_match, parse_leading_pt_designation, parse_supertype_word,
+    parse_token_suffix, separator_stops_keyword_list, starts_with_type_phrase_lead, KeywordMatch,
 };
 pub(crate) use crate::types::text_grammar::{
-    parse_combat_status_prefix, parse_without_keyword_suffix, starts_with_type_word,
+    parse_combat_status_prefix, parse_property_filter, parse_without_keyword_suffix,
+    starts_with_type_word,
 };
 
 /// CR 115.1: Whether a parsed target phrase used the "target" keyword
@@ -320,7 +326,7 @@ fn parse_card_or_cards_word(input: &str) -> super::oracle_nom::error::OracleResu
 /// CR 608.2c + CR 406.6 + CR 607.2a + CR 707.10 + CR 702.75a: Resolve a
 /// singular "the exiled card" / "copy the exiled card" anaphor to the
 /// correct binding. When an earlier clause in the SAME resolution chain
-/// already exiled a card (`chain_has_prior_exile_producer`), the anaphor
+/// already exiled a card (`ChainPriorPublishers::IncludesExile`), the anaphor
 /// refers to that same-chain exile and keeps its pre-existing binding
 /// (`same_chain_binding`, e.g. `TrackedSet{0}` or `ParentTarget`). Otherwise
 /// the referenced exile happened in an EARLIER, separately-resolved ability
@@ -330,13 +336,118 @@ fn parse_card_or_cards_word(input: &str) -> super::oracle_nom::error::OracleResu
 /// `exile_links` (CR 607.1/607.2a: linked abilities reference the same
 /// object across resolutions).
 pub(crate) fn resolve_singular_exiled_card_target(
-    chain_has_prior_exile_producer: bool,
+    chain: ChainPriorPublishers,
     same_chain_binding: TargetFilter,
 ) -> TargetFilter {
-    if chain_has_prior_exile_producer {
-        same_chain_binding
-    } else {
-        TargetFilter::ExiledBySource
+    match chain {
+        ChainPriorPublishers::IncludesExile => same_chain_binding,
+        ChainPriorPublishers::Absent | ChainPriorPublishers::NonExileOnly => {
+            TargetFilter::ExiledBySource
+        }
+    }
+}
+
+/// CR 607.2a: "the exiled card" / "the exiled cards" as a whole target phrase.
+/// The grammatical number selects how a return binds the linked set: plural
+/// names the whole set (a set-wide move), singular one card. Input is the
+/// trimmed, lowercased target text.
+pub(crate) fn parse_exiled_card_anaphor(input: &str) -> OracleResult<'_, AnaphorNumber> {
+    all_consuming(terminated(
+        alt((
+            value(AnaphorNumber::Plural, tag("the exiled cards")),
+            value(AnaphorNumber::Singular, tag("the exiled card")),
+        )),
+        (space0, eof),
+    ))
+    .parse(input)
+}
+
+/// CR 607.2a: the members the linked exile instruction put into exile — the
+/// chain's tracked set narrowed to the `Exiled`-caused subset.
+pub(crate) fn exiled_caused_tracked_set() -> TargetFilter {
+    TargetFilter::TrackedSetFiltered {
+        id: TrackedSetId(0),
+        filter: Box::new(TargetFilter::Any),
+        caused_by: Some(ThisWayCause::Exiled),
+    }
+}
+
+/// CR 607.2a: the mark a return written "the exiled card(s)" carries when the
+/// phrase is bound to the bare chain sentinel. Any other binding (a same-clause
+/// exile antecedent, `ExiledBySource`, a narrowed sentinel) is not the linked-set
+/// return and carries no mark. Grammatical number selects the move: plural names
+/// the whole set (a set-wide move), singular one card.
+pub(crate) fn linked_exile_return_mark(
+    number: AnaphorNumber,
+    binding: &TargetFilter,
+) -> Option<LinkedExileReturn> {
+    matches!(
+        binding,
+        TargetFilter::TrackedSet {
+            id: TrackedSetId(0)
+        }
+    )
+    .then_some(match number {
+        AnaphorNumber::Singular => LinkedExileReturn::OneCard,
+        AnaphorNumber::Plural => LinkedExileReturn::WholeSet,
+    })
+}
+
+/// Where the ability holding a marked "the exiled card(s)" return is written: the
+/// axis that decides which linked exile the phrase names.
+///
+/// CR 607.1 / CR 607.1a / CR 607.1d. A CR 607.5 pair (both abilities acquired
+/// from one effect) would bind the grantee's own linked exile; no printed card in
+/// the class reaches it, so it fails closed with the other created-by-effect
+/// returns, as `AbilityProvenance` treats CR 607.1a self-grants conservatively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkedExileReturnHost {
+    /// CR 607.1 + CR 607.2a: printed on the source (a trigger, replacement or
+    /// spell ability the card prints). The linked exile instruction is another
+    /// ability printed on the same object, so the phrase names the cards that
+    /// object's linked exile put into exile.
+    PrintedOnSource,
+    /// Written inside an ability an effect creates (a granted trigger or ability,
+    /// a granted static's definition, a draw-replacement substitute), so not
+    /// printed on the source (CR 607.1). For Timothar's Bat, a token the
+    /// source's ability created, CR 607.1d links the grant to that ability.
+    /// The phrase names the cards exiled by the resolution that created it
+    /// (Timothar's ruling, 2021-11-19), which only a creation-time binding can
+    /// fix; until #11123 (Timothar's creation-time binding) lands, it narrows the
+    /// resolving chain's set to its `Exiled`-caused members.
+    CreatedByEffect,
+}
+
+/// CR 607.2a + CR 406.6 + CR 608.2c: the binding of a marked "the exiled card(s)"
+/// return, from the prior publishers of its OWN resolution chain and the host
+/// that holds it. Over only non-exile departures (Day of the Dragons' sacrifice,
+/// Timothar's granted sacrifice, The Spot's library put) the phrase names only
+/// the cards the linked exile instruction put into exile, never the chain's own
+/// members:
+/// - printed on the source (CR 607.1, CR 607.2a): the source's linked exile,
+///   `ExiledBySource`, the binding the O-ring class and Tidehollow Sculler use;
+/// - created by an effect (CR 607.1d; Timothar's ruling 2021-11-19, "Timothar's
+///   last ability is linked to the ability it grants the Bat token"): the
+///   creating resolution's `Exiled`-caused members, pending creation-time
+///   binding (#11123).
+///
+/// `None` keeps the sentinel: with no prior publisher (the O-ring LTB shape
+/// `detect_etb_exile_ltb_return` pairs) or over a same-chain exile producer.
+pub(crate) fn linked_exile_return_binding(
+    chain: ChainPriorPublishers,
+    host: LinkedExileReturnHost,
+) -> Option<TargetFilter> {
+    match (chain, host) {
+        (ChainPriorPublishers::NonExileOnly, LinkedExileReturnHost::PrintedOnSource) => {
+            Some(TargetFilter::ExiledBySource)
+        }
+        (ChainPriorPublishers::NonExileOnly, LinkedExileReturnHost::CreatedByEffect) => {
+            Some(exiled_caused_tracked_set())
+        }
+        (
+            ChainPriorPublishers::Absent | ChainPriorPublishers::IncludesExile,
+            LinkedExileReturnHost::PrintedOnSource | LinkedExileReturnHost::CreatedByEffect,
+        ) => None,
     }
 }
 
@@ -396,7 +507,12 @@ pub fn parse_event_context_ref(text: &str) -> Option<(TargetFilter, &str)> {
             // CR 508.5 / CR 508.5a: "defending player" — the player (or the
             // protector of the battle / controller of the planeswalker) that the
             // attacking creature is attacking.
-            value(TargetFilter::DefendingPlayer, tag("defending player")),
+            value(
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+                tag("defending player"),
+            ),
         ))
         .parse(input)
     })
@@ -790,6 +906,50 @@ pub fn parse_target_with_ctx<'a>(text: &'a str, ctx: &mut ParseContext) -> (Targ
     (filter, rest)
 }
 
+/// CR 201.2 + CR 115.1: "target <type> not named <card name>" restricts the
+/// target slot by name ("target nonland permanent not named Detention Sphere",
+/// "target permanent not named Clever Conjurer"). It names a card, not the
+/// source object, so every object with that name is excluded — CR 201.5 binds
+/// only a self-reference. The shared combinator ends the name at the named-filter
+/// clause boundary and leaves any trailing conjunct ("and all other permanents
+/// …", "from a graveyard") in the remainder for the caller. Scoped to the target
+/// keyword: search filters keep their own `SharesQuality` lowering, which their
+/// "different names" suffix reads.
+fn parse_target_not_named_suffix(filter: TargetFilter, rest: &str) -> (TargetFilter, &str) {
+    // A coordinated "creature or planeswalker not named X" restricts every
+    // alternative, so the restriction distributes over each typed branch.
+    let restrictable = match &filter {
+        TargetFilter::Typed(_) => true,
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(|f| matches!(f, TargetFilter::Typed(_)))
+        }
+        _ => false,
+    };
+    if !restrictable {
+        return (filter, rest);
+    }
+    let lower = rest.to_lowercase();
+    let Some((prop, after)) = nom_on_lower(rest, &lower, |input| {
+        preceded(multispace0, nom_filter::parse_not_named_suffix).parse(input)
+    }) else {
+        return (filter, rest);
+    };
+    let restrict = |f: TargetFilter| match f {
+        TargetFilter::Typed(mut typed) => {
+            typed.properties.push(prop.clone());
+            TargetFilter::Typed(typed)
+        }
+        other => other,
+    };
+    let restricted = match filter {
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters.into_iter().map(restrict).collect(),
+        },
+        other => restrict(other),
+    };
+    (restricted, after)
+}
+
 /// CR 115.10a + CR 608.2h: Bind an untargeted "each other" population to the
 /// immediate instruction's sole object target, never to a target-selection slot.
 pub(crate) fn parse_parent_target_controller_population<'a>(
@@ -1123,6 +1283,7 @@ pub fn parse_target_with_syntax<'a>(
                 TargetFilter::AmassedArmy,
                 alt((tag("the amassed army"), tag("the army you amassed"))),
             ),
+            parse_assimilated_with_source_reference,
             value(
                 TargetFilter::TriggeringSource,
                 (
@@ -1576,21 +1737,28 @@ pub fn parse_target_with_syntax<'a>(
         // is recognized as a typed-phrase prefix inside `parse_type_phrase_folding_with_ctx`
         // — it pushes `IsCommander` and composes uniformly with the existing
         // suffix machinery (ownership, control, counters, "with X", etc.).
-        let (filter, rest) = parse_type_phrase_folding_with_ctx(&text[target_offset..], ctx);
-        // CR 115.1: an object-headed coordinated list whose later leg is a
-        // player ("creature token, player, or planeswalker") is still one
-        // target slot. Extend only when a player leg actually appears, so
+        let (filter, rest_after_type_phrase) =
+            parse_type_phrase_folding_with_ctx(&text[target_offset..], ctx);
+        let type_phrase_end = lower.len() - rest_after_type_phrase.len();
+        let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
+        // CR 109.2b: a "spell" reference targets a spell on the stack. An
+        // object-headed coordinated list whose later leg is a player
+        // ("creature token, player, or planeswalker") is still one target
+        // slot. Extend only when a player leg actually appears, so
         // player-free lists keep their ordinary type-phrase semantics.
         let mut tentative_ctx = ctx.clone();
         let (combined, extended_rest, saw_player) =
             parse_coordinated_target_tail(filter.clone(), rest, &mut tentative_ctx);
         if saw_player || continues_suffixed_type_list(&filter, rest) {
             *ctx = tentative_ctx;
-            return (combined, extended_rest, syntax);
+            return (
+                scope_target_spell_phrase(combined, &lower[target_offset..type_phrase_end]),
+                extended_rest,
+                syntax,
+            );
         }
-        let consumed_end = lower.len() - rest.len();
         return (
-            scope_target_spell_phrase(filter, &lower[target_offset..consumed_end]),
+            scope_target_spell_phrase(filter, &lower[target_offset..type_phrase_end]),
             rest,
             syntax,
         );
@@ -1625,14 +1793,34 @@ pub fn parse_target_with_syntax<'a>(
         tag::<_, _, OracleError<'_>>("the rest of the exiled cards").parse(lower.as_str())
     {
         return (
-            TargetFilter::TrackedSetFiltered {
-                id: TrackedSetId(0),
-                filter: Box::new(TargetFilter::Any),
-                caused_by: Some(ThisWayCause::Exiled),
-            },
+            exiled_caused_tracked_set(),
             &text[lower.len() - rest.len()..],
             syntax,
         );
+    }
+
+    // CR 608.2c + CR 701.20a: "the other cards [they/you/that player] revealed
+    // this way" (Gift of Perfection) is the definite form of "all other cards
+    // revealed this way": the revealed set minus the card already singled out.
+    // It yields the same `Card + Another` filter and leaves the same
+    // " revealed this way" suffix for the caller's tracked-set wrap, so the
+    // reveal-pool choose rewrite (`rewrite_revealed_sweep_other_as_pick_exclusion`)
+    // turns "other" into the pick exclusion. Matched before TRACKED_SET_PHRASES,
+    // whose bare "the other" prefix would otherwise bind the whole set.
+    if let Some((filter, rest)) = nom_on_lower(text, &lower, |input| {
+        value(
+            TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Another])),
+            terminated(
+                (
+                    tag::<_, _, OracleError<'_>>("the other cards"),
+                    opt(alt((tag(" they"), tag(" you"), tag(" that player")))),
+                ),
+                peek(tag(" revealed this way")),
+            ),
+        )
+        .parse(input)
+    }) {
+        return (filter, rest, syntax);
     }
 
     // CR 603.7: Anaphoric tracked-set pronouns
@@ -2061,9 +2249,10 @@ pub fn parse_target_with_syntax<'a>(
         // the tracked set as `TrackedSetFiltered{Not(AttackedThisTurn)}` — the
         // frozen "those creatures" population INTERSECTED with the did-not-attack
         // predicate. Parse the whole typed phrase first; if it carries any
-        // predicate PROPERTY beyond the head type noun, wrap it. A bare noun
-        // ("creatures"/"permanents"/"cards") with no trailing predicate yields
-        // only a head `type_filter` and no properties → the plain `TrackedSet`.
+        // predicate PROPERTY or a controller scope beyond the head type noun
+        // ("each of those creatures you don't control", Lost in the Maze), wrap
+        // it. A bare noun ("creatures"/"permanents"/"cards") with no trailing
+        // qualifier yields only a head `type_filter` → the plain `TrackedSet`.
         let (filter, remainder) = parse_type_phrase_folding_with_ctx(phrase, ctx);
         if target_filter_carries_predicate_property(&filter) {
             return (
@@ -2713,6 +2902,11 @@ fn parse_named_filter_terminator(input: &str) -> Result<(&str, ()), nom::Err<Ora
         value((), tag(" that ")),
         value((), tag(" with ")),
         value((), tag(" without ")),
+        // CR 608.2c: a coordinated mass conjunct opens a new noun phrase
+        // after the name ("not named Detention Sphere and all other
+        // permanents with the same name as that permanent"). Bare " and " stays
+        // inside the name ("Gisa and Geralf").
+        value((), tag(" and all other ")),
         // CR 201.2 + CR 400.1: origin-zone suffixes are outside the literal
         // card name ("card named X from your graveyard"). Require a real zone
         // suffix after "from" so names like "Extract from Darkness" stay whole.
@@ -2834,6 +3028,116 @@ fn parse_named_filter_terminator(input: &str) -> Result<(&str, ()), nom::Err<Ora
 /// remainder check); an `Any` guard will not catch it.
 pub fn parse_type_phrase_folding(text: &str) -> (TargetFilter, &str) {
     parse_type_phrase_folding_with_ctx(text, &mut ParseContext::default())
+}
+
+/// CR 702.16a + CR 205.4: lower the raw text of a `CardType` protection quality
+/// that the matcher cannot read ("snow", "creatures your opponents control") to
+/// a typed filter, through the same text-grammar reader every other typed noun
+/// phrase uses. Declines (returns `None`, so the quality stays `CardType(raw)`
+/// and the coverage fence keeps flagging it) when:
+/// - the matcher already honours the text (a core-type word or a subtype);
+/// - the quality is spell-scoped ("instant spells"): folding drops the word, so
+///   it would otherwise match every permanent of that type (needs a spell
+///   scope, which a source's type line does not carry);
+/// - the reader leaves text over, or yields an empty or `Card`-headed filter;
+/// - the lowered filter reads the source's type line through a subtype (positive
+///   or negated), or a supertype compounded with a type, in a way a hidden-zone
+///   source cannot supply (see [`protection_quality_is_hidden_zone_fragile`]);
+/// - `TypedFilter::protection_source_read` finds a part the protection check
+///   cannot read from the source (an unknown or plural subtype, counters, ...).
+pub(crate) fn lower_protection_card_type(raw: &str) -> Option<ProtectionTarget> {
+    if protection_card_type_is_satisfiable(raw) || names_spell_scope(raw) {
+        return None;
+    }
+    // CR 205.4a: a bare supertype ("snow") has no noun for the grammar to head.
+    if let Ok((rest, supertype)) = parse_supertype_word(raw) {
+        if rest.is_empty() {
+            let typed = TypedFilter::default()
+                .properties(vec![FilterProp::HasSupertype { value: supertype }]);
+            return Some(ProtectionTarget::Filter(TargetFilter::Typed(typed)));
+        }
+    }
+    let (filter, rest) = parse_type_phrase_folding(raw);
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    let TargetFilter::Typed(typed) = filter else {
+        return None;
+    };
+    if typed.type_filters.is_empty() && typed.controller.is_none() && typed.properties.is_empty() {
+        return None;
+    }
+    if protection_quality_is_hidden_zone_fragile(&typed) {
+        return None;
+    }
+    (typed.protection_source_read() == ProtectionSourceRead::SourceIntrinsic)
+        .then_some(ProtectionTarget::Filter(TargetFilter::Typed(typed)))
+}
+
+/// CR 400.7 + CR 608.2h: whether a lowered quality reads the protection source's
+/// type line in a way a hidden-zone source cannot supply.
+///
+/// The source of the damage or ability being tested is read as
+/// `ProtectionSourceRef::NameOnly` when it never sat on the battlefield and left
+/// no exit record — for example a Channel ability activated from its owner's
+/// hand and discarded as a cost (CR 400.7), which can still deal damage to a
+/// creature with protection. A negated subtype, a positive subtype, and a type
+/// test compounded with a supertype (CR 205.4a) are all decided from that type
+/// line. A subtype is the worse case: a continuous effect (Changeling plus
+/// Maskwood Nexus) can give a hidden-zone card the type (CR 613.3), and the live
+/// read then honours it, so lowering the quality would claim a protection the
+/// matcher answers from the wrong characteristics. Such a quality stays the raw
+/// `CardType` text, which coverage documents as
+/// `structural:inert_protection_quality_grant` instead of hiding the gap.
+fn protection_quality_is_hidden_zone_fragile(filter: &TypedFilter) -> bool {
+    let names_subtype = filter.type_filters.iter().any(type_filter_names_subtype);
+    // A printed "legendary creatures" tests a core type and a supertype
+    // together; the supertype half is the same unreadable type-line leg.
+    let has_supertype = filter
+        .properties
+        .iter()
+        .any(|prop| matches!(prop, FilterProp::HasSupertype { .. }));
+    let compound_supertype = has_supertype && !filter.type_filters.is_empty();
+    names_subtype || compound_supertype
+}
+
+/// A subtype, positive or negated, at any depth of a `Non`/`AnyOf` chain.
+/// Exhaustive on the enum: a future nesting variant must decide its side here.
+fn type_filter_names_subtype(filter: &TypeFilter) -> bool {
+    match filter {
+        TypeFilter::Subtype(_) => true,
+        TypeFilter::Non(inner) => type_filter_names_subtype(inner),
+        TypeFilter::AnyOf(filters) => filters.iter().any(type_filter_names_subtype),
+        TypeFilter::Creature
+        | TypeFilter::Land
+        | TypeFilter::Artifact
+        | TypeFilter::Enchantment
+        | TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Planeswalker
+        | TypeFilter::Battle
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Permanent
+        | TypeFilter::Card
+        | TypeFilter::Any => false,
+    }
+}
+
+/// A quality that names spells ("spells", "instant spells", "spells that are one
+/// or more colors"), as opposed to objects of a type.
+fn names_spell_scope(quality: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(quality, |input| {
+        terminated(
+            alt((
+                tag::<_, _, OracleError<'_>>("spells"),
+                tag::<_, _, OracleError<'_>>("spell"),
+            )),
+            not(satisfy(|c: char| c.is_alphanumeric())),
+        )
+        .parse(input)
+    })
+    .is_some()
 }
 
 /// CR 608.2c: separator byte length for a mass-target union continuation
@@ -3255,7 +3559,8 @@ pub fn parse_type_phrase_folding_with_ctx<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
 ) -> (TargetFilter, &'a str) {
-    let (mut filter, rest) = parse_type_phrase_folding_unbound(text, ctx);
+    let (mut filter, rest) =
+        parse_type_phrase_folding_unbound(text, ctx, AttackDefenderMatch::DefendingSide);
     exclude_parent_target_from_its_controllers_others(&mut filter);
     (filter, rest)
 }
@@ -3294,13 +3599,44 @@ fn rewrite_other_as_parent_target_exclusion(
         TargetFilter::Or { filters } | TargetFilter::And { filters } => filters
             .iter_mut()
             .for_each(|leg| rewrite_other_as_parent_target_exclusion(leg, applies)),
+        // CR 608.2c: the sweep's member filter nests inside the tracked-set
+        // wrapper ("all other cards revealed this way" — the Marionette
+        // sweep), so descend through it (and through negation) to reach the
+        // typed legs. The subject-led caller has no such nesting today, so it
+        // is unaffected; the contract ("every typed leg's other") reads the
+        // same from its side.
+        TargetFilter::TrackedSetFiltered { filter, .. } | TargetFilter::Not { filter } => {
+            rewrite_other_as_parent_target_exclusion(filter, applies)
+        }
         _ => {}
+    }
+}
+
+/// A targeted creature attacking the caster directly (CR 508.1b).
+pub(crate) fn parse_direct_attacker_target(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (phrase, _) = tag("target ").parse(input)?;
+    let (filter, rest) = parse_type_phrase_folding_unbound(
+        phrase,
+        &mut ParseContext::default(),
+        AttackDefenderMatch::DirectPlayer,
+    );
+    if matches!(&filter, TargetFilter::Typed(typed)
+    if typed.type_filters == [TypeFilter::Creature]
+        && typed.properties == [FilterProp::Attacking {
+            defender: Some(ControllerRef::You),
+            scope: AttackDefenderMatch::DirectPlayer,
+        }])
+    {
+        Ok((rest, filter))
+    } else {
+        Err(oracle_err(input))
     }
 }
 
 fn parse_type_phrase_folding_unbound<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
+    attack_defender_scope: AttackDefenderMatch,
 ) -> (TargetFilter, &'a str) {
     let lower = text.to_lowercase();
     let mut pos = 0;
@@ -3586,6 +3922,10 @@ fn parse_type_phrase_folding_unbound<'a>(
     // parse_non_prefix uses whitespace as word boundary, but in stacked negation the
     // separator is ", " (comma-space). We must strip the trailing comma from the negated
     // word when the ", non" continuation pattern follows.
+    // CR 406.3: the exile visibility adjectives may lead a `non-` negation
+    // ("face-up exiled nonland card"); read them first so the negation that
+    // follows is still parsed.
+    consume_exile_visibility_adjectives(&lower, &mut pos, &mut properties);
     let mut neg_type_filters: Vec<TypeFilter> = Vec::new();
     loop {
         let remaining = &lower[pos..];
@@ -3804,7 +4144,7 @@ fn parse_type_phrase_folding_unbound<'a>(
                     // changed which downstream condition-builder claimed the
                     // clause and regressed that specialized parser (issue
                     // #6321 / PR #6533 review —
-                    // urzas_lands_share_delta_shape /
+                    // urzas_lands_share_conditional_mana_swap_shape /
                     // legacy_misparses_are_now_honest_gaps). Staying out of
                     // every noncreature category's way, not just this one
                     // land cycle, is why the check is by vocabulary
@@ -4257,7 +4597,7 @@ fn parse_type_phrase_folding_unbound<'a>(
     }
 
     // Check "with power N or less/greater" suffix
-    if let Some((prop, consumed)) = parse_power_suffix(&lower[pos..], ctx) {
+    if let Some((prop, consumed)) = parse_power_suffix(&lower[pos..], ctx, &mut properties) {
         properties.push(prop);
         pos += consumed;
     }
@@ -4312,14 +4652,28 @@ fn parse_type_phrase_folding_unbound<'a>(
         pos += consumed;
     }
 
-    // CR 113.1 + CR 113.3: "<type> with no abilities" — an object with none of the
-    // four ability categories. Narrow predicate combinator lives in oracle_nom/filter.rs;
-    // this arm supplies the "with " lead + offset handling, mirroring parse_counter_suffix.
+    // CR 605.1 + CR 113.1 + CR 113.3: "<type> with a mana ability" (Raggadragga
+    // clause 2: "a creature you control with a mana ability attacks"),
+    // "<type> with mana abilities" (Power Sink: "tap all lands with mana
+    // abilities they control"), "<type> with no abilities", and "<type> with
+    // abilities" → Not(HasNoAbilities) (Jasmine Boreal of the Seven's blocker
+    // filter: "creatures with abilities") — the ability-category object
+    // predicates. The bare predicate combinators live in oracle_nom/filter.rs;
+    // this arm supplies the "with " lead + offset handling, mirroring
+    // parse_counter_suffix. The predicates have disjoint heads
+    // ("a ..."/"mana ..." vs "no ..." vs "abilities"), so alt order is
+    // immaterial.
     {
         let after_ws = lower[pos..].trim_start();
         let ws = lower[pos..].len() - after_ws.len();
         if let Ok((with_rest, _)) = (tag::<_, _, OracleError<'_>>("with"), space1).parse(after_ws) {
-            if let Ok((rest, prop)) = nom_filter::parse_no_abilities(with_rest) {
+            if let Ok((rest, prop)) = alt((
+                nom_filter::parse_mana_ability,
+                nom_filter::parse_no_abilities,
+                nom_filter::parse_has_abilities,
+            ))
+            .parse(with_rest)
+            {
                 properties.push(prop);
                 pos += ws + (after_ws.len() - rest.len());
             }
@@ -4348,9 +4702,9 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    if let Some((prop, consumed)) = parse_same_name_suffix(&lower[pos..]) {
+    if let Ok((rest, prop)) = parse_same_name_suffix(&lower[pos..]) {
         properties.push(prop);
-        pos += consumed;
+        pos = lower.len() - rest.len();
     }
 
     if controller.is_none()
@@ -4564,7 +4918,9 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    if let Some((prop, consumed)) = parse_attacking_defender_suffix(&lower[pos..]) {
+    if let Some((prop, consumed)) =
+        parse_attacking_defender_suffix(&lower[pos..], attack_defender_scope)
+    {
         properties.push(prop);
         pos += consumed;
     }
@@ -4596,8 +4952,10 @@ fn parse_type_phrase_folding_unbound<'a>(
     }
 
     // Check zone suffix: "card from a graveyard", "card in your graveyard", "from exile", etc.
-    if let Some((zone_props, zone_ctrl, consumed)) = parse_zone_suffix(&lower[pos..]) {
-        properties.extend(zone_props);
+    if let Some((zone_props, zone_ctrl, consumed)) =
+        parse_zone_suffix_with_ownership(&lower[pos..], noun_phrase_ownership(&properties))
+    {
+        extend_zone_properties(&mut properties, zone_props);
         pos += consumed;
         // Apply zone-derived controller if we don't already have one
         if controller.is_none() {
@@ -4608,6 +4966,12 @@ fn parse_type_phrase_folding_unbound<'a>(
     if let Some((prop, consumed)) =
         parse_zone_changed_this_turn_suffix(&lower[pos..], zone_for_scope(&properties))
     {
+        properties.push(prop);
+        pos += consumed;
+    }
+
+    // CR 608.2c: "that weren't put there this way" names the complement of the objects the preceding instruction in the same ability moved (Bringer of the Last Gift: "…returns all creature cards from their graveyard that weren't put there this way…"). Lowered to Not(InTrackedSet(0)); the sentinel binds at resolution to the chain set the sacrifice published.
+    if let Some((prop, consumed)) = parse_not_put_there_this_way_suffix(&lower[pos..]) {
         properties.push(prop);
         pos += consumed;
     }
@@ -4714,8 +5078,10 @@ fn parse_type_phrase_folding_unbound<'a>(
     // the chosen type" ("target creature card of the chosen type from your
     // graveyard", From the Rubble). The primary `parse_zone_suffix` arm above
     // runs before this suffix.
-    if let Some((zone_props, zone_ctrl, consumed)) = parse_zone_suffix(&lower[pos..]) {
-        properties.extend(zone_props);
+    if let Some((zone_props, zone_ctrl, consumed)) =
+        parse_zone_suffix_with_ownership(&lower[pos..], noun_phrase_ownership(&properties))
+    {
+        extend_zone_properties(&mut properties, zone_props);
         pos += consumed;
         if controller.is_none() {
             controller = zone_ctrl;
@@ -5005,8 +5371,11 @@ fn parse_type_phrase_folding_unbound<'a>(
             let is_locative =
                 alt((tag::<_, _, OracleError<'_>>("in "), tag("on "))).parse(after_named);
             if is_locative.is_ok() {
-                if let Some((zone_props, zone_ctrl, consumed)) = parse_zone_suffix(&lower[pos..]) {
-                    properties.extend(zone_props);
+                if let Some((zone_props, zone_ctrl, consumed)) = parse_zone_suffix_with_ownership(
+                    &lower[pos..],
+                    noun_phrase_ownership(&properties),
+                ) {
+                    extend_zone_properties(&mut properties, zone_props);
                     pos += consumed;
                     if controller.is_none() {
                         controller = zone_ctrl;
@@ -5236,6 +5605,28 @@ fn classify_negation(negated: &str) -> NegationResult {
         .is_ok_and(|(rest, _)| rest.is_empty())
     {
         return NegationResult::Prop(FilterProp::NotHistoric);
+    }
+    // CR 205.4a + CR 314.1: "non-ongoing scheme" (My Laughter Echoes).
+    // CR 903.3: "noncommander" (You Will Know True Suffering, Subjugate the
+    // Hobbits, Shield Broker, Become the Pilot) — commander is a
+    // deck-construction designation, not a subtype, so it must not fall
+    // through to the vacuous `Non(Subtype("Commander"))` below (no object
+    // carries that subtype, so the exclusion would match everything).
+    if let Ok((_, result)) = all_consuming(alt((
+        map(tag::<_, _, OracleError<'_>>("ongoing"), |_| {
+            NegationResult::Prop(FilterProp::NotSupertype {
+                value: Supertype::Ongoing,
+            })
+        }),
+        map(tag("commander"), |_| {
+            NegationResult::Prop(FilterProp::Not {
+                prop: Box::new(FilterProp::IsCommander),
+            })
+        }),
+    )))
+    .parse(negated)
+    {
+        return result;
     }
 
     match negated {
@@ -5478,7 +5869,7 @@ fn starts_with_article_core_type_segment(text: &str) -> bool {
     false
 }
 
-fn target_filter_has_meaningful_content(filter: &TargetFilter) -> bool {
+pub(crate) fn target_filter_has_meaningful_content(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(tf) => !tf.type_filters.is_empty() || !tf.properties.is_empty(),
         TargetFilter::StackSpell
@@ -5496,9 +5887,10 @@ fn target_filter_has_meaningful_content(filter: &TargetFilter) -> bool {
 /// This is deliberately the sole authority for the source-target grammar used
 /// by damage replacements.  It proves the `target` keyword with the shared nom
 /// target-prefix combinator, delegates the noun phrase to `parse_target`, and
-/// then scopes a consumed `spell` phrase to the stack.  The returned remainder
-/// is sliced from `text`, not its lowercase working copy, so callers that parse
-/// a mixed-case Oracle fragment retain the original spelling.
+/// uses the already-scoped filter from `parse_target` (which applies spell
+/// scoping at the correct grammar boundary, excluding name restrictions).
+/// The returned remainder is sliced from `text`, not its lowercase working copy,
+/// so callers that parse a mixed-case Oracle fragment retain the original spelling.
 pub(crate) fn parse_declared_damage_source_target<'a>(
     text: &'a str,
 ) -> OracleResult<'a, TargetFilter> {
@@ -5507,8 +5899,6 @@ pub(crate) fn parse_declared_damage_source_target<'a>(
         return Err(super::oracle_nom::error::oracle_err(text));
     }
     let (filter, rest) = parse_target(text);
-    let consumed = text.len() - rest.len();
-    let filter = scope_target_spell_phrase(filter, &lower[..consumed]);
     if !target_filter_has_meaningful_content(&filter) {
         return Err(super::oracle_nom::error::oracle_err(rest));
     }
@@ -5545,15 +5935,14 @@ mod declared_damage_source_target_tests {
     }
 }
 
-/// CR 608.2c: True when a typed filter carries a `FilterProp` PREDICATE beyond
-/// the bare head type noun (e.g. `Not(AttackedThisTurn)`, `Untapped`, a
-/// controller-scoping property). Used by the "each of those <noun> that
-/// <predicate>" anaphor to decide whether the trailing predicate must fold into
-/// a `TrackedSetFiltered` (frozen set ∩ predicate) rather than collapsing to a
-/// bare `TrackedSet` that would drop the predicate.
+/// CR 608.2c: True when a typed filter carries a qualifier beyond its bare head
+/// type noun, such as a `FilterProp` predicate or controller scope. Used by the
+/// "each of those <noun> that <predicate>" anaphor to decide whether the
+/// trailing qualifier must fold into a `TrackedSetFiltered` (frozen set ∩
+/// qualifier) rather than collapsing to a bare `TrackedSet` that would drop it.
 fn target_filter_carries_predicate_property(filter: &TargetFilter) -> bool {
     match filter {
-        TargetFilter::Typed(tf) => !tf.properties.is_empty(),
+        TargetFilter::Typed(tf) => !tf.properties.is_empty() || tf.controller.is_some(),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().any(target_filter_carries_predicate_property)
         }
@@ -6028,6 +6417,32 @@ fn leading_leg_type_filters(filter: &TargetFilter) -> &[TypeFilter] {
 /// only in filtering. Folding a type-conditional test in here would silently
 /// change which leg is harvested for unrelated cards. See that function's doc
 /// comment for the full argument.
+/// CR 406.3: read a run of exile visibility adjectives ("face-up", "face-down",
+/// "exiled") at `pos`. Face-up exiled cards retain both their zone and
+/// visibility restrictions; these properties are leg-local (see
+/// [`is_adjective_prefix_prop`]).
+fn consume_exile_visibility_adjectives(
+    lower: &str,
+    pos: &mut usize,
+    properties: &mut Vec<FilterProp>,
+) {
+    while let Ok((rest, property)) = alt((
+        value(
+            FilterProp::Not {
+                prop: Box::new(FilterProp::FaceDown),
+            },
+            tag::<_, _, OracleError<'_>>("face-up "),
+        ),
+        value(FilterProp::FaceDown, tag("face-down ")),
+        value(FilterProp::InZone { zone: Zone::Exile }, tag("exiled ")),
+    ))
+    .parse(&lower[*pos..])
+    {
+        properties.push(property);
+        *pos = lower.len() - rest.len();
+    }
+}
+
 pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
     matches!(
         prop,
@@ -6052,12 +6467,15 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
             | FilterProp::IsSaddled
             | FilterProp::ProtectorMatches { .. }
             // CR 509.1h: combat-status prefixes "attacking/blocking/unblocked".
-            | FilterProp::Attacking { defender: None }
+            | FilterProp::Attacking { defender: None , .. }
             | FilterProp::Blocking
             | FilterProp::BlockStatus { .. }
             // CR 105.1 + CR 205.2: color / supertype adjectives.
             | FilterProp::HasColor { .. }
             | FilterProp::ColorCount { .. }
+            // CR 205.2a: "with <n> or more card types" suffix binds to the leg
+            // whose type phrase parsed it, never retroactively onto earlier legs.
+            | FilterProp::CardTypeCount { .. }
             | FilterProp::NotColor { .. }
             | FilterProp::HasSupertype { .. }
             | FilterProp::NotSupertype { .. }
@@ -6085,7 +6503,17 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
             // reaches this distributor, or carry `Named` on every leg and are
             // deduped by `same_kind`), but excluding it future-proofs the guard.
             | FilterProp::Named { .. }
-    )
+            // CR 406.3: the exile visibility adjectives ("face-down",
+            // "exiled") qualify only the noun they precede.
+            | FilterProp::FaceDown
+            | FilterProp::InZone { zone: Zone::Exile }
+    ) || is_face_up_adjective_prop(prop)
+}
+
+/// CR 406.3: "face-up" is read as "not face down"; like its "face-down"
+/// sibling it qualifies only the noun it precedes.
+fn is_face_up_adjective_prop(prop: &FilterProp) -> bool {
+    matches!(prop, FilterProp::Not { prop } if **prop == FilterProp::FaceDown)
 }
 
 /// Returns true when `prop` reads a creature's power and/or toughness.
@@ -6165,6 +6593,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
@@ -6210,9 +6639,11 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::ColorCount { .. }
+        | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType
@@ -6300,6 +6731,8 @@ fn type_filter_guarantees_creature(tf: &TypeFilter) -> bool {
         | TypeFilter::Planeswalker
         | TypeFilter::Battle
         | TypeFilter::Kindred
+        // CR 314.1: Scheme pins a noncreature card type.
+        | TypeFilter::Scheme
         | TypeFilter::Permanent
         | TypeFilter::Card
         | TypeFilter::Any
@@ -6331,7 +6764,9 @@ fn is_noncreature_core_type_pin(tf: &TypeFilter) -> bool {
         | TypeFilter::Instant
         | TypeFilter::Sorcery
         | TypeFilter::Planeswalker
-        | TypeFilter::Battle => true,
+        | TypeFilter::Battle
+        // CR 205.2a: "scheme" is in the quoted card-type list above.
+        | TypeFilter::Scheme => true,
         // CR 208.3 names "noncreature" directly: a NONCREATURE permanent has no
         // power or toughness. A `Non(Creature)` pin is exactly that subject.
         TypeFilter::Non(inner) => **inner == TypeFilter::Creature,
@@ -6456,6 +6891,8 @@ fn type_filter_anchors_creature(tf: &TypeFilter) -> bool {
         // `Permanent`/`Card`/`Any` are type-open quantifiers.
         TypeFilter::Non(_)
         | TypeFilter::Kindred
+        // CR 314.1: Scheme alone names no creature.
+        | TypeFilter::Scheme
         | TypeFilter::Land
         | TypeFilter::Artifact
         | TypeFilter::Enchantment
@@ -7025,7 +7462,7 @@ fn admits_past_direct_controller(controller: &ControllerRef) -> bool {
         | ControllerRef::ParentTargetController
         | ControllerRef::EventTargetController
         | ControllerRef::ParentTargetOwner
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::TriggeringPlayer
@@ -7222,6 +7659,44 @@ pub(crate) fn parse_block_pairing_clause(
         }
     };
     Ok((rest, (form, subject)))
+}
+
+/// CR 509.1g: the prenominal-relative current block pairing "<creatures> it's
+/// blocking" / "<creatures> it is blocking" (Wall of Vapor's "creatures it's
+/// blocking") — the active voice of the passive "blocked by it" clause, so it is
+/// the same `SubjectIsBlocker` relation. Splits the clause off the end of a
+/// lowercase damage-source subject and returns the head noun phrase with the
+/// `CombatRelation` prop to add to it. The bare pronoun binds only to the
+/// ability's own source (`resolve_relation_subject`), so a caller whose context
+/// is not armed for the source gets `None`. Deliberately NOT a form of
+/// `parse_block_pairing_clause`: that clause is a postnominal suffix read by the
+/// swallow audit over whole Oracle lines, and "it's blocking" also heads
+/// conditions ("if it's blocking") that audit must not claim.
+pub(crate) fn split_source_is_blocking_relative<'a>(
+    subject: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, FilterProp)> {
+    let (_, (head, tail)) = nom_primitives::split_once_on(subject, " it's blocking")
+        .or_else(|_| nom_primitives::split_once_on(subject, " it is blocking"))
+        .ok()?;
+    all_consuming(terminated(
+        multispace0,
+        opt(tag::<_, _, OracleError<'_>>(".")),
+    ))
+    .parse(tail)
+    .ok()?;
+    let relation_subject = resolve_relation_subject(
+        CombatRelationSubjectWord::Pronoun,
+        CombatClauseKind::Pairing,
+        ctx,
+    )?;
+    Some((
+        head,
+        FilterProp::CombatRelation {
+            relation: BlockPairingForm::BlockedBy.relation(),
+            subject: relation_subject,
+        },
+    ))
 }
 
 /// One block-history clause: who blocked whom, against which partner, in which window.
@@ -7645,7 +8120,10 @@ fn parse_combat_relation_suffix(text: &str, ctx: &ParseContext) -> Option<(Filte
 /// postnominal "creature attacking your opponents"; both resolve to the same
 /// `Attacking { defender }` property, so the intro is stripped here rather than
 /// forking a second attacking grammar in the `that's`-clause path.
-fn parse_attacking_defender_suffix(text: &str) -> Option<(FilterProp, usize)> {
+fn parse_attacking_defender_suffix(
+    text: &str,
+    scope: AttackDefenderMatch,
+) -> Option<(FilterProp, usize)> {
     let trimmed_outer = text.trim_start();
     let trimmed = opt(alt((
         tag::<_, _, OracleError<'_>>("that's "),
@@ -7672,24 +8150,37 @@ fn parse_attacking_defender_suffix(text: &str) -> Option<(FilterProp, usize)> {
 
     // Each row is a printed defender head, then the controller phrase that must
     // follow it, if any (a marker: the row fixes the defender either way).
-    let rows: [(&str, Option<&'static [ControllerPhrase]>, ControllerRef); 6] = [
+    let rows: [(
+        &str,
+        Option<&'static [ControllerPhrase]>,
+        ControllerRef,
+        AttackDefenderMatch,
+    ); 6] = [
         (
             "attacking you or a planeswalker you control",
             None,
             ControllerRef::You,
+            AttackDefenderMatch::DefendingSide,
         ),
         (
             "attacking you and/or planeswalkers you control",
             None,
             ControllerRef::You,
+            AttackDefenderMatch::DefendingSide,
         ),
-        ("attacking you", None, ControllerRef::You),
+        ("attacking you", None, ControllerRef::You, scope),
         (
             "attacking your opponents and/or planeswalkers",
             Some(&[ControllerPhrase::THEY_CONTROL]),
             ControllerRef::Opponent,
+            AttackDefenderMatch::DefendingSide,
         ),
-        ("attacking your opponents", None, ControllerRef::Opponent),
+        (
+            "attacking your opponents",
+            None,
+            ControllerRef::Opponent,
+            scope,
+        ),
         // CR 508.1b: "attacking one of your opponents" — in a multiplayer
         // attack-multiple-players game each attacker is assigned one defending
         // player; "one of your opponents" scopes the defender to any of the
@@ -7700,9 +8191,10 @@ fn parse_attacking_defender_suffix(text: &str) -> Option<(FilterProp, usize)> {
             "attacking one of your opponents",
             None,
             ControllerRef::Opponent,
+            scope,
         ),
     ];
-    for (head, controller, defender) in rows {
+    for (head, controller, defender, scope) in rows {
         let matched = tag::<_, _, OracleError<'_>>(head)
             .parse(trimmed)
             .and_then(|(rest, _)| match controller {
@@ -7727,9 +8219,14 @@ fn parse_attacking_defender_suffix(text: &str) -> Option<(FilterProp, usize)> {
                 continue;
             }
             match rest.chars().next() {
-                None | Some('.') | Some(',') | Some(' ') if rest_trim.is_empty() => {
+                None | Some('.') | Some(',') | Some(' ')
+                    if rest_trim.is_empty()
+                        || (scope == AttackDefenderMatch::DirectPlayer
+                            && matches!(rest_trim.chars().next(), Some('.' | ','))) =>
+                {
                     return Some((
                         FilterProp::Attacking {
+                            scope,
                             defender: Some(defender),
                         },
                         text.len() - rest.len(),
@@ -7755,7 +8252,7 @@ fn parse_attacking_alone_suffix_status(input: &str) -> OracleResult<'_, FilterPr
 /// object-filter position ("other creatures you control attacking that player",
 /// "target creature that's attacking that player"). Lowers to
 /// `ControllerRef::DefendingPlayer` and resolves at runtime through
-/// `combat::defending_player_cr508_5`.
+/// `combat::attack_defender_cr508`.
 ///
 /// # Which rule supplies the referent depends on the enclosing trigger
 ///
@@ -7833,13 +8330,20 @@ fn parse_attacking_alone_suffix_status(input: &str) -> OracleResult<'_, FilterPr
 /// occurs only in the positions enumerated above (Kaalia of the Vast,
 /// Mardu Siegebreaker, ...), never as an object-filter suffix, so accepting it
 /// here would add zero coverage.
+///
+/// The `DefendingPlayer` is the context-free "that player" placeholder; an
+/// attack-declaration head rebinds it to `DefendingPlayer { reading: AsDeclared }`
+/// (`oracle_effect::rebind_attack_anaphor_placeholders_to_attacked_player`).
 fn parse_attacking_defender_anaphor(input: &str) -> OracleResult<'_, FilterProp> {
     let (rest, _) = (tag("attacking"), space1, tag("that player")).parse(input)?;
     let (_, _) = parse_attacking_status_clause_boundary(rest)?;
     Ok((
         rest,
         FilterProp::Attacking {
-            defender: Some(ControllerRef::DefendingPlayer),
+            scope: Default::default(),
+            defender: Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
         },
     ))
 }
@@ -7880,8 +8384,61 @@ fn parse_attacking_status_clause_boundary(input: &str) -> OracleResult<'_, ()> {
 /// into the byte-offset return contract this call site expects. Used by Arnyn
 /// Deathbloom Botanist, Stern Scolding, Leonardo Sewer Samurai, Warping Wail,
 /// etc.
-fn parse_power_suffix(text: &str, ctx: &mut ParseContext) -> Option<(FilterProp, usize)> {
+fn parse_power_suffix(
+    text: &str,
+    ctx: &mut ParseContext,
+    properties: &mut [FilterProp],
+) -> Option<(FilterProp, usize)> {
     let trimmed = text.trim_start();
+
+    // CR 208.1 + CR 603.10a + CR 608.2h: an implicit lesser-power/toughness
+    // suffix is meaningful here only when the enclosing trigger supplies the
+    // event object whose current/LKI characteristic is the comparison value.
+    // Prior target/choice clauses are deliberately declined: ObjectScope::Target
+    // resolves the first object target, while this parser cannot prove that it
+    // is the particular choice named by the printed clause.
+    if let Ok((after, (stat, comparator))) = nom_filter::parse_relative_pt_comparison(trimmed) {
+        let has_prior_object = ctx.chain_declared_object_target.is_some();
+        let has_trigger_event_context = ctx.in_trigger
+            || !matches!(
+                ctx.trigger_condition_objects,
+                TriggerConditionObjects::Unestablished
+            );
+        if !has_trigger_event_context || has_prior_object {
+            return None;
+        }
+        // CR 115.1d: in a triggered ability, "another" in this target noun
+        // phrase excludes the object that caused the trigger, not the ability
+        // source. Preserve the typed exclusion marker used by the runtime
+        // trigger-object authority; leaving `Another` here would incorrectly
+        // exclude Colfenor when another creature dies.
+        if let Some(property) = properties
+            .iter_mut()
+            .find(|property| **property == FilterProp::Another)
+        {
+            *property = FilterProp::OtherThanTriggerObject;
+        }
+        let value = QuantityExpr::Ref {
+            qty: match stat {
+                PtStat::Power => QuantityRef::Power {
+                    scope: ObjectScope::CostPaidObject,
+                },
+                PtStat::Toughness => QuantityRef::Toughness {
+                    scope: ObjectScope::CostPaidObject,
+                },
+                PtStat::TotalPowerToughness => return None,
+            },
+        };
+        return Some((
+            FilterProp::PtComparison {
+                stat,
+                scope: PtValueScope::Current,
+                comparator,
+                value,
+            },
+            text.len() - after.len(),
+        ));
+    }
 
     // CR 208.1 + CR 509.1b: "with greater power" — relative to the source
     // object. CR 208.1 is the authority for power being the characteristic
@@ -8075,6 +8632,8 @@ fn type_filter_includes_card(filter: &TypeFilter) -> bool {
         | TypeFilter::Planeswalker
         | TypeFilter::Battle
         | TypeFilter::Kindred
+        // CR 109.2a: Scheme is a specific card type, not the generic `Card` leg.
+        | TypeFilter::Scheme
         | TypeFilter::Permanent
         | TypeFilter::Any
         | TypeFilter::Subtype(_) => false,
@@ -8495,7 +9054,9 @@ pub(crate) fn parse_mana_value_suffix(
             .map(|value| (value, after_punct))
             .or_else(|| {
                 let (phrase, zone_tail) =
-                    nom_primitives::scan_split_at_phrase(raw_phrase, parse_zone_suffix_nom)?;
+                    nom_primitives::scan_split_at_phrase(raw_phrase, |input| {
+                        parse_zone_suffix_nom(input, NounPhraseOwnership::Unestablished)
+                    })?;
                 let offset = raw_phrase.len() - zone_tail.len();
                 parse_value(phrase).map(|value| (value, &after_equal_to[offset..]))
             });
@@ -8510,57 +9071,10 @@ pub(crate) fn parse_mana_value_suffix(
         }
     }
 
-    // Static "N or less" / "N or greater" — also accepts literal X via
-    // `parse_quantity_expr_number`, which emits `QuantityRef::Variable { "X" }`
-    // resolved at effect time against the resolving ability's `chosen_x`.
-    // CR 107.3a + CR 601.2b: X announced at cast, read at resolution.
-    let (after_num_raw, value) = nom_quantity::parse_quantity_expr_number(rest).ok()?;
-    let after_num = after_num_raw.trim_start();
-
-    let (prop, after) =
-        if let Ok((a, _)) = tag::<_, _, OracleError<'_>>("or greater").parse(after_num) {
-            (
-                FilterProp::Cmc {
-                    comparator: Comparator::GE,
-                    value,
-                },
-                a,
-            )
-        } else if let Ok((a, _)) = tag::<_, _, OracleError<'_>>("or less").parse(after_num) {
-            (
-                FilterProp::Cmc {
-                    comparator: Comparator::LE,
-                    value,
-                },
-                a,
-            )
-        } else if let Ok((a, _)) = tag::<_, _, OracleError<'_>>("or ").parse(after_num) {
-            let (after, second_value) = nom_quantity::parse_quantity_expr_number(a).ok()?;
-            (
-                FilterProp::AnyOf {
-                    props: vec![
-                        FilterProp::Cmc {
-                            comparator: Comparator::EQ,
-                            value,
-                        },
-                        FilterProp::Cmc {
-                            comparator: Comparator::EQ,
-                            value: second_value,
-                        },
-                    ],
-                },
-                after,
-            )
-        } else {
-            // CR 202.3: Exact mana value match — "with mana value N" (no "or less"/"or greater").
-            (
-                FilterProp::Cmc {
-                    comparator: Comparator::EQ,
-                    value,
-                },
-                after_num,
-            )
-        };
+    // CR 202.3: Literal/X thresholds and exact-value disjunctions are shared
+    // with zone-card counts; contextual and superlative branches above remain
+    // target-parser-specific.
+    let (after, prop) = nom_filter::parse_mana_value_comparison_tail(rest).ok()?;
     // CR 107.3a + CR 202.3: rebind a bare `X` mana-value gate from a trailing
     // ", where X is <quantity>" clause (As Foretold). No-op for every other caller.
     let (prop, after) = rebind_bare_x_mana_value(prop, after);
@@ -9240,10 +9754,11 @@ fn parse_keyword_suffix(text: &str) -> Option<(KeywordSuffix, usize)> {
         let mut found_sep = false;
         for sep in &[", and ", ", or ", " and ", " or ", ", "] {
             if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>(*sep).parse(remaining) {
-                // A separator followed by a type word rather than a keyword
-                // belongs to the enclosing type list ("creature with disturb,
-                // or enchantment") and stays unconsumed for the caller.
-                if separator_continues_enclosing_list(rest) {
+                // A separator followed by anything other than another keyword
+                // stays unconsumed: it either belongs to the enclosing type
+                // list ("creature with disturb, or enchantment") or opens the
+                // following clause (Jadar, Ghoulcaller of Nephalia).
+                if separator_stops_keyword_list(rest) {
                     break;
                 }
                 if matches!(*sep, ", or " | " or ") {
@@ -9282,13 +9797,9 @@ fn parse_keyword_suffix(text: &str) -> Option<(KeywordSuffix, usize)> {
 ///     Pulse, the Echoing cycle, Bile Blight, Homing Lightning, Detention Sphere.
 ///     Without it the secondary mass effect drops the name constraint and
 ///     degrades into an unconditional board wipe.
-fn parse_same_name_suffix(text: &str) -> Option<(FilterProp, usize)> {
-    let trimmed = text.trim_start();
-    let leading_ws = text.len() - trimmed.len();
-    let (rest, _) = tag::<_, _, OracleError<'_>>("with the same name as ")
-        .parse(trimmed)
-        .ok()?;
-    let (after, prop) = alt((
+pub(crate) fn parse_same_name_suffix(input: &str) -> OracleResult<'_, FilterProp> {
+    let (rest, _) = (multispace0, tag("with the same name as ")).parse(input)?;
+    alt((
         value(FilterProp::SameName, tag("~")),
         value(
             FilterProp::SameName,
@@ -9300,8 +9811,6 @@ fn parse_same_name_suffix(text: &str) -> Option<(FilterProp, usize)> {
         ),
     ))
     .parse(rest)
-    .ok()?;
-    Some((prop, leading_ws + (trimmed.len() - after.len())))
 }
 
 /// CR 205: The permanent-type noun naming the "same name" referent ("that
@@ -9350,35 +9859,29 @@ fn parse_ownership_or_controller_suffix(
         });
         return own_ctrl_offset + "you own".len();
     }
-    // CR 108.3 + CR 109.4: bare "you don't own"/"you do not own" — negated
-    // ownership with no "but" lead (distinct from the "but don't own" block in
-    // `parse_type_phrase_folding`, which requires a controller already set). Placed after
-    // the affirmative "you own"/"you own and control" arms ("you own" is not a
-    // prefix of "you don't own", so no shadowing) and before the anaphoric
-    // subject×action block. `Owned { Opponent }` is runtime-evaluated as
-    // owner != controller (filter.rs), i.e. "you don't own it". Does NOT set
-    // *controller — ownership is independent of control; for "you control N
-    // permanents you don't own" the controller is supplied upstream by
-    // `inject_controller_you`. (Agent of Treachery #3304.)
+    // CR 108.3 + CR 102.3: "you don't own" includes teammate-owned cards.
+    // Ownership leaves the independent controller axis untouched.
     if let Ok((rest, _)) = alt((
         tag::<_, _, OracleError<'_>>("you don't own"),
         tag::<_, _, OracleError<'_>>("you do not own"),
     ))
     .parse(own_ctrl)
     {
+        properties.push(super::oracle_util::not_owned_by(ControllerRef::You));
+        return own_ctrl_offset + (own_ctrl.len() - rest.len());
+    }
+    // CR 108.3 + CR 102.2 + CR 102.3: Ownership by an opponent is independent of control.
+    if let Ok((rest, _)) = alt((
+        tag::<_, _, OracleError<'_>>("an opponent owns"),
+        tag("your opponents own"),
+        tag("opponents own"),
+    ))
+    .parse(own_ctrl)
+    {
         properties.push(FilterProp::Owned {
             controller: ControllerRef::Opponent,
         });
-        return own_ctrl_offset + (own_ctrl.len() - rest.len());
-    }
-    // CR 108.3: "an opponent owns" — the card belongs to an opponent, used by Eldrazi Processors.
-    for phrase in ["an opponent owns", "opponents own"] {
-        if tag::<_, _, OracleError<'_>>(phrase).parse(own_ctrl).is_ok() {
-            properties.push(FilterProp::Owned {
-                controller: ControllerRef::Opponent,
-            });
-            return own_ctrl_offset + phrase.len();
-        }
+        return text.len() - rest.len();
     }
     // CR 108.3 + CR 109.4: anaphoric ownership suffix, composed as subject ×
     // action so the whole class is one combinator rather than a per-phrase tag.
@@ -9750,6 +10253,33 @@ pub(crate) fn parse_target_disjunction(input: &str) -> (TargetFilter, &str) {
     (filter, rest)
 }
 
+/// CR 607.1: "the <noun> assimilated with ~" (The Best of Both Worlds: "the
+/// Borg assimilated with this Saga") names the permanent a linked ability of
+/// the same object assimilated — that ability's `assimilate` records it on the
+/// source (`Effect::RememberCard`), and this reads the record back through the
+/// remembered-object reader `ChosenCard`. The reader matches the recorded
+/// incarnation only (CR 400.7: an object that left the battlefield is a new
+/// object), and `InZone { Battlefield }` scopes it to the permanent.
+fn parse_assimilated_with_source_reference(input: &str) -> OracleResult<'_, TargetFilter> {
+    value(
+        TargetFilter::And {
+            filters: vec![
+                TargetFilter::ChosenCard,
+                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                }])),
+            ],
+        },
+        (
+            tag("the "),
+            nom_target::parse_type_filter_word,
+            tag(" assimilated with "),
+            super::oracle_nom::duration::parse_self_reference_subject,
+        ),
+    )
+    .parse(input)
+}
+
 /// CR 608.2k: "the sacrificed/exiled <noun>" — an untargeted reference to the
 /// object referred to by this ability's cost. "sacrificed" is bound without
 /// checking the ability's cost (see `parse_cost_paid_participle_object`).
@@ -9762,7 +10292,7 @@ pub(crate) fn parse_target_disjunction(input: &str) -> (TargetFilter, &str) {
 ///
 /// CR 608.2c + CR 701.68c: the filter also names an object an earlier
 /// instruction of the same resolution bound, as "the blighted creature" does.
-fn parse_cost_paid_object_reference<'a>(
+pub(crate) fn parse_cost_paid_object_reference<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> nom::IResult<&'a str, TargetFilter, OracleError<'a>> {
@@ -9945,6 +10475,24 @@ pub(crate) fn parse_zone_changed_this_turn_suffix(
     to: Option<Zone>,
 ) -> Option<(FilterProp, usize)> {
     parse_zone_change_provenance(input, to, false)
+}
+
+/// CR 608.2c: "that weren't put there this way" names the complement of the objects the preceding instruction in the same ability moved (Bringer of the Last Gift: "…returns all creature cards from their graveyard that weren't put there this way…"). Lowered to Not(InTrackedSet(0)); the sentinel binds at resolution to the chain set the sacrifice published.
+fn parse_not_put_there_this_way_suffix(input: &str) -> Option<(FilterProp, usize)> {
+    let trimmed = input.trim_start();
+    let offset = input.len() - trimmed.len();
+    let (rest, _) = tag::<_, _, OracleError<'_>>("that weren't put there this way")
+        .parse(trimmed)
+        .ok()?;
+
+    Some((
+        FilterProp::Not {
+            prop: Box::new(FilterProp::InTrackedSet {
+                id: crate::types::identifiers::TrackedSetId(0),
+            }),
+        },
+        offset + trimmed.len() - rest.len(),
+    ))
 }
 
 fn zone_for_scope(props: &[FilterProp]) -> Option<Zone> {
@@ -10226,6 +10774,148 @@ pub(crate) fn parse_whose_controller_suffix(text: &str) -> Option<(FilterProp, u
     ))
 }
 
+/// CR 115.1 + CR 701.3a + CR 303.4b: is this parsed referent phrase a real
+/// OBJECT host filter? `TargetFilter::Any` is the target grammar's fallback for
+/// an unrecognized phrase and an all-empty `Typed` carries no information — either
+/// would widen the clause to "attached to anything", so both fail closed.
+///
+/// The player axis is object-incompatible by construction: `game::filter`'s
+/// `attached_to_host_filter` resolves `Host` against battlefield HOSTS, so a
+/// player filter (`Player`, a controller/owner projection, `PlayerMatching`, …)
+/// can never match there and would make the whole clause inert while coverage
+/// reports it supported. Every player read therefore declines, including a
+/// mixed `Or`/`And` leg (`Or[Typed(Creature), Player]`).
+pub(crate) fn is_object_host_filter(filter: &TargetFilter) -> bool {
+    if super::oracle_effect::player_filter_as_controller_ref(filter).is_some()
+        || is_player_axis_filter(filter)
+    {
+        return false;
+    }
+    match filter {
+        TargetFilter::Any => false,
+        TargetFilter::Typed(tf) => {
+            !(tf.type_filters.is_empty() && tf.properties.is_empty() && tf.controller.is_none())
+        }
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            !filters.is_empty() && filters.iter().all(is_object_host_filter)
+        }
+        _ => true,
+    }
+}
+
+/// CR 303.4b + CR 701.3a + CR 109.5: the player-axis reads of [`TargetFilter`] —
+/// every variant that resolves to a player (or a player-and-permanents set)
+/// rather than to a battlefield object, plus [`TargetFilter::Not`] and the
+/// boolean combinators that can hide one. `Player`-typed `Typed` filters and the
+/// controller references already caught by
+/// `super::oracle_effect::player_filter_as_controller_ref` are checked there; this match names
+/// the remaining player projections explicitly so a new player variant cannot be
+/// admitted silently by `is_object_host_filter`'s `_ => true` object fallback.
+pub(crate) fn is_player_axis_filter(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        // CR 508.1b + CR 601.2c: "the attacked player or planeswalker" can name
+        // a player, so it is not a plain object host filter — fail closed here
+        // rather than admitting it through the object default.
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::Owner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::AllPlayers => true,
+        TargetFilter::Not { filter } => is_player_axis_filter(filter),
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            filters.iter().any(is_player_axis_filter)
+        }
+        // Every remaining variant denotes an OBJECT (or a resolution-local
+        // object reference), never a player. Listed exhaustively: a new
+        // player-axis variant must fail to compile here instead of falling to
+        // `is_object_host_filter`'s object default and being admitted as a Host
+        // (the inert-green failure this gate exists to prevent).
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Typed(_)
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. } => false,
+    }
+}
+
+/// CR 303.4b + CR 701.3a: an indefinite type phrase describes a class of
+/// attached-to objects. Contextual and player referents use their own grammar.
+fn parse_descriptive_attachment_host<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> Option<(TargetFilter, &'a str)> {
+    let (phrase, _) = alt((tag::<_, _, OracleError<'_>>("a "), tag("an ")))
+        .parse(input)
+        .ok()?;
+    if !starts_with_type_phrase_lead(phrase) {
+        return None;
+    }
+
+    // Leave punctuation, conjunctions and subsequent relative clauses to
+    // the enclosing grammar.
+    let (_, head) = take_till::<_, _, OracleError<'_>>(|c: char| matches!(c, ',' | '.'))
+        .parse(phrase)
+        .ok()?;
+    let end = nom_primitives::scan_at_word_boundaries_with_offset(head, |input| {
+        alt((tag("and "), tag("that "), tag("that's "))).parse(input)
+    })
+    .map_or(head.len(), |(offset, _, _)| offset);
+    let end = head[..end].trim_end().len();
+    let (filter, rest) =
+        parse_type_phrase_folding_with_ctx(&phrase[..end], &mut ctx.clone_throwaway());
+    (matches!(filter, TargetFilter::Typed(_)) && is_object_host_filter(&filter))
+        .then(|| (filter, &phrase[end - rest.len()..]))
+}
+
 /// Parse "that [verb phrase]" relative clause suffix on target noun phrases.
 ///
 /// Handles multiple pattern classes:
@@ -10249,6 +10939,34 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     let trimmed = text.trim_start();
     let leading_ws = text.len() - trimmed.len();
 
+    // CR 303.4b + CR 701.3a: "that's attached to a creature" tests the
+    // object the attachment is on, independently of the attachment's type.
+    if let Some(((filter, rest), negated)) =
+        parse_relative_clause_intro(trimmed).and_then(|(after_intro, _, negated)| {
+            let (after_relation, _) = tag::<_, _, OracleError<'_>>("attached to ")
+                .parse(after_intro)
+                .ok()?;
+            Some((
+                parse_descriptive_attachment_host(after_relation, ctx)?,
+                negated,
+            ))
+        })
+    {
+        let prop = FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(filter),
+            },
+        };
+        let prop = if negated {
+            FilterProp::Not {
+                prop: Box::new(prop),
+            }
+        } else {
+            prop
+        };
+        return Some((vec![prop], text.len() - rest.len()));
+    }
+
     // CR 303.4b + CR 301.5a: "that's enchanted or equipped" / "that's enchanted" /
     // "that's equipped" — relative clause attaching an attachment-presence
     // predicate to the enclosing type phrase. Covers the compound-subject grant
@@ -10266,6 +10984,34 @@ pub(crate) fn parse_that_clause_suffix<'a>(
             if next_char_is_boundary {
                 let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
                 let prop = attachment_kinds_filter_prop(kinds, None);
+                let prop = if negated {
+                    FilterProp::Not {
+                        prop: Box::new(prop),
+                    }
+                } else {
+                    prop
+                };
+                return Some((vec![prop], consumed));
+            }
+        }
+    }
+
+    // CR 701.26a: "that's|that is|that are|that isn't|that aren't <tapped state>"
+    // ("blocking creatures that are tapped", New Master of Arms) — the
+    // relative-clause form of the tapped/untapped adjectives; the shared
+    // `parse_property_filter` word grammar keeps this position and the prefix
+    // position from disagreeing about which adjectives exist. Only the tapped
+    // state is read here: the other status adjectives ("that's attacking") stay
+    // with the suffix arms and callers that already own them. The boundary after
+    // the adjective is deliberately strict (end of clause, a comma, or a period):
+    // a continuation ("that are tapped and attacking") belongs to the token-spec
+    // and battlefield-entry paths that absorb their own qualifier runs.
+    if let Some((after_intro, intro_len, negated)) = parse_relative_clause_intro(trimmed) {
+        if let Ok((rest, prop @ (FilterProp::Tapped | FilterProp::Untapped))) =
+            parse_property_filter(after_intro)
+        {
+            if rest.chars().next().is_none_or(|c| c == '.' || c == ',') {
+                let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
                 let prop = if negated {
                     FilterProp::Not {
                         prop: Box::new(prop),
@@ -10361,10 +11107,17 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     }
 
     // --- CR 115.9b: "that targets [filter]" (.any() semantics) ---
-    // Must come AFTER "targets only" check above (longest match first).
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("targets ").parse(after_that) {
-        let targets_verb_len = "targets ".len();
-        if let Some((props, consumed)) = parse_targets_constraint(rest, that_len + targets_verb_len)
+    // Must come AFTER "targets only" check above (longest match first). The
+    // verb agrees with its subject's number: "that targets" (singular) and
+    // "that target" (plural — "spells that target it", Bronze Horse) are one
+    // predicate in two agreement spellings, like the "was/were dealt damage"
+    // rows below, not two FilterProps.
+    if let Ok((rest, _)) =
+        alt((tag::<_, _, OracleError<'_>>("targets "), tag("target "))).parse(after_that)
+    {
+        let targets_verb_len = after_that.len() - rest.len();
+        if let Some((props, consumed)) =
+            parse_targets_constraint(rest, that_len + targets_verb_len, ctx)
         {
             return Some((props, consumed));
         }
@@ -10787,6 +11540,14 @@ fn preceded_color_separator(input: &str) -> super::oracle_nom::error::OracleResu
     nom_primitives::parse_color(rest)
 }
 
+fn parse_except_for_head(input: &str) -> OracleResult<'_, ()> {
+    value((), tag("except for")).parse(input)
+}
+
+fn parse_except_for_type_list_head(input: &str) -> OracleResult<'_, ()> {
+    terminated(parse_except_for_head, tag(" ")).parse(input)
+}
+
 /// CR 608.2c + CR 205.2b: "<type> except for <type-1>[, <type-2>]* and <type-N>"
 /// — a plain type-list exclusion suffix (Scourglass: "Destroy all permanents
 /// except for artifacts and lands"; Elspeth Tirel: "except for lands and
@@ -10837,9 +11598,7 @@ fn preceded_color_separator(input: &str) -> super::oracle_nom::error::OracleResu
 fn parse_except_for_type_list_suffix(
     text: &str,
 ) -> Option<(Vec<TypeFilter>, Vec<FilterProp>, usize)> {
-    let (mut rest, _) = tag::<_, _, OracleError<'_>>("except for ")
-        .parse(text)
-        .ok()?;
+    let (mut rest, ()) = parse_except_for_type_list_head(text).ok()?;
     let mut consumed = text.len() - rest.len();
     let mut neg_types = Vec::new();
     let mut props = Vec::new();
@@ -10932,6 +11691,57 @@ fn parse_except_for_type_list_suffix(
     Some((neg_types, props, consumed))
 }
 
+/// Parse a controller-qualified exclusion and return its positive subset and
+/// original-case remainder. The caller applies the exclusion to its population.
+pub(crate) fn parse_except_for_qualified_subset<'a>(
+    remainder: &'a str,
+    ctx: &mut ParseContext,
+) -> Option<(TargetFilter, &'a str)> {
+    let lower = remainder.to_ascii_lowercase();
+    let ((), operand) = nom_on_lower(remainder, &lower, |input| {
+        preceded(space0, terminated(parse_except_for_head, space1)).parse(input)
+    })?;
+
+    // Check the first controller phrase before the type reader binds it, since
+    // a past or anaphoric phrase can also produce ControllerRef::You there.
+    let operand_lower = &lower[lower.len() - operand.len()..];
+    let (controller_text, phrase) =
+        nom_primitives::scan_at_word_boundaries(operand_lower, |input| {
+            let (rest, phrase) = nom_target::parse_controller_phrase(input)?;
+            Ok((rest, (input, phrase)))
+        })?;
+    if phrase != ControllerPhrase::YOU_CONTROL {
+        return None;
+    }
+    let noun = operand[..operand.len() - controller_text.len()].trim_end();
+    let (prefix, noun_remainder) =
+        parse_type_phrase_folding_with_ctx(noun, &mut ctx.clone_throwaway());
+    if !noun_remainder.is_empty()
+        || !matches!(prefix, TargetFilter::Typed(typed) if typed.controller.is_none() && typed.has_meaningful_type_constraint())
+    {
+        return None;
+    }
+
+    let mut trial = ctx.clone();
+    let (subset, after) = parse_type_phrase_folding_with_ctx(operand, &mut trial);
+    if !matches!(&subset, TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::You)
+        && typed.has_meaningful_type_constraint())
+    {
+        return None;
+    }
+    preceded(
+        space0,
+        peek(alt((
+            value((), eof),
+            value((), tag::<_, _, OracleError<'_>>(".")),
+        ))),
+    )
+    .parse(after)
+    .ok()?;
+    *ctx = trial;
+    Some((subset, after))
+}
+
 /// CR 205.3a + CR 608.2c: AND an "except for `<type-list>`" exclusion
 /// onto an already-parsed mass population, for callers whose exclusion is
 /// separated from the type phrase by an intervening destination clause ("return
@@ -10951,12 +11761,10 @@ fn parse_except_for_type_list_suffix(
 /// WHERE the decline happens decides whether it is honest, and the two sites
 /// differ. Declining HERE returns `None`, which propagates through `?` at the
 /// mass-return call sites, so no effect is built and the card is unsupported.
-/// Declining at the SUFFIX-POSITION site in `parse_type_phrase_folding_with_ctx` only
-/// drops the clause — that caller still builds its effect, and because
-/// `swallow_check` has no "except for" detector the card keeps reporting
-/// supported (measured: "mageta the lion", "flame sweep", both of which decline
-/// there and never reach this function). Making the suffix-position residue red
-/// is a separate issue and is NOT claimed here.
+/// The inline type reader leaves a declined suffix in its remainder.
+/// Damage lowering can consume that remainder with
+/// [`parse_except_for_qualified_subset`]. A caller that ignores it can still
+/// build a wider effect.
 ///
 /// The application is the `TargetFilter`-level form of the two lines the
 /// suffix-position call site in `parse_type_phrase_folding_with_ctx` already runs
@@ -11038,12 +11846,11 @@ pub(crate) fn apply_except_for_type_list_exclusion(
     // strictly wider than the parser, which is the safe direction — every tail the
     // parser could attempt is seen, plus the ones it structurally cannot.
     //
-    // `scan_contains` matches at word starts only, so it cannot fire on "except
-    // for" embedded inside another word. Measured: the corpus has three mass
-    // returns carrying an exclusion (Whelming Wave, Slinn Voda, Cyclone Summoner)
-    // and all three sit at offset 0, so no currently-supported card is declined by
-    // the widening.
-    if nom_primitives::scan_contains(&lowered, "except for ") {
+    // `scan_at_word_boundaries` matches at word starts only. The corpus has
+    // three mass returns carrying an exclusion (Whelming Wave, Slinn Voda,
+    // Cyclone Summoner), and all three place it at offset 0.
+    if nom_primitives::scan_at_word_boundaries(&lowered, parse_except_for_type_list_head).is_some()
+    {
         return None;
     }
     Some(filter)
@@ -11145,7 +11952,7 @@ fn narrow_population_for_exclusion(
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -11263,37 +12070,21 @@ pub(crate) fn parse_relative_subtype_list(input: &str) -> Option<(Vec<String>, u
 /// leg, a two-leg "X or Y", or an Oxford-comma list "X, Y, ..., or Z". Returns
 /// the legs and the bytes consumed.
 ///
-/// A list is closed only by an "or" leg, so a comma run that never
-/// closes ("a Demon, Zombies you control ...") is not read as a list: the result
-/// rolls back to the legs up to the last closing conjunction, or to the first leg.
+/// Adapter over the shared [`nom_primitives::parse_or_closed_list`] grammar: a
+/// list is closed only by an "or" leg, so a comma run that never closes ("a
+/// Demon, Zombies you control ...") rolls back to the legs up to the last
+/// closing conjunction, or to the first leg.
 fn parse_relative_list<T>(
     input: &str,
     parse_leg: impl Fn(&str) -> Option<(T, &str)>,
 ) -> Option<(Vec<T>, usize)> {
-    let (first, mut rest) = parse_leg(input)?;
-    let mut legs = vec![first];
-    let mut closed = (1usize, rest);
-    while let Ok((after_separator, closes)) = alt((
-        value(
-            true,
-            alt((tag::<_, _, OracleError<'_>>(", or "), tag(" or "))),
-        ),
-        value(false, tag(", ")),
-    ))
-    .parse(rest)
-    {
-        let Some((next, after_leg)) = parse_leg(after_separator) else {
-            break;
-        };
-        legs.push(next);
-        rest = after_leg;
-        if closes {
-            closed = (legs.len(), rest);
-        }
-    }
-    let (count, end) = closed;
-    legs.truncate(count);
-    Some((legs, input.len() - end.len()))
+    let (rest, legs) = nom_primitives::parse_or_closed_list(|i| {
+        parse_leg(i)
+            .map(|(leg, after)| (after, leg))
+            .ok_or_else(|| oracle_err(i))
+    })(input)
+    .ok()?;
+    Some((legs, input.len() - rest.len()))
 }
 
 fn is_relative_core_type_filter(type_filter: &TypeFilter) -> bool {
@@ -11553,16 +12344,26 @@ fn parse_targets_only_constraint(
     None
 }
 
-/// CR 115.9b: Parse the constraint after "that targets ".
+/// CR 115.9b: Parse the constraint after "that targets " / "that target ".
 /// Returns `(properties_to_add, total_bytes_consumed)`.
 ///
 /// Handles:
 /// - "~" / "it" / "this creature" / "this permanent" → `Targets { SelfRef }`
 /// - "you" → `Targets { Controller }`
-/// - "you or a [type]" → `Targets { Or(Controller, Typed) }`
+/// - "you or a/an [type]" / "an opponent or a/an [type]" → a player filter OR a typed filter
 /// - "one or more [type phrase]" → strip prefix, then parse type phrase
 /// - "a/an [type phrase]" → `Targets { filter }`
-fn parse_targets_constraint(text: &str, prefix_len: usize) -> Option<(Vec<FilterProp>, usize)> {
+///
+/// A bare "it" is ANAPHORIC, unlike the deictic "~" / "this creature": CR 608.2c
+/// lets it name the ability's source only when the parse context binds it there
+/// (`bare_pronoun_names_ability_source`); any other antecedent leaves the
+/// constraint unconsumed so the caller fails closed instead of silently
+/// binding the host.
+fn parse_targets_constraint(
+    text: &str,
+    prefix_len: usize,
+    ctx: &ParseContext,
+) -> Option<(Vec<FilterProp>, usize)> {
     // Strip "one or more " — redundant with .any() semantics
     let (text, extra_len) =
         if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("one or more ").parse(text) {
@@ -11579,8 +12380,9 @@ fn parse_targets_constraint(text: &str, prefix_len: usize) -> Option<(Vec<Filter
         }];
         return Some((props, prefix_len + 1));
     }
-    // "it" with word boundary
-    if parse_word_bounded(text, "it").is_ok() {
+    // "it" with word boundary — CR 608.2c: bound to the source only when the
+    // parse context says so; otherwise the clause stays unconsumed (fail closed).
+    if parse_word_bounded(text, "it").is_ok() && bare_pronoun_names_ability_source(ctx) {
         let props = vec![FilterProp::Targets {
             filter: Box::new(TargetFilter::SelfRef),
         }];
@@ -11597,23 +12399,31 @@ fn parse_targets_constraint(text: &str, prefix_len: usize) -> Option<(Vec<Filter
         }
     }
 
-    // "you or a [type]" / "you or an [type]" — compound controller + typed filter
+    // "you or a/an [type]" / "an opponent or a/an [type]" — compound player + typed filter
     let lower = text.to_lowercase();
-    let you_or_result =
-        nom::branch::alt((tag::<_, _, OracleError<'_>>("you or an "), tag("you or a ")))
-            .parse(lower.as_str());
-    if let Ok((_, matched)) = you_or_result {
-        let you_or_len = matched.len();
-        let after_you_or = &text[you_or_len..];
-        let (type_filter, remainder) = parse_type_phrase_folding(after_you_or);
-        let consumed = after_you_or.len() - remainder.len();
+    let player_or_type = nom_on_lower(text, lower.as_str(), |input| {
+        let (input, player_filter) = alt((
+            value(TargetFilter::Controller, tag("you")),
+            value(TargetFilter::Opponent, tag("an opponent")),
+        ))
+        .parse(input)?;
+        let (input, _) = tag(" or ").parse(input)?;
+        let (input, _) = nom_primitives::parse_article(input)?;
+        Ok((input, player_filter))
+    });
+    if let Some((player_filter, after_article)) = player_or_type {
+        let (type_filter, remainder) = parse_type_phrase_folding(after_article);
+        if remainder.len() == after_article.len() {
+            return None;
+        }
+        let consumed = text.len() - remainder.len();
         let combined = TargetFilter::Or {
-            filters: vec![TargetFilter::Controller, type_filter],
+            filters: vec![player_filter, type_filter],
         };
         let props = vec![FilterProp::Targets {
             filter: Box::new(combined),
         }];
-        return Some((props, prefix_len + you_or_len + consumed));
+        return Some((props, prefix_len + consumed));
     }
 
     // "you" — targets the controller (a player), with word boundary
@@ -11876,8 +12686,8 @@ enum ZoneQual {
     /// "the chosen player's " — the player persisted on the source via an earlier
     /// "choose a player" (Haunting Apparition: "green creature cards in the chosen
     /// player's graveyard"). Sets `ControllerRef::SourceChosenPlayer`, mirroring
-    /// how `You` sets `ControllerRef::You`; CR 613.1 resolves it against the
-    /// source's persisted choice.
+    /// how `You` sets `ControllerRef::You`; CR 607.2d makes the printed
+    /// "choose a player" and this "the chosen player's" a linked reference.
     ChosenPlayer,
     /// "a ", "the ", or nothing (e.g., "from exile").
     Plain,
@@ -11891,9 +12701,21 @@ enum ZoneQual {
 /// directly; this scanner is for callers whose input has a subject before the zone
 /// phrase (e.g., conditions like "this creature in your graveyard").
 ///
-/// The returned `Zone` is extracted from the `FilterProp::InZone` entry (always present
-/// in a successful parse), so callers that only need the zone don't have to pattern-match
-/// the returned `Vec<FilterProp>`.
+/// The returned `Zone` is extracted from the `FilterProp::InZone` entry, so callers
+/// that only need the zone don't have to pattern-match the returned
+/// `Vec<FilterProp>`.
+///
+/// SINGLE-ZONE ONLY. A phrase whose zone suffix names a LIST ("in exile and in
+/// your graveyard", "from your graveyard or from exile") carries
+/// `FilterProp::InAnyZone` and no `InZone`, and there is no single `Zone` to
+/// return for it, so this scanner answers `None` — for the whole text, not just
+/// that offset. Declining is the conservative answer and is deliberate: every
+/// caller's return type is one `Zone` (`ParsedCondition::SourceInZone`, a
+/// `ChangeZone` origin), so resuming the scan past the list would find a LATER
+/// single-zone phrase and silently half-read the list. A caller that must handle
+/// a multi-zone phrase reads `TargetFilter::extract_zones` or declines the
+/// phrase. `oracle_condition`'s `scan_source_zone_filter` is itself a
+/// single-zone table and does NOT provide a multi-zone fallback.
 pub(crate) fn scan_zone_phrase(
     text: &str,
 ) -> Option<(Zone, Option<ControllerRef>, Vec<FilterProp>)> {
@@ -11908,16 +12730,24 @@ pub(crate) fn scan_zone_phrase_span(
 ) -> Option<(&str, Zone, Option<ControllerRef>, Vec<FilterProp>)> {
     let mut offset = 0;
     while offset <= text.len() {
-        if let Some((props, ctrl, consumed)) = parse_zone_suffix(&text[offset..]) {
-            let zone = props.iter().find_map(|p| match p {
-                FilterProp::InZone { zone } => Some(*zone),
-                _ => None,
-            })?;
-            // `consumed` counts bytes of the lowercased phrase, so the span is exact
-            // only for text whose lowercase keeps its byte length (callers pass
-            // lowercased text); otherwise it may be empty.
-            let span = text[offset..].get(..consumed).unwrap_or_default();
-            return Some((span, zone, ctrl, props));
+        match parse_zone_suffix_outcome(&text[offset..], NounPhraseOwnership::Unestablished) {
+            ZoneSuffixOutcome::Parsed(props, ctrl, consumed) => {
+                let zone = props.iter().find_map(|p| match p {
+                    FilterProp::InZone { zone } => Some(*zone),
+                    _ => None,
+                })?;
+                // `consumed` counts bytes of the lowercased phrase, so the span is exact
+                // only for text whose lowercase keeps its byte length (callers pass
+                // lowercased text); otherwise it may be empty.
+                let span = text[offset..].get(..consumed).unwrap_or_default();
+                return Some((span, zone, ctrl, props));
+            }
+            // The head is a zone list the grammar deliberately declined (mixed
+            // possession, a committed "or" to a non-zone phrase, or an invalid
+            // preposition). Resuming past it would half-read a later leg, so
+            // the whole scan declines.
+            ZoneSuffixOutcome::DeclinedList => return None,
+            ZoneSuffixOutcome::NoMatch => {}
         }
         match text[offset..].find(' ') {
             Some(i) => offset += i + 1,
@@ -11942,20 +12772,98 @@ pub(crate) fn scan_zone_phrase_span(
 /// - Your: "from your graveyard" → `InZone` + `ControllerRef::You`.
 /// - Target player's: "from target player's graveyard" → `[Owned{TargetPlayer}, InZone]`
 ///   so the card selection is constrained by the companion player target.
+/// - Target opponent's: "from target opponent's graveyard" → `[Owned{TargetOpponent}, InZone]`
+///   (Hypnox, Into the Earthen Maw) — same companion-target scoping, opponent-restricted.
 /// - "Their": "from their graveyard" → `[Owned{ScopedPlayer}, InZone]` so in an
 ///   each-player iteration the candidate set is scoped to the iterated player's
 ///   own graveyard (CR 110.1/108.3: membership is owner-keyed).
 /// - Other possessive / indefinite / definite / bare: → `InZone` alone.
+///
+/// CR 400.1 + CR 400.3: whether the caller's noun phrase already established
+/// ownership of the population. A mixed per-player/shared zone list can carry a
+/// possessor only in the `Established` case; `Unestablished` is the decline
+/// boundary that keeps one flat `Owned` from over-restricting a shared leg.
+#[derive(Clone, PartialEq, Eq)]
+enum NounPhraseOwnership {
+    Established(ControllerRef),
+    Unestablished,
+}
+
+/// The single authority for reading ownership off a constructed type phrase.
+fn noun_phrase_ownership(properties: &[FilterProp]) -> NounPhraseOwnership {
+    properties
+        .iter()
+        .find_map(|prop| match prop {
+            FilterProp::Owned { controller } => {
+                Some(NounPhraseOwnership::Established(controller.clone()))
+            }
+            _ => None,
+        })
+        .unwrap_or(NounPhraseOwnership::Unestablished)
+}
+
+/// The owner a zone-list qualifier would apply to, when it names one.
+fn zone_qualifier_owner(qual: &ZoneQual) -> Option<ControllerRef> {
+    match qual {
+        ZoneQual::Owner(owner) => Some(owner.clone()),
+        ZoneQual::You => Some(ControllerRef::You),
+        ZoneQual::ChosenPlayer => Some(ControllerRef::SourceChosenPlayer),
+        // "its owner's" / "that player's" / "each player's" do not bind one
+        // concrete ControllerRef, so a mixed list cannot prove the noun phrase
+        // and the qualifier name the same player.
+        ZoneQual::OtherPoss | ZoneQual::Plain => None,
+    }
+}
+
 pub(crate) fn parse_zone_suffix(
     text: &str,
 ) -> Option<(Vec<FilterProp>, Option<ControllerRef>, usize)> {
+    parse_zone_suffix_with_ownership(text, NounPhraseOwnership::Unestablished)
+}
+
+/// Distinguishes a genuine non-match from a deliberately declined zone list,
+/// so a boundary scanner cannot resume past the list and half-read a later leg.
+enum ZoneSuffixOutcome {
+    Parsed(Vec<FilterProp>, Option<ControllerRef>, usize),
+    DeclinedList,
+    NoMatch,
+}
+
+/// CR 400.1 + CR 400.3: `parse_zone_suffix`, with the caller's noun phrase
+/// ownership provenance.
+///
+/// A mixed per-player/shared zone list can carry a possessor only when the
+/// noun phrase already established whose cards the population is ("creature
+/// card you own in exile and in your graveyard"). Without that provenance the
+/// possessor belongs to the qualified leg alone ("in your graveyard or on the
+/// battlefield"), which one flat `InAnyZone` + `Owned` conjunction cannot
+/// express; the grammar declines rather than over-restricting the shared leg.
+fn parse_zone_suffix_with_ownership(
+    text: &str,
+    ownership: NounPhraseOwnership,
+) -> Option<(Vec<FilterProp>, Option<ControllerRef>, usize)> {
+    match parse_zone_suffix_outcome(text, ownership) {
+        ZoneSuffixOutcome::Parsed(props, ctrl, consumed) => Some((props, ctrl, consumed)),
+        ZoneSuffixOutcome::DeclinedList | ZoneSuffixOutcome::NoMatch => None,
+    }
+}
+
+fn parse_zone_suffix_outcome(text: &str, ownership: NounPhraseOwnership) -> ZoneSuffixOutcome {
     let trimmed = text.trim_start();
     let leading_ws = text.len() - trimmed.len();
     let lower = trimmed.to_lowercase();
 
-    let (rest, (props, ctrl, _qual)) = parse_zone_suffix_nom(&lower).ok()?;
-    let consumed = lower.len() - rest.len();
-    Some((props, ctrl, leading_ws + consumed))
+    match parse_zone_suffix_nom(&lower, ownership) {
+        Ok((rest, (props, ctrl, _qual))) => {
+            let consumed = lower.len() - rest.len();
+            ZoneSuffixOutcome::Parsed(props, ctrl, leading_ws + consumed)
+        }
+        Err(nom::Err::Failure(_)) => ZoneSuffixOutcome::DeclinedList,
+        Err(nom::Err::Error(error)) if error.code == nom::error::ErrorKind::Fail => {
+            ZoneSuffixOutcome::DeclinedList
+        }
+        Err(_) => ZoneSuffixOutcome::NoMatch,
+    }
 }
 
 /// Recover a single graveyard source using the shared zone grammar, without
@@ -11967,7 +12875,8 @@ pub(crate) fn parse_exile_graveyard_source(text: &str) -> Option<(Vec<FilterProp
     peek(tag::<_, _, OracleError<'_>>("from "))
         .parse(lower.as_str())
         .ok()?;
-    let (rest, (mut props, controller, qualifier)) = parse_zone_suffix_nom(&lower).ok()?;
+    let (rest, (mut props, controller, qualifier)) =
+        parse_zone_suffix_nom(&lower, NounPhraseOwnership::Unestablished).ok()?;
     if !props.iter().any(|prop| {
         matches!(
             prop,
@@ -11982,7 +12891,9 @@ pub(crate) fn parse_exile_graveyard_source(text: &str) -> Option<(Vec<FilterProp
         return None;
     }
     match qualifier {
-        ZoneQual::OtherPoss | ZoneQual::Owner(ControllerRef::TargetPlayer) => return None,
+        ZoneQual::OtherPoss
+        | ZoneQual::Owner(ControllerRef::TargetPlayer)
+        | ZoneQual::Owner(ControllerRef::TargetOpponent) => return None,
         ZoneQual::Plain => {
             // This adapter admits only the singular unowned object form. The
             // shared grammar still owns adjective/plural/selection spellings.
@@ -12029,11 +12940,45 @@ pub fn cast_capable_zones_except(allowed: Zone) -> Vec<Zone> {
         .collect()
 }
 
-fn parse_zone_suffix_nom(
+/// Merge a zone phrase's properties into a type phrase's property conjunction,
+/// keeping one copy of each.
+///
+/// A zone phrase can restate an ownership the subject already carried:
+/// Huskburster Swarm's "creature card you own in exile and in your graveyard"
+/// names the same owner twice, once in "you own" and once in the "your " on the
+/// graveyard. A conjunction of filter properties is idempotent, so the second
+/// copy would be noise in the AST rather than a second constraint. Mirrors the
+/// `!properties.contains(&prop)` guard the other suffix passes in
+/// `parse_type_phrase_folding` already use.
+fn extend_zone_properties(properties: &mut Vec<FilterProp>, zone_props: Vec<FilterProp>) {
+    for prop in zone_props {
+        if !properties.contains(&prop) {
+            properties.push(prop);
+        }
+    }
+}
+
+/// One `prep qual zone` entry of a zone phrase, ending at a word boundary.
+///
+/// Shared by the head of THIS zone suffix and by every continuation of its zone
+/// list, so those two cannot drift on which prepositions, qualifiers or zone
+/// words they accept — the continuation used to carry its own copy of the
+/// grammar and its own copy of the `on`-check. It is not the repo's only zone
+/// phrase grammar: `oracle_nom::condition::parse_zone_phrase` keeps its own
+/// preposition/qualifier table, `oracle_nom::quantity::parse_commander_zone_disjunction`
+/// is a verbatim tag for one phrase, and `oracle_effect::mod`'s
+/// `put_hand_graveyard_origin_zones` is a verbatim table for the
+/// prepositionless list. Consolidating those onto this entry is a separate
+/// change.
+///
+/// Oracle text writes the battlefield with "on" and every other zone with "in"
+/// or "from" — CR 110.1 is why ("a permanent is a card or token ON the
+/// battlefield"), but the preposition itself is a wording convention, not a CR
+/// construct, so no rule is cited for the restriction. "on <other zone>" is
+/// therefore declined here rather than lowered into a misleading filter.
+fn parse_zone_phrase_entry(
     i: &str,
-) -> super::oracle_nom::error::OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>, ZoneQual)>
-{
-    let (i, _) = opt(alt((tag("cards "), tag("card ")))).parse(i)?;
+) -> super::oracle_nom::error::OracleResult<'_, (ZoneQual, Zone)> {
     let (i, prep) = alt((
         value(ZonePrep::From, tag("from ")),
         value(ZonePrep::In, tag("in ")),
@@ -12044,65 +12989,169 @@ fn parse_zone_suffix_nom(
     let (i, zone) = parse_zone_word(i)?;
     let (i, _) = peek_zone_boundary(i)?;
 
-    // CR 400.1: only the battlefield is referred to with "on"; "on <other zone>" is not
-    // valid Oracle text, so reject it here rather than emitting a misleading filter.
     if prep == ZonePrep::On && zone != Zone::Battlefield {
+        // An invalid first entry, not a deliberately declined zone list: a
+        // boundary scanner may still find a later real zone phrase. A
+        // continuation after a committed "or" is wrapped in `cut`, which turns
+        // this into a hard failure and still stops the scan.
+        return Err(nom::Err::Error(nom::error::Error::new(
+            i,
+            nom::error::ErrorKind::Verify,
+        )));
+    }
+
+    Ok((i, (qual, zone)))
+}
+
+/// CR 400.1: the possessor a whole zone list names, or `None` when it names two
+/// different players' zones.
+///
+/// "Each player has their own library, hand, and graveyard. The other zones are
+/// shared by all players." An unqualified shared-zone entry ("in exile") names
+/// no possessor, so the `ZoneQual::Plain` it carries says nothing about whose
+/// cards the list names. Reducing a list absorbs those, which is what
+/// makes the printed possessive asymmetry parse: Huskburster Swarm's "in exile
+/// and in your graveyard" reduces to `You`, Firemane Angel's "in your graveyard
+/// or on the battlefield" likewise, and Aven Interrupter's all-`Plain` "from
+/// graveyards or from exile" stays `Plain`.
+///
+/// Two DIFFERENT possessives still decline (as does a `Plain` on a per-player
+/// zone, which names an unspecified player's copy): those name two distinct
+/// populations and want a `TargetFilter::Or` of separately-owned filters, which
+/// a single `InAnyZone` cannot express. Declining keeps them a loud non-parse
+/// instead of silently binding both to one owner.
+///
+/// `Zone::is_per_player` is the shared authority for the partition — the same
+/// predicate `filter::is_owner_scoped_zone` reads at runtime.
+fn reduce_zone_quals(entries: &[(ZoneQual, Zone)]) -> Option<ZoneQual> {
+    let mut reduced: Option<ZoneQual> = None;
+    for (qual, zone) in entries {
+        if *qual == ZoneQual::Plain && !zone.is_per_player() {
+            continue;
+        }
+        match reduced.as_ref() {
+            None => reduced = Some(qual.clone()),
+            Some(existing) if existing == qual => {}
+            Some(_) => return None,
+        }
+    }
+    Some(reduced.unwrap_or(ZoneQual::Plain))
+}
+
+fn parse_zone_suffix_nom(
+    i: &str,
+    ownership: NounPhraseOwnership,
+) -> super::oracle_nom::error::OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>, ZoneQual)>
+{
+    let (i, _) = opt(alt((tag("cards "), tag("card ")))).parse(i)?;
+    let (i, head) = parse_zone_phrase_entry(i)?;
+
+    // CR 400.1 + CR 400.7: in THIS position — a zone suffix qualifying a
+    // population noun phrase — a zone list is a union however English joins it.
+    // Each member of the population is one object, an object is in one zone, and
+    // it becomes a new object when it moves to another, so the list can only be
+    // naming alternative places for the same object: "creature card you own in
+    // exile and in your graveyard" (Huskburster Swarm) names the same population
+    // as "in your graveyard or in exile" would.
+    //
+    // THAT IS A POSITION-SCOPED CLAIM, NOT A FACT ABOUT "and". An "<object> is
+    // in X and in Y" PRESENCE predicate over ONE named object is a conjunction,
+    // and this grammar must not be extended until the caller's position is part
+    // of its input:
+    // * Hedron Alignment: "you win the game if you own a card named Hedron
+    //   Alignment in exile, in your hand, in your graveyard, and on the
+    //   battlefield" — four DISTINCT cards, one per zone. It escapes this
+    //   grammar only because its separators are commas; adding ", " to the
+    //   separator set below would silently turn that win condition into "one
+    //   copy in any of the four zones".
+    // * Masterful Ninja (UST/ULST, silver-bordered): "Masterful Ninja is on the
+    //   battlefield and in your hand until end of turn" — simultaneous, which
+    //   CR 400.1 cannot model at all. This grammar does consume that phrase as a
+    //   union today; the value is discarded upstream because the clause head
+    //   does not parse, so no behavior rests on it.
+    //
+    // The two conjunctions differ only in whether a continuation is REQUIRED,
+    // which is how they behave in printed Oracle text:
+    //
+    // * "or" commits. `cut` turns a non-zone continuation into a hard failure of
+    //   the whole suffix, which is exactly what this grammar did before the list
+    //   became a `many0` — so "from your hand or graveyard" (34 printed cards
+    //   whose second zone omits its preposition) keeps declining HERE instead of
+    //   half-reading the hand alone. Only part of that sub-class is covered
+    //   elsewhere: `oracle_effect::mod`'s `put_hand_graveyard_origin_zones` is a
+    //   verbatim-phrase table reaching just the hand/graveyard spellings, 17 of
+    //   the 34 are outside it, and 11 of the 34 are `supported: false` — e.g.
+    //   Soulless Jailer ("Players can't cast noncreature spells from graveyards
+    //   or exile"), whose single coverage gap IS that line. Generalizing the
+    //   continuation's preposition to `opt` would retire that table and cover
+    //   the whole sub-class; that is a separate change with its own 34-card
+    //   measurement, deliberately not folded in here. Declining is still the
+    //   right behavior for THIS grammar — an honest gap beats half a zone list.
+    // * "and" does not commit. After a zone phrase it far more often joins the
+    //   next instruction ("exile target card from a graveyard and put an oil
+    //   counter on this creature") than another zone phrase. Measured over every
+    //   printed face, matching this grammar's own zone words (plurals included)
+    //   and qualifiers: of the 159 cards that write " and " immediately after a
+    //   zone phrase, 149 continue with something that is not a zone phrase and
+    //   10 continue the list — a disjoint partition. So a continuation that is
+    //   not a zone phrase ends the list and leaves the "and" unconsumed for the
+    //   caller.
+    let (i, tail) = many0(alt((
+        preceded(tag(" or "), cut(parse_zone_phrase_entry)),
+        preceded(tag(" and "), parse_zone_phrase_entry),
+    )))
+    .parse(i)?;
+
+    let mut entries = Vec::with_capacity(1 + tail.len());
+    entries.push(head);
+    entries.extend(tail);
+    let Some(qual) = reduce_zone_quals(&entries) else {
         return Err(nom::Err::Error(nom::error::Error::new(
             i,
             nom::error::ErrorKind::Fail,
         )));
-    }
+    };
+    let zones: Vec<Zone> = entries.into_iter().map(|(_, zone)| zone).collect();
 
-    // Check for zone disjunction: "or in <zone>" or "or on <zone>" or "or from <zone>"
-    let (i, zones) = if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>(" or ").parse(i) {
-        // Parse additional zone phrases
-        let mut zones = vec![zone];
-        let mut rest = rest;
-
-        loop {
-            let (next_rest, next_prep) = alt((
-                value(ZonePrep::From, tag("from ")),
-                value(ZonePrep::In, tag("in ")),
-                value(ZonePrep::On, tag("on ")),
-            ))
-            .parse(rest)?;
-
-            let (next_rest, next_qual) = parse_zone_qual(next_rest)?;
-            let (next_rest, next_zone) = parse_zone_word(next_rest)?;
-            let (next_rest, _) = peek_zone_boundary(next_rest)?;
-
-            // CR 400.1: only the battlefield is referred to with "on"
-            if next_prep == ZonePrep::On && next_zone != Zone::Battlefield {
+    if zones.len() > 1 {
+        let all_per_player = zones.iter().all(|zone| zone.is_per_player());
+        let any_per_player = zones.iter().any(|zone| zone.is_per_player());
+        let any_shared = !all_per_player;
+        let mixed_scope = any_per_player && any_shared;
+        // CR 400.1 + CR 400.3: a mixed per-player/shared list cannot carry one
+        // ownership predicate over the whole union — the shared leg has no
+        // owner-qualified population. Accept it only when the noun phrase
+        // already established ownership (`extend_zone_properties` then dedupes
+        // the possessive), and otherwise decline rather than over-restrict the
+        // shared leg. Plain/no-possessor lists stay union-only.
+        if mixed_scope && qual != ZoneQual::Plain {
+            // CR 400.3: keep the actual owner reference. The noun phrase's
+            // ownership may be discarded only when the zone qualifier names the
+            // SAME player; otherwise the shared leg would silently inherit a
+            // different owner ("card you own in an opponent's graveyard or in
+            // exile" must not become "cards you own anywhere").
+            let Some(zone_owner) = zone_qualifier_owner(&qual) else {
                 return Err(nom::Err::Error(nom::error::Error::new(
-                    next_rest,
+                    i,
                     nom::error::ErrorKind::Fail,
                 )));
-            }
-
-            // Qualifier consistency check: all zones in a disjunction should use the same qualifier
-            if qual != next_qual {
-                return Err(nom::Err::Error(nom::error::Error::new(
-                    next_rest,
-                    nom::error::ErrorKind::Fail,
-                )));
-            }
-
-            zones.push(next_zone);
-            rest = next_rest;
-
-            // Check for another "or" separator
-            if tag::<_, _, OracleError<'_>>(" or ").parse(rest).is_err() {
-                break;
+            };
+            match ownership {
+                NounPhraseOwnership::Established(noun_owner) if noun_owner == zone_owner => {}
+                _ => {
+                    return Err(nom::Err::Error(nom::error::Error::new(
+                        i,
+                        nom::error::ErrorKind::Fail,
+                    )));
+                }
             }
         }
+        if mixed_scope || !any_per_player {
+            return Ok((i, (vec![FilterProp::InAnyZone { zones }], None, qual)));
+        }
+    }
 
-        (rest, zones)
-    } else {
-        (i, vec![zone])
-    };
-
-    // A disjunction ("from your graveyard or from your hand") names any
-    // of its zones; a single zone phrase names exactly that zone.
+    // A disjunction names any of its zones; a single phrase names that zone.
     let zone_prop = if let [zone] = zones.as_slice() {
         FilterProp::InZone { zone: *zone }
     } else {
@@ -12134,17 +13183,25 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
             alt((tag("an opponent's "), tag("each opponent's "))),
         ),
         value(ZoneQual::You, tag("your ")),
-        // CR 613.1: must precede the `Plain` "the " arm so "the chosen player's "
-        // isn't consumed as a bare "the " article.
+        // Must precede the `Plain` "the " arm so "the chosen player's " isn't
+        // consumed as a bare "the " article.
         value(ZoneQual::ChosenPlayer, tag("the chosen player's ")),
         value(
             ZoneQual::Owner(ControllerRef::TargetPlayer),
             tag("target player's "),
         ),
+        // CR 115.1: "target opponent's" declares a stack target slot, unlike the
+        // untargeted "an opponent's".
+        value(
+            ZoneQual::Owner(ControllerRef::TargetOpponent),
+            tag("target opponent's "),
+        ),
         value(ZoneQual::Owner(ControllerRef::ScopedPlayer), tag("their ")),
         // CR 508.5a: "defending player's" binds one specific defending player.
         value(
-            ZoneQual::Owner(ControllerRef::DefendingPlayer),
+            ZoneQual::Owner(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             tag("defending player's "),
         ),
         value(
@@ -12217,9 +13274,12 @@ pub(crate) fn parse_zone_word(i: &str) -> super::oracle_nom::error::OracleResult
 pub(crate) fn peek_zone_boundary(i: &str) -> super::oracle_nom::error::OracleResult<'_, ()> {
     match i.chars().next() {
         None | Some(' ' | ',' | '.') => Ok((i, ())),
+        // An ordinary word-boundary miss, not a deliberately declined zone
+        // list. The distinct kind lets `scan_zone_phrase_span` continue past a
+        // non-zone phrase instead of aborting the whole scan.
         _ => Err(nom::Err::Error(nom::error::Error::new(
             i,
-            nom::error::ErrorKind::Fail,
+            nom::error::ErrorKind::Verify,
         ))),
     }
 }
@@ -12235,6 +13295,211 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    #[test]
+    fn pr_a_opponent_ownership_suffix_preserves_zone_and_control_axes() {
+        for subject in ["an opponent owns", "your opponents own", "opponents own"] {
+            let phrase = format!("card {subject} in exile");
+            let (filter, rest) = parse_type_phrase_folding(&phrase);
+            assert_eq!(rest, "", "{phrase}");
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("expected a typed filter for {phrase}, got {filter:?}");
+            };
+            assert_eq!(typed.controller, None);
+            assert!(typed.properties.contains(&FilterProp::Owned {
+                controller: ControllerRef::Opponent,
+            }));
+            assert_eq!(
+                TargetFilter::Typed(typed).extract_in_zone(),
+                Some(Zone::Exile)
+            );
+        }
+    }
+
+    #[test]
+    fn pr_a_descriptive_attachment_host_and_clause_boundaries() {
+        let expected = FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+            },
+        };
+        for intro in ["that's", "that is", "that are", "that isn't"] {
+            for tail in ["", ",", ".", " and artifact", " that is tapped"] {
+                let phrase = format!(" {intro} attached to a creature{tail}");
+                let (props, consumed) = parse_that_clause_suffix(&phrase, None).expect(&phrase);
+                let property = if intro == "that isn't" {
+                    FilterProp::Not {
+                        prop: Box::new(expected.clone()),
+                    }
+                } else {
+                    expected.clone()
+                };
+                assert_eq!(props, vec![property]);
+                assert_eq!(&phrase[consumed..], tail);
+            }
+        }
+        for referent in [
+            "it",
+            "that creature",
+            "the creature",
+            "~",
+            "enchanted creature",
+            "equipped creature",
+            "a player",
+            "an opponent",
+        ] {
+            let phrase = format!("that's attached to {referent}");
+            assert!(
+                parse_that_clause_suffix(&phrase, None).is_none(),
+                "{phrase}"
+            );
+        }
+        let (filter, rest) =
+            parse_type_phrase_folding("Aura you control that's attached to a creature");
+        assert_eq!(rest, "");
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("expected a typed Aura filter, got {filter:?}");
+        };
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert!(typed.properties.contains(&expected));
+    }
+
+    #[test]
+    fn pr_a_aura_graft_keeps_attachment_host_in_the_announcement() {
+        let parsed = super::super::oracle::parse_oracle_text(
+            "Gain control of target Aura that's attached to a permanent. Attach it to another permanent it can enchant.",
+            "Aura Graft",
+            &[],
+            &["Instant".to_owned()],
+            &[],
+        );
+        let gain_control = parsed
+            .abilities
+            .iter()
+            .find_map(|ability| match ability.effect.as_ref() {
+                crate::types::ability::Effect::GainControl { target } => Some(target),
+                _ => None,
+            })
+            .expect("Aura Graft must gain control");
+        let TargetFilter::Typed(typed) = gain_control else {
+            panic!("expected a typed Aura filter, got {gain_control:?}");
+        };
+        assert!(typed.properties.contains(&FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(TargetFilter::Typed(TypedFilter::permanent())),
+            },
+        }));
+    }
+
+    const CHAIN_STATES: [ChainPriorPublishers; 3] = [
+        ChainPriorPublishers::Absent,
+        ChainPriorPublishers::NonExileOnly,
+        ChainPriorPublishers::IncludesExile,
+    ];
+
+    /// U1 — CR 607.2a: the anaphor combinator reads the grammatical number of
+    /// a whole "the exiled card(s)" phrase and rejects adjacent grammar.
+    #[test]
+    fn exiled_card_anaphor_reads_number_of_the_whole_phrase() {
+        let number = |text| parse_exiled_card_anaphor(text).ok().map(|(_, n)| n);
+        assert_eq!(number("the exiled card"), Some(AnaphorNumber::Singular));
+        assert_eq!(number("the exiled cards"), Some(AnaphorNumber::Plural));
+        assert_eq!(number("the exiled cards "), Some(AnaphorNumber::Plural));
+        for adjacent in [
+            "the exiled card's owner",
+            "the exiled creature",
+            "the rest of the exiled cards",
+            "those exiled cards",
+        ] {
+            assert_eq!(number(adjacent), None, "{adjacent:?} is not the anaphor");
+        }
+    }
+
+    /// U2 — CR 607.2a + CR 406.6: only the bare chain sentinel carries the
+    /// linked-exile mark, numbered by the anaphor; and only a chain of non-exile
+    /// publishers rebinds a marked return to the `Exiled`-caused subset.
+    #[test]
+    fn linked_exile_mark_and_binding_cover_only_the_bare_sentinel_over_non_exile_chains() {
+        let bindings = [
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(7),
+            },
+            TargetFilter::ExiledBySource,
+            TargetFilter::Any,
+        ];
+        for (number, mark) in [
+            (AnaphorNumber::Singular, LinkedExileReturn::OneCard),
+            (AnaphorNumber::Plural, LinkedExileReturn::WholeSet),
+        ] {
+            for (index, binding) in bindings.iter().enumerate() {
+                assert_eq!(
+                    linked_exile_return_mark(number, binding),
+                    (index == 0).then_some(mark),
+                    "{number:?} × {binding:?}"
+                );
+            }
+        }
+        for chain in CHAIN_STATES {
+            for (host, bound) in [
+                (
+                    LinkedExileReturnHost::PrintedOnSource,
+                    TargetFilter::ExiledBySource,
+                ),
+                (
+                    LinkedExileReturnHost::CreatedByEffect,
+                    exiled_caused_tracked_set(),
+                ),
+            ] {
+                assert_eq!(
+                    linked_exile_return_binding(chain, host),
+                    (chain == ChainPriorPublishers::NonExileOnly).then_some(bound),
+                    "{chain:?} × {host:?}"
+                );
+            }
+        }
+    }
+
+    /// U3 — the chain-state join is a lattice (`Absent` identity,
+    /// `IncludesExile` absorbing), and the singular authority keeps the
+    /// same-chain binding only over an exile producer.
+    #[test]
+    fn chain_prior_publishers_join_and_singular_authority() {
+        for a in CHAIN_STATES {
+            assert_eq!(a.join(a), a, "idempotent: {a:?}");
+            assert_eq!(a.join(ChainPriorPublishers::Absent), a, "identity: {a:?}");
+            assert_eq!(
+                a.join(ChainPriorPublishers::IncludesExile),
+                ChainPriorPublishers::IncludesExile,
+                "absorbing: {a:?}"
+            );
+            for b in CHAIN_STATES {
+                assert_eq!(a.join(b), b.join(a), "commutative: {a:?} {b:?}");
+            }
+        }
+        assert_eq!(
+            ChainPriorPublishers::Absent.join(ChainPriorPublishers::NonExileOnly),
+            ChainPriorPublishers::NonExileOnly
+        );
+        for chain in CHAIN_STATES {
+            assert_eq!(
+                chain.includes_exile(),
+                chain == ChainPriorPublishers::IncludesExile
+            );
+            let expected = if chain == ChainPriorPublishers::IncludesExile {
+                TargetFilter::ParentTarget
+            } else {
+                TargetFilter::ExiledBySource
+            };
+            assert_eq!(
+                resolve_singular_exiled_card_target(chain, TargetFilter::ParentTarget),
+                expected,
+                "{chain:?}"
+            );
+        }
+    }
 
     #[test]
     fn parent_controller_population_requires_a_typed_object_permission() {
@@ -12463,9 +13728,10 @@ mod tests {
     fn attacking_defender_suffix_marker() {
         let text = "attacking your opponents and/or planeswalkers they control";
         assert_eq!(
-            parse_attacking_defender_suffix(text),
+            parse_attacking_defender_suffix(text, AttackDefenderMatch::DefendingSide),
             Some((
                 FilterProp::Attacking {
+                    scope: Default::default(),
                     defender: Some(ControllerRef::Opponent),
                 },
                 text.len()
@@ -12478,9 +13744,10 @@ mod tests {
             "the chosen player controls",
         ] {
             assert_eq!(
-                parse_attacking_defender_suffix(&format!(
-                    "attacking your opponents and/or planeswalkers {declined}"
-                )),
+                parse_attacking_defender_suffix(
+                    &format!("attacking your opponents and/or planeswalkers {declined}"),
+                    AttackDefenderMatch::DefendingSide,
+                ),
                 None,
                 "{declined:?}"
             );
@@ -12592,8 +13859,9 @@ mod tests {
     fn superlative_least_toughness_suffix_emits_min_aggregate_pt_comparison() {
         let text = "with the least toughness among creatures you control";
         let mut ctx = ParseContext::default();
-        let (prop, consumed) =
-            parse_power_suffix(text, &mut ctx).expect("least-toughness suffix should parse");
+        let mut properties = Vec::new();
+        let (prop, consumed) = parse_power_suffix(text, &mut ctx, &mut properties)
+            .expect("least-toughness suffix should parse");
         assert_eq!(consumed, text.len(), "the whole suffix must be consumed");
         let FilterProp::PtComparison {
             stat,
@@ -13879,6 +15147,51 @@ mod tests {
         }
     }
 
+    /// CR 509.1g: "creatures it's blocking" splits into its head noun phrase and
+    /// the `SubjectIsBlocker` pairing relation only under a context that names the
+    /// ability's source; a blank context, another tail and a window decline.
+    #[test]
+    fn source_is_blocking_relative_binds_only_for_the_source() {
+        let armed = ParseContext {
+            subject: Some(TargetFilter::SelfRef),
+            ..ParseContext::default()
+        };
+        let expected = FilterProp::CombatRelation {
+            relation: CombatRelation::BlockPairing {
+                direction: BlockPairDirection::SubjectIsBlocker,
+                scope: None,
+            },
+            subject: CombatRelationSubject::Source,
+        };
+        for text in [
+            "creatures it's blocking",
+            "creatures it is blocking",
+            "creatures it's blocking.",
+        ] {
+            assert_eq!(
+                split_source_is_blocking_relative(text, &armed),
+                Some(("creatures", expected.clone())),
+                "{text:?}"
+            );
+            assert_eq!(
+                split_source_is_blocking_relative(text, &ParseContext::default()),
+                None,
+                "a blank context must not bind the bare pronoun: {text:?}"
+            );
+        }
+        for text in [
+            "creatures it's blocking this turn",
+            "creatures it's blocking and attacking",
+            "creatures blocking it",
+        ] {
+            assert_eq!(
+                split_source_is_blocking_relative(text, &armed),
+                None,
+                "{text:?}"
+            );
+        }
+    }
+
     fn pairing_creatures(relation: CombatRelation, subject: CombatRelationSubject) -> TargetFilter {
         TargetFilter::Typed(
             TypedFilter::creature()
@@ -14516,9 +15829,10 @@ mod tests {
             panic!("expected typed filter");
         };
         assert!(tf.properties.contains(&FilterProp::Another));
-        assert!(tf
-            .properties
-            .contains(&FilterProp::Attacking { defender: None }));
+        assert!(tf.properties.contains(&FilterProp::Attacking {
+            scope: Default::default(),
+            defender: None
+        }));
         assert!(tf.properties.iter().any(|p| matches!(
             p,
             FilterProp::SharesQuality {
@@ -14537,7 +15851,10 @@ mod tests {
             TargetFilter::Typed(
                 TypedFilter::creature()
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::Attacking { defender: None }])
+                    .properties(vec![FilterProp::Attacking {
+                        scope: Default::default(),
+                        defender: None
+                    }])
             )
         );
         assert_eq!(rest, "");
@@ -14554,6 +15871,7 @@ mod tests {
         };
         assert!(typed.type_filters.contains(&TypeFilter::Creature));
         assert!(typed.properties.contains(&FilterProp::Attacking {
+            scope: Default::default(),
             defender: Some(ControllerRef::You),
         }));
     }
@@ -14597,6 +15915,7 @@ mod tests {
             panic!("expected typed filter, got {filter:?}");
         };
         assert!(!typed.properties.contains(&FilterProp::Attacking {
+            scope: Default::default(),
             defender: Some(ControllerRef::You),
         }));
         assert_eq!(
@@ -14615,6 +15934,7 @@ mod tests {
         };
         assert!(typed.type_filters.contains(&TypeFilter::Creature));
         assert!(typed.properties.contains(&FilterProp::Attacking {
+            scope: Default::default(),
             defender: Some(ControllerRef::Opponent),
         }));
     }
@@ -15382,6 +16702,129 @@ mod tests {
     }
 
     #[test]
+    fn has_abilities_suffix_plural() {
+        // CR 113.1 + CR 113.3: "creatures with abilities" → Creature type +
+        // Not(HasNoAbilities) property, fully consumed (Jasmine Boreal of the
+        // Seven's blocker filter).
+        let (f, rest) = parse_type_phrase_folding("creatures with abilities");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf.type_filters.contains(&TypeFilter::Creature));
+        assert!(
+            tf.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Not { prop } if matches!(prop.as_ref(), FilterProp::HasNoAbilities)
+            )),
+            "expected Not(HasNoAbilities), got {:?}",
+            tf.properties
+        );
+    }
+
+    #[test]
+    fn no_abilities_suffix_plural_is_not_negated() {
+        // Adjacent-suffix guard: "creatures with no abilities" still lowers to
+        // the bare HasNoAbilities predicate, never Not(HasNoAbilities).
+        let (f, rest) = parse_type_phrase_folding("creatures with no abilities");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf.properties.contains(&FilterProp::HasNoAbilities));
+        assert!(
+            !tf.properties
+                .iter()
+                .any(|prop| matches!(prop, FilterProp::Not { .. })),
+            "no-abilities suffix must not be negated, got {:?}",
+            tf.properties
+        );
+    }
+
+    #[test]
+    fn mana_ability_suffix_is_not_has_abilities() {
+        // Adjacent-suffix guard: "creature with a mana ability" still folds to
+        // HasManaAbility, not Not(HasNoAbilities).
+        let (f, rest) = parse_type_phrase_folding("creatures with a mana ability");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf.properties.contains(&FilterProp::HasManaAbility));
+        assert!(
+            !tf.properties
+                .iter()
+                .any(|prop| matches!(prop, FilterProp::Not { .. })),
+            "mana-ability suffix must not gain Not(HasNoAbilities), got {:?}",
+            tf.properties
+        );
+    }
+
+    #[test]
+    fn mana_ability_suffix_folds_with_empty_rest() {
+        // CR 605.1: Raggadragga clause-2 subject shape — "creature you control
+        // with a mana ability" folds to Typed(Creature, You, [HasManaAbility])
+        // with nothing left over.
+        let (f, rest) = parse_type_phrase_folding("creature you control with a mana ability");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf.type_filters.contains(&TypeFilter::Creature));
+        assert_eq!(tf.controller, Some(ControllerRef::You));
+        assert!(tf.properties.contains(&FilterProp::HasManaAbility));
+    }
+
+    #[test]
+    fn mana_ability_suffix_passes_through_trailing_event() {
+        // Mid-phrase rest passthrough: the event verb after the qualifier stays
+        // in the remainder for try_parse_event's Attacks arm.
+        let (f, rest) =
+            parse_type_phrase_folding("creature you control with a mana ability attacks");
+        assert_eq!(rest.trim(), "attacks", "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf.properties.contains(&FilterProp::HasManaAbility));
+    }
+
+    #[test]
+    fn mana_ability_suffix_does_not_shadow_keyword_suffix() {
+        // Adjacent-suffix guard: "creature with flying" still lowers to a
+        // keyword prop, with NO HasManaAbility.
+        let (f, rest) = parse_type_phrase_folding("creature with flying");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(tf
+            .properties
+            .iter()
+            .any(|prop| matches!(prop, FilterProp::WithKeyword { .. })));
+        assert!(
+            !tf.properties.contains(&FilterProp::HasManaAbility),
+            "keyword suffix must not gain HasManaAbility, got {:?}",
+            tf.properties
+        );
+    }
+
+    #[test]
+    fn mana_ability_suffix_accepts_plural_head() {
+        // CR 605.1: plural "mana abilities" (Power Sink: "tap all lands with
+        // mana abilities they control") folds to the same HasManaAbility
+        // predicate as the singular.
+        let (f, rest) = parse_type_phrase_folding("lands with mana abilities they control");
+        let TargetFilter::Typed(tf) = f else {
+            panic!("expected Typed filter, got {f:?}");
+        };
+        assert!(
+            tf.properties.contains(&FilterProp::HasManaAbility),
+            "plural head must attach HasManaAbility, got {:?} (rest: '{rest}')",
+            tf.properties
+        );
+    }
+
+    #[test]
     fn colorless_adjective_does_not_distribute_across_or() {
         let (f, rest) = parse_type_phrase_folding("artifact or colorless creature");
         assert!(rest.trim().is_empty(), "remainder: '{rest}'");
@@ -15624,6 +17067,48 @@ mod tests {
                     ],
                 },
             ]))
+        );
+    }
+
+    /// CR 202.3: Kozilek's Unsealing — "with mana value 4, 5, or 6" is an
+    /// exact-value list, one EQ comparison per value, consumed up to (not
+    /// including) the clause comma.
+    #[test]
+    fn creature_spell_with_mana_value_4_5_or_6() {
+        let mut ctx = ParseContext::default();
+        let input =
+            "with mana value 4, 5, or 6, create two 0/1 colorless eldrazi spawn creature tokens";
+        let (prop, consumed) =
+            parse_mana_value_suffix(input, &mut ctx).expect("mana value list parses");
+        assert_eq!(
+            &input[consumed..],
+            ", create two 0/1 colorless eldrazi spawn creature tokens"
+        );
+        let mv_eq = |value| FilterProp::Cmc {
+            comparator: Comparator::EQ,
+            value: QuantityExpr::Fixed { value },
+        };
+        assert_eq!(
+            prop,
+            FilterProp::AnyOf {
+                props: vec![mv_eq(4), mv_eq(5), mv_eq(6)],
+            }
+        );
+
+        // Firemind's Foresight: a single number before a clause comma stays an
+        // exact EQ reading and leaves the comma.
+        let input = "with mana value 3, reveal it, and put it into your hand";
+        let (prop, consumed) =
+            parse_mana_value_suffix(input, &mut ctx).expect("single mana value parses");
+        assert_eq!(&input[consumed..], ", reveal it, and put it into your hand");
+        assert_eq!(prop, mv_eq(3));
+
+        // An "or" tail that is neither a comparator nor a number leg declines
+        // the whole suffix (the pre-list behaviour), instead of keeping EQ 4 and
+        // leaving "or blue" behind. The two positives above are the reach-guard.
+        assert_eq!(
+            parse_mana_value_suffix("with mana value 4 or blue", &mut ctx),
+            None
         );
     }
 
@@ -16003,8 +17488,10 @@ mod tests {
     fn creature_with_power_x_or_less() {
         // CR 107.3a + CR 601.2b: X is announced at cast; the filter retains the
         // `Variable("X")` marker so it can resolve against `chosen_x` at effect time.
-        let (prop, _) = parse_power_suffix("with power x or less", &mut ParseContext::default())
-            .expect("parses");
+        let mut ctx = ParseContext::default();
+        let mut properties = Vec::new();
+        let (prop, _) =
+            parse_power_suffix("with power x or less", &mut ctx, &mut properties).expect("parses");
         assert_eq!(
             prop,
             FilterProp::PtComparison {
@@ -16022,7 +17509,9 @@ mod tests {
 
     #[test]
     fn creature_with_power_x_or_greater() {
-        let (prop, _) = parse_power_suffix("with power x or greater", &mut ParseContext::default())
+        let mut ctx = ParseContext::default();
+        let mut properties = Vec::new();
+        let (prop, _) = parse_power_suffix("with power x or greater", &mut ctx, &mut properties)
             .expect("parses");
         assert_eq!(
             prop,
@@ -16037,6 +17526,49 @@ mod tests {
                 }
             }
         );
+    }
+
+    #[test]
+    fn parse_power_suffix_relative_pt_requires_trigger_context() {
+        let mut ctx = ParseContext::default();
+        assert!(parse_power_suffix("with lesser power", &mut ctx, &mut Vec::new()).is_none());
+    }
+
+    #[test]
+    fn parse_power_suffix_relative_pt_binds_cost_paid_object() {
+        let mut ctx = ParseContext {
+            in_trigger: true,
+            ..ParseContext::default()
+        };
+        let mut properties = vec![FilterProp::Another];
+        let (prop, consumed) =
+            parse_power_suffix("with equal or lesser toughness.", &mut ctx, &mut properties)
+                .expect("trigger-relative toughness suffix should parse");
+        assert_eq!(consumed, "with equal or lesser toughness".len());
+        assert_eq!(properties, vec![FilterProp::OtherThanTriggerObject]);
+        assert_eq!(
+            prop,
+            FilterProp::PtComparison {
+                stat: PtStat::Toughness,
+                scope: PtValueScope::Current,
+                comparator: Comparator::LE,
+                value: QuantityExpr::Ref {
+                    qty: QuantityRef::Toughness {
+                        scope: ObjectScope::CostPaidObject,
+                    },
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn parse_power_suffix_relative_pt_declines_prior_choice_context() {
+        let mut ctx = ParseContext {
+            in_trigger: true,
+            chain_declared_object_target: Some(TargetFilter::Typed(TypedFilter::creature())),
+            ..ParseContext::default()
+        };
+        assert!(parse_power_suffix("with lesser power", &mut ctx, &mut Vec::new()).is_none());
     }
 
     #[test]
@@ -16326,7 +17858,9 @@ mod tests {
     fn card_with_flashback_or_disturb_uses_keyword_kind_filters() {
         let (f, rest) =
             parse_type_phrase_folding("card with flashback or disturb, put it into your graveyard");
-        assert_eq!(rest, "put it into your graveyard");
+        // Preserve the comma that terminates the keyword qualifier so callers
+        // that parse a following clause can validate its boundary.
+        assert_eq!(rest, ", put it into your graveyard");
         let TargetFilter::Or { filters } = f else {
             panic!("expected Or filter, got {f:?}");
         };
@@ -16414,7 +17948,9 @@ mod tests {
         let (f, rest) = parse_type_phrase_folding(
             "creature with deathtouch, hexproof, reach, or trample and reveal it",
         );
-        assert_eq!(rest, "reveal it");
+        // The final "and" is a clause delimiter, not a fifth keyword-list
+        // separator; preserve it for the caller that owns the next clause.
+        assert_eq!(rest, " and reveal it");
         let TargetFilter::Or { filters } = f else {
             panic!("expected Or filter, got {f:?}");
         };
@@ -16722,6 +18258,37 @@ mod tests {
             }
         ));
         assert_eq!(rest, "");
+    }
+
+    #[test]
+    fn each_of_those_creatures_filters_the_tracked_set_by_controller() {
+        for (text, controller) in [
+            ("each of those creatures you control", ControllerRef::You),
+            (
+                "each of those creatures you don't control",
+                ControllerRef::Opponent,
+            ),
+        ] {
+            let (filter, rest) = parse_target(text);
+            assert_eq!(rest, "", "{text}");
+            match filter {
+                TargetFilter::TrackedSetFiltered {
+                    id,
+                    filter,
+                    caused_by: None,
+                } => {
+                    assert_eq!(id, TrackedSetId(0), "{text}");
+                    assert_eq!(
+                        *filter,
+                        TargetFilter::Typed(TypedFilter::creature().controller(controller)),
+                        "{text}"
+                    );
+                }
+                other => {
+                    panic!("expected a controller-filtered tracked set for {text}, got {other:?}")
+                }
+            }
+        }
     }
 
     /// CR 601.2c: "each of <count> target <type>" must route through "target"
@@ -17695,7 +19262,12 @@ mod tests {
     #[test]
     fn parse_event_context_defending_player() {
         let (filter, rem) = parse_event_context_ref("defending player").unwrap();
-        assert_eq!(filter, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            filter,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
         assert_eq!(rem, "");
     }
 
@@ -17703,7 +19275,12 @@ mod tests {
     fn parse_event_context_defending_player_prefix() {
         let (filter, rem) =
             parse_event_context_ref("defending player reveals the top card").unwrap();
-        assert_eq!(filter, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            filter,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
         assert_eq!(rem, " reveals the top card");
     }
 
@@ -18829,7 +20406,12 @@ mod tests {
         let ctx = ParseContext::default();
         let (ctrl, len) = parse_controller_suffix("defending player controls", &ctx)
             .expect("defending player controls should resolve a controller scope");
-        assert_eq!(ctrl, ControllerRef::DefendingPlayer);
+        assert_eq!(
+            ctrl,
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
         assert_eq!(len, "defending player controls".len());
 
         // Leading whitespace is included in the consumed length (the type-phrase
@@ -18837,7 +20419,12 @@ mod tests {
         // space).
         let (ctrl_ws, len_ws) = parse_controller_suffix(" defending player controls", &ctx)
             .expect("leading-space variant should resolve");
-        assert_eq!(ctrl_ws, ControllerRef::DefendingPlayer);
+        assert_eq!(
+            ctrl_ws,
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
         assert_eq!(len_ws, " defending player controls".len());
     }
 
@@ -18953,7 +20540,11 @@ mod tests {
         let (f, rest) = parse_target("target creature defending player controls");
         assert_eq!(
             f,
-            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::DefendingPlayer))
+            TargetFilter::Typed(TypedFilter::creature().controller(
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                }
+            ))
         );
         assert_eq!(rest.trim(), "");
     }
@@ -18972,7 +20563,9 @@ mod tests {
                     match leg {
                         TargetFilter::Typed(tf) => assert_eq!(
                             tf.controller,
-                            Some(ControllerRef::DefendingPlayer),
+                            Some(ControllerRef::DefendingPlayer {
+                                reading: AttackRelationReading::Current
+                            }),
                             "leg {i} must inherit the defending-player scope"
                         ),
                         other => panic!("leg {i} expected Typed, got {other:?}"),
@@ -21790,7 +23383,13 @@ mod tests {
         let result2 = parse_combat_status_prefix("attacking creatures");
         assert_eq!(
             result2,
-            Some((FilterProp::Attacking { defender: None }, 10))
+            Some((
+                FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None
+                },
+                10
+            ))
         );
     }
 
@@ -21841,9 +23440,10 @@ mod tests {
             assert!(tf.properties.contains(&FilterProp::BlockStatus {
                 status: AttackerBlockStatus::Unblocked
             }));
-            assert!(tf
-                .properties
-                .contains(&FilterProp::Attacking { defender: None }));
+            assert!(tf.properties.contains(&FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None
+            }));
             assert_eq!(tf.controller, Some(ControllerRef::You));
         } else {
             panic!("Expected Typed filter, got {filter:?}");
@@ -21862,9 +23462,10 @@ mod tests {
         let second = typed_leg(&filters[1]).expect("second branch should be typed");
         assert!(first.type_filters.contains(&TypeFilter::Creature));
         assert!(second.type_filters.contains(&TypeFilter::Creature));
-        assert!(first
-            .properties
-            .contains(&FilterProp::Attacking { defender: None }));
+        assert!(first.properties.contains(&FilterProp::Attacking {
+            scope: Default::default(),
+            defender: None
+        }));
         assert!(second.properties.contains(&FilterProp::Blocking));
     }
 
@@ -21878,8 +23479,20 @@ mod tests {
         };
         assert_eq!(filters.len(), 4);
         let expected = [
-            (FilterProp::Attacking { defender: None }, Keyword::Flying),
-            (FilterProp::Attacking { defender: None }, Keyword::Vigilance),
+            (
+                FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None,
+                },
+                Keyword::Flying,
+            ),
+            (
+                FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None,
+                },
+                Keyword::Vigilance,
+            ),
             (FilterProp::Blocking, Keyword::Flying),
             (FilterProp::Blocking, Keyword::Vigilance),
         ];
@@ -22403,6 +24016,36 @@ mod tests {
                 }
             )));
         }
+        assert!(
+            rest.trim().is_empty(),
+            "expected empty remainder, got: {rest:?}"
+        );
+    }
+
+    #[test]
+    fn type_phrase_cards_not_put_there_this_way_excludes_tracked_set() {
+        let (filter, rest) = parse_type_phrase_folding(
+            "creature cards from their graveyard that weren't put there this way",
+        );
+        let TargetFilter::Typed(tf) = filter else {
+            panic!("expected Typed filter, got {filter:?}");
+        };
+        assert!(tf.type_filters.contains(&TypeFilter::Creature));
+        assert!(tf.properties.contains(&FilterProp::InZone {
+            zone: Zone::Graveyard
+        }));
+        assert!(
+            tf.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Not { prop }
+                    if matches!(
+                        &**prop,
+                        FilterProp::InTrackedSet { id }
+                            if *id == crate::types::identifiers::TrackedSetId(0)
+                    )
+            )),
+            "the negative this-way qualifier must exclude the current tracked set: {tf:?}"
+        );
         assert!(
             rest.trim().is_empty(),
             "expected empty remainder, got: {rest:?}"
@@ -23285,6 +24928,47 @@ mod tests {
     }
 
     #[test]
+    fn targets_player_or_creature_preserves_oracle_remainder() {
+        for (text, expected_remainder, expected_player, expected_controller) in [
+            // Reparations
+            (
+                " that targets you or a creature you control, you may draw a card.",
+                ", you may draw a card.",
+                TargetFilter::Controller,
+                ControllerRef::You,
+            ),
+            // Danitha, Spear of Agony
+            (
+                " that targets an opponent or a creature an opponent controls, put a +1/+1 counter on Danitha.",
+                ", put a +1/+1 counter on Danitha.",
+                TargetFilter::Opponent,
+                ControllerRef::Opponent,
+            ),
+        ] {
+            let (props, consumed) =
+                parse_that_clause_suffix(text, None).expect("constraint parses");
+            assert_eq!(&text[consumed..], expected_remainder, "remainder for {text:?}");
+            let [FilterProp::Targets { filter }] = props.as_slice() else {
+                panic!("expected one Targets property, got {props:?}");
+            };
+            let TargetFilter::Or { filters } = filter.as_ref() else {
+                panic!("expected an Or target filter, got {filter:?}");
+            };
+            assert_eq!(filters.len(), 2, "branches for {text:?}");
+            assert_eq!(filters[0], expected_player, "player leg for {text:?}");
+            let TargetFilter::Typed(typed) = &filters[1] else {
+                panic!("expected a Typed object leg, got {:?}", filters[1]);
+            };
+            assert!(typed.type_filters.contains(&TypeFilter::Creature));
+            assert_eq!(
+                typed.controller,
+                Some(expected_controller),
+                "object controller for {text:?}"
+            );
+        }
+    }
+
+    #[test]
     fn that_targets_one_or_more_creatures() {
         // "one or more" prefix is stripped (redundant with .any() semantics)
         let result =
@@ -23326,6 +25010,95 @@ mod tests {
         }
     }
 
+    /// CR 115.9b: the verb of a "that targets [filter]" clause agrees with its
+    /// subject's number — "that target" (plural, Bronze Horse's "spells that
+    /// target it") is the same predicate as "that targets". A bare "it" is
+    /// ANAPHORIC (CR 608.2c): it binds to the source only under a context armed
+    /// with the self-reference, and stays unbound otherwise, so the clause is
+    /// left unconsumed rather than silently naming the host.
+    #[test]
+    fn that_target_plural_agreement_and_ctx_gated_it() {
+        // Plural verb + deictic self-reference: parses under a blank context.
+        let result = parse_that_clause_suffix(" that target this creature,", None);
+        let (props, consumed) = result.expect("should parse");
+        assert_eq!(props.len(), 1);
+        assert!(matches!(
+            &props[0],
+            FilterProp::Targets { filter } if **filter == TargetFilter::SelfRef
+        ));
+        assert_eq!(consumed, " that target this creature".len());
+
+        // Plural verb + bare "it": binds only under an armed context.
+        let self_ref_ctx = ParseContext {
+            subject: Some(TargetFilter::SelfRef),
+            ..ParseContext::default()
+        };
+        let (props, consumed) = parse_that_clause_suffix(" that target it.", Some(&self_ref_ctx))
+            .expect("an armed context binds the bare pronoun");
+        assert_eq!(props.len(), 1);
+        assert!(matches!(
+            &props[0],
+            FilterProp::Targets { filter } if **filter == TargetFilter::SelfRef
+        ));
+        assert_eq!(consumed, " that target it".len());
+
+        // Blank context: the bare "it" leaves the clause unconsumed (fail
+        // closed), for both agreement spellings.
+        for phrase in [" that target it.", " that targets it."] {
+            assert!(
+                parse_that_clause_suffix(phrase, None).is_none(),
+                "{phrase:?} must not bind a bare pronoun under a blank context"
+            );
+        }
+    }
+
+    /// CR 110.5 + CR 509.1a: "that are|that's|that is <status adjective>" — the
+    /// relative-clause form of the status adjectives the prefix position
+    /// accepts (New Master of Arms: "blocking creatures that are tapped"). The
+    /// boundary after the adjective is strict, so a conjunct continuation stays
+    /// unconsumed for the token-spec and attacking-defender arms to own.
+    #[test]
+    fn that_are_status_adjective_relative_clause() {
+        for (phrase, expected) in [
+            (" that are tapped", FilterProp::Tapped),
+            (" that's tapped.", FilterProp::Tapped),
+            (" that is tapped,", FilterProp::Tapped),
+            (" that are untapped.", FilterProp::Untapped),
+        ] {
+            let (props, consumed) = parse_that_clause_suffix(phrase, None)
+                .unwrap_or_else(|| panic!("{phrase:?} must parse"));
+            assert_eq!(props.len(), 1, "{phrase:?}");
+            assert_eq!(props[0], expected, "{phrase:?}");
+            assert_eq!(
+                consumed,
+                phrase.trim_end_matches(['.', ',']).len(),
+                "{phrase:?}"
+            );
+        }
+        // CR 110.5: the negated intro lowers to Not { <adjective> }.
+        let (props, _) = parse_that_clause_suffix(" that aren't tapped", None)
+            .expect("the negated status clause must parse");
+        assert_eq!(
+            props[0],
+            FilterProp::Not {
+                prop: Box::new(FilterProp::Tapped),
+            }
+        );
+        // Continuations belong to the token-spec and attacking-defender arms,
+        // not this one.
+        for declined in [
+            " that are tapped and attacking",
+            " that are attacking you",
+            " that are attacking",
+            " that are blocking",
+            " that are tapped this turn",
+        ] {
+            assert!(
+                parse_that_clause_suffix(declined, None).is_none(),
+                "{declined:?} must stay unconsumed"
+            );
+        }
+    }
     // ── VERB-01: Compound target type patterns ──
 
     #[test]
@@ -23608,7 +25381,7 @@ mod tests {
     /// `Typed{Subtype("Urza's"), Subtype("Mine")}` filter with an empty
     /// remainder, which changes which downstream condition-builder claims the
     /// clause and regresses the dedicated Urza-lands
-    /// `ControllerControlsMatching` parser (`urzas_lands_share_delta_shape` /
+    /// `ControllerControlsMatching` parser (`urzas_lands_share_conditional_mana_swap_shape` /
     /// `legacy_misparses_are_now_honest_gaps` in oracle_tests.rs /
     /// oracle_condition.rs — issue #6321 / PR #6533 review), which
     /// deliberately extracts only the discriminating second word ("Mine" —
@@ -24843,15 +26616,10 @@ mod tests {
         }
     }
 
-    /// CR 108.3 + CR 109.4: bare "permanents you don't own" — the new
-    /// negated-ownership suffix in `parse_ownership_or_controller_suffix`. With
-    /// no controller and no "but" lead it pushes `Owned { Opponent }` directly
-    /// onto a single `Typed` filter (runtime: owner != controller, i.e. "you
-    /// don't own it"). Distinct from the "but don't own" `And[Typed, Not(..)]`
-    /// shape below, which is left UNCHANGED — proving the bare arm is additive.
-    /// (Agent of Treachery #3304.)
+    /// CR 108.3 + CR 102.3: the bare negated ownership clause includes
+    /// cards owned by your teammates and by opponents.
     #[test]
-    fn parse_type_phrase_permanents_you_dont_own_pushes_owned_opponent() {
+    fn parse_type_phrase_permanents_you_dont_own_negates_owned_you() {
         for text in ["permanents you don't own", "permanents you do not own"] {
             let (filter, rest) = parse_type_phrase_folding(text);
             assert_eq!(rest, "", "fully consumed for {text:?}");
@@ -24859,10 +26627,12 @@ mod tests {
                 panic!("expected single Typed filter for {text:?}, got {filter:?}");
             };
             assert!(
-                tf.properties.contains(&FilterProp::Owned {
-                    controller: ControllerRef::Opponent
+                tf.properties.contains(&FilterProp::Not {
+                    prop: Box::new(FilterProp::Owned {
+                        controller: ControllerRef::You
+                    }),
                 }),
-                "{text:?} must push Owned{{Opponent}}, got {:?}",
+                "{text:?} must negate Owned{{You}}, got {:?}",
                 tf.properties
             );
             // Ownership is independent of control: the bare suffix must NOT pin
@@ -24927,7 +26697,7 @@ mod tests {
                 assert!(
                     tf.properties
                         .iter()
-                        .any(|p| matches!(p, FilterProp::Attacking { defender: None })),
+                        .any(|p| matches!(p, FilterProp::Attacking { defender: None, .. })),
                     "expected Attacking property, got {:?}",
                     tf.properties
                 );
@@ -25446,9 +27216,10 @@ mod tests {
     #[test]
     fn superlative_power_suffix_emits_aggregate_pt_comparison() {
         let mut ctx = ParseContext::default();
+        let mut properties = Vec::new();
         let input = "with the greatest power among creatures they control";
-        let (prop, consumed) =
-            parse_power_suffix(input, &mut ctx).expect("superlative suffix should parse");
+        let (prop, consumed) = parse_power_suffix(input, &mut ctx, &mut properties)
+            .expect("superlative suffix should parse");
         assert_eq!(consumed, input.len(), "should consume the whole suffix");
         let FilterProp::PtComparison {
             stat,
@@ -25719,6 +27490,7 @@ mod tests {
         let tf = typed_leg(&filter).expect("typed filter");
         assert!(
             tf.properties.contains(&FilterProp::Attacking {
+                scope: Default::default(),
                 defender: Some(ControllerRef::Opponent),
             }),
             "must carry Attacking{{defender: Opponent}}, got {:?}",
@@ -25876,6 +27648,19 @@ mod tests {
                 if t.properties.iter().filter(|p| matches!(p, FilterProp::WithKeyword { .. })).count() == 2),
             "{filter:?}"
         );
+    }
+
+    #[test]
+    fn keyword_suffix_preserves_following_clause_delimiter() {
+        let text = "with decayed, create a token";
+        let (suffix, consumed) = parse_keyword_suffix(text).expect("keyword suffix");
+        assert!(matches!(
+            suffix.properties.as_slice(),
+            [FilterProp::WithKeyword {
+                value: Keyword::Decayed
+            }]
+        ));
+        assert_eq!(&text[consumed..], ", create a token");
     }
 
     /// A non-list target followed by an unrelated ", or" clause stays untouched.
@@ -26362,6 +28147,101 @@ mod tests {
             "a freshly defaulted context leaves the gate closed"
         );
     }
+
+    /// Regression test for issue #10125: "not named" suffix with a name containing
+    /// "spell" (e.g. "Spell Queller") must not trigger stack scoping. CR 109.2
+    /// defines the type description as a permanent on the battlefield; the name
+    /// restriction is a predicate, not a head type noun.
+    #[test]
+    fn not_named_suffix_with_spell_in_name_does_not_scope_to_stack() {
+        // "target nonland permanent not named Spell Queller" — "Spell Queller" is a
+        // creature name. The word "Spell" in the name must not cause the target to
+        // be scoped to the stack (TargetFilter::StackSpell).
+        let text = "target nonland permanent not named Spell Queller";
+        let mut ctx = ParseContext::default();
+        let (filter, _rest, _syntax) = parse_target_with_syntax(text, &mut ctx);
+
+        // The filter should be a Typed filter with Not(Named("spell queller"))
+        // and should NOT contain StackSpell.
+        fn has_stack_spell(filter: &TargetFilter) -> bool {
+            match filter {
+                TargetFilter::StackSpell => true,
+                TargetFilter::And { filters } => filters.iter().any(has_stack_spell),
+                TargetFilter::Or { filters } => filters.iter().any(has_stack_spell),
+                TargetFilter::Not { filter } => has_stack_spell(filter),
+                _ => false,
+            }
+        }
+        assert!(
+            !has_stack_spell(&filter),
+            "Filter should not contain StackSpell, got: {:?}",
+            filter
+        );
+
+        // Verify it's a Typed filter with the correct properties
+        let TargetFilter::Typed(typed) = &filter else {
+            panic!("Expected Typed filter, got: {:?}", filter);
+        };
+        assert!(typed.type_filters.contains(&TypeFilter::Permanent));
+        assert!(typed
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(TypeFilter::Land))));
+        let has_not_named = typed.properties.iter().any(|p| {
+            matches!(p, FilterProp::Not { prop } if matches!(&**prop, FilterProp::Named { name } if name == "spell queller"))
+        });
+        assert!(
+            has_not_named,
+            "Should have Not(Named(spell queller)) property"
+        );
+    }
+
+    /// Regression test: declared damage source with "not named" suffix containing
+    /// "spell" must not be scoped to stack. The scoping is done by `parse_target`
+    /// at the correct grammar boundary (excluding the name restriction).
+    #[test]
+    fn declared_damage_source_not_named_spell_queller_does_not_scope_to_stack() {
+        // "target creature not named Spell Queller" as a damage source
+        // Should not be scoped to StackSpell because "Spell Queller" is a name.
+        let text = "target creature not named Spell Queller";
+        let (_rest, filter) =
+            parse_declared_damage_source_target(text).expect("should parse as damage source");
+
+        fn has_stack_spell(filter: &TargetFilter) -> bool {
+            match filter {
+                TargetFilter::StackSpell => true,
+                TargetFilter::And { filters } => filters.iter().any(has_stack_spell),
+                TargetFilter::Or { filters } => filters.iter().any(has_stack_spell),
+                TargetFilter::Not { filter } => has_stack_spell(filter),
+                _ => false,
+            }
+        }
+        assert!(
+            !has_stack_spell(&filter),
+            "Damage source filter should not contain StackSpell, got: {:?}",
+            filter
+        );
+
+        // Should be And(ParentTargetSlot, Typed(Creature, Not(Named("spell queller"))))
+        let TargetFilter::And { filters } = &filter else {
+            panic!("Expected And filter, got: {:?}", filter);
+        };
+        assert_eq!(filters.len(), 2);
+        assert!(matches!(
+            filters[0],
+            TargetFilter::ParentTargetSlot { index: 0 }
+        ));
+        let TargetFilter::Typed(typed) = &filters[1] else {
+            panic!("Expected Typed filter, got: {:?}", filters[1]);
+        };
+        assert!(typed.type_filters.contains(&TypeFilter::Creature));
+        let has_not_named = typed.properties.iter().any(|p| {
+            matches!(p, FilterProp::Not { prop } if matches!(&**prop, FilterProp::Named { name } if name == "spell queller"))
+        });
+        assert!(
+            has_not_named,
+            "Should have Not(Named(spell queller)) property"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -26405,7 +28285,9 @@ mod exile_graveyard_source_shape {
             // CR 508.5a: one specific defending player owns the named graveyard.
             (
                 "from defending player's graveyard",
-                ControllerRef::DefendingPlayer,
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
             ),
         ] {
             let (public, ctrl, count) = parse_zone_suffix(phrase).unwrap();
@@ -26452,7 +28334,9 @@ mod exile_graveyard_source_shape {
     #[test]
     fn defending_player_zone_qualifier_binds_the_defending_owner() {
         let owner = FilterProp::Owned {
-            controller: ControllerRef::DefendingPlayer,
+            controller: ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
         };
         for (phrase, zone) in [
             ("from defending player's graveyard", Zone::Graveyard),
@@ -26647,5 +28531,765 @@ mod color_or_type_union {
         }
         assert!(parse_type_phrase_union("Giant", &scope).is_none());
         assert!(parse_type_phrase_union("Goblin or Shaman you know", &scope).is_none());
+    }
+}
+
+#[cfg(test)]
+mod zone_list_grammar {
+    use super::*;
+
+    fn props_of(phrase: &str) -> (Vec<FilterProp>, Option<ControllerRef>, usize) {
+        parse_zone_suffix(phrase).unwrap_or_else(|| panic!("expected a zone suffix for {phrase:?}"))
+    }
+
+    /// CR 400.1 + CR 400.7: every zone-list shape printed on a card, read as the
+    /// union it is. An object occupies one zone and becomes a new object when it
+    /// moves (CR 400.7), so a list of zones naming where one object may be can
+    /// only be read disjunctively — "in exile and in your graveyard" names the
+    /// same population "in your graveyard or in exile" would.
+    ///
+    /// A mixed per-player/shared list carries a possessor only when the noun
+    /// phrase already established ownership ("card you own …"). Without that
+    /// provenance the possessor belongs to the qualified leg alone and the
+    /// grammar declines rather than applying `Owned` to the shared leg. The
+    /// owned rows below therefore go through `parse_type_phrase_folding`, which
+    /// is the production seam that supplies the noun phrase's `Owned` property.
+    ///
+    /// Every phrase is quoted from the named printed card.
+    #[test]
+    fn printed_zone_lists_read_as_one_union_with_one_possessor() {
+        for (phrase, card, zones) in [
+            (
+                "in exile and in your graveyard",
+                "Huskburster Swarm / Sailors' Bane / Crackling Drake",
+                vec![Zone::Exile, Zone::Graveyard],
+            ),
+            (
+                "from the command zone and from your graveyard",
+                "Campfire",
+                vec![Zone::Command, Zone::Graveyard],
+            ),
+            (
+                "from your hand or from the command zone",
+                "Next of Kin",
+                vec![Zone::Hand, Zone::Command],
+            ),
+            (
+                "in your graveyard or on the battlefield",
+                "Firemane Angel / Ichor Aberration",
+                vec![Zone::Graveyard, Zone::Battlefield],
+            ),
+            (
+                // The only printed card with this exact phrase is un-set:
+                // Mzed is `isFunny`, UNK-only, zero format legalities. Kept
+                // because a noun phrase that establishes ownership still has
+                // to read it, and flagged so it is never mistaken for a
+                // black-bordered authority. The black-bordered near-shape —
+                // same two zones, no possessor — is Stinging Study / Imposing
+                // Grandeur, pinned in its own row below.
+                "on the battlefield or in your command zone",
+                "Mzed, Mercenary Leader (UNK, un-set)",
+                vec![Zone::Battlefield, Zone::Command],
+            ),
+            (
+                "in your library or in the command zone",
+                "Worldknit",
+                vec![Zone::Library, Zone::Command],
+            ),
+            (
+                "from your graveyard or from exile",
+                "Mister Immortal / Squee, the Immortal / Doc Aurlock, Grizzled Genius",
+                vec![Zone::Graveyard, Zone::Exile],
+            ),
+        ] {
+            let phrase_with_owner = format!("card you own {phrase}");
+            let (filter, remainder) = parse_type_phrase_folding(&phrase_with_owner);
+            assert_eq!(remainder.trim(), "", "{card}: {phrase:?}");
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("{card}: expected a Typed filter for {phrase:?}");
+            };
+            assert_eq!(
+                typed.controller, None,
+                "{card}: a mixed list carries its owner as a property"
+            );
+            assert_eq!(
+                typed.properties,
+                vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::You
+                    },
+                    FilterProp::InAnyZone { zones },
+                ],
+                "{card}: {phrase:?}"
+            );
+        }
+
+        // No possessive anywhere: the plural "graveyards" names every player's,
+        // and exile is shared, so no owner is emitted.
+        for (phrase, card, zones) in [
+            (
+                "from graveyards or from exile",
+                "Aven Interrupter",
+                vec![Zone::Graveyard, Zone::Exile],
+            ),
+            (
+                "in the command zone or on the battlefield",
+                "Edgar Markov / Arahbo, Roar of the World",
+                vec![Zone::Command, Zone::Battlefield],
+            ),
+        ] {
+            let (props, ctrl, consumed) = props_of(phrase);
+            assert_eq!(consumed, phrase.len(), "{card}: {phrase:?}");
+            assert_eq!(ctrl, None, "{card}: {phrase:?}");
+            assert_eq!(
+                props,
+                vec![FilterProp::InAnyZone { zones }],
+                "{card}: {phrase:?}"
+            );
+        }
+
+        // Limit the shared grammar: a mixed list whose possessor is not already
+        // established by the noun phrase declines instead of over-restricting
+        // the shared leg. The reach guard below shows the same phrases parse
+        // once the noun phrase supplies ownership.
+        for phrase in [
+            "in your graveyard or on the battlefield",
+            "in your library or in the command zone",
+        ] {
+            assert_eq!(
+                parse_zone_suffix(phrase),
+                None,
+                "a mixed list without noun-phrase ownership must decline: {phrase:?}"
+            );
+            let phrase_with_owner = format!("card you own {phrase}");
+            let (filter, remainder) = parse_type_phrase_folding(&phrase_with_owner);
+            assert_eq!(remainder.trim(), "", "reach guard: {phrase_with_owner:?}");
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("reach guard: expected Typed for {phrase_with_owner:?}");
+            };
+            assert!(typed
+                .properties
+                .iter()
+                .any(|prop| matches!(prop, FilterProp::InAnyZone { .. })));
+        }
+    }
+
+    /// CR 400.3 + CR 108.4a: a list whose zones are ALL per-player keeps the
+    /// house owner-zone encoding (`TypedFilter.controller`), which
+    /// `filter::typed_filter_is_owner_scoped` re-reads as ownership. Only a list
+    /// that also names a shared zone — which that predicate declines — switches
+    /// to an explicit `Owned` property.
+    ///
+    /// The game-side half of that re-reading is pinned by
+    /// `filter::explicit_you_ownership_zone_encoding_is_local_and_excludes_control_zones`,
+    /// which asserts a `[Hand, Library, Graveyard]` list IS owner-scoped and a
+    /// `[Hand, Exile]` one is not; this test owns only the parser's side of the
+    /// contract — which encoding each list shape gets.
+    ///
+    /// No printed card spells a prepositioned two-zone list whose zones are both
+    /// per-player (the printed lists all name a shared zone; the nearest are
+    /// Huskburster Swarm's "in exile and in your graveyard" and Next of Kin's
+    /// "from your hand or from the command zone"). This phrase is the fixture
+    /// `exile_graveyard_source_shape` already pins, reasserted here so the
+    /// reduction cannot quietly move the possessor off `controller` for it.
+    #[test]
+    fn all_per_player_zone_list_keeps_the_controller_owner_encoding() {
+        let phrase = "from your graveyard or from your hand";
+        let (props, ctrl, consumed) = props_of(phrase);
+        assert_eq!(consumed, phrase.len());
+        assert_eq!(ctrl, Some(ControllerRef::You));
+        assert_eq!(
+            props,
+            vec![FilterProp::InAnyZone {
+                zones: vec![Zone::Graveyard, Zone::Hand]
+            }],
+            "no redundant Owned property when every zone is owner-scoped"
+        );
+    }
+
+    /// "or" commits to a second zone phrase, "and" does not — the asymmetry that
+    /// lets the union read Huskburster Swarm without half-reading the printed
+    /// cards whose "and" introduces the next instruction, nor the ones whose
+    /// "or" introduces a preposition-less second zone.
+    #[test]
+    fn or_commits_to_a_second_zone_phrase_and_and_does_not() {
+        // Armored Scrapgorger: "Whenever this creature becomes tapped, exile
+        // target card from a graveyard and put an oil counter on this creature."
+        let phrase = "from a graveyard and put an oil counter on this creature";
+        let (props, ctrl, consumed) = props_of(phrase);
+        assert_eq!(
+            props,
+            vec![FilterProp::InZone {
+                zone: Zone::Graveyard
+            }],
+            "the head still parses when the 'and' is not another zone phrase"
+        );
+        assert_eq!(ctrl, None);
+        assert_eq!(
+            &phrase[consumed..],
+            " and put an oil counter on this creature",
+            "an 'and' that ends the list is left for the caller"
+        );
+
+        // Dakkon, Shadow Slayer: "You may put an artifact card from your hand or
+        // graveyard onto the battlefield." The second zone carries no
+        // preposition, so the committed "or" declines the whole suffix rather
+        // than silently reading the hand alone.
+        assert_eq!(parse_zone_suffix("from your hand or graveyard"), None);
+    }
+
+    /// CR 400.1: two DIFFERENT possessives name two players' zones, which one
+    /// `InAnyZone` cannot express, so the suffix declines instead of binding
+    /// both to one owner. A `Plain` on a PER-PLAYER zone is such a possessor —
+    /// an unspecified player's copy — and declines the same way; only a shared
+    /// zone's `Plain`, which can carry no possessor at all, is absorbed.
+    ///
+    /// No printed card spells any of these; the nearest printed shapes are the
+    /// single-possessor lists in
+    /// `printed_zone_lists_read_as_one_union_with_one_possessor`, which this
+    /// test's reach-guard reasserts so the declines below cannot pass because
+    /// the grammar stopped accepting zone lists at all.
+    #[test]
+    fn zone_list_declines_conflicting_possessors() {
+        for phrase in [
+            "in your graveyard or in an opponent's graveyard",
+            "in your graveyard and in an opponent's graveyard",
+            "from a graveyard or from your graveyard",
+            "from their hand or from your hand",
+        ] {
+            assert_eq!(parse_zone_suffix(phrase), None, "{phrase:?}");
+        }
+        // A mixed list with one possessor but no noun-phrase ownership also
+        // declines rather than over-restricting the shared leg.
+        assert_eq!(parse_zone_suffix("in your graveyard or in exile"), None);
+        // Reach-guard: the same two zones parse once the noun phrase supplies
+        // ownership.
+        let (filter, remainder) =
+            parse_type_phrase_folding("card you own in your graveyard or in exile");
+        assert_eq!(remainder.trim(), "");
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("expected a Typed filter");
+        };
+        assert_eq!(
+            typed.properties,
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::You
+                },
+                FilterProp::InAnyZone {
+                    zones: vec![Zone::Graveyard, Zone::Exile]
+                },
+            ]
+        );
+    }
+
+    /// CR 400.3: the noun phrase's ownership must name the SAME player as the
+    /// zone qualifier. "card you own in an opponent's graveyard or in exile"
+    /// cannot discard the opposing possessor and let your Owned predicate apply
+    /// to every leg.
+    #[test]
+    fn mixed_list_declines_when_noun_owner_differs_from_zone_owner() {
+        let (filter, remainder) =
+            parse_type_phrase_folding("card you own in an opponent's graveyard or in exile");
+        assert!(
+            !remainder.trim().is_empty(),
+            "mismatched noun/zone owners must not fold the list"
+        );
+        if let TargetFilter::Typed(typed) = filter {
+            assert!(
+                !typed
+                    .properties
+                    .iter()
+                    .any(|prop| matches!(prop, FilterProp::InAnyZone { .. })),
+                "the mismatched list must not become an ownerless union"
+            );
+        }
+
+        // The matching-owner form still folds: the noun phrase and qualifier
+        // both name the same player.
+        let (filter, remainder) =
+            parse_type_phrase_folding("card you own in your graveyard or in exile");
+        assert_eq!(remainder.trim(), "");
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("expected a Typed filter");
+        };
+        assert_eq!(
+            typed.properties,
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::You
+                },
+                FilterProp::InAnyZone {
+                    zones: vec![Zone::Graveyard, Zone::Exile]
+                },
+            ]
+        );
+    }
+
+    /// `many0` admits a list of three or more zones, which the loop it replaced
+    /// also did; pinned because the reduction and the possessor binding now run
+    /// once over the whole list rather than pairwise.
+    ///
+    /// No printed card spells a prepositioned list of three or more zones — the
+    /// printed three-zone lists are comma-separated and this grammar declines
+    /// them on purpose (see `parse_zone_suffix_nom`: Hedron Alignment). The
+    /// nearest printed shapes are the two-zone lists in
+    /// `printed_zone_lists_read_as_one_union_with_one_possessor`.
+    #[test]
+    fn three_zone_list_reduces_once_over_the_whole_list() {
+        let phrase = "card you own in exile and in your graveyard and in your hand";
+        let (filter, remainder) = parse_type_phrase_folding(phrase);
+        assert_eq!(remainder.trim(), "");
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("expected a Typed filter");
+        };
+        assert_eq!(typed.controller, None);
+        assert_eq!(
+            typed.properties,
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::You
+                },
+                FilterProp::InAnyZone {
+                    zones: vec![Zone::Exile, Zone::Graveyard, Zone::Hand]
+                },
+            ]
+        );
+    }
+
+    /// CR 607.2d: "the chosen player's" is linked to an earlier "choose a
+    /// player" on the same object ("those abilities are linked. The second
+    /// ability refers only to a choice made as a result of the first ability"),
+    /// which is what makes it a possessor at all. An all-per-player list keeps
+    /// the controller encoding; a mixed list without noun-phrase ownership
+    /// declines rather than applying that possessor to the shared leg.
+    ///
+    /// No printed card spells a mixed-zone list with this possessor; the nearest
+    /// printed instance of the qualifier itself is Haunting Apparition's "green
+    /// creature cards in the chosen player's graveyard" (single zone).
+    #[test]
+    fn chosen_player_possessive_keeps_the_all_per_player_encoding() {
+        assert_eq!(
+            parse_zone_suffix("in exile and in the chosen player's graveyard"),
+            None,
+            "mixed list without noun-phrase ownership must decline"
+        );
+        // All-per-player keeps the controller encoding for this possessor too.
+        let (props, ctrl, _) =
+            props_of("in the chosen player's graveyard or in the chosen player's hand");
+        assert_eq!(ctrl, Some(ControllerRef::SourceChosenPlayer));
+        assert_eq!(
+            props,
+            vec![FilterProp::InAnyZone {
+                zones: vec![Zone::Graveyard, Zone::Hand]
+            }]
+        );
+    }
+
+    /// THE COMMA IS NOT A ZONE-LIST SEPARATOR, AND MUST NOT BECOME ONE while
+    /// this grammar is blind to its caller's position.
+    ///
+    /// Hedron Alignment: "you win the game if you own a card named Hedron
+    /// Alignment in exile, in your hand, in your graveyard, and on the
+    /// battlefield" — FOUR distinct cards, one per zone, because an object is in
+    /// one zone (CR 400.7). Adding `", "` to the separator `alt` in
+    /// `parse_zone_suffix_nom` would fold that into a single
+    /// `InAnyZone { [Exile, Hand, Graveyard, Battlefield] }`, turning a
+    /// four-copies-in-four-zones win condition into one-copy-anywhere — and
+    /// every other test in this suite would stay green, which is why the hazard
+    /// is a gate here and not only a comment there.
+    ///
+    /// The assertion is the whole return value, so a change to any part of it
+    /// fails: the head consumes exactly "in exile" (8 bytes) and the comma ends
+    /// the list, leaving a scalar `InZone`.
+    #[test]
+    fn comma_is_not_a_zone_list_separator() {
+        assert_eq!(
+            parse_zone_suffix("in exile, in your hand"),
+            Some((vec![FilterProp::InZone { zone: Zone::Exile }], None, 8)),
+        );
+        // The full Hedron Alignment tail, read from the same position its
+        // enclosing condition would hand over.
+        assert_eq!(
+            parse_zone_suffix("in exile, in your hand, in your graveyard, and on the battlefield"),
+            Some((vec![FilterProp::InZone { zone: Zone::Exile }], None, 8)),
+        );
+    }
+
+    /// Oracle text writes the battlefield with "on" and every other zone with
+    /// "in"/"from" (CR 110.1: "a permanent is a card or token ON the
+    /// battlefield"). A committed "or" continuation that breaks that fails the
+    /// whole suffix; an uncommitted "and" one simply is not part of the list.
+    /// A declined zone list must stop the boundary scanner, not let it resume
+    /// at a later leg and return only that zone.
+    #[test]
+    fn boundary_scanner_declines_a_whole_list() {
+        assert_eq!(
+            scan_zone_phrase("this creature in your graveyard or on the battlefield"),
+            None,
+        );
+        assert_eq!(
+            scan_zone_phrase("this creature in exile and in your graveyard"),
+            None,
+            "the mixed list declines without noun-phrase ownership",
+        );
+        // An ordinary word-boundary miss is not a declined list; the scanner
+        // must continue and find the later real zone phrase.
+        assert_eq!(
+            scan_zone_phrase("on hand-picked cards in your graveyard").map(|(zone, _, _)| zone),
+            Some(Zone::Graveyard),
+        );
+        assert_eq!(
+            scan_zone_phrase("on exile in your graveyard").map(|(zone, _, _)| zone),
+            Some(Zone::Graveyard),
+            "an invalid first entry is not a committed list decline",
+        );
+    }
+
+    #[test]
+    fn zone_list_rejects_on_for_a_non_battlefield_zone() {
+        assert_eq!(parse_zone_suffix("in exile or on exile"), None);
+        let phrase = "in exile and on exile";
+        let (props, _, consumed) = props_of(phrase);
+        assert_eq!(props, vec![FilterProp::InZone { zone: Zone::Exile }]);
+        assert_eq!(&phrase[consumed..], " and on exile");
+    }
+
+    /// The whole Huskburster Swarm noun phrase, through the type-phrase folding
+    /// its cost-reduction parser calls: one `Owned { You }` — the phrase names
+    /// the owner twice, in "you own" and in the "your " on the graveyard — the
+    /// union of both zones, and nothing left over for the caller.
+    #[test]
+    fn huskburster_noun_phrase_folds_to_one_owned_prop_and_the_zone_union() {
+        let (filter, remainder) =
+            parse_type_phrase_folding("creature card you own in exile and in your graveyard");
+        assert_eq!(remainder.trim(), "");
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("expected a Typed filter");
+        };
+        assert_eq!(typed.type_filters, vec![TypeFilter::Creature]);
+        assert_eq!(typed.controller, None);
+        assert_eq!(
+            typed.properties,
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::You
+                },
+                FilterProp::InAnyZone {
+                    zones: vec![Zone::Exile, Zone::Graveyard]
+                },
+            ]
+        );
+    }
+}
+
+/// SHAPE tests for the keyword-line protection lowering (CR 702.16a): the typed
+/// noun phrases a protection quality may be lowered from, and the texts that
+/// must stay the raw `CardType` catch-all so the coverage fence keeps flagging
+/// them. Both production entry points are exercised; the fence lives in the
+/// lowering, so they agree.
+#[cfg(test)]
+mod protection_quality_tests {
+    use super::*;
+    use crate::types::keywords::Keyword;
+
+    /// The quality as the printed keyword line's router reads it.
+    fn routed(quality: &str) -> ProtectionTarget {
+        protection_target(
+            crate::parser::oracle_keyword::parse_router_keyword_fragment(&format!(
+                "protection from {quality}"
+            )),
+            quality,
+        )
+    }
+
+    /// The quality as an embedded granted keyword fragment reads it.
+    fn granted(quality: &str) -> ProtectionTarget {
+        protection_target(
+            crate::parser::oracle_keyword::parse_granted_keyword_fragment(&format!(
+                "protection from {quality}"
+            )),
+            quality,
+        )
+    }
+
+    fn protection_target(keyword: Option<Keyword>, quality: &str) -> ProtectionTarget {
+        match keyword {
+            Some(Keyword::Protection(target)) => target,
+            other => panic!("{quality:?} must parse as a protection keyword, got {other:?}"),
+        }
+    }
+
+    fn lowered(text: &str) -> TypedFilter {
+        match routed(text) {
+            ProtectionTarget::Filter(TargetFilter::Typed(typed)) => typed,
+            other => panic!("{text:?} must lower to a typed filter, got {other:?}"),
+        }
+    }
+
+    fn card_type(text: &str) -> ProtectionTarget {
+        ProtectionTarget::CardType(text.to_string())
+    }
+
+    fn subtype(name: &str) -> TypeFilter {
+        TypeFilter::Subtype(name.to_string())
+    }
+
+    #[test]
+    fn typed_object_qualities_lower_to_typed_filters() {
+        // CR 205.4g: a bare supertype has no noun for the grammar to head.
+        let snow = lowered("snow");
+        assert!(snow.type_filters.is_empty());
+        assert_eq!(
+            snow.properties,
+            vec![FilterProp::HasSupertype {
+                value: Supertype::Snow
+            }]
+        );
+
+        let noncreature = lowered("noncreature permanents");
+        assert!(noncreature
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(TypeFilter::Creature))));
+    }
+
+    #[test]
+    fn names_spell_scope_matches_whole_words_only() {
+        for quality in [
+            "spells",
+            "instant spells",
+            "sorcery spells",
+            "spells that are one or more colors",
+        ] {
+            assert!(names_spell_scope(quality), "{quality:?} names spells");
+        }
+        for quality in ["spellshaper", "spellshaper creatures", "spellslinger"] {
+            assert!(
+                !names_spell_scope(quality),
+                "{quality:?} only starts with a spell word"
+            );
+        }
+    }
+
+    /// A quality the matcher cannot evaluate, or cannot evaluate from a
+    /// hidden-zone source, stays the raw text so
+    /// `keyword_is_inert_protection_grant` keeps the card unsupported.
+    #[test]
+    fn unsupported_qualities_stay_card_type() {
+        for text in [
+            // CR 400.7 + CR 608.2h: the source's type line is unreadable for a
+            // hidden-zone source, so a negated subtype (the printed non-Spirit
+            // line) or a type test compounded with a supertype (the printed
+            // legendary-creatures line) stays raw.
+            "non-spirit creatures",
+            "non-human creatures",
+            "legendary creatures",
+            // a positive subtype is the same type-line read: a continuous
+            // effect can give a hidden-zone card the type
+            "god creatures",
+            "spellshaper creatures",
+            // the grammar keeps the plural in a negated subtype
+            "non-squirrels",
+            // reads the granting source's choice
+            "creatures of the chosen type",
+            // "your opponents" is team-aware (CR 810); the protection check holds no teams
+            "creatures your opponents control",
+            // read state a protection check does not hold
+            "modified creatures",
+            "permanents with corruption counters on them",
+            // spell scope: folding drops the word "spells"
+            "instant spells",
+            "sorcery spells",
+            "spells",
+            "noncreature spells",
+            "spells that are one or more colors",
+            // a landwalk swallowed into the quality
+            "snow-covered plainswalk",
+            // text left over / timing words
+            "creatures your",
+            "permanents that were cast this turn",
+        ] {
+            assert_eq!(
+                routed(text),
+                card_type(text),
+                "{text:?} must stay the raw CardType quality"
+            );
+        }
+    }
+
+    /// Every quality the typed lookup or the matcher already handles keeps its exact
+    /// parse (and so its serialized form).
+    #[test]
+    fn qualities_the_matcher_already_reads_are_unchanged() {
+        for text in [
+            "artifacts",
+            "creatures",
+            "sorceries",
+            "elves",
+            "humans",
+            "wizards",
+        ] {
+            assert_eq!(
+                routed(text),
+                card_type(text),
+                "{text:?} is satisfiable and must not be lowered"
+            );
+        }
+        assert_eq!(routed("red"), ProtectionTarget::Color(ManaColor::Red));
+        assert_eq!(routed("everything"), ProtectionTarget::Everything);
+        assert!(matches!(
+            routed("mana value 3 or less"),
+            ProtectionTarget::Filter(TargetFilter::Typed(_))
+        ));
+    }
+
+    /// CR 702.16a + CR 400.7 + CR 608.2h: the fence sits in the lowering, so a
+    /// granted fragment and a printed line read a quality the same way — raw for
+    /// a hidden-zone-fragile quality, typed for one the matcher decides from the
+    /// source's characteristics.
+    #[test]
+    fn entry_points_share_the_quality_fence() {
+        for text in [
+            "non-human creatures",
+            "non-spirit creatures",
+            "legendary creatures",
+            "god creatures",
+        ] {
+            assert_eq!(granted(text), card_type(text), "{text:?} as a grant");
+            assert_eq!(routed(text), card_type(text), "{text:?} as a printed line");
+        }
+
+        // A negated core type and a bare supertype are decided from the source
+        // and lower through both entry points.
+        for text in ["snow", "noncreature permanents"] {
+            assert!(
+                matches!(
+                    granted(text),
+                    ProtectionTarget::Filter(TargetFilter::Typed(_))
+                ),
+                "{text:?} as a grant must lower"
+            );
+            assert!(
+                matches!(
+                    routed(text),
+                    ProtectionTarget::Filter(TargetFilter::Typed(_))
+                ),
+                "{text:?} as a printed line must lower"
+            );
+        }
+    }
+
+    /// CR 400.7 + CR 608.2h: the fence finds a subtype at any depth, so a
+    /// nested `Non`/`AnyOf` shape cannot slip a type-line read through as a
+    /// plain core-type test.
+    #[test]
+    fn the_fence_finds_a_subtype_at_any_depth() {
+        assert!(type_filter_names_subtype(&TypeFilter::Subtype(
+            "God".to_string()
+        )));
+        assert!(type_filter_names_subtype(&TypeFilter::AnyOf(vec![
+            subtype("Elf"),
+            subtype("Wizard"),
+        ])));
+        assert!(type_filter_names_subtype(&TypeFilter::Non(Box::new(
+            TypeFilter::Subtype("Elf".to_string())
+        ))));
+        assert!(type_filter_names_subtype(&TypeFilter::Non(Box::new(
+            TypeFilter::AnyOf(vec![subtype("Elf"), subtype("Wizard")])
+        ))));
+        assert!(!type_filter_names_subtype(&TypeFilter::Creature));
+    }
+
+    /// The production entry point: the printed non-Spirit keyword line (fenced)
+    /// and a granted non-Human fragment both keep the raw quality, without
+    /// leaving an `Unimplemented` gap in either case. The granted case's card
+    /// name is a neutral label, not a fixture lookup.
+    #[test]
+    fn oracle_text_keeps_the_quality_fence() {
+        use crate::types::ability::{AbilityDefinition, ContinuousModification, Effect};
+
+        fn has_unimplemented(definition: &AbilityDefinition) -> bool {
+            matches!(*definition.effect, Effect::Unimplemented { .. })
+                || definition
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(has_unimplemented)
+                || definition
+                    .else_ability
+                    .as_deref()
+                    .is_some_and(has_unimplemented)
+                || definition.mode_abilities.iter().any(has_unimplemented)
+        }
+
+        fn strings(names: &[&str]) -> Vec<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        }
+
+        let printed = crate::parser::parse_oracle_text(
+            "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
+            // Printed text of Harbinger of Spring.
+            "Non-Spirit fence case",
+            &strings(&["Protection", "Soulshift"]),
+            &strings(&["Creature"]),
+            &strings(&["Spirit"]),
+        );
+        let fenced = Keyword::Protection(ProtectionTarget::CardType(
+            "non-spirit creatures".to_string(),
+        ));
+        assert!(
+            printed.extracted_keywords.contains(&fenced),
+            "the printed non-Spirit keyword line must keep the raw quality, got {:?}",
+            printed.extracted_keywords
+        );
+        assert!(
+            printed
+                .abilities
+                .iter()
+                .all(|definition| !has_unimplemented(definition)),
+            "the printed line must be claimed, not left as a gap: {:?}",
+            printed.abilities
+        );
+
+        let spare = crate::parser::parse_oracle_text(
+            "Creatures you control gain protection from non-Human creatures until end of turn.",
+            // Printed text of Spare from Evil.
+            "Fenced Protection Spell",
+            &[],
+            &strings(&["Instant"]),
+            &[],
+        );
+        assert!(
+            spare
+                .abilities
+                .iter()
+                .all(|definition| !has_unimplemented(definition)),
+            "the granted keyword must parse, not become a gap: {:?}",
+            spare.abilities
+        );
+        let mut granted_keywords = Vec::new();
+        for definition in &spare.abilities {
+            if let Effect::GenericEffect {
+                static_abilities,
+                duration: _,
+                target: _,
+                end_cost: _,
+            } = definition.effect.as_ref()
+            {
+                for static_definition in static_abilities {
+                    for modification in &static_definition.modifications {
+                        if let ContinuousModification::AddKeyword { keyword } = modification {
+                            granted_keywords.push(keyword.clone());
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            granted_keywords,
+            vec![Keyword::Protection(ProtectionTarget::CardType(
+                "non-human creatures".to_string()
+            ))],
+            "the embedded grant must stay the raw quality (the fence)"
+        );
     }
 }

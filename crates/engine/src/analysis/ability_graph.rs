@@ -161,6 +161,8 @@ impl From<&ResourceAxis> for AxisKey {
             ResourceAxis::SacTriggers => AxisKey::Sac,
             // CR 704.5c: the per-victim poison axis has one aggregate key.
             ResourceAxis::Poison(_) => AxisKey::Counter(CounterClass::Poison, ObjectClass::Player),
+            // CR 107.14: likewise the per-seat energy axis.
+            ResourceAxis::Energy(_) => AxisKey::Counter(CounterClass::Energy, ObjectClass::Player),
         }
     }
 }
@@ -407,6 +409,7 @@ fn scoped_players(scope: &PlayerFilter) -> Option<&'static [PlayerId]> {
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::AnyOf { .. }
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::TrackedSetPossessor { .. } => None,
     }
 }
@@ -472,6 +475,10 @@ fn type_filter_excludes_creature(tf: &TypeFilter) -> bool {
         | TypeFilter::Planeswalker
         | TypeFilter::Battle
         | TypeFilter::Kindred
+        // CR 314.1: Scheme is a positive type — same conservative `false` as
+        // Battle (a scheme filter is not a creature exclusion, and `Non`'s
+        // duality reads the sibling predicate below).
+        | TypeFilter::Scheme
         | TypeFilter::Permanent
         | TypeFilter::Card
         | TypeFilter::Any
@@ -499,6 +506,8 @@ fn type_filter_matches_all_creatures(tf: &TypeFilter) -> bool {
         | TypeFilter::Planeswalker
         | TypeFilter::Battle
         | TypeFilter::Kindred
+        // CR 314.1: not every creature is a scheme (none is).
+        | TypeFilter::Scheme
         | TypeFilter::Permanent
         | TypeFilter::Card
         | TypeFilter::Subtype(_) => false,
@@ -683,22 +692,29 @@ fn effect_projection(effect: &Effect) -> Projection {
     let mut b = Proj::default();
     // CR 111.1 + CR 603.6a: a token's entry is an enters-the-battlefield event.
     if let Some(count) = resolution_token_mint(effect) {
-        let (a, mag) = count_seed(count);
-        b.add_tokens(a, mag);
-        b.add_etb(a, mag);
-        for ability in minted_mana_abilities(effect) {
-            let mut resolved = Vec::new();
-            collect_effects(&ability, &mut resolved);
-            for (added, _) in resolved {
-                if let Effect::Mana { produced, .. } = added {
-                    let (seeds, each) = project_mana_production(produced);
-                    // A fixed number of tokens each adding a fixed amount is a fixed amount.
-                    let mag = match (mag, each) {
-                        (AxisMagnitude::Fixed(_), AxisMagnitude::Fixed(_)) => mag,
-                        _ => AxisMagnitude::Unbounded,
-                    };
-                    for (slot, amount) in seeds {
-                        b.add_mana(slot, a * amount, mag);
+        let additional_mints = effect.token_creation_members().skip(1).map(|effect| {
+            let count =
+                resolution_token_mint(effect).expect("a token creation member mints tokens");
+            (effect, count)
+        });
+        for (member, count) in std::iter::once((effect, count)).chain(additional_mints) {
+            let (a, mag) = count_seed(count);
+            b.add_tokens(a, mag);
+            b.add_etb(a, mag);
+            for ability in minted_mana_abilities(member) {
+                let mut resolved = Vec::new();
+                collect_effects(&ability, &mut resolved);
+                for (added, _) in resolved {
+                    if let Effect::Mana { produced, .. } = added {
+                        let (seeds, each) = project_mana_production(produced);
+                        // A fixed number of tokens each adding a fixed amount is a fixed amount.
+                        let mag = match (mag, each) {
+                            (AxisMagnitude::Fixed(_), AxisMagnitude::Fixed(_)) => mag,
+                            _ => AxisMagnitude::Unbounded,
+                        };
+                        for (slot, amount) in seeds {
+                            b.add_mana(slot, a * amount, mag);
+                        }
                     }
                 }
             }
@@ -920,7 +936,7 @@ fn effect_projection(effect: &Effect) -> Projection {
         // CR 701.21a: sacrificing produces sac + LTB (+ dies for creature filters,
         // §3.5) — same polarity as the 4a `AbilityCost::Sacrifice` cost arm.
         Effect::Sacrifice { target, count, .. } => {
-            let (a, mag) = count_seed(count);
+            let (a, mag) = count.count_expr().map_or((1, AxisMagnitude::Unbounded), count_seed);
             b.add_sac(a, mag);
             b.add_ltb(a, mag);
             if sac_produces_death(target) {
@@ -995,6 +1011,7 @@ fn effect_projection(effect: &Effect) -> Projection {
         Effect::StartYourEngines { .. }
         | Effect::ChangeSpeed { .. }
         | Effect::ApplyPostReplacementDamage { .. }
+        | Effect::ResumeDamageBatch { .. }
         | Effect::Pump { .. }
         | Effect::PairWith { .. }
         | Effect::Regenerate { .. }
@@ -1107,9 +1124,14 @@ fn effect_projection(effect: &Effect) -> Projection {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
+        // CR 701.32b: re-firing projects no axis (no modeled zone change,
+        // mana, or counters) — the re-fired triggers project as their own
+        // resolutions, not this node's.
+        | Effect::SetSchemeInMotion { .. }
         | Effect::ChaosEnsues
         | Effect::RedistributeLifeTotals
         | Effect::ReverseTurnOrder
@@ -1184,6 +1206,7 @@ fn effect_projection(effect: &Effect) -> Projection {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::ApplyPerpetual { .. }
         | Effect::Intensify { .. }
         | Effect::DraftFromSpellbook { .. }
@@ -1297,7 +1320,7 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         | TriggerMode::ExcessDamageAll
         | TriggerMode::AbilityCast
         | TriggerMode::AbilityResolves
-        | TriggerMode::AbilityTriggered
+        | TriggerMode::AbilityTriggered { .. }
         | TriggerMode::Countered
         | TriggerMode::YouAttackUnblocked
         | TriggerMode::AttackerBlocked
@@ -1771,7 +1794,7 @@ fn fold_cost(acc: &mut NodeAcc, cost: &AbilityCost) {
             *acc.net
                 .counters
                 .entry((CounterClass::Minus1Minus1, ObjectClass::Creature))
-                .or_insert(0) += *count as i64;
+                .or_insert(0) += i64::from(count.with_announced_x(0));
         }
         // CR 701.21a: sacrificing PRODUCES sac/LTB (and dies) events (R3-SAC-POLARITY).
         // CR 700.4: the dies (Death) event is gated to creature-or-undeterminable
@@ -2019,8 +2042,7 @@ fn fold_one_of(acc: &mut NodeAcc, costs: &[AbilityCost]) {
 
 /// CR 106.1+: enumerate every nonzero [`ResourceVector`] component of `net` as a
 /// signed `(ResourceAxis, amount)` pair — the input to the produces/requires
-/// derivation. Adding a `ResourceVector` field without extending this walk is a
-/// compile error via [`AxisKey::from`]'s exhaustiveness.
+/// derivation.
 fn net_axis_components(net: &ResourceVector) -> Vec<(ResourceAxis, i64)> {
     let mut out = Vec::new();
     for (i, &n) in net.mana.iter().enumerate() {
@@ -3054,7 +3076,9 @@ mod tests {
         )));
 
         let mut blight = activated(Effect::unimplemented("t", "blight"));
-        blight.cost = Some(AbilityCost::Blight { count: 1 });
+        blight.cost = Some(AbilityCost::Blight {
+            count: crate::types::ability::BlightCount::Fixed(1),
+        });
         let nb = build_node(ORIGIN, &blight, None);
         assert!(nb.produces.contains(&AxisKey::Counter(
             CounterClass::Minus1Minus1,
@@ -3228,6 +3252,7 @@ mod tests {
     }
     fn token(count: QuantityExpr) -> Effect {
         Effect::Token {
+            enters_blocking: None,
             name: "Servo".into(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -3243,12 +3268,13 @@ mod tests {
             supertypes: Vec::new(),
             static_abilities: Vec::new(),
             enter_with_counters: Vec::new(),
+            additional_members: Vec::new(),
         }
     }
     fn sacrifice(target: TargetFilter) -> Effect {
         Effect::Sacrifice {
             target,
-            count: fixed(1),
+            count: fixed(1).into(),
             min_count: 0,
         }
     }
@@ -4004,6 +4030,12 @@ mod tests {
     /// ("They have "Sacrifice this token: Add {C}.""), in a fixed number or not.
     #[test]
     fn a_mint_produces_the_mana_its_tokens_add() {
+        let fae = first_trigger_node("Fae Offering");
+        assert_eq!(fae.net.tokens_created, 3);
+        assert_eq!(fae.net.etb_triggers, 3);
+        assert_eq!(fae.net.mana.iter().sum::<i64>(), 1);
+        assert!(fae.produces.contains(&AxisKey::Mana));
+
         let gnawbone = first_trigger_node("Old Gnawbone");
         assert!(gnawbone.produces.contains(&AxisKey::Mana));
         assert!(gnawbone.unbounded_production.contains(&AxisKey::Mana));
@@ -4433,6 +4465,19 @@ mod tests {
         assert_eq!(
             trigger_axis(&TriggerDefinition::new(TriggerMode::LifeLost)),
             Some(AxisKey::Life)
+        );
+    }
+
+    /// CR 107.14: Engine B's seat-free graph key reads every seat's energy axis as the one
+    /// player-energy counter key its own nets accumulate.
+    #[test]
+    fn a_seats_energy_axis_keys_as_the_player_energy_counter() {
+        assert_eq!(
+            AxisKey::from(&ResourceAxis::Energy(PlayerId(3))),
+            AxisKey::from(&ResourceAxis::Counter(
+                CounterClass::Energy,
+                ObjectClass::Player
+            ))
         );
     }
 }

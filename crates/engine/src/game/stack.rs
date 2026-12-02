@@ -2,21 +2,22 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
     CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
-    KeywordAction, PlayerFilter, QuantityExpr, ResolvedAbility, SiblingCondition, SpellContext,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
+    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ResolvedAbility, SiblingCondition,
+    SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
     TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AutoMayChoice, CastOfferKind, CastingVariant, DepartedStackSpell, ExileLink, ExileLinkKind,
-    GameState, MayTriggerAutoChoiceKey, OwedSpellFinalPart, PendingCounterPostAction,
-    PendingSpellResolution, StackEntry, StackEntryKind, StackPaidSnapshot, TriggerSourceContext,
-    WaitingFor,
+    AutoMayChoice, CastOfferKind, CastingVariant, CyclingOccurrence, DepartedStackSpell, ExileLink,
+    ExileLinkKind, GameState, MayTriggerAutoChoiceKey, OwedSpellFinalPart,
+    PendingCounterPostAction, PendingSpellResolution, StackEntry, StackEntryKind,
+    StackPaidSnapshot, TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
 use crate::types::player::PlayerId;
+use crate::types::resolution::ResolutionFrame;
 use crate::types::resolved_commands::{
     ResolvedStackEntryFinalizeCommand, ResolvedStackEntryFinalizeReplayInvariantError,
     ResolvedStackPushCommand, ResolvedStackPushOrigin, ResolvedStackPushReplayInvariantError,
@@ -29,7 +30,8 @@ use std::collections::BTreeMap;
 
 use super::ability_utils::{
     build_target_slots, clear_illegal_local_target_slots, flatten_specified_targets_in_chain,
-    flatten_targets_in_chain, illegal_declared_target_slots, validate_targets_in_chain,
+    flatten_targets_in_chain, has_required_target_slot, illegal_declared_target_slots,
+    validate_targets_in_chain,
 };
 use super::effects;
 use super::targeting;
@@ -93,6 +95,8 @@ pub(super) fn finish_resolving_stack_entry(
     state.resolving_spell_final_part = None;
     // CR 608.2n: the resolution's object pin ends with its carrier.
     state.resolving_stack_object = None;
+    // CR 405.2 + CR 107.3a: the pop position and paid snapshot end with the carrier.
+    state.resolving_stack_metadata = None;
     // CR 608.2c: the resolving stack entry owns every nested instruction-result
     // occurrence, including ones parked across replacement choices.
     state.return_result_frames.clear();
@@ -181,6 +185,22 @@ pub(super) fn abandon_active_resolution_carrier(
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) {
     super::priority::clear_priority_passes(state);
+    let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
+    // An owner drain whose chain raised no child is the active frame at its own
+    // prompt.
+    if matches!(
+        state.resolution_stack.last(),
+        Some(ResolutionFrame::PostReplacement(_))
+    ) {
+        state.abandon_active_replacement_tails();
+        // CR 800.4a: a paused ChangeZone owner beneath it is the same family, and
+        // its tail goes with it, as in `abandon_change_zone_family_for_controller`.
+        if state.active_change_zone_frame().is_some() {
+            let _ = state
+                .take_active_change_zone_frame()
+                .expect("the checked ChangeZone owner is the active frame");
+        }
+    }
     let _ = state
         .clear_active_ability_continuation()
         .expect("resolution abandonment cannot clear a buried ability continuation");
@@ -189,20 +209,22 @@ pub(super) fn abandon_active_resolution_carrier(
             state.resolving_stack_entry.take(),
             state.resolving_spell_final_part.take(),
             state.resolving_stack_object.take(),
+            state.resolving_stack_metadata.take(),
         )
     });
     finish_resolving_stack_entry(state, disposition);
-    if let Some((entry, owed, object)) = owed_spell {
+    if let Some((entry, owed, object, metadata)) = owed_spell {
         state.resolving_stack_entry = entry;
         state.resolving_spell_final_part = owed;
         state.resolving_stack_object = object;
+        state.resolving_stack_metadata = metadata;
     }
     state.resolution_source_relatch = None;
-    // CR 614.12a: these entries had not happened yet; abandoning the family
-    // abandons them. Entries held in `unsettled_entry_batch_events` did happen
-    // (CR 603.2), so they stay and are checked at the next collector; CR 800.4a
-    // removes the departed player's own abilities there.
-    state.deferred_entry_events.clear();
+    // CR 603.2 + CR 800.4a: completed entries already happened and survive,
+    // including entries held in unsettled_entry_batch_events. CR 614.12a:
+    // only this abandoned family's pending entries have not happened yet.
+    super::engine_replacement::drop_abandoned_family_entries(state, carrier);
+
     state.pending_token_battlefield_entry = None;
 }
 
@@ -535,7 +557,43 @@ pub(crate) fn rewrite_stack_object_x(
     }
 }
 
-/// Installs one already-resolved CR 601.2i cast finalization verbatim.
+/// Stamp the just-placed cycling graph after its ledger append.
+pub(crate) fn finalize_completed_cycle(
+    state: &mut GameState,
+    object: ObjectId,
+    occurrence: CyclingOccurrence,
+) {
+    let entry_position = state.stack.len() - 1;
+    let entry = state
+        .stack
+        .back_mut()
+        .expect("cycling activation was just placed");
+    debug_assert_eq!(entry.id, object);
+    let expected_old_kind = Box::new(entry.kind.clone());
+    let StackEntryKind::ActivatedAbility { ability, .. } = &mut entry.kind else {
+        unreachable!("cycling placement is an activated ability");
+    };
+    ability.set_cycling_occurrence_recursive(occurrence);
+    let resulting_kind = Box::new(entry.kind.clone());
+    let cause = state.current_or_begin_rules_execution_node();
+    state
+        .resolved_rules_journal
+        .record_stack_entry_finalize(ResolvedStackEntryFinalizeCommand {
+            object,
+            entry_position,
+            expected_old_kind,
+            resulting_kind,
+            expected_old_paid_facts: None,
+            resulting_paid_facts: None,
+            expected_old_cast_occurrence: None,
+            resulting_cast_occurrence: None,
+            resulting_cycling_occurrence: Some(occurrence),
+            cause,
+        })
+        .expect("cycling finalization must have a live journal cause");
+}
+
+/// Installs a resolved spell or cycling activation finalization.
 ///
 /// CR 601.2i: the recorded finalized entry and paid-facts snapshot are written
 /// back exactly as they were recorded. Nothing is re-derived — in particular the
@@ -583,61 +641,47 @@ pub fn apply_resolved_stack_entry_finalize(
             ResolvedStackEntryFinalizeReplayInvariantError::PaidFactsMismatch(command.object),
         );
     }
-    let object = state.objects.get(&command.object).ok_or(
-        ResolvedStackEntryFinalizeReplayInvariantError::CastOccurrenceMismatch(command.object),
-    )?;
-    if object.cast_occurrence != command.expected_old_cast_occurrence {
-        return Err(
-            ResolvedStackEntryFinalizeReplayInvariantError::CastOccurrenceMismatch(command.object),
-        );
-    }
-    if let Some(occurrence) = command.resulting_cast_occurrence {
-        let matching_record = usize::try_from(occurrence.turn_journal_index)
-            .ok()
-            .and_then(|index| {
-                state
-                    .spells_cast_this_turn_by_player
-                    .get(&occurrence.caster)
-                    .and_then(|records| records.get(index))
-            })
-            .is_some_and(|record| record.spell_object_id == Some(command.object));
-        if !matching_record {
-            return Err(
-                ResolvedStackEntryFinalizeReplayInvariantError::CastOccurrenceMismatch(
-                    command.object,
-                ),
-            );
-        }
-        let graph_matches = matches!(
-            command.resulting_kind.as_ref(),
-            StackEntryKind::Spell { ability, .. }
-                if ability
-                    .as_deref()
-                    .is_none_or(|ability| ability.cast_occurrence_matches_recursive(occurrence))
-        );
-        if !graph_matches {
-            return Err(
-                ResolvedStackEntryFinalizeReplayInvariantError::CastOccurrenceMismatch(
-                    command.object,
-                ),
-            );
-        }
-    }
+    use ResolvedStackEntryFinalizeReplayInvariantError as Error;
 
+    // Validate the entire result graph before installing it, including when a
+    // legacy finalizer carries no cycling coordinate to check against history.
+    command.validate_shape()?;
+    if matches!(entry.kind, StackEntryKind::Spell { .. }) {
+        let object = state
+            .objects
+            .get(&command.object)
+            .ok_or(Error::CastOccurrenceMismatch(command.object))?;
+        if object.cast_occurrence != command.expected_old_cast_occurrence
+            || command.resulting_cast_occurrence.is_some_and(|occurrence| {
+                !crate::game::ledger::cast_occurrence_is_current(state, occurrence, command.object)
+            })
+        {
+            return Err(Error::CastOccurrenceMismatch(command.object));
+        }
+    }
+    if let Some(occurrence) = command.resulting_cycling_occurrence {
+        if state
+            .cycles_completed_this_game_by_player
+            .get(&occurrence.activator)
+            .and_then(|history| history.get(occurrence.journal_index))
+            .is_none()
+        {
+            return Err(Error::CyclingOccurrenceMismatch(command.object));
+        }
+    }
     state
         .stack
         .get_mut(command.entry_position)
         .expect("the entry was just read at this position")
         .kind = command.resulting_kind.as_ref().clone();
-    state.stack_paid_facts.insert(
-        command.object,
-        command.resulting_paid_facts.as_ref().clone(),
-    );
-    state
-        .objects
-        .get_mut(&command.object)
-        .expect("the spell object was just validated")
-        .cast_occurrence = command.resulting_cast_occurrence;
+    if let Some(paid) = command.resulting_paid_facts.as_deref() {
+        state.stack_paid_facts.insert(command.object, paid.clone());
+        state
+            .objects
+            .get_mut(&command.object)
+            .expect("the spell object was just validated")
+            .cast_occurrence = command.resulting_cast_occurrence;
+    }
     Ok(())
 }
 
@@ -650,6 +694,7 @@ pub fn apply_resolved_stack_entry_finalize(
 /// the rest.
 pub(crate) struct PoppedStackEntry {
     pub entry: StackEntry,
+    pub stack_index: usize,
     pub paid_facts: Option<StackPaidSnapshot>,
     pub trigger_event_batch: Option<Vec<GameEvent>>,
     pub trigger_firing: Option<TriggerFiring>,
@@ -688,7 +733,7 @@ fn take_stack_trigger_firing(state: &mut GameState, entry: &StackEntry) -> Optio
 /// The single authority for every one-entry stack removal — the CR 405.5
 /// resolution pop and the drain loops (batched resolution, inert no-op batches,
 /// CR 724.1b stack exile) via [`pop_top_stack_entry`], the CR 701.6a counter,
-/// and the CR 601.2a / CR 601.2i cast rollbacks. Each call removes exactly one
+/// and the CR 733.1 cast rollbacks. Each call removes exactly one
 /// object, so a drain of N entries is N removals rather than one bulk mutation.
 ///
 /// Both side tables are dropped here rather than by the callers because they are
@@ -713,6 +758,11 @@ fn remove_stack_entry_at_unobserved(
         return None;
     }
     let entry = state.stack.remove(index);
+    if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+        if index < meta.stack_index {
+            meta.stack_index -= 1;
+        }
+    }
     let paid_facts = state.stack_paid_facts.remove(&entry.id);
     let trigger_event_batch = state.stack_trigger_event_batches.remove(&entry.id);
     let trigger_firing = take_stack_trigger_firing(state, &entry);
@@ -740,6 +790,7 @@ fn remove_stack_entry_at_unobserved(
 
     Some(PoppedStackEntry {
         entry,
+        stack_index: index,
         paid_facts,
         trigger_event_batch,
         trigger_firing,
@@ -782,7 +833,7 @@ pub(crate) fn record_departed_stack_spell(state: &mut GameState, entry: &StackEn
 /// CR 701.6a + CR 113.3b + CR 608.2h: record a stack object removed without
 /// resolving (countered, or removed with its controller under CR 800.4a), as it last
 /// existed on the stack, for a trigger that still names it. The non-resolving-removal
-/// writer of both departed-stack tables, called only from
+/// writer of all three departed-stack tables, called only from
 /// `remove_nonresolving_stack_entry_at` (a departed spell is also recorded at its zone
 /// exit, `zones.rs::apply_zone_exit_cleanup`). A resolution pop records nothing: the
 /// object resolved. An end-the-turn exile
@@ -799,13 +850,20 @@ fn record_departed_stack_entry(state: &mut GameState, entry: &StackEntry) {
                 .departed_activated_abilities
                 .insert(entry.id, entry.clone());
         }
-        // No trigger event names these as "that spell or ability": a spell-cast event
-        // names a spell, an activation event names an activated ability's entry, a
-        // keyword-action entry is named by no activation event, and combat damage is
+        // CR 113.1c + CR 608.2h + CR 707.10: a triggered ability on the stack is
+        // likewise an object whose whole last-known state is its entry (ability,
+        // choices, targets), kept under the id the observer's trigger event
+        // names — an observer copying "that ability" after it was countered
+        // reads this record.
+        StackEntryKind::TriggeredAbility { .. } => {
+            state
+                .departed_triggered_abilities
+                .insert(entry.id, entry.clone());
+        }
+        // No trigger event names these as "that spell or ability": a
+        // keyword-action entry is named by no event, and combat damage is
         // not an ability.
-        StackEntryKind::TriggeredAbility { .. }
-        | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => {}
+        StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => {}
     }
 }
 
@@ -896,6 +954,11 @@ pub fn apply_resolved_stack_removal(
 
     // In range: the `get` above returned `Some`, so this cannot panic.
     let entry = state.stack.remove(command.index);
+    if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+        if command.index < meta.stack_index {
+            meta.stack_index -= 1;
+        }
+    }
     state.stack_paid_facts.remove(&entry.id);
     state.stack_trigger_event_batches.remove(&entry.id);
     state.stack_trigger_firings.remove(&entry.id);
@@ -938,11 +1001,18 @@ pub(super) fn pop_uncommitted_pending_trigger_entry(
     let removed = (state.stack.back().map(|e| e.id) == Some(entry_id))
         .then(|| {
             let entry = state.stack.pop_back().expect("the entry was just observed");
+            let stack_index = state.stack.len();
+            if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+                if stack_index < meta.stack_index {
+                    meta.stack_index -= 1;
+                }
+            }
             state.stack_paid_facts.remove(&entry_id);
             state.stack_trigger_event_batches.remove(&entry_id);
             let firing = take_stack_trigger_firing(state, &entry);
             PoppedStackEntry {
                 entry,
+                stack_index,
                 paid_facts: None,
                 trigger_event_batch: None,
                 trigger_firing: firing,
@@ -1050,6 +1120,12 @@ pub fn apply_resolved_uncommitted_trigger_removal(
     state.pending_trigger_entry = None;
     if command.removed.is_some() {
         state.stack.pop_back();
+        let removed_index = state.stack.len();
+        if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+            if removed_index < meta.stack_index {
+                meta.stack_index -= 1;
+            }
+        }
         state.stack_paid_facts.remove(&command.consumed_entry_id);
         state
             .stack_trigger_event_batches
@@ -1111,6 +1187,24 @@ pub(crate) fn effective_stack_ability<'a>(
         ability: None,
         is_pending: false,
     }
+}
+
+/// CR 608.2b + CR 608.2h: countered or fizzled spells restore their normal
+/// face before zone delivery. Preserve their stack face first, before the
+/// replacement pipeline can park the move. Successful resolutions capture
+/// at exit, then restore the face in `finish_spell_stack_exit`.
+pub(super) fn restore_alternative_spell_face_before_zone_delivery(
+    state: &mut GameState,
+    object_id: ObjectId,
+    casting_variant: CastingVariant,
+) {
+    super::zones::capture_exit_lki(
+        state,
+        object_id,
+        Vec::new(),
+        super::zones::ExitLkiScope::Latest,
+    );
+    restore_alternative_spell_normal_face(state, object_id, casting_variant);
 }
 
 pub(crate) fn restore_alternative_spell_normal_face(
@@ -1302,10 +1396,7 @@ pub(crate) fn has_missing_required_stack_targets(
         return false;
     }
 
-    match build_target_slots(state, ability) {
-        Ok(slots) => slots.iter().any(|slot| !slot.optional),
-        Err(_) => true,
-    }
+    has_required_target_slot(state, ability).unwrap_or(true)
 }
 
 fn has_no_legal_required_stack_targets(state: &GameState, ability: &ResolvedAbility) -> bool {
@@ -1460,6 +1551,31 @@ pub fn stack_object_controller(state: &GameState, entry: &StackEntry) -> PlayerI
         .map_or(entry.controller, |obj| obj.controller)
 }
 
+/// CR 112.2 + CR 109.4: the controller a stack row and its display group are
+/// drawn under.
+///
+/// The display variant of [`stack_object_controller`], and the single authority
+/// for the seat a stack entry shows. `derived_views::stack_entry_detail` renders
+/// it and [`group_key`] coalesces on it, so two entries are only "the same thing
+/// twice" when they would be drawn under the same player.
+///
+/// CR 601.2a: the player proposing a spell becomes its controller. Between
+/// `announce_spell_on_stack` and cast finalization, the engine has a stack
+/// entry but the card is still in its origin zone. The display uses the
+/// entry's controller until the object reaches the stack.
+///
+/// CR 113.8: an ability has no `state.objects` row keyed by `entry.id`, so the
+/// `map_or` fallback is the CR 113.8 answer (the controller fixed at trigger or
+/// activation). Two players' identically worded triggers are therefore told
+/// apart here, which is the whole point for display grouping.
+pub(crate) fn stack_display_controller(state: &GameState, entry: &StackEntry) -> PlayerId {
+    state
+        .objects
+        .get(&entry.id)
+        .filter(|obj| obj.zone == Zone::Stack)
+        .map_or(entry.controller, |obj| obj.controller)
+}
+
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the
 /// controller of the object a resolution carrier (`state.resolving_stack_entry`)
 /// records, read now — for a decision the object owes after its resolution began
@@ -1611,6 +1727,7 @@ pub(crate) fn bind_resolution_scope(
     entry: &StackEntry,
     trigger_event_batch: Option<Vec<GameEvent>>,
 ) -> bool {
+    let pinned_event;
     let rederived: Option<Option<TriggerCondition>>;
     let triggered = match &entry.kind {
         StackEntryKind::TriggeredAbility {
@@ -1627,6 +1744,33 @@ pub(crate) fn bind_resolution_scope(
                 .and(entry.ability())
                 .filter(|ability| !ability.context.outer_declared_players.is_empty())
                 .map(|ability| super::triggers::delayed_intervening_if(state, ability));
+            // CR 603.4: Legacy cast events need the ability's saved occurrence
+            // during the recheck, before the event becomes the resolution scope.
+            pinned_event = match (
+                trigger_event,
+                entry.ability().and_then(|a| a.context.triggering_spell),
+            ) {
+                (
+                    Some(
+                        event @ GameEvent::SpellCast {
+                            object_id,
+                            cast_incarnation: None,
+                            ..
+                        },
+                    ),
+                    Some(pin),
+                ) if *object_id == pin.object_id => {
+                    let mut event = event.clone();
+                    if let GameEvent::SpellCast {
+                        cast_incarnation, ..
+                    } = &mut event
+                    {
+                        *cast_incarnation = Some(pin.incarnation);
+                    }
+                    Some(event)
+                }
+                _ => None,
+            };
             Some(TriggeredResolutionScope {
                 condition: rederived.as_ref().unwrap_or(condition).as_ref(),
                 controller: entry.controller,
@@ -1636,7 +1780,7 @@ pub(crate) fn bind_resolution_scope(
                 trigger_definition: entry
                     .ability()
                     .and_then(|ability| ability.trigger_definition_ref.as_ref()),
-                trigger_event: trigger_event.as_ref(),
+                trigger_event: pinned_event.as_ref().or(trigger_event.as_ref()),
                 subject_match_count: *subject_match_count,
                 die_result: *die_result,
             })
@@ -1686,7 +1830,7 @@ pub(crate) fn bind_triggered_resolution_scope(
     // CR 603.4: Intervening-if condition rechecked at resolution time.
     if let Some(scope) = &triggered {
         if let Some(condition) = scope.condition {
-            if !super::triggers::check_trigger_condition_with_source(
+            if !super::triggers::recheck_trigger_condition_with_source(
                 state,
                 condition,
                 scope.controller,
@@ -1806,18 +1950,28 @@ pub(crate) fn bind_resolving_ability_referents(
     // the parser rebinds these possessives to `ScopedPlayer` in
     // `lower_trigger_ir`.
     if ability.scoped_player.is_none() {
-        if let Some(pid) = state.current_trigger_event.as_ref().and_then(|event| {
-            matches!(
+        if let Some(event) = state.current_trigger_event.as_ref() {
+            let attack = matches!(event, GameEvent::AttackersDeclared { .. });
+            let damage_to_player = matches!(
                 event,
                 GameEvent::DamageDealt {
                     target: TargetRef::Player(_),
                     ..
-                } | GameEvent::AttackersDeclared { .. }
-            )
-            .then(|| targeting::extract_player_from_event(event, state))
-            .flatten()
-        }) {
-            ability.set_scoped_player_recursive(pid);
+                }
+            );
+            if attack || damage_to_player {
+                if let Some(pid) = targeting::extract_player_from_event(event, state) {
+                    if attack {
+                        // CR 506.2 + CR 101.4: the attacking player is the trigger's own
+                        // binding, not a `player_scope` seat leg, so the chain's instructions
+                        // stay boundaries where entries are observed (CR 603.6a + CR 608.2c).
+                        ability.set_trigger_bound_player_recursive(pid);
+                    } else {
+                        // Keep the existing instruction binding for the damaged player.
+                        ability.set_scoped_player_recursive(pid);
+                    }
+                }
+            }
         }
     }
 
@@ -2453,6 +2607,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // CR 405.5: When all players pass in succession, the top object on the stack resolves.
     let Some(PoppedStackEntry {
         entry,
+        stack_index,
         paid_facts: paid_snapshot,
         trigger_event_batch,
         trigger_firing,
@@ -2464,14 +2619,30 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // abort, resolve, or park this popped triggered ability.
     begin_resolving_stack_entry(state, entry.clone(), trigger_firing)
         .expect("the carrier slot was checked empty before popping");
+    // CR 405.2 + CR 107.3a: preserve the popped entry's stack position, paid
+    // facts, and trigger event batch on the resolution carrier so a duel-ending
+    // interruption can restore it below any CR 608.2g spells cast during its
+    // resolution.
+    state.resolving_stack_metadata = Some(crate::types::game_state::ResolvingStackMetadata {
+        stack_index,
+        paid_facts: paid_snapshot.clone(),
+        trigger_event_batch: trigger_event_batch.clone(),
+    });
 
     // CR 113.3b: Activated keyword abilities (Equip / Crew / Saddle / Station)
-    // resolve via their typed payload — they have no ResolvedAbility/targets
-    // to validate and no zone-change routing (the source stays where it is).
+    // resolve via their typed payload — they have no ResolvedAbility and no
+    // zone-change routing (the source stays where it is); equip's one target
+    // is rechecked in `resolve_keyword_action` (CR 608.2b).
     // Returning early keeps the keyword-action branch out of the targeting /
     // fizzle / permanent-spell pipeline below.
     if let StackEntryKind::KeywordAction { action } = entry.kind {
-        resolve_keyword_action(state, action, events);
+        resolve_keyword_action(state, entry.controller, action, events);
+        // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: if the keyword action
+        // ended a duel via elimination, keep its carrier installed so
+        // `retire_finished_game_resolution` restores it onto the terminal stack.
+        if super::elimination::preserves_terminal_duel_board(state) {
+            return 1;
+        }
         events.push(GameEvent::StackResolved {
             object_id: entry.id,
         });
@@ -2843,7 +3014,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                         Zone::Graveyard
                     };
                     if casting_variant.restores_front_face_after_stack_exit() {
-                        restore_alternative_spell_normal_face(state, entry.id, casting_variant);
+                        restore_alternative_spell_face_before_zone_delivery(
+                            state,
+                            entry.id,
+                            casting_variant,
+                        );
                     }
                     // CR 608.2n + CR 614.6: route the stack → graveyard/exile
                     // move through the pipeline so self-scoped `Moved` redirects
@@ -2886,6 +3061,24 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             clear_illegal_local_target_slots(ability);
             execute_effect(state, ability, events);
         }
+    }
+
+    // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: "A game ends immediately when
+    // a player wins, when the game is a draw, or when the game is restarted." In
+    // a two-player game, when a player's loss or win ends the duel, every object
+    // (including spells and abilities on the stack, CR 109.1) stays where it was
+    // when the game ended (CR 800.1 + CR 104.2a / CR 104.3a / CR 104.4a). The
+    // rest of the resolution never runs: a spell is not put into a graveyard and
+    // an ability is not removed from the stack (CR 608.2n), no permanent enters
+    // (CR 608.3), and no on-resolution hook arms. Both spells and abilities keep
+    // their carrier installed so `retire_finished_game_resolution` retires their
+    // execution state and restores their display row to the terminal stack view.
+    if super::elimination::preserves_terminal_duel_board(state) {
+        state.current_trigger_event = None;
+        state.current_trigger_events.clear();
+        state.current_trigger_match_count = None;
+        state.die_result_this_resolution = None;
+        return 1;
     }
 
     // CR 608.2c + CR 608.2n: the controller follows the spell's instructions in
@@ -3242,9 +3435,6 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                                     exile_links: zone_pipeline::ExileLinkSpec::default(),
                                     drain:
                                         crate::types::game_state::PostReplacementDrainOwner::CallerEpilogue,
-                                    // Spell resolution delivers to the battlefield
-                                    // or graveyard — never a library placement.
-                                    library_placement: None,
                                 },
                                 events,
                             ) {
@@ -3368,6 +3558,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                                     kind: ExileLinkKind::UntilSourceLeaves {
                                         return_zone: Zone::Hand,
                                     },
+                                    supplier: None,
                                 });
                             }
                         }
@@ -3970,39 +4161,60 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
 /// keyword's effect against last-known information — if a participating
 /// object has left its expected zone between announcement and resolution,
 /// the effect is either skipped or applied using the snapshot carried on
-/// the `KeywordAction` payload (e.g. `Station::snapshot_power`).
+/// the `KeywordAction` payload (e.g. `Station::snapshot_power`). An equip
+/// whose one target is illegal doesn't resolve at all (CR 608.2b).
 fn resolve_keyword_action(
     state: &mut GameState,
+    controller: PlayerId,
     action: KeywordAction,
     events: &mut Vec<GameEvent>,
 ) {
     match action {
-        // CR 702.6a: Attach source Equipment to target creature. If either
-        // object has left the battlefield by resolution, the effect does nothing
-        // (CR 608.2b — illegal-target check on resolution).
+        // CR 608.2b + CR 702.6a + CR 400.7: equip's one target is the creature chosen
+        // at activation, rechecked as "target creature you control". One that left the
+        // battlefield is a new object even after it returns, so its pin no longer
+        // names it; one that is no longer a creature, that its controller no longer
+        // controls, that phased out (CR 702.26b), or that the Equipment's ability can
+        // no longer target (shroud, CR 702.18a; protection, CR 702.16b) is an illegal
+        // target. The announcement (`engine::handle_equip_activation`) and this recheck
+        // read one targeting authority with one filter. With its one target illegal the
+        // ability doesn't resolve: nothing moves (the Equipment stays on whatever it
+        // was attached to) and no `EffectResolved` is emitted.
         KeywordAction::Equip {
-            equipment_id,
-            target_creature_id,
+            equipment,
+            target_creature,
         } => {
-            let still_valid = state
-                .objects
-                .get(&equipment_id)
-                .is_some_and(|e| e.zone == Zone::Battlefield)
-                && state.objects.get(&target_creature_id).is_some_and(|t| {
-                    t.zone == Zone::Battlefield
-                        && t.card_types.core_types.contains(&CoreType::Creature)
-                });
-            if still_valid {
+            let source = super::keywords::protection_source(
+                state,
+                Some(equipment.object_id),
+                Some(equipment.incarnation),
+            );
+            if !targeting::pinned_battlefield_target_is_legal(
+                state,
+                target_creature,
+                &TargetFilter::equip_target(),
+                controller,
+                equipment.object_id,
+                source,
+            ) {
+                return;
+            }
+            // CR 113.7a + CR 400.7 + CR 702.26b: the ability resolves independently.
+            // Only the original, phased-in Equipment can move.
+            if source
+                .live()
+                .is_some_and(|object| object.is_phased_in_permanent())
+            {
                 effects::attach::attach_to_with_events(
                     state,
-                    equipment_id,
-                    target_creature_id,
+                    equipment.object_id,
+                    target_creature.object_id,
                     events,
                 );
             }
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Equip,
-                source_id: equipment_id,
+                source_id: equipment.object_id,
                 subject: None,
             });
         }
@@ -4083,6 +4295,9 @@ fn resolve_keyword_action(
                     spacecraft_id,
                     CounterType::Generic("charge".to_string()),
                     counters_added,
+                    // CR 614.16: station's charge counters are placed by a
+                    // resolving keyword action.
+                    crate::types::proposed_event::CounterCause::ResolvingEffect,
                     events,
                 ) {
                     effects::counters::stash_pending_counter_completion_with_actions(
@@ -4770,6 +4985,7 @@ pub(crate) fn priority_checkpoint_is_settled(state: &GameState) -> bool {
         && state.pending_liminal_entry_resume.is_none()
         && state.pending_token_battlefield_entry.is_none()
         && state.pending_team_draw_step.is_empty()
+        && state.pending_draw_step_teams.is_empty()
         && state.pending_untap_declines.is_empty()
 }
 
@@ -4848,6 +5064,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         reads_return_result,
         source_id: _,
         cast_occurrence,
+        cycling_occurrence: _,
         source_incarnation,
         announced_source_incarnation,
         trigger_source,
@@ -4864,6 +5081,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         illegal_target_slots: _, // CR 608.2b resolution legality stamp; batch candidacy is shape-only
         unjudged_target_slots: _, // CR 608.2b resolution legality stamp; batch candidacy is shape-only
         illegal_local_target_slots: _, // CR 608.2b node-local legality stamp; batch candidacy is shape-only
+        declared_player_target_slots: _, // CR 115.1 announce-time role identity; batch candidacy is shape-only
         controller: _,
         original_controller,
         scoped_player,
@@ -4885,6 +5103,8 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         modal_instruction_ordinal,
         detached_remainder,
         repeat_for,
+        // CR 608.2: iteration-relation tag; excluded by the `repeat_for.is_none()` conjunct
+        repeat_timing: _,
         min_x_value,
         announced_x,
         cant_be_copied,
@@ -4913,6 +5133,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         target_reads,
         entry_onset,
         sibling_condition,
+        instruction_join,
         modal,
         mode_abilities,
         parent_target_missing_reason,
@@ -5012,6 +5233,8 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         // Kathril) is not the vanilla batchable shape this proof
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
+        // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
@@ -5107,6 +5330,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         reads_return_result,
         source_id: _,
         cast_occurrence,
+        cycling_occurrence: _,
         source_incarnation: _,
         announced_source_incarnation: _,
         trigger_source: _,
@@ -5123,6 +5347,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         illegal_target_slots: _, // CR 608.2b resolution legality stamp; batch candidacy is shape-only
         unjudged_target_slots: _, // CR 608.2b resolution legality stamp; batch candidacy is shape-only
         illegal_local_target_slots: _, // CR 608.2b node-local legality stamp; batch candidacy is shape-only
+        declared_player_target_slots: _, // CR 115.1 announce-time role identity; batch candidacy is shape-only
         controller: _,
         original_controller: _,
         scoped_player,
@@ -5144,6 +5369,8 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         modal_instruction_ordinal,
         detached_remainder,
         repeat_for,
+        // CR 608.2: iteration-relation tag; excluded by the `repeat_for.is_none()` conjunct
+        repeat_timing: _,
         min_x_value,
         announced_x,
         cant_be_copied,
@@ -5172,6 +5399,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         target_reads,
         entry_onset,
         sibling_condition,
+        instruction_join,
         modal,
         mode_abilities,
         parent_target_missing_reason,
@@ -5248,6 +5476,8 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         // Kathril) is not the vanilla batchable shape this proof
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
+        // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
@@ -5345,6 +5575,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         reads_return_result,
         source_id: _,
         cast_occurrence,
+        cycling_occurrence: _,
         source_incarnation: _,
         announced_source_incarnation: _,
         trigger_source: _,
@@ -5361,6 +5592,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         illegal_target_slots: _, // CR 608.2b resolution legality stamp; batch candidacy is shape-only
         unjudged_target_slots: _, // CR 608.2b resolution legality stamp; batch candidacy is shape-only
         illegal_local_target_slots: _, // CR 608.2b node-local legality stamp; batch candidacy is shape-only
+        declared_player_target_slots: _, // CR 115.1 announce-time role identity; batch candidacy is shape-only
         controller: _,
         original_controller: _,
         scoped_player,
@@ -5382,6 +5614,8 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         modal_instruction_ordinal,
         detached_remainder,
         repeat_for,
+        // CR 608.2: iteration-relation tag; excluded by the `repeat_for.is_none()` conjunct
+        repeat_timing: _,
         min_x_value,
         announced_x,
         cant_be_copied,
@@ -5410,6 +5644,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         target_reads,
         entry_onset,
         sibling_condition,
+        instruction_join,
         modal,
         mode_abilities,
         parent_target_missing_reason,
@@ -5491,6 +5726,8 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         // Kathril) is not the vanilla batchable shape this proof
         // covers — its independent OR-branch gate must be evaluated per entry.
         && *sibling_condition == SiblingCondition::Dependent
+        // CR 608.2c: a list slot continues its sibling's instruction, not the vanilla shape.
+        && instruction_join.unwrap_or_default() == InstructionJoin::Own
         && modal.is_none()
         && mode_abilities.is_empty()
         && parent_target_missing_reason.is_none()
@@ -5693,6 +5930,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         reads_return_result: a_reads_return_result,
         source_id: _,
         cast_occurrence: _,
+        cycling_occurrence: _,
         source_incarnation: _,
         announced_source_incarnation: _,
         trigger_source: _,
@@ -5733,6 +5971,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         // upstream by the batch-candidate checks, same as the modal ordinal.
         detached_remainder: _,
         repeat_for: a_repeat_for,
+        repeat_timing: a_repeat_timing,
         min_x_value: a_min_x_value,
         announced_x: a_announced_x,
         cant_be_copied: a_cant_be_copied,
@@ -5761,6 +6000,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         target_reads: a_target_reads,
         entry_onset: a_entry_onset,
         sibling_condition: a_sibling_condition,
+        instruction_join: a_instruction_join,
         modal: a_modal,
         mode_abilities: a_mode_abilities,
         parent_target_missing_reason: a_parent_target_missing_reason,
@@ -5773,6 +6013,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         illegal_target_slots: a_illegal_target_slots,
         unjudged_target_slots: a_unjudged_target_slots,
         illegal_local_target_slots: a_illegal_local_target_slots,
+        declared_player_target_slots: a_declared_player_target_slots,
         // CR 608.2e: a player-scope driver's transient capture, never on a
         // stack entry; guaranteed `None` ONE HOP upstream by the
         // batch-candidate checks, like the modal ordinal.
@@ -5788,6 +6029,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         reads_return_result: b_reads_return_result,
         source_id: _,
         cast_occurrence: _,
+        cycling_occurrence: _,
         source_incarnation: _,
         announced_source_incarnation: _,
         trigger_source: _,
@@ -5828,6 +6070,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         // upstream by the batch-candidate checks, same as the modal ordinal.
         detached_remainder: _,
         repeat_for: b_repeat_for,
+        repeat_timing: b_repeat_timing,
         min_x_value: b_min_x_value,
         announced_x: b_announced_x,
         cant_be_copied: b_cant_be_copied,
@@ -5856,6 +6099,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         target_reads: b_target_reads,
         entry_onset: b_entry_onset,
         sibling_condition: b_sibling_condition,
+        instruction_join: b_instruction_join,
         modal: b_modal,
         mode_abilities: b_mode_abilities,
         parent_target_missing_reason: b_parent_target_missing_reason,
@@ -5868,6 +6112,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         illegal_target_slots: b_illegal_target_slots,
         unjudged_target_slots: b_unjudged_target_slots,
         illegal_local_target_slots: b_illegal_local_target_slots,
+        declared_player_target_slots: b_declared_player_target_slots,
         // CR 608.2e: a player-scope driver's transient capture, never on a
         // stack entry; guaranteed `None` ONE HOP upstream by the
         // batch-candidate checks, like the modal ordinal.
@@ -5910,6 +6155,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_illegal_target_slots == b_illegal_target_slots
         && a_unjudged_target_slots == b_unjudged_target_slots
         && a_illegal_local_target_slots == b_illegal_local_target_slots
+        && a_declared_player_target_slots == b_declared_player_target_slots
         && a_controller == b_controller
         && a_scoped_player == b_scoped_player
         && a_kind == b_kind
@@ -5939,6 +6185,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_target_choice_timing == b_target_choice_timing
         && a_selected_mode_labels == b_selected_mode_labels
         && a_repeat_for == b_repeat_for
+        && a_repeat_timing == b_repeat_timing
         && a_min_x_value == b_min_x_value
         && a_announced_x == b_announced_x
         && a_cant_be_copied == b_cant_be_copied
@@ -5973,6 +6220,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_target_reads == b_target_reads
         && a_entry_onset == b_entry_onset
         && a_sibling_condition == b_sibling_condition
+        && a_instruction_join == b_instruction_join
         && a_modal == b_modal
         && a_mode_abilities == b_mode_abilities
         && a_parent_target_missing_reason == b_parent_target_missing_reason
@@ -6248,6 +6496,9 @@ pub fn stack_display_groups_revealing(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StackGroupKey {
+    /// The seat returned by `stack_display_controller`. Entries drawn under
+    /// different seats must not coalesce.
+    controller: PlayerId,
     source_name: String,
     tag: &'static str,
     description: Option<String>,
@@ -6265,6 +6516,8 @@ struct StackGroupKey {
 /// visually-identical triggers that fire against different targets (e.g.
 /// N copies of "target player loses 1 life" picking different players)
 /// remain separate — coalescing them would misrepresent the resolution.
+/// A drawn row carries one seat marker: entries coalesce only when
+/// [`stack_display_controller`] gives their rows the same seat.
 fn group_key(
     state: &GameState,
     entry: &StackEntry,
@@ -6302,6 +6555,8 @@ fn group_key(
         | StackEntryKind::CombatDamage { .. } => None,
     };
     StackGroupKey {
+        // Use the row's seat for both spells and abilities.
+        controller: stack_display_controller(state, entry),
         source_name,
         tag,
         description: description.map(str::to_owned),
@@ -6431,8 +6686,8 @@ mod tests {
     };
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{
-        AutoMayChoice, MayTriggerAutoChoiceKey, MayTriggerOrigin, PendingCast, StackPaidSnapshot,
-        WaitingFor,
+        AutoMayChoice, MayTriggerAutoChoiceKey, MayTriggerOrigin, ParkedEntry, ParkedEntryState,
+        PendingCast, StackPaidSnapshot, WaitingFor,
     };
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggerFiring};
     use crate::types::keywords::Keyword;
@@ -6789,11 +7044,11 @@ mod tests {
     }
 
     /// S-1 (CR 701.6a + CR 113.7a + CR 608.2h): a non-resolving removal of an
-    /// activated ability records its entry whole under the entry's id; a
-    /// non-resolving removal of a triggered ability records nothing, and neither
-    /// does the CR 405.5 resolution pop of an activated ability.
+    /// activated or triggered ability records its entry whole under the entry's
+    /// id, each in its own departed table; other stack objects record nothing,
+    /// and neither does the CR 405.5 resolution pop of an activated ability.
     #[test]
-    fn a_nonresolving_removal_records_an_activated_ability_whole_and_no_trigger() {
+    fn a_nonresolving_removal_records_an_activated_ability_whole_and_its_trigger() {
         let mut state = setup();
         let source = create_object(
             &mut state,
@@ -6841,7 +7096,7 @@ mod tests {
             "the countered activated ability is recorded whole"
         );
 
-        // (2) A countered triggered ability is not recorded.
+        // (2) A countered triggered ability is recorded whole in its own table.
         let triggered = push_entry(
             &mut state,
             StackEntryKind::TriggeredAbility {
@@ -6862,13 +7117,44 @@ mod tests {
             super::super::lifecycle::DelayedTerminalDisposition::Countered,
         )
         .expect("reach guard: the triggered entry was removed");
+        assert_eq!(
+            state.departed_triggered_abilities.get(&triggered.id),
+            Some(&triggered),
+            "the countered triggered ability is recorded whole"
+        );
         assert!(
             !state
                 .departed_activated_abilities
                 .contains_key(&triggered.id),
-            "a triggered ability is never recorded"
+            "a triggered ability records in its own table, never the activation table"
         );
+        // Adjacent siblings at the rewritten seam still record nothing.
+        for kind in [
+            StackEntryKind::KeywordAction {
+                action: crate::types::ability::KeywordAction::Crew {
+                    vehicle_id: source,
+                    paid_creature_ids: vec![],
+                },
+            },
+            StackEntryKind::CombatDamage {
+                sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
+                assignments: vec![],
+            },
+        ] {
+            let sibling = push_entry(&mut state, kind);
+            remove_nonresolving_stack_entry_at(
+                &mut state,
+                0,
+                super::super::lifecycle::DelayedTerminalDisposition::Countered,
+            )
+            .expect("reach guard: the sibling entry was removed");
+            assert!(
+                !state.departed_triggered_abilities.contains_key(&sibling.id),
+                "a non-trigger stack object is never recorded as a trigger"
+            );
+        }
         assert_eq!(state.departed_activated_abilities.len(), 1);
+        assert_eq!(state.departed_triggered_abilities.len(), 1);
 
         // (3) The resolution pop of an activated ability records nothing.
         let resolving = push_entry(
@@ -6887,6 +7173,34 @@ mod tests {
             "a resolving ability is not departed"
         );
         assert_eq!(state.departed_activated_abilities.len(), 1);
+
+        // (4) The resolution pop of a triggered ability records nothing either.
+        let resolving_trigger = push_entry(
+            &mut state,
+            StackEntryKind::TriggeredAbility {
+                source_id: source,
+                ability: ability(None),
+                condition: None,
+                trigger_event: None,
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        );
+        let popped = pop_top_stack_entry(&mut state).expect("reach guard: popped");
+        assert_eq!(
+            popped.entry.id, resolving_trigger.id,
+            "reach guard: that entry"
+        );
+        assert!(
+            !state
+                .departed_triggered_abilities
+                .contains_key(&resolving_trigger.id),
+            "a resolving trigger is not departed"
+        );
+        assert_eq!(state.departed_triggered_abilities.len(), 1);
     }
 
     /// CR 608.2b (typed composition, not printed Oracle): an unjudged
@@ -7398,6 +7712,82 @@ mod tests {
         assert_eq!(state.objects[&lower[2]].zone, Zone::Graveyard);
     }
 
+    /// Decision 3 of the park: a whole-carrier abandonment owns only the pending
+    /// entries of the family it abandons. A completed entry happened, and a
+    /// pending entry of another carrier stays for its producer.
+    #[test]
+    fn abandoning_a_resolution_drops_only_its_own_pending_entries() {
+        fn parked(id: u64, state: ParkedEntryState) -> ParkedEntry {
+            ParkedEntry {
+                event: GameEvent::LandPlayed {
+                    object_id: ObjectId(id),
+                    player_id: PlayerId(0),
+                    from_zone: Zone::Hand,
+                },
+                state,
+                entry_attack: None,
+                held_triggers: Vec::new(),
+            }
+        }
+        let pending = |carrier| ParkedEntryState::Pending { carrier };
+        let completed = parked(1, ParkedEntryState::Completed);
+        let other = ObjectId(9_002);
+
+        for zone in [Zone::Graveyard, Zone::Stack] {
+            let mut state = setup();
+            let carrier = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Carrier".to_string(),
+                zone,
+            );
+            state.resolving_stack_entry = Some(pending_spell_entry(carrier));
+            if zone == Zone::Stack {
+                state.resolving_spell_final_part = Some(OwedSpellFinalPart { spell: carrier });
+            }
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            state.deferred_entry_events = vec![
+                completed.clone(),
+                parked(2, pending(Some(carrier))),
+                parked(3, pending(Some(other))),
+                parked(4, pending(None)),
+            ];
+            abandon_active_resolution_carrier(
+                &mut state,
+                super::super::lifecycle::DelayedTerminalDisposition::Removed,
+            );
+            assert_eq!(
+                state.deferred_entry_events,
+                vec![
+                    completed.clone(),
+                    parked(3, pending(Some(other))),
+                    parked(4, pending(None)),
+                ],
+                "{zone:?}"
+            );
+            assert_eq!(
+                state.resolving_stack_entry.is_some(),
+                zone == Zone::Stack,
+                "reach guard: an owed spell keeps its carrier"
+            );
+        }
+
+        // No carrier: the abandoned family is the entries parked outside one.
+        let mut state = setup();
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.deferred_entry_events = vec![completed.clone(), parked(4, pending(None))];
+        abandon_active_resolution_carrier(
+            &mut state,
+            super::super::lifecycle::DelayedTerminalDisposition::Removed,
+        );
+        assert_eq!(state.deferred_entry_events, vec![completed]);
+    }
+
     /// CR 608.2n: abandoning a resolution family keeps the carrier of an instant
     /// or sorcery still owing its final part, which then delivers it, and drops
     /// a carrier whose spell already left the stack.
@@ -7905,7 +8295,7 @@ mod tests {
             },
             Effect::Sacrifice {
                 target: TargetFilter::Typed(TypedFilter::creature()),
-                count: QuantityExpr::Fixed { value: 1 },
+                count: QuantityExpr::Fixed { value: 1 }.into(),
                 min_count: 0,
             },
         ] {
@@ -9340,6 +9730,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
         }
 
@@ -9805,6 +10197,67 @@ mod tests {
         assert_eq!(groups[1].count, 1);
     }
 
+    /// CR 603.3 + CR 603.3a: each player's trigger goes on the stack as an object
+    /// controlled by the player who controlled its source when it triggered, so
+    /// two players' text-identical triggers are separate stack objects.
+    /// Coalescing them draws one player's card with a ×N badge and the other
+    /// player's trigger has no card, name, or seat marker of its own — the
+    /// display would lose the controller, not just a duplicate.
+    #[test]
+    fn stack_display_groups_distinguish_different_controllers() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::identifiers::{CardId, ObjectId};
+
+        let mut state = GameState::new_two_player(42);
+        let mk_effect = || Effect::Unimplemented {
+            name: "test".to_string(),
+            description: None,
+        };
+        // Two Soul Wardens, one per player: same card name, same trigger text,
+        // no targets, no modes, no paid facts. Only the controller differs.
+        for (index, controller) in [PlayerId(0), PlayerId(1)].into_iter().enumerate() {
+            let source = crate::game::zones::create_object(
+                &mut state,
+                CardId(1),
+                controller,
+                "Soul Warden".to_string(),
+                Zone::Battlefield,
+            );
+            state.stack.push_back(StackEntry {
+                id: ObjectId(20_000 + index as u64),
+                source_id: source,
+                controller,
+                kind: StackEntryKind::TriggeredAbility {
+                    source_id: source,
+                    ability: Box::new(ResolvedAbility::new(
+                        mk_effect(),
+                        vec![],
+                        source,
+                        controller,
+                    )),
+                    condition: None,
+                    trigger_event: None,
+                    description: Some(
+                        "Whenever another creature enters, you gain 1 life".to_string(),
+                    ),
+                    source_name: String::new(),
+                    subject_match_count: None,
+                    die_result: None,
+                    provenance: None,
+                },
+            });
+        }
+
+        let groups = stack_display_groups(&state);
+        assert_eq!(
+            groups.len(),
+            2,
+            "two players' identical triggers must not coalesce into one card"
+        );
+        assert_eq!(groups[0].count, 1);
+        assert_eq!(groups[1].count, 1);
+    }
+
     /// Two visually-identical triggers that target different players must NOT
     /// coalesce — coalescing them would misrepresent the resolved targeting.
     /// Regression guard for the target-signature component of `group_key`.
@@ -10087,19 +10540,18 @@ mod tests {
             "Grizzly Bears B".to_string(),
             Zone::Battlefield,
         );
-        let mk_entry = |id: u64, target: ObjectId| StackEntry {
+        let mk_entry = |id: u64, target: &crate::game::game_object::GameObject| StackEntry {
             id: ObjectId(id),
             source_id: equip,
             controller: PlayerId(0),
             kind: StackEntryKind::KeywordAction {
-                action: KeywordAction::Equip {
-                    equipment_id: equip,
-                    target_creature_id: target,
-                },
+                action: KeywordAction::equip(&state.objects[&equip], target),
             },
         };
-        state.stack.push_back(mk_entry(10_001, creature_a));
-        state.stack.push_back(mk_entry(10_002, creature_b));
+        let entry_a = mk_entry(10_001, &state.objects[&creature_a]);
+        let entry_b = mk_entry(10_002, &state.objects[&creature_b]);
+        state.stack.push_back(entry_a);
+        state.stack.push_back(entry_b);
 
         let groups = stack_display_groups(&state);
         assert_eq!(
@@ -10476,7 +10928,7 @@ mod tests {
                     .collect(),
                 cursor: 0,
                 representatives: BTreeSet::from([PlayerId(0)]),
-                verified_pass_representatives: BTreeSet::new(),
+                verified_pass_owners: BTreeSet::new(),
                 budget: StackResolutionBudget::Unlimited,
                 policy: StackResolutionPolicy::Committed,
                 auto_pass_overlay: StackResolutionAutoPassOverlay {
@@ -10525,6 +10977,7 @@ mod tests {
         /// A bare Insect Token effect: 1/1 green Insect, Fixed count.
         fn insect_token_effect() -> Effect {
             Effect::Token {
+                enters_blocking: None,
                 name: "Insect".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -10541,6 +10994,7 @@ mod tests {
                 supertypes: vec![],
                 static_abilities: vec![],
                 enter_with_counters: vec![],
+                additional_members: Vec::new(),
             }
         }
 
@@ -11071,7 +11525,9 @@ mod tests {
             let mut steps = Vec::new();
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 let consumed = resolve_next_committed(state, &mut events);
                 steps.push(consumed);
@@ -11093,7 +11549,9 @@ mod tests {
         fn resolve_to_empty_sequential_with_events(state: &mut GameState) -> Vec<GameEvent> {
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 resolve_top(state, &mut events);
                 triggers::process_triggers(state, &events);
@@ -11218,7 +11676,7 @@ mod tests {
                 let session = state.stack_resolution_session.as_mut().unwrap();
                 session.policy = StackResolutionPolicy::RecheckNoMeaningfulPriorityAction;
                 session.representatives = BTreeSet::from([PlayerId(0), PlayerId(1)]);
-                session.verified_pass_representatives = BTreeSet::from([PlayerId(0), PlayerId(1)]);
+                session.verified_pass_owners = BTreeSet::from([PlayerId(0), PlayerId(1)]);
             }
 
             let mut events = Vec::new();
@@ -11453,10 +11911,11 @@ mod tests {
                             amount: 3,
                         },
                     ]),
+                    staged_gains: Vec::new(),
+                    awaiting_staged_gain: false,
                     batch_events: Vec::new(),
                     damage_to_players: Vec::new(),
                     prevention_tally: Vec::new(),
-                    lives_before: vec![20, 20],
                     sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
                     replacement: None,
                     phase_c_remnant: None,
@@ -11511,11 +11970,12 @@ mod tests {
             assert!(!priority_checkpoint_is_settled(&state));
             state.pending_liminal_entry_resume = None;
 
-            state.pending_token_battlefield_entry = Some(PendingTokenBattlefieldEntry {
+            state.pending_token_battlefield_entry = Some(Box::new(PendingTokenBattlefieldEntry {
+                blocking_attacker: None,
                 object_id: ObjectId(94),
                 name: "checkpoint token".to_string(),
                 source_id: ObjectId(95),
-            });
+            }));
             assert!(!priority_checkpoint_is_settled(&state));
             state.pending_token_battlefield_entry = None;
 
@@ -11852,10 +12312,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::Ordinary;
 
             fn printing(set_code: &str) -> DisplayOnly<Option<SharedPrinting>> {
-                DisplayOnly::new(Some(SharedPrinting::new(CardPrinting {
-                    set_code: set_code.to_string(),
-                    collector_number: "1".to_string(),
-                })))
+                DisplayOnly::new(Some(SharedPrinting::new(CardPrinting::owner(
+                    set_code, "1",
+                ))))
             }
 
             /// A battlefield object carrying `printing`, and its public look-back.
@@ -11977,6 +12436,7 @@ mod tests {
                 counter_type,
                 count: 1,
                 actor: PlayerId(0),
+                instruction_lead: None,
             };
             let loyalty = counter_added(CounterType::Loyalty);
             let generic = counter_added(CounterType::Generic("loyalty".to_string()));
@@ -12717,6 +13177,8 @@ mod tests {
         #[test]
         fn spec_emits_only_etb_pair_field_exclusions() {
             let base = TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
                 characteristics: crate::types::proposed_event::TokenCharacteristics {
                     display_name: "Insect".to_string(),
                     power: Some(1),
@@ -17424,10 +17886,10 @@ mod tests {
                 source_id: equipment,
                 controller: PlayerId(0),
                 kind: StackEntryKind::KeywordAction {
-                    action: KeywordAction::Equip {
-                        equipment_id: equipment,
-                        target_creature_id: creature,
-                    },
+                    action: KeywordAction::equip(
+                        &state.objects[&equipment],
+                        &state.objects[&creature],
+                    ),
                 },
             });
             let depth = state.stack.len();

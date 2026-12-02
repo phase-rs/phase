@@ -65,6 +65,7 @@ function setWaitingFor(waitingFor: WaitingFor) {
       players: [buildPlayer({ id: 0 }), buildPlayer({ id: 2 })],
       objects,
       waiting_for: waitingFor,
+      derived: { combat_damage_normal_total: 4 },
     }),
     waitingFor,
   });

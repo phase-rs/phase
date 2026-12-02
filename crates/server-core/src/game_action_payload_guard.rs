@@ -195,6 +195,7 @@ fn guard_mana_restrictions_payload(
             | ManaRestriction::OnlyForSpellFromZone(_)
             | ManaRestriction::CannotCastSpellFromZone(_)
             | ManaRestriction::OnlyForFaceDownSpell
+            | ManaRestriction::OnlyForSpellProperty(_)
             | ManaRestriction::OnlyForSpecialAction(_)
             | ManaRestriction::Impossible
             | ManaRestriction::ConvokePayment => {}
@@ -523,6 +524,14 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
                 hybrid_announcement.len(),
             )?;
         }
+        GameAction::ArrangeLibraryTop { arrangements } => {
+            let mut budget = ManaSelectionPayloadBudget::default();
+            budget.consume_list("ArrangeLibraryTop.arrangements", arrangements.len())?;
+            for arrangement in arrangements {
+                budget.consume_list("ArrangeLibraryTop.top", arrangement.top.len())?;
+                budget.consume_list("ArrangeLibraryTop.bottom", arrangement.bottom.len())?;
+            }
+        }
         GameAction::SelectCards { cards } => {
             bound_list("SelectCards.cards", cards.len())?;
         }
@@ -559,7 +568,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
             // here so its wire bound is a conscious decision, not a silent gap.
             match count {
                 IterationCount::Fixed(n) => bound_batch_count("DeclareShortcut.count", *n)?,
-                IterationCount::UntilLethal | IterationCount::WithoutEnd => {}
+                IterationCount::WithoutEnd => {}
             }
             if let Some(template) = template {
                 bound_list("DeclareShortcut.template.decisions", template.decisions.len())?;
@@ -757,6 +766,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         | GameAction::TurnFaceUp { .. }
         | GameAction::ChoosePlayDraw { .. }
         | GameAction::ChooseStartingPlayer { .. }
+        | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChoosePile { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::ChooseBranch { .. }

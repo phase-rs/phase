@@ -1,3 +1,5 @@
+import { CustomSleevesSection } from "./CustomSleevesSection";
+import { SleevePicker } from "../card/SleevePicker.tsx";
 import {
   useCallback,
   useEffect,
@@ -168,6 +170,7 @@ export function PreferencesModal({
   const setFlexEditMode = useUiStore((s) => s.setFlexEditMode);
   const boardBackgroundRef = useRef<HTMLDivElement | null>(null);
   const visualTabRef = useRef<HTMLButtonElement>(null);
+  const dataTabRef = useRef<HTMLButtonElement>(null);
   const [highlightFlash, setHighlightFlash] = useState(highlight === "board-background");
 
   useEffect(() => {
@@ -247,6 +250,10 @@ export function PreferencesModal({
   const setCardPreviewHoverDelayMs = usePreferencesStore((s) => s.setCardPreviewHoverDelayMs);
   const showCardPreviewFooter = usePreferencesStore((s) => s.showCardPreviewFooter) ?? true;
   const setShowCardPreviewFooter = usePreferencesStore((s) => s.setShowCardPreviewFooter);
+  const defaultSleeve = usePreferencesStore((s) => s.defaultSleeve);
+  const setDefaultSleeve = usePreferencesStore((s) => s.setDefaultSleeve);
+  const showOpponentsSleeves = usePreferencesStore((s) => s.showOpponentsSleeves);
+  const setShowOpponentsSleeves = usePreferencesStore((s) => s.setShowOpponentsSleeves);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const setShowOwnerPrintings = usePreferencesStore((s) => s.setShowOwnerPrintings);
   const artChain = usePreferencesStore((s) => s.artChain);
@@ -365,7 +372,7 @@ export function PreferencesModal({
                 {SETTINGS_TABS.map((tab) => (
                   <button
                     key={tab.id}
-                    ref={tab.id === "visual" ? visualTabRef : undefined}
+                    ref={tab.id === "visual" ? visualTabRef : tab.id === "data" ? dataTabRef : undefined}
                     onClick={() => setActiveTab(tab.id)}
                     className={`min-h-11 shrink-0 snap-start rounded-[16px] border px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.16em] transition-colors md:w-full md:px-4 md:text-xs md:tracking-[0.18em] ${
                       activeTab === tab.id
@@ -720,6 +727,26 @@ export function PreferencesModal({
                     <p className="mt-1.5 text-xs text-slate-400">
                       {t("visual.cardPreviewFooterHint")}
                     </p>
+                  </SettingGroup>
+
+                  <SettingGroup label={t("sleeves.title", { ns: "common" })}>
+                    <SleevePicker
+                      value={defaultSleeve}
+                      onChange={setDefaultSleeve}
+                      onManageImages={() => {
+                        setActiveTab("data");
+                        dataTabRef.current?.focus();
+                      }}
+                    />
+                    <label className="flex min-h-11 items-center gap-2 text-sm text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={showOpponentsSleeves}
+                        onChange={(event) => setShowOpponentsSleeves(event.target.checked)}
+                        className="accent-cyan-500"
+                      />
+                      {t("sleeves.showOpponents", { ns: "common" })}
+                    </label>
                   </SettingGroup>
 
                   <SettingGroup label={t("visual.ownerCardArt")}>
@@ -1358,6 +1385,7 @@ function DataSection() {
           <span className="mt-0.5 block text-xs text-slate-400">{t("data.telemetryDescription")}</span>
         </span>
       </label>
+      <CustomSleevesSection />
     </SettingsSection>
   );
 }

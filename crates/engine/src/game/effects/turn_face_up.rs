@@ -107,6 +107,7 @@ mod tests {
             source_id: source,
             exiled_id: exiled,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         (source, exiled)
     }
@@ -312,7 +313,7 @@ mod tests {
             "the granted TurnFaceUp {{ SelfRef }} ability must flip the source face up"
         );
         assert_eq!(obj.name, "Hidden Assassin", "real face restored");
-        assert!(obj.card_types.subtypes.contains(&"Assassin".to_string()));
+        assert!(obj.card_types.subtypes.iter().any(|i| i == "Assassin"));
         assert!(events
             .iter()
             .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id } if *object_id == id)));

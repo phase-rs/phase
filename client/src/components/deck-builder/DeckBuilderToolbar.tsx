@@ -127,7 +127,7 @@ export function DeckBuilderToolbar({
         </div>
       </div>
 
-      <div className="flex w-full flex-wrap items-center gap-2 max-lg:[&>*:last-child]:basis-full lg:w-auto lg:flex-nowrap">
+      <div className="flex w-full flex-wrap items-center gap-2 max-lg:order-2 max-lg:[&>*:last-child]:basis-full lg:w-auto lg:flex-nowrap">
         <button
           type="button"
           onClick={onSave}

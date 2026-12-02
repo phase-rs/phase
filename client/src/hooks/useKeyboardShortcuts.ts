@@ -6,7 +6,7 @@ import {
   useGameStore,
 } from "../stores/gameStore";
 import { useUiStore } from "../stores/uiStore";
-import { dispatchAction } from "../game/dispatch";
+import { dispatchAction, undoLastAction } from "../game/dispatch";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
 import { useAltToggle } from "./useAltToggle";
 import { useShiftHeld } from "./useShiftHeld";
@@ -78,12 +78,19 @@ export function useKeyboardShortcuts({
         return;
       }
 
+      // Nested dialog/stack controls must not also invoke global game shortcuts.
+      if (
+        (e.key === "Enter" || e.key === " " || e.key === "Spacebar") &&
+        target instanceof Element &&
+        target.closest("[role=dialog], [data-stack-entry]") !== null
+      ) {
+        return;
+      }
+
       const {
         gameState,
         waitingFor,
         dispatch,
-        undo,
-        stateHistory,
         gameMode,
         manaPaymentShortcutActions,
         adapter,
@@ -150,14 +157,12 @@ export function useKeyboardShortcuts({
         case "z":
         case "Z":
           // Only plain Z (no Ctrl/Cmd modifier to avoid conflict with browser undo).
-          // Suppressed in multiplayer — the store's undo() already returns
-          // early in that mode, but gating the shortcut here also avoids
-          // swallowing the keystroke.
+          // Suppressed in multiplayer: undoLastAction() already does nothing
+          // in that mode, but gating the shortcut here also avoids swallowing
+          // the keystroke.
           if (!e.ctrlKey && !e.metaKey && !isAuthorityRemote(gameMode)) {
             e.preventDefault();
-            if (stateHistory.length > 0) {
-              undo();
-            }
+            void undoLastAction();
           }
           break;
 

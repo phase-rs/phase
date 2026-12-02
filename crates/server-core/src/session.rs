@@ -1520,6 +1520,13 @@ impl GameSession {
         // persist rewrites. `from_persisted` puts them back.
         let mut captured = self.state.clone();
         let deck_pools = std::mem::take(&mut captured.deck_pools);
+        if !self.game_started {
+            // Persist the resolved seat's display choice even when its provenance names
+            // a starter deck. The live player receives the choice when the game starts.
+            for (player, deck) in captured.players.iter_mut().zip(&self.decks) {
+                player.set_setup_sleeve(deck.as_ref().and_then(|deck| deck.sleeve));
+            }
+        }
 
         PersistedSession {
             game_code: self.game_code.clone(),
@@ -1674,7 +1681,10 @@ impl GameSession {
                         // a seat with nothing tying it to the vanished name.
                         DeckChoice::Named(name) => {
                             match crate::starter_decks::find_starter_deck(name) {
-                                Some(data) => data,
+                                Some(mut data) => {
+                                    data.sleeve = state.players.get(seat).and_then(|player| *player.sleeve.get());
+                                    data
+                                }
                                 None => {
                                     warn!(
                                         seat,
@@ -3018,7 +3028,7 @@ mod tests {
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::game::zones::{add_to_zone, remove_from_zone};
-    use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
+    use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetRef};
     use engine::types::actions::{
         DebugCardCreationKind, MulliganChoice, PrecastCopyShortcutResponse,
         ResolveAllConsentDecision, ResolveAllScope,
@@ -3154,6 +3164,7 @@ mod tests {
                     is_oathbreaker: false,
                     deck_copy_limit: None,
                     deck_size_override: None,
+                    pregame_color_choice: None,
                     metadata: Default::default(),
                     rarities: Default::default(),
                     attraction_lights: vec![],
@@ -3269,6 +3280,168 @@ mod tests {
         assert!(result.is_ok());
         let (token2, _state) = result.unwrap();
         assert_eq!(token2.len(), 32);
+    }
+
+    #[test]
+    fn native_session_delivers_assigned_basic_art_on_play_and_reconnect() {
+        use engine::types::actions::MulliganChoice;
+        use engine::types::card_type::{CoreType, Supertype};
+        use engine::types::{phase::Phase, zones::Zone};
+        use serde_json::{json, to_value};
+
+        let mut face = make_deck().main_deck.remove(0).card;
+        face.card_type.supertypes = vec![Supertype::Basic];
+        assert!(face.card_type.core_types.contains(&CoreType::Land));
+        face.scryfall_oracle_id = Some("b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6".into());
+        let mut forest = to_value(face).unwrap();
+        forest["legalities"] = json!({"standard": "legal"});
+        let db =
+            Arc::new(CardDatabase::from_json_str(&json!({"forest": forest}).to_string()).unwrap());
+        let (mut manager, code) = seated_room(&db, &name_deck("Forest", 60));
+
+        let (guest_token, id, card_id, expected) = {
+            let mut session = manager.try_session(&code).unwrap();
+            session.start_game(&db).expect("both decks start");
+            let tokens = session.player_tokens.clone();
+            let WaitingFor::ChooseStartingPlayer { player, .. } = session.state.waiting_for else {
+                panic!("expected starting-player choice");
+            };
+            session
+                .handle_action(
+                    &tokens[usize::from(player.0)],
+                    GameAction::ChooseStartingPlayer {
+                        player: PlayerId(0),
+                    },
+                )
+                .unwrap();
+            assert!(matches!(
+                session.state.waiting_for,
+                WaitingFor::MulliganDecision { .. }
+            ));
+            let id = *session.state.players[0].hand.front().expect("opening hand");
+            let key = id.0.to_string();
+            let card_id = session.state.objects[&id].card_id;
+            let owner = to_value(filter_state_for_player(&session.state, PlayerId(0))).unwrap();
+            let guest = to_value(filter_state_for_player(&session.state, PlayerId(1))).unwrap();
+            let private = &guest["objects"][&key];
+            assert!(private.is_object());
+            assert_eq!(owner["objects"][&key]["name"], "Forest");
+            assert_eq!(owner["objects"][&key]["card_id"], card_id.0);
+            let printing = &owner["objects"][&key]["printing"];
+            let collector = printing["collector_number"]
+                .as_str()
+                .expect("assigned collector");
+            assert!(matches!(collector, "272" | "273"));
+            let expected = json!({
+                "set_code": "m21", "collector_number": collector, "automatic_art_catalog_version": 1
+            });
+            for field in ["printing", "base_printing"] {
+                assert_eq!(owner["objects"][&key][field], expected);
+                assert!(private.get(field).is_none());
+            }
+            for token in &tokens {
+                session
+                    .handle_action(
+                        token,
+                        GameAction::MulliganDecision {
+                            choice: MulliganChoice::Keep,
+                        },
+                    )
+                    .unwrap();
+            }
+            for _ in 0..8 {
+                if session.state.phase == Phase::PreCombatMain {
+                    break;
+                }
+                let WaitingFor::Priority { player } = session.state.waiting_for else {
+                    panic!("expected priority on the way to main phase");
+                };
+                session
+                    .handle_action(&tokens[usize::from(player.0)], GameAction::PassPriority)
+                    .unwrap();
+            }
+            let (broadcast, ..) = session
+                .handle_action(
+                    &tokens[0],
+                    GameAction::PlayLand {
+                        object_id: id,
+                        card_id,
+                    },
+                )
+                .expect("host plays the stamped land");
+            assert_eq!(broadcast.objects[&id].zone, Zone::Battlefield);
+            for seat in [PlayerId(0), PlayerId(1)] {
+                let wire = to_value(filter_state_for_player(&broadcast, seat)).unwrap();
+                let public = &wire["objects"][&key];
+                assert_eq!(public["name"], "Forest");
+                assert_eq!(public["card_id"], card_id.0);
+                for field in ["printing", "base_printing"] {
+                    assert_eq!(public[field], expected);
+                }
+            }
+            session.mark_disconnected(PlayerId(1));
+            (tokens[1].clone(), id, card_id, expected)
+        };
+        manager.record_disconnect(&code, PlayerId(1), std::time::Instant::now());
+        let restored = handle_reconnect(&mut manager, &code, &guest_token).expect("guest rejoins");
+        assert_eq!(restored.objects[&id].zone, Zone::Battlefield);
+        let wire = to_value(restored).unwrap();
+        let public = &wire["objects"][id.0.to_string()];
+        assert_eq!(public["name"], "Forest");
+        assert_eq!(public["card_id"], card_id.0);
+        for field in ["printing", "base_printing"] {
+            assert_eq!(public[field], expected);
+        }
+    }
+
+    #[test]
+    fn native_session_serializes_marked_art_only_for_disclosed_faces() {
+        use engine::game::zones::create_object;
+        use engine::types::{display_only::DisplayOnly, identifiers::CardId, zones::Zone};
+
+        let mut mgr = SessionManager::new();
+        let (code, host_token) = mgr.create_game(make_deck(), None);
+        let (guest_token, _) = join_game(&mut mgr, &code, make_deck(), None).unwrap();
+        let marked = serde_json::json!({
+            "set_code":"m21","collector_number":"272","automatic_art_catalog_version":1
+        });
+        let [public, hand, foretold] = {
+            let mut session = mgr.try_session(&code).unwrap();
+            [Zone::Battlefield, Zone::Hand, Zone::Exile].map(|zone| {
+                let id = create_object(
+                    &mut session.state,
+                    CardId(271),
+                    PlayerId(0),
+                    "Forest".into(),
+                    zone,
+                );
+                let object = session.state.objects.get_mut(&id).unwrap();
+                if zone == Zone::Exile {
+                    object.face_down = true;
+                    object.foretold = true;
+                }
+                let printing = serde_json::from_value(marked.clone()).unwrap();
+                object.printing = DisplayOnly::new(Some(std::sync::Arc::new(printing)));
+                object.base_printing = object.printing.clone();
+                id
+            })
+        };
+        for (token, sees_hand) in [(&host_token, true), (&guest_token, false)] {
+            let state = handle_reconnect(&mut mgr, &code, token).unwrap();
+            let wire = serde_json::to_value(state).unwrap();
+            for carrier in ["printing", "base_printing"] {
+                assert_eq!(wire["objects"][public.0.to_string()][carrier], marked);
+                for id in [hand, foretold] {
+                    let private = &wire["objects"][id.0.to_string()];
+                    assert!(private.is_object());
+                    if sees_hand {
+                        assert_eq!(private[carrier], marked);
+                    } else {
+                        assert!(private.get(carrier).is_none());
+                    }
+                }
+            }
+        }
     }
 
     /// `GameState::new` leaves `interaction_session_id` as `None`, and while it is
@@ -3700,40 +3873,39 @@ mod tests {
     ///
     /// REVERT-FAIL: change either provenance site (create_game_n_players or
     /// rebuild_pregame_state) back to a raw `state.match_config = …` assignment that
-    /// drops the `loop_detection` projection ⇒ the corresponding `is_on()` flips.
+    /// drops the `loop_detection` projection ⇒ the corresponding assertion flips. The config
+    /// is a legacy `On` save, which loads as `Interactive`.
     #[test]
     fn loop_detection_config_persists_across_bo3_rebuild() {
         use engine::types::game_state::LoopDetectionMode;
-        use engine::types::match_config::MatchType;
 
+        let config: MatchConfig =
+            serde_json::from_str(r#"{"match_type":"Bo3","loop_detection":{"type":"On"}}"#)
+                .expect("a legacy On config must still load");
         let mut mgr = SessionManager::new();
         let (code, _) = mgr
-            .create_game_n_players(
-                make_deck(),
-                None,
-                "Host".to_string(),
-                None,
-                2,
-                MatchConfig {
-                    match_type: MatchType::Bo3,
-                    loop_detection: LoopDetectionMode::On,
-                },
-                None,
-            )
+            .create_game_n_players(make_deck(), None, "Host".to_string(), None, 2, config, None)
             .expect("supported format config");
 
         // Game 1: the creation site projects the opt-in onto the runtime flag.
-        assert!(
-            mgr.try_session(&code).unwrap().state.loop_detection.is_on(),
+        assert_eq!(
+            mgr.try_session(&code).unwrap().state.loop_detection,
+            LoopDetectionMode::Interactive,
             "the MatchConfig opt-in must enable the detector at game-1 creation"
         );
 
         // Between-games rebuild (game 2): the immutable config is re-read, so the
         // detector stays consistent across the whole Bo3 match.
         mgr.try_session(&code).unwrap().rebuild_pregame_state(2);
-        assert!(
-            mgr.try_session(&code).unwrap().state.loop_detection.is_on(),
+        let state = &mgr.try_session(&code).unwrap().state;
+        assert_eq!(
+            state.loop_detection,
+            LoopDetectionMode::Interactive,
             "the Bo3 between-games rebuild must re-derive the detector from the immutable MatchConfig"
+        );
+        assert_eq!(
+            serde_json::to_value(state.match_config).unwrap()["loop_detection"]["type"],
+            "Interactive"
         );
     }
 
@@ -5530,15 +5702,15 @@ mod tests {
 
     /// CR 104.3a: "A player who concedes leaves the game immediately." The
     /// concession commits at the engine's action boundary; when its follow-up
-    /// auto-pass resolves an unrepresentable life gain, that follow-up is
+    /// auto-pass resolves an unrepresentable energy gain, that follow-up is
     /// discarded and the session still publishes the departure and its events.
     /// The next ordinary action starts without any concession state and is
-    /// rejected by the same failing tail.
+    /// rejected by the same failing tail. The stack entry is built in code: no
+    /// printed card's ability only gives energy from a hand-placed stack entry;
+    /// the nearest printed card is Fabrication Module ("{4}, {T}: You get
+    /// {E}.").
     #[test]
     fn a_concession_with_a_failing_follow_up_is_published_by_the_session() {
-        use engine::types::ability::{QuantityExpr, TargetFilter};
-        use engine::types::game_state::{AutoPassMode, StackEntry, StackEntryKind};
-
         let mut mgr = SessionManager::new();
         let (code, token0) = mgr
             .create_game_n_players(
@@ -5568,7 +5740,7 @@ mod tests {
                 .expect("another seat");
             state.waiting_for = WaitingFor::Priority { player: holder };
             state.priority_player = holder;
-            state.players[usize::from(holder.0)].life = i32::MAX - 1;
+            state.players[usize::from(holder.0)].energy = u32::MAX - 1;
             state.stack = vec![StackEntry {
                 id: ObjectId(9_001),
                 source_id: ObjectId(9_001),
@@ -5576,9 +5748,8 @@ mod tests {
                 kind: StackEntryKind::ActivatedAbility {
                     source_id: ObjectId(9_001),
                     ability: Box::new(ResolvedAbility::new(
-                        Effect::GainLife {
+                        Effect::GainEnergy {
                             amount: QuantityExpr::Fixed { value: 2 },
-                            player: TargetFilter::Controller,
                         },
                         vec![],
                         ObjectId(9_001),
@@ -5632,8 +5803,8 @@ mod tests {
                 "the failed tail is discarded whole"
             );
             assert_eq!(
-                session.state.players[usize::from(holder.0)].life,
-                i32::MAX - 1
+                session.state.players[usize::from(holder.0)].energy,
+                u32::MAX - 1
             );
         }
 
@@ -9224,6 +9395,83 @@ mod tests {
         (mgr, code, token0, token1)
     }
 
+    #[test]
+    fn library_top_arrangement_session_authorizes_only_the_current_decision_controller() {
+        use engine::types::game_state::LibraryTopSet;
+        use engine::types::interaction::{
+            InteractionLibraryTopArrangement, InteractionOpportunityResponse, InteractionResponse,
+            InteractionResponseSpec, InteractionSubmission,
+        };
+
+        let db = lands_db();
+        let (mgr, code) = seated_room(&db, &name_deck("Forest", 40));
+        let mut session = mgr.try_session(&code).unwrap();
+        session.start_game(&db).expect("the decked room starts");
+        let chooser = PlayerId(0);
+        let holder = PlayerId(1);
+        let holder_token = session.player_tokens[usize::from(holder.0)].clone();
+        let cards: Vec<_> = session
+            .state
+            .library_of(holder)
+            .iter()
+            .take(2)
+            .copied()
+            .collect();
+        assert_eq!(cards.len(), 2, "the started holder has two cards to offer");
+        session.state.active_player = chooser;
+        session.state.turn_decision_controller = None;
+        session.state.waiting_for = WaitingFor::LibraryTopArrangement {
+            chooser,
+            sets: vec![LibraryTopSet {
+                holder,
+                cards: cards.clone(),
+            }],
+        };
+        let authority = session.state.interaction_session_id.clone().unwrap();
+        bind_interaction_authority(&mut session.state, authority).unwrap();
+        let chooser_view = derive_viewer_interaction(
+            &session.state,
+            &filter_state_for_player(&session.state, chooser),
+            chooser,
+        );
+        assert!(chooser_view.can_submit);
+        let [opportunity] = chooser_view.opportunities.as_slice() else {
+            panic!("the chooser must receive exactly one arrangement opportunity");
+        };
+        assert!(matches!(
+            &opportunity.response,
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::LibraryTopArrangement { sets, .. },
+                ..
+            } if sets.len() == 1
+                && sets[0].holder == holder.0
+                && sets[0].cards.iter().copied().eq(cards.iter().map(|id| id.0))
+        ));
+        let answer = InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::LibraryTopArrangement {
+                arrangements: vec![InteractionLibraryTopArrangement {
+                    holder: holder.0,
+                    top: vec![cards[1].0],
+                    bottom: vec![cards[0].0],
+                }],
+            },
+        };
+
+        let error = session
+            .handle_interaction(&holder_token, answer.clone())
+            .expect_err("the holder cannot answer for the chooser");
+        assert_eq!(error, "You are not authorized to answer that interaction.");
+        assert_eq!(session.state.library_of(holder).front(), Some(&cards[0]));
+        session.state.turn_decision_controller = Some(holder);
+        session
+            .handle_interaction(&holder_token, answer.clone())
+            .unwrap();
+        assert_eq!(session.state.library_of(holder).front(), Some(&cards[1]));
+        assert_eq!(session.state.library_of(holder).back(), Some(&cards[0]));
+        assert!(session.handle_interaction(&holder_token, answer).is_err());
+    }
+
     /// The multi-authority hostile fixture: two seats, both legitimately
     /// authenticated, one capability. Seat B holding a *valid* token for the
     /// same game must not be able to spend seat A's `interaction_id`.
@@ -9931,7 +10179,7 @@ mod tests {
             entries: vec![StackResolutionEntryFence::capture(entry)],
             cursor: 0,
             representatives: BTreeSet::from([PlayerId(0), ai_player]),
-            verified_pass_representatives: BTreeSet::new(),
+            verified_pass_owners: BTreeSet::new(),
             budget: StackResolutionBudget::Unlimited,
             policy: StackResolutionPolicy::Committed,
             auto_pass_overlay: StackResolutionAutoPassOverlay {
@@ -10295,10 +10543,8 @@ mod tests {
         DeckChoice::DeckList(Box::new(name_deck(name, count)))
     }
 
-    /// Stands in for `phase-server`'s `ServerDeckResolver`. A `DeckList` maps
-    /// to its own names; the starter table's decks are not in these fixture
-    /// databases, and these rows assert what the session RECORDS as the
-    /// choice, not what the resolver produced from it.
+    /// Uses the real conversion for submitted lists. Starter and random decks
+    /// use Forest because the fixture databases don't include the starter table.
     struct NameListResolver;
 
     impl seat_reducer::types::DeckResolver for NameListResolver {
@@ -10306,13 +10552,14 @@ mod tests {
             &self,
             choice: &DeckChoice,
         ) -> Result<engine::game::deck_loading::PlayerDeckList, String> {
-            let main_deck = match choice {
-                DeckChoice::DeckList(data) => data.main_deck.clone(),
-                DeckChoice::Named(_) | DeckChoice::Random => vec!["Forest".to_string()],
-            };
-            Ok(engine::game::deck_loading::PlayerDeckList {
-                main_deck,
-                ..Default::default()
+            Ok(match choice {
+                DeckChoice::DeckList(data) => (**data).clone().into(),
+                DeckChoice::Named(_) | DeckChoice::Random => {
+                    engine::game::deck_loading::PlayerDeckList {
+                        main_deck: vec!["Forest".to_string()],
+                        ..Default::default()
+                    }
+                }
             })
         }
     }
@@ -10395,10 +10642,7 @@ mod tests {
             section: DeckSection::MainDeck,
             name: "Forest".to_string(),
             count: 1,
-            printing: CardPrinting {
-                set_code: "lea".to_string(),
-                collector_number: "294".to_string(),
-            },
+            printing: CardPrinting::owner("lea", "294"),
         }];
 
         let resolver = ConvertingResolver;
@@ -10637,6 +10881,15 @@ mod tests {
             )
             .expect("commander supports four seats");
         let db = lands_db();
+        let sleeve = Some(engine::types::sleeve::SleeveRef::Pattern {
+            pattern: engine::types::sleeve::SleevePattern::Slash,
+            color: engine::types::sleeve::SleeveColor::from_rgb(0x763137),
+        });
+        let decorated_choice = {
+            let mut data = name_deck("Forest", 1);
+            data.sleeve = sleeve;
+            DeckChoice::DeckList(Box::new(data))
+        };
         // The removed seat must itself be an AI: the reducer only reports a
         // seat in `removed_ai` when it was one, and that list is the input to
         // the cleanup pass that renumbering can put out of step. Removing a
@@ -10648,12 +10901,17 @@ mod tests {
             &db,
             seat_ai_at(1, list_choice("Mountain", 1)),
         );
-        run_seat_mutation(
+        let DeckChoice::DeckList(human_deck) = &decorated_choice else {
+            unreachable!()
+        };
+        join_game_with_name(
             &mut mgr,
             &code,
-            &db,
-            seat_ai_at(2, list_choice("Forest", 1)),
-        );
+            crate::resolve_deck(&db, &ComboTable::default(), human_deck).unwrap(),
+            Some(decorated_choice.clone()),
+            "Guest".to_owned(),
+        )
+        .unwrap();
         run_seat_mutation(
             &mut mgr,
             &code,
@@ -10668,13 +10926,21 @@ mod tests {
         for (seat, name) in [(1usize, "Forest"), (2usize, "Mountain")] {
             assert_eq!(
                 session.deck_choices[seat],
-                Some(list_choice(name, 1)),
+                Some(if seat == 1 {
+                    decorated_choice.clone()
+                } else {
+                    list_choice(name, 1)
+                }),
                 "seat {seat} choice"
             );
             assert_eq!(
                 main_deck_names(session.decks[seat].as_ref().expect("seat has a deck")),
                 vec![name.to_string()],
                 "seat {seat} resolved deck"
+            );
+            assert_eq!(
+                session.decks[seat].as_ref().unwrap().sleeve,
+                if seat == 1 { sleeve } else { None }
             );
         }
     }
@@ -11054,6 +11320,249 @@ mod tests {
         let mut mgr = SessionManager::new();
         let code = seat_room_in(&mut mgr, db, data);
         (mgr, code)
+    }
+
+    #[test]
+    fn ai_sleeve_survives_install_start_and_restore() {
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        // Both are explicit wire lists: one pinned to a saved deck, and one
+        // produced by a catalog draw, which omits the sleeve at submission.
+        for sleeve in [
+            Some(SleeveRef::Pattern {
+                pattern: SleevePattern::Slash,
+                color: SleeveColor::from_rgb(0x763137),
+            }),
+            None,
+        ] {
+            assert_ai_sleeve_across_session_lifecycle(sleeve);
+        }
+    }
+
+    fn assert_ai_sleeve_across_session_lifecycle(
+        bot_sleeve: Option<engine::types::sleeve::SleeveRef>,
+    ) {
+        use crate::protocol::ClientMessage;
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        use serde_json::json;
+
+        let db = lands_db();
+        let human_sleeve = Some(SleeveRef::Pattern {
+            pattern: SleevePattern::Panel,
+            color: SleeveColor::from_rgb(0x171e2a),
+        });
+        let mut bot_deck = json!({"main_deck": vec!["Mountain"; 60]});
+        if let Some(sleeve) = bot_sleeve {
+            bot_deck["sleeve"] = json!(sleeve);
+        }
+        let frame: ClientMessage = serde_json::from_value(json!({
+            "type": "CreateGameWithSettings",
+            "data": {
+                "deck": {"main_deck": vec!["Forest"; 60], "sleeve": human_sleeve},
+                "display_name": "Host",
+                "public": false,
+                "ai_seats": [{
+                    "seatIndex": 1, "difficulty": "Easy",
+                    "deck": {"type": "DeckList", "data": bot_deck}
+                }]
+            }
+        }))
+        .unwrap();
+        let ClientMessage::CreateGameWithSettings { deck, ai_seats, .. } = frame else {
+            unreachable!()
+        };
+        let choice = ai_seats[0].deck.clone().unwrap();
+        let DeckChoice::DeckList(bot) = &choice else {
+            unreachable!()
+        };
+        assert_eq!(bot.sleeve, bot_sleeve);
+
+        for hosting in [HostingMode::Shared, HostingMode::SingleUser] {
+            let mut manager = match hosting {
+                HostingMode::Shared => SessionManager::new(),
+                HostingMode::SingleUser => SessionManager::single_user(Duration::from_secs(60)),
+            };
+            let code = host_room_in(&mut manager, &db, &deck);
+            let pending = if hosting == HostingMode::Shared {
+                let mut session = manager.try_session(&code).unwrap();
+                session.seat_ai(AiSeatSetup {
+                    seat_index: 1,
+                    difficulty: AiDifficulty::Easy,
+                    choice: choice.clone(),
+                    resolved: crate::resolve_deck(&db, &ComboTable::default(), bot).unwrap(),
+                });
+                assert_eq!(session.decks[1].as_ref().unwrap().sleeve, bot_sleeve);
+                round_trip_through_disk(&session, &db)
+            } else {
+                run_seat_mutation(&mut manager, &code, &db, seat_ai_at(1, choice.clone()));
+                let session = manager.try_session(&code).unwrap();
+                assert_eq!(session.decks[1].as_ref().unwrap().sleeve, bot_sleeve);
+                round_trip_through_disk(&session, &db)
+            };
+            manager.restore_session(pending);
+            let mut pending = manager.try_session(&code).unwrap();
+            assert_eq!(pending.hosting(), hosting);
+            assert_eq!(pending.decks[0].as_ref().unwrap().sleeve, human_sleeve);
+            assert_eq!(pending.decks[1].as_ref().unwrap().sleeve, bot_sleeve);
+            pending.start_game(&db).unwrap();
+            let restored = round_trip_through_disk(&pending, &db);
+            for session in [&*pending, &restored] {
+                let viewer = filter_state_for_player(&session.state, PlayerId(0));
+                assert_eq!(*viewer.players[0].sleeve.get(), human_sleeve);
+                assert_eq!(*viewer.players[1].sleeve.get(), bot_sleeve);
+            }
+        }
+    }
+
+    #[test]
+    fn native_guest_sleeve_admission_projects_on_start_and_reconnect() {
+        use crate::protocol::ClientMessage;
+        use serde_json::{json, Value};
+
+        let db = lands_db();
+        for (sleeve, expected_design) in [
+            (
+                Some(json!({"type": "Pattern", "pattern": "Slash", "color": "#763137"})),
+                Some("Slash"),
+            ),
+            (None, None),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Future", "color": "#171e2a"})),
+                None,
+            ),
+            (
+                Some(json!({"type": "Pattern", "pattern": 7, "color": "#171e2a"})),
+                None,
+            ),
+        ] {
+            let mut manager = SessionManager::single_user(Duration::from_secs(60));
+            let code = host_room_in(&mut manager, &db, &name_deck("Forest", 60));
+            let mut deck = json!({"main_deck": vec!["Mountain"; 60]});
+            if let Some(sleeve) = sleeve {
+                deck["sleeve"] = sleeve;
+            }
+            // Native P2P guests attach through the same Full JoinGameWithPassword decoder and
+            // session methods as other WebSocket clients.
+            let message = serde_json::from_value::<ClientMessage>(json!({
+                "type": "JoinGameWithPassword",
+                "data": {"game_code": code, "deck": deck, "display_name": "Guest"}
+            }));
+            let ClientMessage::JoinGameWithPassword {
+                game_code,
+                deck,
+                display_name,
+                ..
+            } = message.unwrap()
+            else {
+                unreachable!()
+            };
+            let (guest_token, _) = join_game_with_name(
+                &mut manager,
+                &game_code,
+                crate::resolve_deck(&db, &ComboTable::default(), &deck).unwrap(),
+                Some(DeckChoice::DeckList(Box::new(deck))),
+                display_name,
+            )
+            .unwrap();
+
+            let assert_projection = |view: &GameState| {
+                let wire = serde_json::to_value(view).unwrap();
+                assert_eq!(
+                    wire["players"][1]["sleeve"]["pattern"].as_str(),
+                    expected_design
+                );
+                let object = view.players[1].hand.front().expect("opening hand");
+                assert_eq!(
+                    wire["card_back_seats"][object.0.to_string()],
+                    expected_design.map_or(Value::Null, |_| json!(1))
+                );
+            };
+            {
+                let mut session = manager.try_session(&code).unwrap();
+                session.start_game(&db).unwrap();
+                let setup = filter_state_for_player(&session.state, PlayerId(1));
+                let setup = serde_json::to_value(setup).unwrap();
+                assert_eq!(
+                    setup["players"][1]["sleeve"]["pattern"].as_str(),
+                    expected_design
+                );
+                let WaitingFor::ChooseStartingPlayer { player, .. } = session.state.waiting_for
+                else {
+                    panic!("expected starting-player choice");
+                };
+                let token = session.player_tokens[usize::from(player.0)].clone();
+                session
+                    .handle_action(
+                        &token,
+                        GameAction::ChooseStartingPlayer {
+                            player: PlayerId(0),
+                        },
+                    )
+                    .unwrap();
+                assert_projection(&filter_state_for_player(&session.state, PlayerId(0)));
+                assert_projection(&filter_state_for_player(&session.state, PlayerId(1)));
+            }
+            handle_disconnect(&mut manager, &code, PlayerId(1));
+            assert_projection(&handle_reconnect(&mut manager, &code, &guest_token).unwrap());
+        }
+    }
+
+    #[test]
+    fn ws_create_and_join_sleeves_survive_pending_and_started_restore() {
+        use crate::protocol::ClientMessage;
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        use serde_json::json;
+
+        let db = lands_db();
+        for (design, expected) in [
+            (
+                Some("Panel"),
+                Some(SleeveRef::Pattern {
+                    pattern: SleevePattern::Panel,
+                    color: SleeveColor::from_rgb(0x171e2a),
+                }),
+            ),
+            (None, None),
+            (Some("Future"), None),
+        ] {
+            let mut data = json!({"main_deck": vec!["Forest"; 60]});
+            if let Some(design) = design {
+                data["sleeve"] = json!({"type": "Pattern", "pattern": design, "color": "#171e2a"});
+            }
+            let host: ClientMessage = serde_json::from_value(json!({
+                "type": "CreateGame", "data": {"deck": data}
+            }))
+            .unwrap();
+            let ClientMessage::CreateGame { deck } = host else {
+                unreachable!()
+            };
+            let (mut manager, code) = hosted_room(&db, &deck);
+            let guest: ClientMessage = serde_json::from_value(json!({
+                "type": "JoinGame", "data": {"game_code": code, "deck": data}
+            }))
+            .unwrap();
+            let ClientMessage::JoinGame { game_code, deck } = guest else {
+                unreachable!()
+            };
+            join_game_with_name(
+                &mut manager,
+                &game_code,
+                crate::resolve_deck(&db, &ComboTable::default(), &deck).unwrap(),
+                Some(DeckChoice::DeckList(Box::new(deck))),
+                "Guest".to_owned(),
+            )
+            .unwrap();
+
+            let mut pending = round_trip_through_disk(&manager.try_session(&code).unwrap(), &db);
+            pending.start_game(&db).unwrap();
+            let restored = round_trip_through_disk(&pending, &db);
+            for session in [&pending, &restored] {
+                assert_eq!(*session.state.players[0].sleeve.get(), expected);
+                assert_eq!(*session.state.players[1].sleeve.get(), expected);
+                let viewer = filter_state_for_player(&session.state, PlayerId(0));
+                assert_eq!(*viewer.players[1].sleeve.get(), expected);
+            }
+        }
     }
 
     /// CR 103.1: `GameSession::start_game` rolls the contest on an OS-random seed
@@ -11469,27 +11978,35 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_named_seat_resolves_to_its_starter_deck() {
-        let starter = crate::starter_decks::find_starter_deck("Red Deck Wins")
+    fn a_restored_named_seat_resolves_to_its_starter_deck_and_keeps_its_sleeve() {
+        let mut starter = crate::starter_decks::find_starter_deck("Red Deck Wins")
             .expect("the starter table names this deck");
+        starter.sleeve = Some(engine::types::sleeve::SleeveRef::Pattern {
+            pattern: engine::types::sleeve::SleevePattern::Panel,
+            color: engine::types::sleeve::SleeveColor::from_rgb(0x171e2a),
+        });
         let mut names = starter.main_deck.clone();
         names.push("Forest".to_string());
         let db = db_with_names(&names);
-        let data = name_deck("Forest", 40);
-        let (mut mgr, code) = hosted_room(&db, &data);
-        install_ai_seat(
-            &mut mgr,
-            &code,
-            &db,
-            AiDifficulty::Easy,
-            DeckChoice::Named("Red Deck Wins".to_string()),
-            &starter,
-        );
+        let mut mgr = SessionManager::new();
+        let (code, _) = mgr
+            .create_game_n_players(
+                crate::resolve_deck(&db, &ComboTable::default(), &starter).unwrap(),
+                Some(DeckChoice::Named("Red Deck Wins".to_string())),
+                "Host".to_string(),
+                None,
+                2,
+                MatchConfig::default(),
+                None,
+            )
+            .unwrap();
 
         let restored = round_trip_through_disk(&mgr.try_session(&code).unwrap(), &db);
 
+        let restored_deck = restored.decks[0].as_ref().expect("named seat restored");
+        assert_eq!(restored_deck.sleeve, starter.sleeve);
         assert_eq!(
-            main_deck_names(restored.decks[1].as_ref().expect("named seat restored")),
+            main_deck_names(restored_deck),
             main_deck_names(&crate::resolve_deck(&db, &ComboTable::default(), &starter).unwrap(),)
         );
     }
@@ -11905,6 +12422,396 @@ mod tests {
                 ),
                 "{ai_opts} Opts: the AI left the mulligan"
             );
+        }
+    }
+
+    /// PR #10440 B2: an old save (no `dealt_damage_kinds`, the OLD
+    /// `Unrecognized` Ruric static) restored through
+    /// `GameSession::from_persisted`. Rows i, ii, iii, ix and x of the shared
+    /// recipe (the engine file `tests/integration/ruric_thar_magecrusher_hexproof.rs`
+    /// holds the real-combat rows); the latch recovery is the engine's
+    /// `prepare_for_restore` authority, shared with engine-wasm.
+    mod ruric_legacy_restore {
+        use super::*;
+        use engine::database::mtgjson::AtomicCard;
+        use engine::database::synthesis::build_oracle_face;
+        use engine::game::keywords::has_hexproof;
+        use engine::game::layers::flush_layers;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::{
+            ContinuousModification, DamageKindFilter, StaticCondition, StaticDefinition, TargetRef,
+        };
+        use engine::types::card::PrintedCardRef;
+        use engine::types::game_state::{DamageRecord, PersistedGameState};
+        use engine::types::keywords::Keyword;
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+        use serde_json::{json, Map, Value};
+
+        /// Verbatim Oracle text of Ruric Thar, Magecrusher.
+        const RURIC_ORACLE_TEXT: &str = "This spell can't be countered.\nReach, vigilance, trample\nRuric Thar has hexproof as long as they haven't dealt combat damage yet. (They can't be the target of spells or abilities your opponents control.)";
+        const RURIC_NAME: &str = "Ruric Thar, Magecrusher";
+        const RURIC_ORACLE_ID: &str = "ruric-thar-test-oracle";
+        /// The condition the pre-PR parser wrote for Ruric's hexproof static.
+        const OLD_RURIC_CONDITION_TEXT: &str = "they haven't dealt combat damage yet";
+
+        fn current_ruric_condition() -> StaticCondition {
+            StaticCondition::Not {
+                condition: Box::new(StaticCondition::SourceHasDealtDamage {
+                    kind: DamageKindFilter::CombatOnly,
+                }),
+            }
+        }
+
+        fn hexproof_conditions<'a>(
+            defs: impl IntoIterator<Item = &'a StaticDefinition>,
+        ) -> Vec<Option<StaticCondition>> {
+            defs.into_iter()
+                .filter(|def| {
+                    def.modifications.iter().any(|m| {
+                        matches!(
+                            m,
+                            ContinuousModification::AddKeyword {
+                                keyword: Keyword::Hexproof
+                            }
+                        )
+                    })
+                })
+                .map(|def| def.condition.clone())
+                .collect()
+        }
+
+        /// F1: one-face database whose Ruric face comes from the real card-data
+        /// pipeline (`build_oracle_face`), with the current-static face guard.
+        fn ruric_face_db() -> CardDatabase {
+            let atomic: AtomicCard = serde_json::from_value(json!({
+                "name": RURIC_NAME,
+                "manaCost": "{5}{G}{G}",
+                "colors": ["G"],
+                "colorIdentity": ["G"],
+                "power": "7",
+                "toughness": "7",
+                "text": RURIC_ORACLE_TEXT,
+                "layout": "normal",
+                "type": "Legendary Creature — Ogre Warrior",
+                "types": ["Creature"],
+                "subtypes": ["Ogre", "Warrior"],
+                "supertypes": ["Legendary"],
+                "keywords": ["Reach", "Trample", "Vigilance"],
+                "manaValue": 7.0,
+                "identifiers": {
+                    "scryfallOracleId": RURIC_ORACLE_ID,
+                    "scryfallId": "ruric-thar-test-face"
+                }
+            }))
+            .expect("MTGJSON-shaped Ruric deserializes");
+            let face = build_oracle_face(&atomic, Some(RURIC_ORACLE_ID.to_string()));
+            assert_eq!(
+                hexproof_conditions(&face.static_abilities),
+                vec![Some(current_ruric_condition())],
+                "face guard: the parser emits the current Ruric static"
+            );
+            let face_json = serde_json::to_value(&face).expect("CardFace serializes");
+            assert!(!face_json.to_string().contains("\"Unrecognized\""));
+            let mut export = Map::new();
+            export.insert(face.name.to_lowercase(), face_json);
+            CardDatabase::from_json_str(&Value::Object(export).to_string())
+                .expect("one-face export parses")
+        }
+
+        /// F3: rewrite the object's hexproof static in both static lists to the
+        /// OLD `Unrecognized` condition; returns the patch count.
+        fn patch_old_static(value: &mut Value, id: ObjectId) -> usize {
+            match value {
+                Value::Object(map) => {
+                    let mut patched = 0;
+                    if map.get("id") == Some(&json!(id)) && map.contains_key("static_definitions") {
+                        for key in ["static_definitions", "base_static_definitions"] {
+                            if let Some(Value::Array(defs)) = map.get_mut(key) {
+                                for def in defs.iter_mut() {
+                                    let gated = def.get("condition").is_some_and(|c| {
+                                        c.to_string().contains("SourceHasDealtDamage")
+                                    });
+                                    if gated {
+                                        def["condition"] = json!({
+                                            "type": "Unrecognized",
+                                            "text": OLD_RURIC_CONDITION_TEXT
+                                        });
+                                        patched += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for child in map.values_mut() {
+                        patched += patch_old_static(child, id);
+                    }
+                    patched
+                }
+                Value::Array(items) => items
+                    .iter_mut()
+                    .map(|item| patch_old_static(item, id))
+                    .sum(),
+                _ => 0,
+            }
+        }
+
+        /// Remove `source_incarnation` from every damage record of `source` (a
+        /// save written before that field existed).
+        fn strip_record_incarnation(value: &mut Value, source: ObjectId) -> usize {
+            match value {
+                Value::Object(map) => {
+                    let mut removed = 0;
+                    if let Some(Value::Array(records)) = map.get_mut("damage_dealt_this_turn") {
+                        for record in records.iter_mut() {
+                            if record.get("source_id") == Some(&json!(source)) {
+                                if let Some(record) = record.as_object_mut() {
+                                    removed +=
+                                        usize::from(record.remove("source_incarnation").is_some());
+                                }
+                            }
+                        }
+                    }
+                    for child in map.values_mut() {
+                        removed += strip_record_incarnation(child, source);
+                    }
+                    removed
+                }
+                Value::Array(items) => items
+                    .iter_mut()
+                    .map(|item| strip_record_incarnation(item, source))
+                    .sum(),
+                _ => 0,
+            }
+        }
+
+        /// Damage history installed by typed mutation, exactly what an old build
+        /// wrote (the latch is left empty). The record shape is pinned against
+        /// real combat by the engine guard test
+        /// `s_guard_adapter_record_shape_matches_real_combat_record`.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum History {
+            /// Row x control: no damage history.
+            None,
+            /// Rows i and x: combat damage this turn, entered a previous turn.
+            SameTurnCombat,
+            /// Row iii: an Any-set entry from an earlier turn, no record.
+            PreviousTurn,
+            /// Row ii: entered this turn, one trusted noncombat record.
+            SameTurnNoncombatEntrant,
+            /// Row ix: row ii with the record's `source_incarnation` key removed.
+            PreFieldNoncombatEntrant,
+        }
+
+        const HISTORIES: [History; 5] = [
+            History::None,
+            History::SameTurnCombat,
+            History::PreviousTurn,
+            History::SameTurnNoncombatEntrant,
+            History::PreFieldNoncombatEntrant,
+        ];
+
+        impl History {
+            /// `None`: the save cannot prove its combat history and Ruric\'s static
+            /// reads it, so the restore is refused (CR 120.2a + CR 120.2b).
+            /// (combat latch, noncombat latch, hexproof) after restore.
+            fn expected(self) -> Option<(bool, bool, bool)> {
+                match self {
+                    History::None => Some((false, false, true)),
+                    History::SameTurnCombat => Some((true, false, false)),
+                    // Unprovable earlier history is refused, never attributed to a kind.
+                    History::PreviousTurn => None,
+                    History::SameTurnNoncombatEntrant => Some((false, true, true)),
+                    // An incarnation-less record is not trusted: refused.
+                    History::PreFieldNoncombatEntrant => None,
+                }
+            }
+        }
+
+        /// F2 + F3: a printed Ruric (`add_real_card`, carrying `printed_ref`) with
+        /// `history`, captured, then rewritten into an old save (no latch key, the
+        /// OLD `Unrecognized` static in both lists). Returns the pre-save state,
+        /// Ruric and the old-format JSON.
+        fn old_save(db: &CardDatabase, history: History) -> (GameState, ObjectId, Value) {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let ruric = scenario.add_real_card(P0, RURIC_NAME, Zone::Battlefield, db);
+            let mut state = scenario.build().state().clone();
+            assert_eq!(
+                state.objects[&ruric].printed_ref,
+                Some(PrintedCardRef {
+                    oracle_id: RURIC_ORACLE_ID.to_string(),
+                    face_name: RURIC_NAME.to_string(),
+                })
+            );
+            assert_eq!(
+                hexproof_conditions(state.objects[&ruric].static_definitions.0.iter()),
+                vec![Some(current_ruric_condition())]
+            );
+            let incarnation = state.objects[&ruric].incarnation;
+            let turn = state.turn_number;
+            if matches!(
+                history,
+                History::SameTurnNoncombatEntrant | History::PreFieldNoncombatEntrant
+            ) {
+                state
+                    .objects
+                    .get_mut(&ruric)
+                    .unwrap()
+                    .entered_battlefield_turn = Some(turn);
+            }
+            let record = |is_combat: bool| -> DamageRecord {
+                serde_json::from_value(json!({
+                    "source_id": ruric,
+                    "source_controller": P0,
+                    "target": TargetRef::Player(P1),
+                    "amount": 7,
+                    "is_combat": is_combat,
+                    "source_incarnation": incarnation,
+                }))
+                .expect("old-format damage record decodes")
+            };
+            match history {
+                History::None => {}
+                History::SameTurnCombat => {
+                    state.objects_that_dealt_damage.insert(ruric);
+                    state.damage_dealt_this_turn.push_back(record(true));
+                }
+                History::PreviousTurn => {
+                    state.objects_that_dealt_damage.insert(ruric);
+                }
+                History::SameTurnNoncombatEntrant | History::PreFieldNoncombatEntrant => {
+                    state.objects_that_dealt_damage.insert(ruric);
+                    state.damage_dealt_this_turn.push_back(record(false));
+                }
+            }
+            state.layers_dirty.mark_full();
+            flush_layers(&mut state);
+            let obj = &state.objects[&ruric];
+            assert!(
+                obj.dealt_damage_kinds.is_empty(),
+                "an old build wrote no latch"
+            );
+            if matches!(
+                history,
+                History::SameTurnNoncombatEntrant | History::PreFieldNoncombatEntrant
+            ) {
+                assert_eq!(obj.entered_battlefield_turn, Some(state.turn_number));
+                assert_eq!(
+                    state.damage_dealt_this_turn[0].source_incarnation,
+                    Some(obj.incarnation)
+                );
+            } else {
+                assert_ne!(obj.entered_battlefield_turn, Some(state.turn_number));
+            }
+            // The unmigrated live reading: an empty latch leaves the current
+            // static TRUE, so a FALSE after restore comes from the recovery.
+            assert!(
+                has_hexproof(obj),
+                "pre-save: the empty latch reads as hexproof"
+            );
+
+            let mut json = serde_json::to_value(PersistedGameState::capture(state.clone()))
+                .expect("persisted state serializes");
+            assert!(
+                !json.to_string().contains("dealt_damage_kinds"),
+                "old format: the empty latch is elided, no latch key is saved"
+            );
+            assert_eq!(
+                patch_old_static(&mut json, ruric),
+                2,
+                "both static lists patched"
+            );
+            let saved = json.to_string();
+            assert!(
+                !saved.contains("SourceHasDealtDamage"),
+                "only the old static is saved"
+            );
+            assert!(saved.contains(OLD_RURIC_CONDITION_TEXT));
+            assert!(saved.contains("printed_ref"));
+            if history == History::PreFieldNoncombatEntrant {
+                assert_eq!(strip_record_incarnation(&mut json, ruric), 1);
+            }
+            (state, ruric, json)
+        }
+
+        /// The restored-state assertions shared by every adapter row.
+        fn assert_restored(
+            history: History,
+            pre: &GameState,
+            restored: &GameState,
+            ruric: ObjectId,
+        ) {
+            let obj = &restored.objects[&ruric];
+            assert_eq!(
+                hexproof_conditions(obj.static_definitions.0.iter()),
+                vec![Some(current_ruric_condition())],
+                "{history:?}: reapply replaced the saved Unrecognized static"
+            );
+            assert_eq!(
+                hexproof_conditions(obj.base_static_definitions.iter()),
+                vec![Some(current_ruric_condition())],
+                "{history:?}"
+            );
+            assert_eq!(
+                restored.objects_that_dealt_damage.contains(&ruric),
+                pre.objects_that_dealt_damage.contains(&ruric),
+                "{history:?}: the Any-set entry survives restore"
+            );
+            assert_eq!(
+                restored.damage_dealt_this_turn.len(),
+                pre.damage_dealt_this_turn.len(),
+                "{history:?}: the records survive restore"
+            );
+            if history == History::PreFieldNoncombatEntrant {
+                assert!(restored.damage_dealt_this_turn[0]
+                    .source_incarnation
+                    .is_none());
+                assert!(!restored.damage_dealt_this_turn[0].is_combat);
+            }
+            assert!(
+                !restored.layers_dirty.is_dirty(),
+                "{history:?}: the restore finalized with layers flushed"
+            );
+            let latch = &obj.dealt_damage_kinds;
+            assert_eq!(
+                (
+                    latch.has(DamageKindFilter::CombatOnly),
+                    latch.has(DamageKindFilter::NoncombatOnly),
+                    has_hexproof(obj),
+                ),
+                history
+                    .expected()
+                    .expect("a restored history has expectations"),
+                "{history:?}: (combat latch, noncombat latch, hexproof)"
+            );
+        }
+
+        #[test]
+        fn from_persisted_recovers_old_save_damage_kinds() {
+            let db = Arc::new(ruric_face_db());
+            for history in HISTORIES {
+                let (mgr, code, _token0, _token1) = setup_two_player_game();
+                let mut persisted = mgr.try_session(&code).unwrap().to_persisted();
+                let (pre, ruric, json) = old_save(&db, history);
+                persisted.state = serde_json::from_value::<PersistedGameState>(json)
+                    .expect("old-format persisted state decodes");
+                let result = GameSession::from_persisted(persisted, &db, &ComboTable::default());
+                if history.expected().is_none() {
+                    let error = result.err().unwrap_or_else(|| {
+                        panic!("{history:?}: an ambiguous save must be refused")
+                    });
+                    assert!(
+                        error.to_string().contains("ambiguous"),
+                        "{history:?}: refused for the ambiguity, got: {error}"
+                    );
+                    continue;
+                }
+                let restored =
+                    result.unwrap_or_else(|error| panic!("{history:?}: restore failed: {error}"));
+                assert_restored(history, &pre, &restored.state, ruric);
+            }
         }
     }
 }

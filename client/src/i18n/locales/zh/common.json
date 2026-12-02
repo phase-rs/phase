@@ -72,7 +72,7 @@
   },
   "comboDetector": {
     "label": "组合技检测器（实验性）",
-    "title": "检测无限循环：自动结束强制循环并显示 ∞ 资源（默认关闭）",
+    "title": "检测无限循环：自动结束强制循环，为玩家可控的循环提供捷径，并显示 ∞ 资源（默认关闭）",
     "off": "关闭",
     "interactive": "交互式"
   },
@@ -132,6 +132,8 @@
     "waiting": "等待中…",
     "seatLabel": "座位 {{id}}",
     "addAi": "添加 AI",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "移除",
     "human": "真人",
     "kick": "移出",
@@ -457,5 +459,66 @@
   },
   "savedDeckChanged": {
     "description": "此套牌在你的操作执行前发生了变化，因此未做任何更改。请检查该套牌并重试。"
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "重命名{{name}}",
+    "custom": "自定义图片 {{number}}",
+    "library": "自定义卡套",
+    "uploadImages": "在设置 → 数据中上传自定义图片",
+    "manageImages": "在设置 → 数据中管理自定义图片",
+    "delete": "删除",
+    "deleteNamed": "删除{{name}}",
+    "deleteTitle": "删除自定义卡套？",
+    "deleteMessage": "要从此设备删除这张图片吗？",
+    "deleteUsed": "{{uses}}正在使用这张图片。受影响的选项将改用其他卡背。",
+    "upload": "上传牌套图片",
+    "saving": "正在保存牌套…",
+    "errors": {
+      "secureContext": "自定义卡套需要安全连接（HTTPS 或 localhost）。",
+      "limit": "最多可保存 3 张自定义图片。请先删除一张再添加。",
+      "type": "请选择 PNG、JPEG 或 WebP 图片。",
+      "size": "请选择不超过 5 MB 的图片。",
+      "dimensions": "请选择宽和高均不超过 4096 像素的图片。",
+      "decode": "无法读取此图片或将其转换为 WebP。",
+      "storage": "无法在此设备上保存牌套。"
+    },
+    "title": "卡套",
+    "deck": "牌组卡套",
+    "profile": "个人资料卡套",
+    "inherit": "使用个人资料默认值",
+    "default": "默认卡背",
+    "showOpponents": "显示对手的卡套",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "板岩",
+      "coral": "珊瑚",
+      "lagoon": "潟湖",
+      "moss": "苔藓",
+      "dune": "沙丘",
+      "frost": "霜",
+      "orbit": "轨道",
+      "lattice": "格纹"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

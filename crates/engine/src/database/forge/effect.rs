@@ -1,3 +1,4 @@
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     CardSelectionMode, ControllerRef, Effect, EffectScope, LibraryPosition, ManaContribution,
     ManaProduction, PtValue, QuantityExpr, TapStateChange, TargetFilter, TypedFilter,
@@ -140,7 +141,9 @@ fn resolve_defined(params: &ForgeParams) -> TargetFilter {
         Some("TriggeredCardController") | Some("TriggeredPlayer") => TargetFilter::TriggeringPlayer,
         Some("Enchanted") | Some("EnchantedController") => TargetFilter::AttachedTo,
         Some("ParentTarget") => TargetFilter::ParentTarget,
-        Some("DefendingPlayer") => TargetFilter::DefendingPlayer,
+        Some("DefendingPlayer") => TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        },
         Some(_) => TargetFilter::Controller, // Unknown → default to controller
     }
 }
@@ -322,6 +325,8 @@ fn translate_token(
         supertypes: Vec::new(),
         static_abilities: Vec::new(),
         enter_with_counters: Vec::new(),
+        enters_blocking: None,
+        additional_members: Vec::new(),
     })
 }
 
@@ -487,7 +492,7 @@ fn translate_sacrifice(params: &ForgeParams) -> Result<Effect, ForgeTranslateErr
         .unwrap_or(TargetFilter::Any);
     Ok(Effect::Sacrifice {
         target,
-        count: crate::types::ability::QuantityExpr::Fixed { value: 1 },
+        count: crate::types::ability::QuantityExpr::Fixed { value: 1 }.into(),
         min_count: 0,
     })
 }

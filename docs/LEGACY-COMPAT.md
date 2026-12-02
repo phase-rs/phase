@@ -24,7 +24,61 @@ Each entry MUST include:
 
 ## Active shims
 
-_(none)_
+Fixed Blight counts retain their canonical numeric representation in card data
+and checkpoints. An announced Blight X uses a tagged count with an explicit
+maximum expression. A checkpoint containing a numeric Blight count resumes
+with that fixed amount. Fresh Oracle parsing supplies bounded X to newly
+created card definitions.
+
+### `LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4`
+
+- **Covers** saved Conspire offers and tap selections recorded under the generic `Other` payment origin. Restore recognizes the exact Conspire cost and gives it a separate payment record before the cast resumes.
+- **Added in** 0.134.0.
+- **Removal trigger** the compile-time tripwire fires after 0.148.x.
+- **Source** `crates/engine/src/game/casting_costs.rs:2812`.
+
+### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`
+
+- **Grep token:** `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`
+- **Covers:** the unit `TriggerCause::ControlledCreatureDealtDamage` (Wayta,
+  Trainer Prodigy's doubler cause) written before the "creature you control"
+  doubler causes were parameterized into `TriggerCause::ControlledCreature {
+  event: ControlledCreatureEvent }`. `TriggerCauseWire` (the
+  `#[serde(from)]` deserialize mirror of `TriggerCause`) maps it to
+  `ControlledCreature { event: DealtDamage }`, so persisted games and older
+  card exports still load.
+- **Added in:** 0.126.0.
+- **Removal trigger:** the tripwire fails to compile once the workspace
+  version exceeds 0.140.x. Remove the legacy arm (or the whole
+  `TriggerCauseWire` mirror and `#[serde(from)]`) and the tripwire.
+- **Source:** `crates/phase-ast/src/types/statics.rs:870`
+  (`_LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`).
+
+### `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4`
+
+- **Covers:** the pre-`TurnWindow` serialized `QuantityRef` shapes: the unit tag
+  `SpellsCastLastTurn` (read as `SpellsCast { scope: All, filter: None, window: LastTurn }`
+  by `quantity_ref_from_value`, at all ten serialized `QuantityRef` positions), and the
+  `SpellsCastThisTurn` / `LifeLostThisTurn` tags (serde aliases onto `SpellsCast` / `LifeLost`,
+  `window` defaulting to `ThisTurn`). Separately, a saved `GameState` carrying a nonzero
+  table-wide `spells_cast_last_turn` is refused at restore (`GameStateDecode`,
+  `LEGACY_SPELLS_CAST_LAST_TURN_ERROR`): the per-player split of that turn cannot be recovered.
+- **Added in:** 0.127.
+- **Removal trigger:** the tripwire const fails the build once the workspace minor version passes 0.140.
+- **Source:** `crates/phase-ast/src/types/ability.rs` (`_LEGACY_SPELLS_CAST_LAST_TURN_2026Q4`).
+
+### `LEGACY_TAP_COUNT_X_2026Q4`
+
+- **Covers:** numeric and tagged tap counts of `u32::MAX` in activated
+  ability definitions and resolution `PayCost` effects. The owning field
+  determines whether the checkpoint or card definition reads an announced X
+  or a resolution selection. Existing numeric fixed counts still decode as
+  fixed counts through the `count` alias.
+- **Added in:** 0.135.0.
+- **Removal trigger:** the compile-time check fails after 0.149.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs:22096`
+  (`_LEGACY_TAP_COUNT_X_2026Q4`). The checkpoint decoder checks the phase
+  and continuation before accepting a parked variable tap selection.
 
 ## Removed shims
 

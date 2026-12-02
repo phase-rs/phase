@@ -9,7 +9,8 @@ use engine::game::zones::{add_to_zone, remove_from_zone};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardPlayMode, CastFromZoneDriver, ControllerRef,
     Effect, FilterProp, ManaSpendPermission, MultiTargetSpec, PlayerFilter, QuantityExpr,
-    QuantityRef, ResolutionCastWindow, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    QuantityRef, ResolutionCastPool, ResolutionCastWindow, TargetFilter, TargetRef, TypeFilter,
+    TypedFilter,
 };
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::card::CardFace;
@@ -41,7 +42,7 @@ discover-exile-le6|Exile|typed Not(Land)|resulting spell MV <= 6|Free/Auto|singl
 ripple-library|Library|printed-name equality plus typed Not(Land)|none|Free/Auto|single|ordinary
 target-free-any-origin|Hand,Exile,Graveyard,Library|Any exact target|none|Free/Auto|single|ordinary
 target-free-transformed-control|Exile|Any exact target|none|Free/Auto|single|cast_transformed
-target-alt-hand-2u|Hand|Any exact hand pick|none|AlternativeMana {2}{U}/Auto|single|ordinary
+target-alt-hand-2u|Hand|Any exact hand pick|none|Alternative {2}{U}/Auto|single|ordinary
 target-paid-normal|Hand,Exile,Graveyard,Library|typed Not(Land) exact target|none|FullCost normal/Manual|single|ordinary
 target-paid-any-type|Hand,Exile,Graveyard,Library|typed Not(Land) exact target|none|FullCost AnyTypeOrColor/Manual|single|ordinary
 window-hand-graveyard-is6|Hand,Graveyard|Or(Instant,Sorcery)|remaining total MV 6|Free/Auto|empty;2|ordinary
@@ -852,6 +853,7 @@ fn source_effect(profile: Profile) -> Effect {
             None,
             CastFromZoneDriver::ResolutionWindow {
                 bounds: ResolutionCastWindow {
+                    pool: ResolutionCastPool::CurrentResolution,
                     max_casts: Some(2),
                     max_total_mv: None,
                 },
@@ -2687,6 +2689,7 @@ mod tests {
                 delayed_trigger_receipts: Vec::new(),
                 indicated_action: None,
             },
+            alternative_cost: None,
         };
         let positive = vec![
             CastOfferKind::Adventure {

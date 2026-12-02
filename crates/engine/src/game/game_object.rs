@@ -9,9 +9,10 @@ use crate::types::ability::{
     AbilityProvenance, AdditionalCost, AdditionalCostInstancePayment, AdditionalCostOrigin,
     BasicLandType, CastTimingPermission, CastVariantPaid, CastingPermission, CastingRestriction,
     CharacteristicSetRef, ChosenAttribute, ChosenSubtypeKind, CostPaidObjectSnapshot,
-    ExiledSpellRider, ModalChoice, ReplacementDefinition, SeatDirection, SolveCondition,
-    SpellCastingOption, StaticDefinition, TriggerBaseSetInstanceRef, TriggerDefinition,
-    TriggerDefinitionOccurrenceRef, TriggerEntry, TriggerOccurrenceState, TriggerPrintedOrigin,
+    DamageKindFilter, ExiledSpellRider, ModalChoice, ReplacementDefinition, SeatDirection,
+    SolveCondition, SpellCastingOption, StaticDefinition, TriggerBaseSetInstanceRef,
+    TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerEntry, TriggerOccurrenceState,
+    TriggerPrintedOrigin,
 };
 use crate::types::card::{
     LayoutKind, PrintedCardRef, PrintedLoyalty, Rarity, TokenArtDescriptor, TokenImageRef,
@@ -446,6 +447,36 @@ pub struct LinkedAbilitySource {
     pub characteristic_set: CharacteristicSetRef,
 }
 
+/// CR 607.1 + CR 607.5 + CR 613.1f: known provenance of a linked exile.
+/// `Granted` is foreign to every characteristic pair and is never mirrored
+/// to an emblem. The grant's effect identity is not tracked (CR 607.5), and this
+/// implementation does not model the printed self-grant exception of CR 607.1a. A tracked exile from a runtime
+/// slot classified as granted (such as equip or cycling) also records `Granted`.
+///
+/// `PartialEq`/`Eq` exist only because the containing link types derive `Eq`;
+/// two `Granted` suppliers are equal but don't establish a strict pair.
+/// Use [`ExileSupplier::pairs_with`] for strict pairing. Latched and LKI
+/// trigger reads apply a separate compatibility fallback
+/// (`pair_compatible` in `game/players.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum ExileSupplier {
+    Paired(LinkedAbilitySource),
+    Granted,
+}
+
+impl ExileSupplier {
+    /// CR 607.1 + CR 607.5: strict pairing requires the same characteristic pair.
+    pub(crate) fn pairs_with(self, reader: Self) -> bool {
+        use ExileSupplier::{Granted, Paired};
+
+        match (self, reader) {
+            (Paired(supplier), Paired(reader)) => supplier == reader,
+            (Granted, Paired(_) | Granted) | (Paired(_), Granted) => false,
+        }
+    }
+}
+
 /// CR 702.16p: Start-time attachment exemption captured for one continuous
 /// protection modification and host (see [`ProtectionStartKey`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -735,6 +766,62 @@ pub fn token_art_derivation_count() -> usize {
     TOKEN_ART_DERIVATION_COUNT.with(std::cell::Cell::get)
 }
 
+/// CR 120.2a / CR 120.2b: which kinds of damage this permanent has dealt since
+/// it entered the battlefield (CR 400.7). Two monotone latches (a source can
+/// have dealt both); `DamageKindFilter::Any` is their union. Written only by the
+/// damage-history authority (`emit_damage_dealt_and_record`, shared by the
+/// synchronous, replacement-resumed, post-loss and combat-remnant paths) for
+/// battlefield sources, on a nonzero amount actually dealt (CR 120.8); cleared
+/// only by `GameObject::retire_dealt_damage_kinds`, which
+/// `GameObject::reset_for_battlefield_exit` calls and which
+/// `zones::retire_damage_history_on_zone_change` (the state-level owner, live
+/// cleanup and zone-command replay) also calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DealtDamageKinds {
+    #[serde(default, skip_serializing_if = "is_false")]
+    combat: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    noncombat: bool,
+}
+
+impl DealtDamageKinds {
+    /// True when no damage of either kind has been recorded.
+    pub fn is_empty(&self) -> bool {
+        !self.combat && !self.noncombat
+    }
+
+    /// Records one nonzero damage event of the given kind (CR 120.2a combat /
+    /// CR 120.2b noncombat). Returns true when this changed the latch state.
+    pub(crate) fn record(&mut self, is_combat: bool) -> bool {
+        let slot = if is_combat {
+            &mut self.combat
+        } else {
+            &mut self.noncombat
+        };
+        !std::mem::replace(slot, true)
+    }
+
+    /// True when `record(is_combat)` would change the latch state (the kind's
+    /// slot is not yet set). Lets the damage-history authority skip a mutable
+    /// borrow — and the copy-on-write unshare it implies — on a repeat hit.
+    pub(crate) fn would_record(&self, is_combat: bool) -> bool {
+        if is_combat {
+            !self.combat
+        } else {
+            !self.noncombat
+        }
+    }
+
+    /// True when damage of the selected `kind` has been recorded.
+    pub fn has(&self, kind: DamageKindFilter) -> bool {
+        match kind {
+            DamageKindFilter::Any => !self.is_empty(),
+            DamageKindFilter::CombatOnly => self.combat,
+            DamageKindFilter::NoncombatOnly => self.noncombat,
+        }
+    }
+}
+
 /// CR 601.2a + CR 400.1: the zone a cast starts from, together with that
 /// zone's owner. Each player has their own library, hand and graveyard
 /// (CR 400.1), and an object there is in its owner's zone (CR 400.3), so an
@@ -755,7 +842,7 @@ impl CastOrigin {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameObject {
     pub id: ObjectId,
     pub card_id: CardId,
@@ -824,6 +911,17 @@ pub struct GameObject {
     // Combat
     pub damage_marked: u32,
     pub dealt_deathtouch_damage: bool,
+    /// CR 120.2a / CR 120.2b + CR 400.7: kinds of damage this permanent has
+    /// dealt since entering the battlefield. Backs
+    /// `StaticCondition::SourceHasDealtDamage { kind: CombatOnly | NoncombatOnly }`
+    /// ("has hexproof as long as they haven't dealt combat damage yet"); the
+    /// `Any` kind reads `GameState::objects_that_dealt_damage`, written together
+    /// with this field. Both are retired on a battlefield departure by
+    /// `zones::retire_damage_history_on_zone_change` (live and replay); the
+    /// latch reset itself is `GameObject::retire_dealt_damage_kinds`. Absent
+    /// from the wire while empty.
+    #[serde(default, skip_serializing_if = "DealtDamageKinds::is_empty")]
+    pub dealt_damage_kinds: DealtDamageKinds,
 
     // Attachments
     /// CR 303.4 + CR 301.5: Host this attachment is attached to.
@@ -1831,7 +1929,7 @@ pub struct GameObject {
     /// CR 611.2f: Spell keywords effective AT CAST TIME (printed + statically /
     /// transiently granted), snapshotted during `finalize_cast` BEFORE
     /// `record_spell_cast_from_zone` increments the turn's spell history. Cast-time
-    /// "first qualifying spell each turn" grants (a `SpellsCastThisTurn == 0`-gated
+    /// "first qualifying spell each turn" grants (a `SpellsCast == 0`-gated
     /// `CastWithKeyword` static) must attach to THIS spell at the moment it is put
     /// on the stack; re-querying the grant in `process_triggers` (post-record)
     /// would see the spell already counted and wrongly drop the grant. Consumed by
@@ -1942,7 +2040,7 @@ pub struct GameObject {
     pub phase_status: PhaseStatus,
 
     /// CR 106.1b + CR 602.2b (issue #6504): Mana type(s) spent to pay this
-    /// object's own activated-ability mana cost, stamped by
+    /// object's own activated-ability mana cost, and each unit's source, stamped by
     /// `pay_ability_mana_cost_with_choices_excluding_and_parent` at
     /// activation-time payment. PURELY A BRIDGE: `push_ability_entry` (the
     /// single authority where an activated ability reaches the stack)
@@ -1957,15 +2055,18 @@ pub struct GameObject {
     /// stack cannot corrupt what that earlier instance observed. Always
     /// empty except transiently between the payment stamp and the very next
     /// `push_ability_entry` call for the same source.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mana_spent_to_activate: Vec<ManaType>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::ability::ActivationManaSpend::is_empty"
+    )]
+    pub mana_spent_to_activate: crate::types::ability::ActivationManaSpend,
 }
 
 /// CR 104.4b compile-time totality guard for `objects_content_eq`/`object_content_eq`
-/// (types/game_state.rs). `GameObject` deliberately
-/// does NOT derive `PartialEq` (constant-depth loop detection must omit `timestamp`
-/// / `incarnation`), so the row comparator is hand-rolled and needs this no-`..`
-/// destructure: adding a field breaks the build until it is classified into a
+/// (types/game_state.rs). Exact `PartialEq` also compares timestamps and
+/// incarnations for scratch-cache reuse. Constant-depth loop detection must
+/// omit those axes, so its row comparator remains hand-rolled and needs this
+/// no-`..` destructure: adding a field breaks the build until it is classified into a
 /// bucket (compared / omitted-safe-by-write-site / immutable / projected). Fail-
 /// closed — a new per-object accumulator cannot silently escape the partition.
 #[cfg(test)]
@@ -1990,6 +2091,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         cast_face_committed: _,
         damage_marked: _,
         dealt_deathtouch_damage: _,
+        dealt_damage_kinds: _,
         attached_to: _,
         attachments: _,
         paired_with: _,
@@ -2424,7 +2526,7 @@ impl GameObject {
             "base must never hold a `Resolution`-origin replacement: the CR 613.1 \
              carry-over would then re-add it every pass, duplicating the effect"
         );
-        def.origin = crate::types::ability::ReplacementOrigin::Resolution;
+        def.origin = crate::types::ability::DefinitionOrigin::Resolution;
         self.replacement_definitions.push(def);
     }
 
@@ -2941,12 +3043,29 @@ impl GameObject {
     /// (`ManaColor::ALL`) so the result is deterministic and order-stable.
     pub fn effective_colors(&self) -> Vec<ManaColor> {
         match self.split_half_to_combine() {
-            Some(bf) => ManaColor::ALL
-                .into_iter()
-                .filter(|c| self.color.contains(c) || bf.color.contains(c))
-                .collect(),
+            Some(half) => self.combined_split_colors(half).collect(),
             None => self.color.clone(),
         }
+    }
+
+    pub(crate) fn with_effective_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
+        match self.split_half_to_combine() {
+            Some(bf) => {
+                let colors: smallvec::SmallVec<[ManaColor; 5]> =
+                    self.combined_split_colors(bf).collect();
+                read(&colors)
+            }
+            None => read(&self.color),
+        }
+    }
+
+    fn combined_split_colors<'a>(
+        &'a self,
+        half: &'a BackFaceData,
+    ) -> impl Iterator<Item = ManaColor> + 'a {
+        ManaColor::ALL
+            .into_iter()
+            .filter(move |color| self.color.contains(color) || half.color.contains(color))
     }
 
     /// The other Split half to combine when this object is being cast as a FUSED
@@ -3176,6 +3295,7 @@ impl GameObject {
                 additional_cost_payments: self.additional_cost_payments.clone(),
                 cast_cost_paid_object: self.cast_cost_paid_object.clone(),
                 granting_object: None,
+                subject_scope: crate::types::game_state::SubjectIncarnationScope::Live,
             }),
             power: self.power,
             toughness: self.toughness,
@@ -3195,6 +3315,7 @@ impl GameObject {
             mana_value: self.effective_mana_value(),
             controller: self.controller,
             owner: self.owner,
+            library_pile_seat: Default::default(),
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: self.owner,
                 controller: self.controller,
@@ -3215,6 +3336,7 @@ impl GameObject {
             block_pairs: Vec::new(),
             co_departed: Vec::new(),
             co_entered: Vec::new(),
+            instruction_lead: None,
             attached_to: self.attached_to,
             // CR 400.7: filled in by `move_to_zone` from the live object AFTER the
             // battlefield-entry incarnation bump; `None` here (pre-entry snapshot).
@@ -3356,6 +3478,7 @@ impl GameObject {
             cast_face_committed: false,
             damage_marked: 0,
             dealt_deathtouch_damage: false,
+            dealt_damage_kinds: DealtDamageKinds::default(),
             attached_to: None,
             attachments: Vec::new(),
             protection_start_snapshots: HashMap::new(),
@@ -3522,7 +3645,7 @@ impl GameObject {
             phyrexian_life_paid: 0,
             mana_spent_source_snapshots: Vec::new(),
             phase_status: PhaseStatus::PhasedIn,
-            mana_spent_to_activate: Vec::new(),
+            mana_spent_to_activate: crate::types::ability::ActivationManaSpend::default(),
         }
     }
 
@@ -3573,6 +3696,10 @@ impl GameObject {
             // object is still in its public zone, so `self.prepared` is
             // authoritative.
             was_prepared: self.prepared.is_some(),
+            // CR 701.54b: the designation lives in game state, which this
+            // object-only snapshot cannot read; the protection matcher reads a
+            // departed source's exit snapshot (`zones::capture_exit_lki`), not this.
+            ring_bearer_of: None,
             // Empty by construction, NOT by choice: classifying an attachment as
             // Aura/Equipment requires looking each attached object up in `GameState`
             // (see `zones::capture_attachment_snapshot`), and this method has only
@@ -3582,6 +3709,11 @@ impl GameObject {
             // snapshots that use this method never ask an attachment predicate, so an
             // empty set here is the same fail-closed answer they got before.
             attachments: Vec::new(),
+            // Empty by construction, NOT by choice: CR 106.7 needs `&GameState`
+            // (e.g. a Reflecting Pool's could-produce set reads the lands its
+            // controller controls). State-aware captures fill it via
+            // `mana_sources::snapshot_with_produceable_mana_types`.
+            produceable_mana_types: Vec::new(),
             // CR 608.2h: the trigger-time copy a latched source falls back to
             // when no exit record survives for its incarnation.
             intensity: self.intensity,
@@ -3683,6 +3815,7 @@ impl GameObject {
         AttackDeclarationRecord {
             object_id,
             incarnation: Some(self.incarnation),
+            ordinal_this_turn: None,
             lki: self.snapshot_public_characteristics(),
             is_token: self.is_token,
             is_commander: self.is_commander,
@@ -4036,6 +4169,19 @@ impl GameObject {
         }
     }
 
+    /// CR 400.7 + CR 120.2a / CR 120.2b: retire this object's damage-kind
+    /// history; the old incarnation's damage belongs to it, and a new object
+    /// has dealt no damage of either kind. The single definition of the latch
+    /// reset: called by `reset_for_battlefield_exit` (live exit and the
+    /// prepared-copy strip) and by `zones::retire_damage_history_on_zone_change`
+    /// (live cleanup and zone-command replay). Returns true when the latch was
+    /// non-empty, i.e. when this call changed anything.
+    pub(crate) fn retire_dealt_damage_kinds(&mut self) -> bool {
+        let had_history = !self.dealt_damage_kinds.is_empty();
+        self.dealt_damage_kinds = DealtDamageKinds::default();
+        had_history
+    }
+
     /// CR 400.7: Clear battlefield-only designations when a permanent leaves the battlefield.
     /// Separate from entry reset because some state (counters, transform) is already handled
     /// by `apply_zone_exit_cleanup` in zones.rs.
@@ -4047,6 +4193,10 @@ impl GameObject {
         self.dealt_deathtouch_damage = false;
         // CR 701.37b: Monstrous designation clears when a permanent leaves the battlefield.
         self.monstrous = false;
+        // CR 400.7: the damage-kind history belongs to the old object; a
+        // re-entering permanent has dealt no damage of either kind
+        // (CR 120.2a / CR 120.2b).
+        self.retire_dealt_damage_kinds();
         // CR 701.64b: Harnessed designation clears when a permanent leaves the battlefield.
         self.harnessed = false;
         // CR 701.15a / CR 701.35a: Goad and detain are battlefield-only designations.
@@ -5159,6 +5309,62 @@ mod tests {
             obj.gift_recipient.is_none(),
             "gift_recipient must clear on battlefield exit (CR 400.7)"
         );
+    }
+
+    /// W6 - CR 400.7 + CR 120.2a / CR 120.2b: the damage-kind history belongs to
+    /// the old object; a battlefield exit clears both latches.
+    #[test]
+    fn reset_for_battlefield_exit_clears_dealt_damage_kinds() {
+        let mut obj = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Ruric Thar, Magecrusher".to_string(),
+            Zone::Battlefield,
+        );
+        assert!(obj.dealt_damage_kinds.record(true));
+        assert!(obj.dealt_damage_kinds.record(false));
+        // Reach-guard: both latches really set; a repeat records no change.
+        assert!(!obj.dealt_damage_kinds.record(true));
+        assert!(obj.dealt_damage_kinds.has(DamageKindFilter::CombatOnly));
+        assert!(obj.dealt_damage_kinds.has(DamageKindFilter::NoncombatOnly));
+
+        obj.reset_for_battlefield_exit();
+
+        assert!(obj.dealt_damage_kinds.is_empty());
+        assert!(!obj.dealt_damage_kinds.has(DamageKindFilter::Any));
+    }
+
+    /// W6 serde: an empty history emits no `dealt_damage_kinds` key (stubs and
+    /// untouched objects keep their wire shape), a populated one round-trips,
+    /// and JSON written before the field existed deserializes to empty.
+    #[test]
+    fn dealt_damage_kinds_wire_shape() {
+        let mut obj = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Ruric Thar, Magecrusher".to_string(),
+            Zone::Battlefield,
+        );
+        let empty = serde_json::to_value(&obj).unwrap();
+        assert!(
+            empty.get("dealt_damage_kinds").is_none(),
+            "default history must not be serialized: {empty}"
+        );
+        let legacy: GameObject = serde_json::from_value(empty).unwrap();
+        assert!(legacy.dealt_damage_kinds.is_empty());
+
+        obj.dealt_damage_kinds.record(true);
+        let populated = serde_json::to_value(&obj).unwrap();
+        assert_eq!(
+            populated.get("dealt_damage_kinds"),
+            Some(&serde_json::json!({"combat": true}))
+        );
+        let back: GameObject = serde_json::from_value(populated).unwrap();
+        assert_eq!(back.dealt_damage_kinds, obj.dealt_damage_kinds);
+        assert!(back.dealt_damage_kinds.has(DamageKindFilter::CombatOnly));
+        assert!(!back.dealt_damage_kinds.has(DamageKindFilter::NoncombatOnly));
     }
 
     /// CR 400.7d: Entry reset also clears Gift recipient so effect-driven puts
@@ -6407,7 +6613,7 @@ mod tests {
     #[test]
     fn reseed_carrying_resolution_effects_is_idempotent_across_baselines() {
         let mut carried = eot_shield();
-        carried.origin = crate::types::ability::ReplacementOrigin::Resolution;
+        carried.origin = crate::types::ability::DefinitionOrigin::Resolution;
         carried.is_consumed = true;
 
         let base_x: Arc<Vec<ReplacementDefinition>> = Arc::new(vec![ReplacementDefinition::new(

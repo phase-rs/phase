@@ -24,13 +24,15 @@ pub mod inbound_guard;
 pub mod lobby;
 pub mod protocol;
 pub mod reservation_auth;
+pub mod snapshot_codec;
 pub mod tournament;
 pub mod validation;
 
 pub use broker::{
     check_build_commit, lobby_frame_for_viewer, lobby_frame_json_for_viewer, lobby_row_visible_to,
-    row_delivery, Broker, BuildCommitCheck, ClientHelloInfo, ConnState, Outbound, ReapOutcome,
-    RowDelivery, RowDelta, MAX_LOBBY_ENTRIES,
+    row_delivery, Broker, BuildCommitCheck, ClientHelloInfo, ConnState, Handled, Outbound,
+    PersistedChange, ReapOutcome, RowDelivery, RowDelta, MAX_LOBBY_ENTRIES,
+    MAX_SNAPSHOT_ENCODED_BYTES, SNAPSHOT_STORAGE_KEY,
 };
 pub use directory::{
     compare_announcement_to_info, info_url, normalize_announced_url, score, validate_announcement,
@@ -62,10 +64,10 @@ pub use reservation_auth::{
 pub use tournament::{
     build_single_elimination_round, build_swiss_round, default_total_rounds, had_bye,
     had_short_pod, partition_round, prior_opponents, validate_match_result, BracketShape,
-    CreateTournamentRequest, MatchArity, PairingId, PairingOutcome, PodOutcome, RawScoringPolicy,
-    RoundPartition, ScoringPolicy, TiebreakOrder, Tiebreaks, TournamentExpiryEvent,
-    TournamentManager, TournamentMeta, TournamentPairing, TournamentPlayer, TournamentStanding,
-    TournamentStatus, IN_PROGRESS_ABANDON_SECS, REGISTRATION_TIMEOUT_SECS,
+    CreateTournamentRequest, HostablePairing, HostableSeat, MatchArity, PairingId, PairingOutcome,
+    PodOutcome, RawScoringPolicy, RoundPartition, ScoringPolicy, TiebreakOrder, Tiebreaks,
+    TournamentExpiryEvent, TournamentManager, TournamentMeta, TournamentPairing, TournamentPlayer,
+    TournamentStanding, TournamentStatus, IN_PROGRESS_ABANDON_SECS, REGISTRATION_TIMEOUT_SECS,
     SINGLE_ELIMINATION_MAX_PLAYERS, SINGLE_ELIMINATION_MIN_PLAYERS, TERMINAL_RETENTION_SECS,
 };
 pub use validation::validate_lobby_message;

@@ -1720,7 +1720,7 @@ fn a_repeated_draw_cost_on_an_empty_library_is_paid_then_loses() {
     );
     let lost = event_index(
         &result.events,
-        |event| matches!(event, GameEvent::PlayerLost { player_id } if *player_id == P0),
+        |event| matches!(event, GameEvent::PlayerLost { player_id, reasons: _ } if *player_id == P0),
     )
     .expect("CR 121.4: the player who drew from an empty library loses");
     assert!(paid < lost, "the payment completes before the loss");
@@ -1812,7 +1812,7 @@ fn declining_every_skip_offers_each_prompt_pays_then_loses() {
     .expect("the paid epilogue resolved the upkeep ability");
     let lost = event_index(
         &result.events,
-        |event| matches!(event, GameEvent::PlayerLost { player_id } if *player_id == P0),
+        |event| matches!(event, GameEvent::PlayerLost { player_id, reasons: _ } if *player_id == P0),
     )
     .expect("CR 121.4: P0 drew from an empty library and loses");
     assert!(paid < lost, "the payment completes before the loss");
@@ -4382,14 +4382,90 @@ fn a_mana_upkeep_keeps_its_mana_window() {
     assert_eq!(zone_of(&runner, remora), Zone::Battlefield);
 }
 
+/// Ashnod's Altar, verbatim Oracle text.
+const ASHNODS_ALTAR_ORACLE: &str = "Sacrifice a creature: Add {C}{C}.";
+
+/// CR 605.3a + CR 702.24a: Mystic Remora's "Cumulative upkeep {1}" asks for
+/// mana, so a mana ability with a sacrifice cost is admitted at its prompt:
+/// Ashnod's Altar ("Sacrifice a creature: Add {C}{C}.") is offered and
+/// activated, Grizzly Bears is sacrificed to it, and the {C}{C} it adds pays
+/// the upkeep. The control for the manaless-payment refusals of the same
+/// activation (`scoped_unless_payer_per_iteration.rs`).
+#[test]
+fn a_mana_upkeep_admits_a_sacrifice_mana_ability() {
+    let (mut runner, remora, (altar, bears)) = upkeep_board(
+        "Mystic Remora",
+        MYSTIC_REMORA_ORACLE,
+        0,
+        &STAGED_LIBRARY,
+        |scenario| {
+            let altar = scenario
+                .add_artifact_from_oracle(P0, "Ashnod's Altar", ASHNODS_ALTAR_ORACLE)
+                .id();
+            (altar, scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
+        },
+    );
+    advance_through_upkeep(&mut runner);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::UnlessPayment {
+                player: P0,
+                cost: AbilityCost::Mana { .. },
+                ..
+            }
+        ),
+        "reach guard: Mystic Remora's upkeep asks for mana: {:?}",
+        runner.state().waiting_for
+    );
+    let (flat, _, by_object) = engine::ai_support::legal_actions_full(runner.state());
+    assert!(
+        flat.iter()
+            .chain(by_object.values().flatten())
+            .any(|action| matches!(
+                action,
+                GameAction::ActivateAbility { source_id, .. } if *source_id == altar
+            )),
+        "Ashnod's Altar's mana ability is offered at a mana payment"
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("CR 605.3a: a mana ability may be activated when an effect asks for mana");
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards { cards: vec![bears] })
+            .expect("Grizzly Bears is sacrificed to the Altar");
+    }
+    assert_eq!(zone_of(&runner, bears), Zone::Graveyard);
+    assert_eq!(
+        runner.state().players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        2,
+        "the Altar added {{C}}{{C}}"
+    );
+    runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("the Altar's mana pays the upkeep");
+    assert_eq!(zone_of(&runner, remora), Zone::Battlefield);
+}
+
 /// CR 104.3a + CR 800.4a + CR 616.1: a concession whose reconciliation of the
 /// parked payment fails still stands, and leaves a game that can go on. P0's
 /// one upkeep draw is offered Words of Worship's shield and P1's Hullbreacher,
-/// with P0 one below the largest life total the engine holds. P1 concedes:
+/// with P0 one below the largest energy total the engine holds. P1 concedes:
 /// Hullbreacher is gone, the shield alone would apply, and its gain of 5
-/// cannot be represented. The payment is retired on the departed board: the
-/// departure is published once, the departed Hullbreacher is not offered, the
-/// board passes a checked save and restore, and the next action succeeds.
+/// energy cannot be represented. The payment is retired on the departed board:
+/// the departure is published once, the departed Hullbreacher is not offered,
+/// the board passes a checked save and restore, and the next action succeeds.
+/// The shield's gain is swapped in code from Words of Worship's 5 life to 5
+/// energy: no printed card replaces a draw with an energy or player-counter
+/// gain, and the test needs a substitute whose total the engine still refuses
+/// past its limit. Words of Worship is the nearest printed card.
 #[test]
 fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
     let (mut runner, vortex, words) = three_player_vortex_board(0, |scenario| {
@@ -4414,7 +4490,25 @@ fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
         })
         .expect("Words of Worship's ability is activated");
     runner.advance_until_stack_empty();
-    runner.state_mut().players[P0.0 as usize].life = i32::MAX - 1;
+    let state = runner.state_mut();
+    assert_eq!(
+        state.pending_damage_replacements.len(),
+        1,
+        "reach guard: Words of Worship installs one floating shield"
+    );
+    let id = state.pending_damage_replacements[0].runtime_execute.expect(
+        "reach guard: Words of Worship's shield carries its gain as a runtime continuation",
+    );
+    let index = usize::try_from(id.0).expect("the continuation index fits a usize");
+    let rider = state
+        .replacement_continuations
+        .get_mut(index)
+        .filter(|rider| matches!(rider.effect, Effect::GainLife { .. }))
+        .expect("reach guard: the shield replaces a draw with a life gain");
+    rider.effect = Effect::GainEnergy {
+        amount: QuantityExpr::Fixed { value: 5 },
+    };
+    state.players[P0.0 as usize].energy = u32::MAX - 1;
     advance_through_upkeep(&mut runner);
     assert_draw_cost_prompt(&runner, 1, 1);
     let before = ZoneSizes::of(&runner, P0);
@@ -4442,9 +4536,9 @@ fn a_concession_whose_payment_reconciliation_fails_retires_the_payment() {
     );
     let state = runner.state();
     assert_eq!(
-        state.players[P0.0 as usize].life,
-        i32::MAX - 1,
-        "no life changed"
+        state.players[P0.0 as usize].energy,
+        u32::MAX - 1,
+        "no energy changed"
     );
     assert_eq!(ZoneSizes::of(&runner, P0), before, "nothing was drawn");
     assert!(

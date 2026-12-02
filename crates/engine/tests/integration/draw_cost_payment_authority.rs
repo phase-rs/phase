@@ -27,11 +27,11 @@ use engine::types::game_state::{
     PersistedGameState, PersistedRestoreError, StackEntry, StackEntryKind, UnpaidCostRemainder,
     UnpaidCostSuffix, WaitingFor,
 };
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::proposed_event::ReplacementId;
+use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
@@ -1002,17 +1002,19 @@ fn accepting_a_parked_dredge_after_the_draw_becomes_impossible_declines_it() {
 
 /// CR 104.3a: a fallible payment recovery (an overflowing rider) must not undo
 /// the concession itself. The departure is published with its events and the
-/// next ordinary action starts from it. The rider's unrepresentable gain is
-/// recorded in the concession's own ingress window, so the payment is retired
-/// whole: neither its staged draw nor a skipped gain is published.
+/// next ordinary action starts from it. The rider's unrepresentable energy gain
+/// is recorded in the concession's own ingress window, so the payment is
+/// retired whole: neither its staged draw nor a skipped gain is published. The
+/// rider is built in code: no printed card pays a draw cost and then gives
+/// energy; the nearest printed card is Aether Hub ("When this land enters, you
+/// get {E} (an energy counter).").
 #[test]
 fn a_failed_payment_recovery_still_commits_the_concession() {
     let (mut runner, source) = concession_board();
     let mut root = ResolvedAbility::new(pay_cost(draw_legs(2)), vec![], source, P0);
     root.sub_ability = Some(Box::new(ResolvedAbility::new(
-        Effect::GainLife {
+        Effect::GainEnergy {
             amount: QuantityExpr::Fixed { value: 3 },
-            player: TargetFilter::Controller,
         },
         vec![],
         source,
@@ -1020,7 +1022,7 @@ fn a_failed_payment_recovery_still_commits_the_concession() {
     )));
     let (hand_before, _) = hand_and_library(&runner, P0);
     let state = runner.state_mut();
-    state.players[P0.0 as usize].life = i32::MAX;
+    state.players[P0.0 as usize].energy = u32::MAX;
     resolve_ability_chain(state, &root, &mut Vec::new(), 0).expect("the staged payment resolves");
     assert!(is_dredge_prompt_for_p0(state));
     apply(state, P0, GameAction::ChooseReplacement { index: 1 })
@@ -1050,8 +1052,8 @@ fn a_failed_payment_recovery_still_commits_the_concession() {
         state.waiting_for
     );
     assert_eq!(
-        runner.life(P0),
-        i32::MAX,
+        runner.state().players[P0.0 as usize].energy,
+        u32::MAX,
         "the overflowing rider did not apply"
     );
     assert_eq!(
@@ -1842,13 +1844,13 @@ fn a_nonactive_composite_draw_cost_activation_resumes_its_retained_suffix() {
 }
 
 /// A three-player board at P0's main phase with `stack` on the stack, P0 at
-/// `life`, and P0 and P1 auto-passing until the stack is empty.
-fn auto_pass_board(life: i32, stack: Vec<StackEntry>) -> GameRunner {
+/// `energy`, and P0 and P1 auto-passing until the stack is empty.
+fn auto_pass_board(energy: u32, stack: Vec<StackEntry>) -> GameRunner {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let mut runner = scenario.build();
     let state = runner.state_mut();
-    state.players[P0.0 as usize].life = life;
+    state.players[P0.0 as usize].energy = energy;
     state.waiting_for = WaitingFor::Priority { player: P0 };
     state.stack = stack.into();
     for player in [P0, P1] {
@@ -1863,7 +1865,11 @@ fn auto_pass_board(life: i32, stack: Vec<StackEntry>) -> GameRunner {
     runner
 }
 
-/// An activated ability of `controller` on the stack.
+/// An activated ability of `controller` on the stack, built in code with
+/// `effect`: these boards need an ability whose only effect is the one under
+/// test. The callers' energy gain is synthetic (no printed card's ability
+/// exhibits the shape); the nearest printed card is Fabrication Module ("{4},
+/// {T}: You get {E}.").
 fn ability_on_stack(id: u64, controller: PlayerId, effect: Effect) -> StackEntry {
     StackEntry {
         id: ObjectId(id),
@@ -1883,18 +1889,17 @@ fn ability_on_stack(id: u64, controller: PlayerId, effect: Effect) -> StackEntry
 
 /// CR 104.3a: "A player who concedes leaves the game immediately." The
 /// concession commits at its action boundary. Its follow-up auto-pass then
-/// resolves an unrepresentable life gain; that follow-up is discarded whole and
+/// resolves an unrepresentable energy gain; that follow-up is discarded whole and
 /// the departure is published with its events. The next ordinary action starts
 /// without any concession state: the same failing tail rejects it and restores
 /// it exactly.
 #[test]
 fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
-    let gain = Effect::GainLife {
+    let gain = Effect::GainEnergy {
         amount: QuantityExpr::Fixed { value: 2 },
-        player: TargetFilter::Controller,
     };
     let mut runner = auto_pass_board(
-        i32::MAX - 1,
+        u32::MAX - 1,
         vec![
             ability_on_stack(101, P0, gain),
             ability_on_stack(102, P0, Effect::NoOp),
@@ -1923,7 +1928,7 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         state.stack, stack_before,
         "the failed auto-pass tail is discarded whole, not kept half-run"
     );
-    assert_eq!(state.players[P0.0 as usize].life, i32::MAX - 1);
+    assert_eq!(state.players[P0.0 as usize].energy, u32::MAX - 1);
     assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
 
     // The next ordinary action carries no concession: its own failing tail
@@ -1933,7 +1938,7 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         .expect_err("an ordinary action with an unrepresentable tail is rejected");
     assert!(
         matches!(error, EngineError::LifeChangeUnrepresentable { player } if player == P0),
-        "expected the unrepresentable life rejection, got {error:?}"
+        "expected the unrepresentable energy rejection, got {error:?}"
     );
     assert_eq!(runner.state().stack, committed.stack);
     assert_eq!(runner.state().players, committed.players);
@@ -2167,27 +2172,27 @@ fn sandbox_mutations_are_refused_while_a_recovered_payment_is_parked() {
         .expect("read-only diagnostics keep their access check");
 }
 
-/// P0's life gain equal to the cards in P0's hand: harmless on the canonical
+/// P0's energy gain equal to the cards in P0's hand: harmless on the canonical
 /// board, where the staged payment's drawn card is not yet in hand, and
-/// unrepresentable at `i32::MAX` life once the payment has drawn. Union of
-/// the Third Path prints the same gain after a draw ("Draw a card, then you
-/// gain life equal to the number of cards in your hand."); no printed card
-/// makes it an unless-payment's rider. It probes the engine's numeric
-/// capacity, which is where a recovery can fail.
+/// unrepresentable at `u32::MAX` energy once the payment has drawn. Synthetic:
+/// no printed card gives energy for each card in hand or makes such a gain an
+/// unless-payment's rider. The nearest printed card is Union of the Third Path,
+/// which gains life by the same count after a draw ("Draw a card, then you
+/// gain life equal to the number of cards in your hand."). It probes the
+/// engine's numeric capacity, which is where a recovery can fail.
 fn gain_hand_size() -> Effect {
-    Effect::GainLife {
+    Effect::GainEnergy {
         amount: QuantityExpr::Ref {
             qty: QuantityRef::HandSize {
                 player: PlayerScope::Controller,
             },
         },
-        player: TargetFilter::Controller,
     }
 }
 
 /// Four players: P0 pays `PayCost{Composite[Draw 1; Draw 1]}` with `rider`, its
 /// draws Dredge prompts (Stinkweed Imp); Maralen is under P1, muted by P2's
-/// Humility; P3 has nothing. P0 is at `i32::MAX` life with `stack` on the
+/// Humility; P3 has nothing. P0 is at `u32::MAX` energy with `stack` on the
 /// stack and P0 and P1 auto-passing. P0 declines leg 1's Dredge and P3
 /// concedes, so leg 2's Dredge prompt is parked on a recovery checkpoint.
 /// Synthetic, as `concession_board`: no printed staged cost has a draw leg.
@@ -2209,7 +2214,7 @@ fn second_concession_board(rider: Option<Effect>, stack: Vec<StackEntry>) -> Gam
     root.sub_ability =
         rider.map(|effect| Box::new(ResolvedAbility::new(effect, vec![], source, P0)));
     let state = runner.state_mut();
-    state.players[P0.0 as usize].life = i32::MAX;
+    state.players[P0.0 as usize].energy = u32::MAX;
     state.stack = stack.into();
     for player in [P0, P1] {
         state.auto_pass.insert(
@@ -2245,8 +2250,8 @@ fn second_concession_board(rider: Option<Effect>, stack: Vec<StackEntry>) -> Gam
 /// The second departure, its published event, the retired checkpoint, a
 /// checked save and restore, and the next ordinary action. The published
 /// board is the departure's: none of the staged draws is in P0's hand and no
-/// life changed, so a payment completed on the departed checkpoint (with its
-/// failed life change skipped) was not kept.
+/// energy changed, so a payment completed on the departed checkpoint (with its
+/// failed energy change skipped) was not kept.
 fn assert_second_departure_retires_the_checkpoint(runner: &mut GameRunner) {
     let hand_before = runner.state().players[P0.0 as usize].hand.clone();
     let published = apply(
@@ -2275,9 +2280,9 @@ fn assert_second_departure_retires_the_checkpoint(runner: &mut GameRunner) {
         "the retired payment's staged draws are not committed"
     );
     assert_eq!(
-        state.players[P0.0 as usize].life,
-        i32::MAX,
-        "no life changed"
+        state.players[P0.0 as usize].energy,
+        u32::MAX,
+        "no energy changed"
     );
     let mut restored =
         checked_round_trip(state).expect("the published state passes checked restore");
@@ -2290,8 +2295,8 @@ fn assert_second_departure_retires_the_checkpoint(runner: &mut GameRunner) {
 
 /// CR 104.3a + CR 614.17c: P2's concession removes Humility, so leg 2's
 /// parked draw can no longer happen and settles on the departed checkpoint.
-/// That settlement completes the payment and its auto-pass resolves a life
-/// gain equal to the drawn card, which is unrepresentable at `i32::MAX`: the
+/// That settlement completes the payment and its auto-pass resolves an energy
+/// gain equal to the drawn card, which is unrepresentable at `u32::MAX`: the
 /// recovery fails. The failed-recovery boundary retires the checkpoint
 /// instead of keeping one from before P2 left.
 #[test]
@@ -2303,9 +2308,9 @@ fn a_second_concession_whose_parked_draw_fails_to_settle_retires_the_checkpoint(
 
 /// CR 104.3a: the same second concession, with the failure in the payment's
 /// rider instead. The rider resolves as ordinary resolution on the departed
-/// checkpoint, so its unrepresentable life gain is recorded in the action's
+/// checkpoint, so its unrepresentable energy gain is recorded in the action's
 /// ingress window and the settlement itself returns `Ok`: this reaches the
-/// Concede arm's life-failure branch, which publishes the departure and
+/// Concede arm's failure branch, which publishes the departure and
 /// retires the payment rather than the completed payment with the gain
 /// skipped.
 #[test]
@@ -2552,6 +2557,7 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
                     std::num::NonZeroU32::new(2).expect("two is not zero"),
                 ),
             })),
+            blight: None,
         });
     let refusal = checked_round_trip(&state);
     assert!(
@@ -2561,6 +2567,41 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
                 if reason.contains("recovery checkpoint: parked unless payment")
         ),
         "a checkpoint owing a remainder to no seat is not admitted: {refusal:?}"
+    );
+}
+
+/// CR 730.3c: a recovered payment is a second executable state. Its pinned
+/// boundary cannot supply a merge departure that its live proposal does not own.
+#[test]
+fn checked_restore_refuses_merge_authority_in_a_recovery_checkpoint() {
+    let runner = recovered_dredge_checkpoint();
+    checked_round_trip(runner.state()).expect("the original Dredge checkpoint restores");
+    let mut state = runner.state().clone();
+    let pending = state
+        .payment_transaction
+        .as_mut()
+        .and_then(|transaction| transaction.recovered.as_mut())
+        .and_then(|checkpoint| checkpoint.state.pending_replacement.as_mut())
+        .expect("the checkpoint is parked on Dredge");
+    assert!(matches!(pending.proposed, ProposedEvent::Draw { .. }));
+    let source = pending.candidates[0].source;
+    let mut boundary = ProposedEvent::zone_change(source, Zone::Battlefield, Zone::Library, None);
+    let ProposedEvent::ZoneChange {
+        merged_departure, ..
+    } = &mut boundary
+    else {
+        unreachable!()
+    };
+    *merged_departure = Some(ObjectIncarnationRef::of(source, 0));
+    pending.delivery_boundary = Some(Box::new(boundary));
+    let refusal = checked_round_trip(&state);
+    assert!(
+        matches!(
+            &refusal,
+            Err(PersistedRestoreError::InvalidPaymentTransaction(reason))
+                if reason.contains("recovery checkpoint: a physical merge proposal has no staged approval")
+        ),
+        "a checkpoint cannot manufacture a staged merge approval: {refusal:?}"
     );
 }
 
@@ -3005,7 +3046,7 @@ fn checked_restore_refuses_a_used_floating_shield_candidate() {
     used.is_consumed = true;
     let candidate = ReplacementId {
         source: ObjectId(0),
-        index: floating.len(),
+        index: floating.len() as u64,
     };
     floating.push(used);
     // Listed beside the live Dredge candidate: no applicable effect is left
@@ -3031,10 +3072,14 @@ fn checked_restore_refuses_a_used_floating_shield_candidate() {
 const WORDS_OF_WORSHIP_ORACLE: &str =
     "{1}: The next time you would draw a card this turn, you gain 5 life instead.";
 
-/// P0 activates Words of Worship and, at one less than the largest life the
+/// P0 activates Words of Worship and, at one less than the largest energy the
 /// engine represents, holds a staged `PayCost{Composite[Draw 1; Discard 1]}`
-/// whose draw leg the shield replaces with a gain of 5.
-fn words_of_worship_board() -> (GameRunner, ObjectId) {
+/// whose draw leg the shield replaces with a gain of 5 energy. The shield's
+/// gain is swapped in code from Words of Worship's 5 life to 5 energy: no
+/// printed card replaces a draw with an energy or player-counter gain, and the
+/// tests need a substitute whose total the engine still refuses past its
+/// limit. Words of Worship is the nearest printed card.
+fn energy_draw_shield_board() -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &STAGED_LIBRARY);
@@ -3062,7 +3107,25 @@ fn words_of_worship_board() -> (GameRunner, ObjectId) {
         })
         .expect("Words of Worship's ability is activated");
     runner.advance_until_stack_empty();
-    runner.state_mut().players[P0.0 as usize].life = i32::MAX - 1;
+    let state = runner.state_mut();
+    assert_eq!(
+        state.pending_damage_replacements.len(),
+        1,
+        "reach guard: Words of Worship installs one floating shield"
+    );
+    let id = state.pending_damage_replacements[0].runtime_execute.expect(
+        "reach guard: Words of Worship's shield carries its gain as a runtime continuation",
+    );
+    let index = usize::try_from(id.0).expect("the continuation index fits a usize");
+    let rider = state
+        .replacement_continuations
+        .get_mut(index)
+        .filter(|rider| matches!(rider.effect, Effect::GainLife { .. }))
+        .expect("reach guard: the shield replaces a draw with a life gain");
+    rider.effect = Effect::GainEnergy {
+        amount: QuantityExpr::Fixed { value: 5 },
+    };
+    state.players[P0.0 as usize].energy = u32::MAX - 1;
     (runner, source)
 }
 
@@ -3073,12 +3136,12 @@ fn draw_then_discard() -> Effect {
 }
 
 /// CR 614.1 + CR 118.12: the staged payment begins when its ability resolves
-/// through priority passes. Its draw leg becomes a gain no engine life total
+/// through priority passes. Its draw leg becomes a gain no engine energy total
 /// can hold, and the discard leg pauses: the pause does not drop that failure,
 /// so the resolving pass is rejected and the board restored.
 #[test]
 fn an_unrepresentable_gain_before_a_payment_pauses_rejects_the_resolving_pass() {
-    let (mut runner, _) = words_of_worship_board();
+    let (mut runner, _) = energy_draw_shield_board();
     let state = runner.state_mut();
     state.stack = vec![ability_on_stack(301, P0, draw_then_discard())].into();
     apply(state, P0, GameAction::PassPriority).expect("P0 passes");
@@ -3089,7 +3152,7 @@ fn an_unrepresentable_gain_before_a_payment_pauses_rejects_the_resolving_pass() 
         matches!(error, EngineError::LifeChangeUnrepresentable { player } if player == P0),
         "{error:?}"
     );
-    assert_eq!(state.players[P0.0 as usize].life, i32::MAX - 1);
+    assert_eq!(state.players[P0.0 as usize].energy, u32::MAX - 1);
     assert_eq!(
         state.stack, before.stack,
         "the ability is still on the stack"
@@ -3105,7 +3168,7 @@ fn an_unrepresentable_gain_before_a_payment_pauses_rejects_the_resolving_pass() 
 /// completing the payment with the gain dropped.
 #[test]
 fn an_unrepresentable_gain_in_the_replayed_prefix_rejects_the_completing_answer() {
-    let (mut runner, source) = words_of_worship_board();
+    let (mut runner, source) = energy_draw_shield_board();
     let root = ResolvedAbility::new(draw_then_discard(), vec![], source, P0);
     let state = runner.state_mut();
     resolve_ability_chain(state, &root, &mut Vec::new(), 0).expect("the staged payment resolves");
@@ -3120,7 +3183,7 @@ fn an_unrepresentable_gain_in_the_replayed_prefix_rejects_the_completing_answer(
         matches!(error, EngineError::LifeChangeUnrepresentable { player } if player == P0),
         "{error:?}"
     );
-    assert_eq!(state.players[P0.0 as usize].life, i32::MAX - 1);
+    assert_eq!(state.players[P0.0 as usize].energy, u32::MAX - 1);
     assert_eq!(
         state.players[P0.0 as usize].hand,
         before.players[P0.0 as usize].hand

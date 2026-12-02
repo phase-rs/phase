@@ -44,6 +44,7 @@ import init, {
   evaluate_deck_compatibility_js,
   evaluateDeckFormatGate,
   checkDeckPrintingsBounds,
+  decodeDeckSleeve,
   customFormatFromLobbyConfig,
   formatConfigForCustomRules,
   apply_seat_mutation,
@@ -178,6 +179,7 @@ type EngineRequest =
   | { type: "evaluateDeckCompatibility"; id: number; request: unknown }
   | { type: "evaluateDeckFormatGate"; id: number; request: unknown }
   | { type: "checkDeckPrintingsBounds"; id: number; printings: unknown }
+  | { type: "decodeDeckSleeve"; id: number; sleeve: unknown }
   | { type: "customFormatFromLobbyConfig"; id: number; name: string; formatConfig: unknown }
   | { type: "formatConfigForCustomRules"; id: number; customRules: unknown }
   | { type: "getCardFaceData"; id: number; cardName: string }
@@ -387,6 +389,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       case "checkDeckPrintingsBounds": {
         checkDeckPrintingsBounds(msg.printings);
         result(msg.id, null);
+        break;
+      }
+      case "decodeDeckSleeve": {
+        result(msg.id, decodeDeckSleeve(msg.sleeve));
         break;
       }
 

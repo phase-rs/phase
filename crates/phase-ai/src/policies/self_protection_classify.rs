@@ -161,6 +161,10 @@ fn modification_is_defensive(m: &ContinuousModification) -> bool {
     match m {
         ContinuousModification::AddKeyword { keyword } => keyword_is_defensive(keyword),
         ContinuousModification::AddStaticMode { mode } => static_mode_is_defensive(mode),
+        ContinuousModification::GrantStaticAbility { definition } => {
+            definition.has_legacy_static_mode_shape()
+                && definition.mode == StaticMode::CantBeBlocked
+        }
         // CR 613.1f: Layer 6 applies ability-adding effects — inner static defs often
         // omit `affected` because the granted payload applies to ~.
         ContinuousModification::GrantAbility { definition } => {
@@ -183,6 +187,10 @@ fn modification_has_defensive_payload(m: &ContinuousModification) -> bool {
     match m {
         ContinuousModification::AddKeyword { keyword } => keyword_is_defensive(keyword),
         ContinuousModification::AddStaticMode { mode } => static_mode_is_defensive(mode),
+        ContinuousModification::GrantStaticAbility { definition } => {
+            definition.has_legacy_static_mode_shape()
+                && definition.mode == StaticMode::CantBeBlocked
+        }
         ContinuousModification::GrantAbility { definition } => {
             ability_has_defensive_payload(definition)
         }
@@ -545,7 +553,7 @@ fn grant_answers_harmful_effect(
                 && source.is_some_and(|src| hexproof_from_blocks_source(filter, protected, src))
         }
         DefensiveGrant::Protection(pt) => {
-            source.is_some_and(|src| source_matches_protection_target(pt, protected, src))
+            source.is_some_and(|src| source_matches_protection_target(state, pt, protected, src))
                 && protection_stops(effect, targeted)
         }
         DefensiveGrant::Indestructible => matches!(effect, Effect::Destroy { .. }),
@@ -946,9 +954,9 @@ fn grant_answers_targeted_effect(
                 DefensiveGrant::HexproofFrom(filter) => {
                     Some(aimed && hexproof_from_blocks_source(filter, protected, source))
                 }
-                DefensiveGrant::Protection(protection) => {
-                    Some(aimed && source_matches_protection_target(protection, protected, source))
-                }
+                DefensiveGrant::Protection(protection) => Some(
+                    aimed && source_matches_protection_target(state, protection, protected, source),
+                ),
                 DefensiveGrant::Indestructible | DefensiveGrant::PreventDamage => None,
             };
         }
@@ -974,7 +982,7 @@ fn grant_answers_targeted_effect(
         DefensiveGrant::Protection(protection) => {
             let answer = protection_stops(effect, targeted)
                 && source.is_some_and(|source| {
-                    source_matches_protection_target(protection, protected, source)
+                    source_matches_protection_target(state, protection, protected, source)
                 });
             if answer {
                 Some(true)
@@ -1102,9 +1110,8 @@ fn grant_answers_mass_effect(
                 ..
             },
         ) => None,
-        (DefensiveGrant::Protection(protection), Effect::DamageAll { .. }) => {
-            source.map(|source| source_matches_protection_target(protection, protected, source))
-        }
+        (DefensiveGrant::Protection(protection), Effect::DamageAll { .. }) => source
+            .map(|source| source_matches_protection_target(state, protection, protected, source)),
         (DefensiveGrant::PreventDamage, Effect::DamageAll { .. }) => None,
         _ => Some(false),
     }
@@ -1221,7 +1228,7 @@ fn combat_payoff_for_opportunity(
                         continue;
                     };
                     if state.objects.get(&blocker_id).is_some_and(|blocker| {
-                        source_matches_protection_target(protection, protected, blocker)
+                        source_matches_protection_target(state, protection, protected, blocker)
                     }) {
                         return Some(true);
                     }
@@ -1249,7 +1256,9 @@ fn combat_payoff_for_opportunity(
                         };
                         if paired_ids.iter().any(|paired_id| {
                             state.objects.get(paired_id).is_some_and(|paired| {
-                                source_matches_protection_target(protection, protected, paired)
+                                source_matches_protection_target(
+                                    state, protection, protected, paired,
+                                )
                             })
                         }) {
                             return Some(true);
@@ -1299,7 +1308,9 @@ fn combat_payoff_for_opportunity(
                         };
                         if paired_ids.iter().any(|paired_id| {
                             state.objects.get(paired_id).is_some_and(|paired| {
-                                source_matches_protection_target(protection, protected, paired)
+                                source_matches_protection_target(
+                                    state, protection, protected, paired,
+                                )
                             })
                         }) {
                             return Some(true);
@@ -1385,6 +1396,48 @@ mod tests {
     use engine::types::ability::{AbilityKind, ControllerRef, TypedFilter};
     use engine::types::card_type::CoreType;
     use engine::types::keywords::ProtectionTarget;
+
+    #[test]
+    fn surge_engine_reaches_both_defensive_classifiers() {
+        let parsed = engine::parser::oracle::parse_oracle_text(
+            r#"Defender
+{U}: This creature loses defender and gains "This creature can't be blocked."
+{2}{U}: This creature becomes blue and has base power and toughness 5/4. Activate only if this creature doesn't have defender.
+{4}{U}{U}: Draw three cards. Activate only if this creature is blue and only once."#,
+            "Surge Engine",
+            &["Defender".into()],
+            &["Artifact".into(), "Creature".into()],
+            &["Construct".into()],
+        );
+        use engine::types::ability::AbilityCost;
+        use engine::types::mana::{ManaCost, ManaCostShard};
+
+        let activation = parsed
+            .abilities
+            .iter()
+            .find(|ability| {
+                ability.kind == AbilityKind::Activated
+                    && matches!(
+                        &ability.cost,
+                        Some(AbilityCost::Mana { cost: ManaCost::Cost { generic: 0, shards } })
+                            if shards.as_slice() == [ManaCostShard::Blue]
+                    )
+            })
+            .expect("Surge Engine's blue-mana activation");
+        assert!(ability_grants_self_protection(activation));
+        assert!(ability_has_defensive_payload(activation));
+
+        let draw = parsed
+            .abilities
+            .iter()
+            .find(|ability| {
+                ability.kind == AbilityKind::Activated
+                    && matches!(ability.effect.as_ref(), Effect::Draw { .. })
+            })
+            .expect("Surge Engine's draw activation");
+        assert!(!ability_grants_self_protection(draw));
+        assert!(!ability_has_defensive_payload(draw));
+    }
 
     fn grant_effect(
         affected: Option<TargetFilter>,

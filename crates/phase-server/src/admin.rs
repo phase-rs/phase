@@ -79,6 +79,7 @@ pub async fn admin_delete_draft(
     match removed {
         Some(session) => {
             crate::teardown_removed_draft(
+                &app_state.draft_sessions,
                 &app_state.sessions,
                 &app_state.connections,
                 &app_state.draft_spectators,
@@ -285,6 +286,7 @@ mod tests {
         AppState {
             sessions: Arc::new(Mutex::new(SessionManager::new())),
             draft_sessions: Arc::new(Mutex::new(DraftSessionManager::new())),
+            tournament_hosting: Arc::new(Mutex::new(server_core::TournamentHostingManager::new())),
             draft_pools: Arc::new(draft_pools::DraftPools::default()),
             connections: Arc::new(Mutex::new(HashMap::new())),
             db: Arc::new(engine::database::CardDatabase::default()),

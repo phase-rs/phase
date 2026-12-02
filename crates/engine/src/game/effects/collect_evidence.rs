@@ -39,6 +39,7 @@ pub(crate) fn evidence_candidates(
                 .filter(|&id| {
                     Some(id) != spell_being_priced
                         && !super::super::casting::is_spell_being_cast(state, id)
+                        && !super::super::casting::is_held_by_payment_probe(state, id)
                 })
                 .collect()
         })
@@ -620,6 +621,7 @@ mod tests {
             color_override: None,
             resume: crate::types::game_state::ManaAbilityResume::Priority,
             cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
             chosen_tappers: None,
             chosen_discards: Vec::new(),
             chosen_mana_payment: None,

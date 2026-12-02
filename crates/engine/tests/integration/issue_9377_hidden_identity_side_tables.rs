@@ -795,6 +795,7 @@ fn hideaway_source_leaving_blanks_hidden_linked_exile_member() {
         exiled_id: lapse,
         source_id: windbrisk,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     fund(&mut runner, P0, &[(ManaType::Red, 3)]);
     runner.cast(rain).target_objects(&[windbrisk]).resolve();
@@ -2981,6 +2982,7 @@ fn frost_titan_tax_prompt_blanks_hidden_mana_source() {
         trigger_event,
         effect_description,
         remaining,
+        affected_object,
         ..
     } = &raw.waiting_for
     else {
@@ -3032,6 +3034,7 @@ fn frost_titan_tax_prompt_blanks_hidden_mana_source() {
             trigger_event: view_event,
             effect_description: view_description,
             remaining: view_remaining,
+            affected_object: view_affected,
             ..
         } = &view.waiting_for
         else {
@@ -3045,6 +3048,10 @@ fn frost_titan_tax_prompt_blanks_hidden_mana_source() {
             "{label}: description kept"
         );
         assert_eq!(view_remaining, remaining, "{label}: remaining kept");
+        assert_eq!(
+            view_affected, affected_object,
+            "{label}: affected object kept"
+        );
         assert_eq!(view_effect.source_id, pending_effect.source_id, "{label}");
         assert_eq!(view_effect.controller, pending_effect.controller, "{label}");
         assert_eq!(view_effect.effect, pending_effect.effect, "{label}");

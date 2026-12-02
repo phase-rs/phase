@@ -25,8 +25,10 @@ import {
   getWaitingForClickTargetRefs,
   getWaitingForPlayerChoiceIds,
   isOneOnOne,
+  isTeammateSeat,
   resolveFocusedOpponent,
 } from "../../viewmodel/gameStateView.ts";
+import { HordeClockReadout } from "../controls/HordeClockReadout.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import { ManaPoolSummary } from "./ManaPoolSummary.tsx";
 import { ScoreBadge } from "../draft/ScoreBadge.tsx";
@@ -75,7 +77,6 @@ export function OpponentHud({
   const isCompactHeight = useIsCompactHeight();
   const forceCompactHud = isMobileViewport || isCompactHeight;
 
-  const teamBased = gameState?.format_config?.team_based ?? false;
   // The Horde deck's engine-authored rules summary (undefined outside Horde).
   const hordeMeta = useHordeDeckMeta();
 
@@ -269,6 +270,9 @@ export function OpponentHud({
     const compact = forceCompactHud;
 
     const hudTone = isValidTarget ? "cyan" : isOpponentTurn ? "rose" : "neutral";
+    // As in PlayerHud: the plate is a target button only while this opponent
+    // is a valid target; otherwise a tap on a badge shows its explanation.
+    const badgeTouch = isValidTarget ? "ignore" : "toggle";
     const opponentSeatColor = getSeatColor(opponentId, gameState?.seat_order);
     const isOpponentUnderAttack = gameState?.combat?.attackers.some(
       (a) => a.attack_target.type === "Player" && a.attack_target.data === opponentId,
@@ -300,10 +304,10 @@ export function OpponentHud({
               ) : null}
               <EnchantmentsBadge playerId={opponentId} />
               {matchScore ? <ScoreBadge score={matchScore} player={1} /> : null}
-              {opponentDesignations.isMonarch ? <MonarchBadge /> : null}
-              {opponentDesignations.hasInitiative ? <InitiativeBadge /> : null}
-              {opponentDesignations.hasCityBlessing ? <CityBlessingBadge /> : null}
-              {opponentDesignations.hasEnduringStory ? <EnduringStoryBadge /> : null}
+              {opponentDesignations.isMonarch ? <MonarchBadge touch={badgeTouch} /> : null}
+              {opponentDesignations.hasInitiative ? <InitiativeBadge touch={badgeTouch} /> : null}
+              {opponentDesignations.hasCityBlessing ? <CityBlessingBadge touch={badgeTouch} /> : null}
+              {opponentDesignations.hasEnduringStory ? <EnduringStoryBadge touch={badgeTouch} /> : null}
               {opponentDesignations.dungeonRoom ? (
                 <DungeonBadge room={opponentDesignations.dungeonRoom} />
               ) : null}
@@ -313,15 +317,24 @@ export function OpponentHud({
                   kind="ring"
                   value={opponentDesignations.ringLevel}
                   ringBearerName={opponentDesignations.ringBearerName}
+                  touch={badgeTouch}
                 />
               ) : null}
-              {opponentDesignations.energy > 0 ? <CounterBadge kind="energy" value={opponentDesignations.energy} /> : null}
-              {opponentPoisonCounters > 0 ? <PoisonCounterBadge playerId={opponentId} value={opponentPoisonCounters} /> : null}
-              {opponentRadCounters > 0 ? <CounterBadge kind="rad" value={opponentRadCounters} /> : null}
-              {opponentExperienceCounters > 0 ? <CounterBadge kind="experience" value={opponentExperienceCounters} /> : null}
-              {opponentSpeed > 0 ? <CounterBadge kind="speed" value={opponentSpeed} /> : null}
+              {opponentDesignations.energy > 0 ? (
+                <CounterBadge kind="energy" value={opponentDesignations.energy} touch={badgeTouch} />
+              ) : null}
+              {opponentPoisonCounters > 0 ? (
+                <PoisonCounterBadge playerId={opponentId} value={opponentPoisonCounters} touch={badgeTouch} />
+              ) : null}
+              {opponentRadCounters > 0 ? (
+                <CounterBadge kind="rad" value={opponentRadCounters} touch={badgeTouch} />
+              ) : null}
+              {opponentExperienceCounters > 0 ? (
+                <CounterBadge kind="experience" value={opponentExperienceCounters} touch={badgeTouch} />
+              ) : null}
+              {opponentSpeed > 0 ? <CounterBadge kind="speed" value={opponentSpeed} touch={badgeTouch} /> : null}
               {opponentDesignations.unboundedFamilies.map((u) => (
-                <UnboundedBadge key={u.family} family={u.family} state={u.state} />
+                <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
               ))}
               {opponentCompanion ? <StatusBadge label={t("badges.companion")} /> : null}
               {isOnline ? <ConnectionDotInline disconnected={isDisconnected} /> : null}
@@ -361,7 +374,7 @@ export function OpponentHud({
           playerId={opId}
           isFocused={focusedId === opId}
           isEliminated={eliminated.includes(opId)}
-          isTeammate={teamBased && isTeammate(playerId, opId)}
+          isTeammate={isTeammateSeat(gameState, playerId, opId)}
           isValidTarget={validPlayerTargetIds.includes(opId)}
           isTargeting={isTargeting}
           legalObjectTargetIds={legalObjectTargetsByController.get(opId) ?? EMPTY_OBJECT_IDS}
@@ -506,11 +519,6 @@ function DensityToggle({
       </span>
     </button>
   );
-}
-
-/** 2HG team pairing: players 0+1 are team A, 2+3 are team B. */
-function isTeammate(a: PlayerId, b: PlayerId): boolean {
-  return Math.floor(a / 2) === Math.floor(b / 2);
 }
 
 interface OpponentTabProps {
@@ -732,6 +740,10 @@ function OpponentTab({
       ? t("opponentHud.clickToViewThenTarget", { name: label })
       : t("opponentHud.clickToViewBoard", { name: label });
   const onTabClick = commitReady ? onTargetPlayer : onSelectFocus;
+  // A tap on a badge is a tap on this tab. It acts unless the tab is focused
+  // and not a target (the no-op above), so only then does a tap on a badge
+  // show its explanation.
+  const badgeTouch = isFocused && !isValidTarget ? "toggle" : "ignore";
   const liveSizeClass = splitOverview
     ? "max-w-[12rem] min-w-[4.75rem] flex-1"
     : "max-w-[16rem] min-w-[5.5rem] flex-1";
@@ -757,19 +769,26 @@ function OpponentTab({
           {waitingReasonText}
         </span>
       )}
-      <span className={`flex items-center gap-0.5 text-xs font-semibold tabular-nums @min-[10rem]:text-sm ${isTheirTurn ? "text-rose-200" : ally ? "text-emerald-200" : isFocused ? "text-amber-100" : "text-slate-100"}`}>
-        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden className="h-2.5 w-2.5 text-rose-400/90">
-          <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.219l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />
-        </svg>
-        <span title={lifeTitle} aria-label={lifeTitle}>{formatLifeReadout(displayedLife)}</span>
-      </span>
+      {player.has_no_life_total ? (
+        // The Horde seat has no life total — the heart + frozen `life` field
+        // would read as a real (and wrong) total. Show the shared defeat-clock
+        // (labeled deck count) instead.
+        <HordeClockReadout playerId={playerId} size="sm" />
+      ) : (
+        <span className={`flex items-center gap-0.5 text-xs font-semibold tabular-nums @min-[10rem]:text-sm ${isTheirTurn ? "text-rose-200" : ally ? "text-emerald-200" : isFocused ? "text-amber-100" : "text-slate-100"}`}>
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden className="h-2.5 w-2.5 text-rose-400/90">
+            <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.219l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />
+          </svg>
+          <span title={lifeTitle} aria-label={lifeTitle}>{formatLifeReadout(displayedLife)}</span>
+        </span>
+      )}
       {player.has_no_life_total && hordeMeta ? (
         <HordeRulesBadge deckLabel={hordeMeta.label} rules={hordeMeta.rules} />
       ) : null}
-      {designations.isMonarch ? <MonarchBadge /> : null}
-      {designations.hasInitiative ? <InitiativeBadge /> : null}
-      {designations.hasCityBlessing ? <CityBlessingBadge /> : null}
-      {designations.hasEnduringStory ? <EnduringStoryBadge /> : null}
+      {designations.isMonarch ? <MonarchBadge touch={badgeTouch} /> : null}
+      {designations.hasInitiative ? <InitiativeBadge touch={badgeTouch} /> : null}
+      {designations.hasCityBlessing ? <CityBlessingBadge touch={badgeTouch} /> : null}
+      {designations.hasEnduringStory ? <EnduringStoryBadge touch={badgeTouch} /> : null}
       {designations.dungeonRoom ? (
         <DungeonBadge room={designations.dungeonRoom} />
       ) : null}
@@ -778,15 +797,22 @@ function OpponentTab({
           kind="ring"
           value={designations.ringLevel}
           ringBearerName={designations.ringBearerName}
+          touch={badgeTouch}
         />
       ) : null}
-      {designations.energy > 0 ? <CounterBadge kind="energy" value={designations.energy} /> : null}
-      {poisonCounters > 0 ? <PoisonCounterBadge playerId={playerId} value={poisonCounters} /> : null}
-      {radCounters > 0 ? <CounterBadge kind="rad" value={radCounters} /> : null}
-      {experienceCounters > 0 ? <CounterBadge kind="experience" value={experienceCounters} /> : null}
-      {speed > 0 ? <CounterBadge kind="speed" value={speed} /> : null}
+      {designations.energy > 0 ? (
+        <CounterBadge kind="energy" value={designations.energy} touch={badgeTouch} />
+      ) : null}
+      {poisonCounters > 0 ? (
+        <PoisonCounterBadge playerId={playerId} value={poisonCounters} touch={badgeTouch} />
+      ) : null}
+      {radCounters > 0 ? <CounterBadge kind="rad" value={radCounters} touch={badgeTouch} /> : null}
+      {experienceCounters > 0 ? (
+        <CounterBadge kind="experience" value={experienceCounters} touch={badgeTouch} />
+      ) : null}
+      {speed > 0 ? <CounterBadge kind="speed" value={speed} touch={badgeTouch} /> : null}
       {designations.unboundedFamilies.map((u) => (
-        <UnboundedBadge key={u.family} family={u.family} state={u.state} />
+        <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
       ))}
       {isOnline && <ConnectionDotInline disconnected={isDisconnected} />}
       <PlayerLatency playerId={playerId} />

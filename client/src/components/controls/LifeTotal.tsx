@@ -9,10 +9,11 @@ import {
   lifeTierClass,
   useDisplayedLife,
 } from "../../hooks/useDisplayedLife.ts";
+import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { damageCauseState } from "../animation/cardVfx/cardVfxSpecs.ts";
+import { HordeClockReadout } from "./HordeClockReadout.tsx";
 
 interface LifeTotalProps {
   playerId: number;
@@ -29,14 +30,11 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   const hasNoLifeTotal = useGameStore(
     (s) => s.gameState?.players[playerId]?.has_no_life_total ?? false,
   );
-  const libraryCount = useGameStore(
-    (s) => s.gameState?.players[playerId]?.library?.length ?? 0,
-  );
   const activeStep = useAnimationStore((s) => s.activeStep);
   const [flashColor, setFlashColor] = useState<"red" | "green" | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const speedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const pace = usePresentationPace();
   const impactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Engine-supplied totals are the sole authority for the displayed number —
@@ -63,7 +61,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
       // number it is flashing about land together.
       const impactDelay = lifeChangeImpactDelayMs(effect, activeStep.effects, playerId, damageCauseState());
       if (impactDelay > 0) {
-        impactTimerRef.current = setTimeout(flashLifeChange, impactDelay * speedMultiplier);
+        impactTimerRef.current = setTimeout(flashLifeChange, impactDelay * pace);
       } else {
         flashLifeChange();
       }
@@ -76,7 +74,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
         impactTimerRef.current = null;
       }
     };
-  }, [activeStep, playerId, speedMultiplier]);
+  }, [activeStep, playerId, pace]);
 
   const colorClass = lifeTierClass(readout);
   const title = lifeReadoutTitle(t, readout);
@@ -94,38 +92,14 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
       : "text-base lg:text-lg";
 
   // A seat with no life total (the Horde) has no life worth showing: damage and
-  // life loss are redirected into milling, and it is defeated when its library
-  // runs out. Render that library count — its real clock — so the player gets
-  // feedback that their attacks are landing, instead of a life total frozen at
-  // its starting value. Placed after every hook so the rules of hooks hold.
+  // life loss are redirected into milling, and it loses when its libraries are
+  // empty AND it controls no creatures. Render the shared defeat-clock (always
+  // labeled, so the count can't be mistaken for a life total) instead of a life
+  // total frozen at its starting value. Placed after every hook so the rules
+  // of hooks hold. `hideLabel` only applies to normal seats — the Horde clock
+  // always keeps its label, since a bare number reads as "0 life".
   if (hasNoLifeTotal) {
-    // Shrinking library = closer to defeat, so the scale runs the same direction
-    // as life: healthy while deep, alarming when nearly decked.
-    const libraryColor =
-      libraryCount >= 60
-        ? "text-green-400"
-        : libraryCount >= 25
-          ? "text-yellow-400"
-          : "text-red-400";
-    return (
-      <div
-        className={`flex items-baseline ${size === "sm" ? "gap-1" : "gap-2"}`}
-        title={t("lifeTotal.libraryTooltip")}
-      >
-        {!hideLabel && (
-          <span className="text-xs text-slate-400">{t("lifeTotal.libraryLabel")}</span>
-        )}
-        <motion.span
-          key={libraryCount}
-          initial={{ scale: 1.3 }}
-          animate={{ scale: 1 }}
-          transition={{ duration: 0.2 }}
-          className={`rounded-md px-1 py-0.5 font-bold tabular-nums transition-colors duration-400 ${size === "sm" ? "" : "lg:px-1.5"} ${sizeClass} ${libraryColor}`}
-        >
-          {libraryCount}
-        </motion.span>
-      </div>
-    );
+    return <HordeClockReadout playerId={playerId} size={size} />;
   }
 
   return (

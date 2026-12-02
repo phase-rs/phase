@@ -107,6 +107,7 @@ pub fn resolve_deck(
         bracket_tier: deck.bracket_tier,
         estimated_bracket_tier,
         printings: deck.printings.clone(),
+        sleeve: deck.sleeve,
         printing_entry_names: Vec::new(),
     };
     normalize_deck_printings(db, &mut payload);
@@ -154,6 +155,7 @@ pub fn deck_data_from_payload(db: &CardDatabase, payload: &PlayerDeckPayload) ->
         combo_declaration: ComboDeclaration::Undeclared,
         // Display-only (CR 203.1 + CR 206.1): carried so a restored or re-paired
         // seat keeps the owner's printing choices.
+        sleeve: payload.sleeve,
         printings: payload.printings.clone(),
     }
 }
@@ -361,10 +363,7 @@ mod tests {
             section: DeckSection::MainDeck,
             name: "Forest".to_string(),
             count: 1,
-            printing: CardPrinting {
-                set_code: "lea".to_string(),
-                collector_number: "294".to_string(),
-            },
+            printing: CardPrinting::owner("lea", "294"),
         }
     }
 
@@ -407,10 +406,7 @@ mod tests {
     ]"#;
 
     fn mixed_printings_kept() -> Vec<DeckPrinting> {
-        let lea = || CardPrinting {
-            set_code: "lea".to_string(),
-            collector_number: "294".to_string(),
-        };
+        let lea = || CardPrinting::owner("lea", "294");
         vec![
             DeckPrinting {
                 section: DeckSection::MainDeck,
@@ -856,10 +852,7 @@ mod tests {
             section,
             name: name.into(),
             count,
-            printing: CardPrinting {
-                set_code: set.into(),
-                collector_number: "1".into(),
-            },
+            printing: CardPrinting::owner(set, "1"),
         }
     }
 

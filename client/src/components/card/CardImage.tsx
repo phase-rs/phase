@@ -23,6 +23,7 @@ interface CardImageProps {
   tokenFilters?: TokenSearchFilters;
   tokenImageRef?: TokenImageRef | null;
   faceDown?: boolean;
+  sleeve?: import("../../services/sleeves.ts").BackPresentation;
   /**
    * Which keyword action turned the permanent face down. Selects the marker
    * token paper play uses (Morph / Manifest / A Mysterious Creature); without
@@ -65,6 +66,7 @@ export function CardImage({
   tokenFilters,
   tokenImageRef,
   faceDown = false,
+  sleeve,
   faceDownCause,
   tapIndicator = false,
   oracleId,
@@ -107,8 +109,10 @@ export function CardImage({
     ? getBevelBorderStyle(colors)
     : undefined;
 
-  // Genuinely still resolving art — pulse until the async lookup settles.
-  if (!faceDown && isLoading) {
+  // Genuinely still resolving art: pulse until the async lookup settles. A
+  // card re-resolving its art (a reload of the same card elsewhere, a printings
+  // fetch) keeps showing its last good image, which the hook hands back as `src`.
+  if (!faceDown && isLoading && !src) {
     return (
       <div
         className={`${baseClasses} bg-gray-700 shadow-md animate-pulse`}
@@ -126,6 +130,7 @@ export function CardImage({
     <div className="relative inline-block w-fit select-none">
       {faceDown && (!faceDownMarker || !src) ? (
         <CardBackFallback
+          sleeve={sleeve}
           className={`${baseClasses} shadow-lg`}
           style={borderStyle ?? { border: "1px solid #4b5563" }}
         />

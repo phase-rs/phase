@@ -1554,10 +1554,25 @@ fn words_of_wind_in_the_two_headed_giant_draw_step_still_draws_the_teammate() {
         if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
             break;
         }
+        // CR 805.5b: pass the whole holding team toward the draw step.
         runner
-            .act(GameAction::PassPriority)
+            .pass_holding_team()
             .expect("priority passes toward the draw step");
     }
+    // CR 121.2d + CR 805.6a: Active team chooses its draw order; pick P0 first
+    // so P0's Words of Wind replaces P0's draw before P1 draws.
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDrawStepOrder { player, candidates, .. }
+                if *player == P0 && candidates == &[P0, P1]
+        ),
+        "reach-guard: active team must choose its draw order; got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseDrawStepPlayer { player: P0 })
+        .expect("active team chooses P0 to draw first");
     let (chooser, _) = pending_return_choice(&runner);
     assert_eq!(
         chooser, P0,
