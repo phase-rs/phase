@@ -677,7 +677,7 @@ mod tests {
     use crate::types::ability::ControlWindow;
     use crate::types::actions::GameAction;
     use crate::types::card::CardFace;
-    use crate::types::card_type::{CardType, CoreType};
+    use crate::types::card_type::{CardType, CoreType, Supertype};
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{ActivePlayerControl, PersistedGameState, ScheduledTurnControl};
     use crate::types::mana::ManaCost;
@@ -1561,7 +1561,7 @@ mod tests {
         state
     }
 
-    fn submit_supplementary_match_sideboards(state: &mut GameState, game_number: u8) {
+    fn submit_supplementary_match_sideboards(state: &mut GameState, game_number: u8, count: u32) {
         state.match_phase = MatchPhase::BetweenGames;
         state.game_number = game_number;
         state.next_game_chooser = Some(PlayerId(1));
@@ -1573,7 +1573,7 @@ mod tests {
                 GameAction::SubmitSideboard {
                     main: vec![DeckCardCount {
                         name: (*main).to_string(),
-                        count: 40,
+                        count,
                     }],
                     sideboard: vec![],
                 },
@@ -1583,6 +1583,58 @@ mod tests {
         apply_as_current(state, GameAction::ChoosePlayDraw { play_first: true }).unwrap();
         assert_eq!(state.game_number, game_number);
         assert_eq!(state.match_phase, MatchPhase::InGame);
+    }
+
+    #[test]
+    fn bo3_constructed_retains_ten_registered_sheets_across_games() {
+        let sheets: Vec<String> = SUPPLEMENTARY_SEATS
+            .iter()
+            .flat_map(|(_, _, _, sheets)| *sheets)
+            .chain(["Sticky Kavu Daredevil"])
+            .map(str::to_owned)
+            .collect();
+        let deck = |name: &str| {
+            let mut land = entry(name, 60);
+            land.card.card_type.supertypes = vec![Supertype::Basic];
+            land.card.card_type.subtypes = vec![name.to_string()];
+            PlayerDeckPayload {
+                main_deck: vec![land],
+                ..Default::default()
+            }
+        };
+        let mut state = GameState::new(FormatConfig::standard(), 2, 7);
+        state.match_config.match_type = MatchType::Bo3;
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: PlayerDeckPayload {
+                    sticker_sheets: sheets.clone(),
+                    ..deck("Plains")
+                },
+                opponent: deck("Island"),
+                ..Default::default()
+            },
+        );
+        let check_registration = |state: &GameState| {
+            assert_eq!(
+                state.deck_pools[0].registered_sticker_sheets.as_deref(),
+                Some(&sheets)
+            );
+            let active = &state.players[0].sticker_sheets;
+            assert_eq!(active.len(), 3);
+            assert!(active.iter().all(|name| sheets.contains(name)));
+            assert!(state.players[1].sticker_sheets.is_empty());
+        };
+        check_registration(&state);
+        assert_eq!(
+            deck_payload_from_current_pools(&state)
+                .unwrap()
+                .player
+                .sticker_sheets,
+            sheets
+        );
+        submit_supplementary_match_sideboards(&mut state, 2, 60);
+        check_registration(&state);
     }
 
     #[test]
@@ -1603,7 +1655,7 @@ mod tests {
             assert!(player.contraption_deck.pop_front().is_some());
             player.sticker_sheets = vec![sheets[2].to_string()];
         }
-        submit_supplementary_match_sideboards(&mut state, 2);
+        submit_supplementary_match_sideboards(&mut state, 2, 40);
         for (seat, (main, attraction, contraption, sheets)) in
             SUPPLEMENTARY_SEATS.iter().enumerate()
         {
@@ -1660,7 +1712,7 @@ mod tests {
             if game_number == 2 {
                 assert_eq!(state.players[1].sticker_sheets, known_empty_active);
             }
-            submit_supplementary_match_sideboards(&mut state, game_number);
+            submit_supplementary_match_sideboards(&mut state, game_number, 40);
             assert_eq!(state.players[0].sticker_sheets, active);
             assert!(state.players[0].attraction_deck.is_empty());
             assert!(state.players[0].contraption_deck.is_empty());
