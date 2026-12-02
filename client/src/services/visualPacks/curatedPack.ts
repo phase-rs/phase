@@ -90,8 +90,7 @@ function savedDeckText(): string {
 /**
  * Every printing the user's saved decks pin, as the planner's `deckPrintings`.
  *
- * Collect pins from the repaired main and sideboard rows. Commander selections
- * have their own printing metadata and are outside this planner input.
+ * Collect source printing pins from the repaired main, sideboard, and commander rows.
  *
  * `sourcePrinting` is itself optional: a plain "4 Lightning Bolt" list pins
  * nothing, and only a list carrying `(SET) NUM` annotations contributes at all.
