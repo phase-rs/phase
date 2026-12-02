@@ -9559,16 +9559,12 @@ mod tests {
                 "quantity member-unbound expected for {r:?}"
             );
         }
-    }
-
-    /// §L1: `CardsExiledBySource { card_types }` profiles the typed exile
-    /// read (census from the type list, zone pinned to exile) alongside the
-    /// per-source binding — mirroring the ZoneCardCount arm. Unfiltered
-    /// (empty types) keeps the Any census with the binding retained.
-    /// REVERT-FAIL: the old grouped arm records only the per-member binding,
-    /// so both census assertions read None.
-    #[test]
-    fn linked_exile_count_profiles_typed_exile_read_and_member_binding() {
+        // §L1: `CardsExiledBySource { card_types }` profiles the typed exile
+        // read (census from the type list, zone pinned to exile) alongside the
+        // per-source binding — mirroring the ZoneCardCount arm. Unfiltered
+        // (empty types) keeps the Any census with the binding retained.
+        // REVERT-FAIL: the old grouped arm records only the per-member binding,
+        // so both census assertions read None.
         let typed = rw_quantity_ref(&QuantityRef::CardsExiledBySource {
             card_types: vec![TypeFilter::Creature],
         });
