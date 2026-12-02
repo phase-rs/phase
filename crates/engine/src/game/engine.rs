@@ -9900,17 +9900,10 @@ pub(super) fn run_spell_final_part_if_due(
     {
         return false;
     }
-    if let Some(debt) = state.resolving_stack_outcome {
-        let crate::types::game_state::StackReportDebt::Instructions { entry: id } = debt else {
+    if state.resolving_stack_outcome.is_some() {
+        if !super::stack::complete_parked_instructions(state, events) {
             return false;
-        };
-        let entry = state
-            .resolving_stack_entry
-            .as_ref()
-            .expect("checked carrier");
-        assert_eq!(entry.id, id, "terminal instructions belong to this entry");
-        super::stack::publish_successful_resolution(entry, events);
-        state.resolving_stack_outcome = None;
+        }
         if triggers::ability_resolution_has_put_an_ability_on_the_stack(state) {
             return false;
         }
@@ -9923,8 +9916,8 @@ pub(super) fn run_spell_final_part_if_due(
     match super::stack::finish_deferred_spell_resolution(state, events) {
         super::stack::DeferredFinalPart::Parked => {}
         super::stack::DeferredFinalPart::Completed => {
-            // CR 608.2n: discharge only the exact carrier's completed final
-            // part before asking the ordinary readiness gate to retire it.
+            // CR 608.2n: the final part consumed the exact carrier's debt
+            // before publishing completion. Only then may its carrier retire.
             assert!(
                 carrier.is_some_and(|id| {
                     state
@@ -9932,11 +9925,10 @@ pub(super) fn run_spell_final_part_if_due(
                         .as_ref()
                         .is_some_and(|entry| entry.id == id)
                         && owed.is_some_and(|marker| marker.spell == id)
-                        && state.resolving_spell_final_part == owed
+                        && state.resolving_spell_final_part.is_none()
                 }),
-                "completed final part must retain its exact carrier and debt"
+                "completed final part must consume its own carrier's debt"
             );
-            state.resolving_spell_final_part = None;
             settle_resolving_stack_entry_after_continuation_resume(state);
         }
         super::stack::DeferredFinalPart::NotOwed => {
@@ -19214,11 +19206,18 @@ pub(crate) fn validate_retarget_submission(
 /// `triggers::release_pending_trigger_construction`, the same authority
 /// `triggers::abandon_ceased_pending_trigger` uses on the error-recovery path.
 pub(super) fn drop_mid_construction_pending_trigger(state: &mut GameState) {
-    super::stack::pop_uncommitted_pending_trigger_entry(
+    let _ = remove_mid_construction_pending_trigger(state);
+}
+
+pub(super) fn remove_mid_construction_pending_trigger(
+    state: &mut GameState,
+) -> Option<super::stack::PoppedStackEntry> {
+    let removed = super::stack::pop_uncommitted_pending_trigger_entry(
         state,
         super::lifecycle::DelayedTerminalDisposition::NoLegalChoice,
     );
     super::triggers::release_pending_trigger_construction(state);
+    removed
 }
 
 /// Clear optionality after the controller accepts a "you may choose N" gate so
@@ -19448,21 +19447,14 @@ pub(super) fn begin_pending_trigger_target_selection(
         subject_match_count,
     );
     // CR 603.3d: distinguish proven target absence from X/engine errors.
-    let selection_result = match super::ability_utils::build_trigger_target_slots(state, &ability) {
+    let slots = super::ability_utils::build_trigger_target_slots(state, &ability);
+    let no_legal_target = matches!(slots, Ok(None));
+    let selection_result = match slots {
         Ok(Some(slots)) if !slots.is_empty() => {
             begin_target_selection_for_ability(state, &ability, &slots, &target_constraints)
                 .map(|selection| Some((slots, selection)))
         }
-        Ok(None) => {
-            if let Some(object_id) = state.pending_trigger_entry {
-                events.push(GameEvent::StackResolved {
-                    object_id,
-                    outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
-                });
-            }
-            Ok(None)
-        }
-        Ok(Some(_)) => Ok(None),
+        Ok(_) => Ok(None),
         Err(error) => Err(error),
     };
     super::triggers::restore_trigger_event_context(state, context_snapshot);
@@ -19473,7 +19465,10 @@ pub(super) fn begin_pending_trigger_target_selection(
         // branch above: if the "push first" dispatcher already pushed an
         // in-construction entry for this trigger, pop it before clearing the
         // cursor.
-        drop_mid_construction_pending_trigger(state);
+        let removed = remove_mid_construction_pending_trigger(state);
+        if let Some(removed) = removed.filter(|_| no_legal_target) {
+            super::stack::report_trigger_without_legal_target(removed, events);
+        }
         return Ok(None);
     };
     Ok(Some(WaitingFor::TriggerTargetSelection {

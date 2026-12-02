@@ -14787,7 +14787,7 @@ fn emit_ability_triggered(
 }
 
 /// CR 603.3d: live placement and required-target removal share one identity allocator.
-fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
+pub(super) fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
     let id = ObjectId(state.next_object_id);
     state.next_object_id += 1;
     id
@@ -16042,11 +16042,7 @@ fn dispatch_pending_trigger_context_core(
                 firing,
                 causes,
             );
-            let removed = allocate_trigger_entry(state);
-            events_out.push(GameEvent::StackResolved {
-                object_id: removed,
-                outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
-            });
+            super::stack::report_unplaced_trigger_without_legal_target(state, events_out);
             TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
         }
         PreparedTriggerTargets::NeedsFallbackPush => {
