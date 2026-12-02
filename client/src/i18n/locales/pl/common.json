@@ -132,6 +132,8 @@
     "waiting": "Oczekiwanie…",
     "seatLabel": "Miejsce {{id}}",
     "addAi": "Dodaj AI",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Usuń",
     "human": "Człowiek",
     "kick": "Wyrzuć",

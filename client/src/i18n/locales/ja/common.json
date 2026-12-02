@@ -132,6 +132,8 @@
     "waiting": "待機中…",
     "seatLabel": "座席{{id}}",
     "addAi": "AIを追加",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "削除",
     "human": "人間",
     "kick": "キック",

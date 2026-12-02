@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const localStorageItems = vi.hoisted(() => {
@@ -1833,17 +1833,135 @@ describe("multiplayerStore", () => {
       expect(gameBindings()).toEqual({ 0: [latest] });
     });
 
+    it.each(["Remove", "Start Now"] as const)("recovers a dropped removal submitted through %s", async (entry) => {
+      await createServerRoom(hostingSettings({
+        formatConfig: { ...FORMAT_DEFAULTS.Commander, max_players: 4 },
+      }));
+      const before = [host, ai(1), waiting(2), ai(3)];
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      await selectAi(1, [latest]);
+      await selectAi(3, [custom]);
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+
+      const tile = render(createElement(MemoryRouter, null, createElement(HostControlTile)));
+      const controls = within(tile.container);
+      const start = controls.getByRole("button", { name: "Start Now" });
+      const picker = controls.getAllByRole("combobox")[1];
+      const commands = () => socketMocks.send.mock.calls.map(([frame]) => JSON.parse(frame as string))
+        .filter(({ type }) => type === "SeatMutate" || type === "Reconnect");
+      const openSocket = socketMocks.currentWs;
+      vi.useFakeTimers();
+      try {
+        if (entry === "Start Now") {
+          await act(async () => fireEvent.click(start));
+          expect(commands().slice(-2)).toEqual([
+            { type: "SeatMutate", data: { mutation: { type: "Remove", data: { seatIndex: 2 } } } },
+            { type: "SeatMutate", data: { mutation: { type: "Start" } } },
+          ]);
+          act(() => emitServerMessage("Error", { message: "Seat mutation failed: NotFull" }));
+        } else {
+          await act(() => useMultiplayerStore.getState().seatMutateAsync({
+            type: "Remove", data: { seatIndex: 2 },
+          }));
+        }
+        expect(picker).toBeDisabled();
+        expect(start).toBeDisabled();
+        await act(() => vi.advanceTimersByTimeAsync(9_999));
+        expect(commands().some(({ type }) => type === "Reconnect")).toBe(false);
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(socketMocks.currentWs).toBe(openSocket);
+        expect(commands().at(-1)).toEqual({
+          type: "Reconnect",
+          data: { game_code: created.game_code, player_token: created.player_token, full_key: created.full_key },
+        });
+        expect(useMultiplayerStore.getState().hostSession?.aiSleeves).toMatchObject({ 1: { hashes: [latest] } });
+        expect(loadWsSession()?.hostSession?.aiSleeves?.[3]).toBeUndefined();
+
+        act(() => emitServerMessage("PlayerSlotsUpdate", { slots: before }));
+        expect(start).toBeDisabled();
+        act(() => emitServerMessage("GameCreated", created));
+        expect(start).toBeDisabled();
+        act(() => emitServerMessage("PlayerSlotsUpdate", { slots: before }));
+        expect(start).toBeEnabled();
+        expect(picker).toBeEnabled();
+
+        // The delayed shrink must not revive the discarded image on the shifted seat.
+        act(() => emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2)] }));
+        expect(useMultiplayerStore.getState().hostSession?.aiSleeves?.[2]).toBeUndefined();
+        const replacement = "c".repeat(64);
+        await act(() => selectAi(2, [replacement]));
+        expect(commands().at(-1)?.data.mutation.type).toBe("SetKind");
+        await act(async () => fireEvent.click(controls.getByRole("button", { name: "Start Game" })));
+        expect(commands().at(-1)).toEqual({ type: "SeatMutate", data: { mutation: { type: "Start" } } });
+        act(() => emitServerMessage("GameStarted", {}));
+        expect(gameBindings()).toEqual({ 1: [latest], 2: [replacement] });
+      } finally {
+        tile.unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it("discards identical AI images when an unexplained shrink removes one copy", async () => {
+      await createServerRoom();
+      const before = [host, ai(1), ai(2)];
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      await selectAi(1, [latest]);
+      await selectAi(2, [custom]);
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+
+      emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1)] });
+      emitServerMessage("GameStarted", {});
+      expect(gameBindings()).toBeUndefined();
+    });
+
+    it("releases a removal on a same-size reconnect snapshot without discarding images", async () => {
+      await createServerRoom();
+      const before = [host, ai(1), ai(2)];
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      await selectAi(1, [latest]);
+      await selectAi(2, [custom]);
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+
+      vi.useFakeTimers();
+      try {
+        await useMultiplayerStore.getState().seatMutateAsync({ type: "Remove", data: { seatIndex: 1 } });
+        socketMocks.currentWs!.onclose!();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(JSON.parse(socketMocks.send.mock.lastCall![0] as string)).toMatchObject({ type: "Reconnect" });
+        emitServerMessage("GameCreated", created);
+        emitServerMessage("PlayerSlotsUpdate", { slots: before });
+        expect(useMultiplayerStore.getState().hostSession?.sleeveRemovals).toBeUndefined();
+        const sent = socketMocks.send.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(socketMocks.send.mock.calls.slice(sent).map(([frame]) => JSON.parse(frame as string).type))
+          .not.toContain("Reconnect");
+        emitServerMessage("GameStarted", {});
+        expect(gameBindings()).toEqual({ 1: [latest], 2: [custom] });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("discards a refused removal before reconciling the next removal", async () => {
       await createServerRoom();
       emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2), waiting(3)] });
       await selectAi(1, ["c".repeat(64)]);
       await selectAi(2, [custom]);
-      await useMultiplayerStore.getState().seatMutateAsync({
-        type: "Remove", data: { seatIndex: 3 },
-      });
       const guest: PlayerSlot = { playerId: 3, name: "Guest", kind: { type: "JoinedHuman" } };
-      emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2), guest] });
-      emitServerMessage("Error", { message: "Seat mutation failed: SeatClaimed" });
+      vi.useFakeTimers();
+      try {
+        await useMultiplayerStore.getState().seatMutateAsync({
+          type: "Remove", data: { seatIndex: 3 },
+        });
+        emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2), guest] });
+        emitServerMessage("Error", { message: "Seat mutation failed: SeatClaimed" });
+        const sent = socketMocks.send.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(socketMocks.send.mock.calls.slice(sent).map(([frame]) => JSON.parse(frame as string).type))
+          .not.toContain("Reconnect");
+      } finally {
+        vi.useRealTimers();
+      }
       await useMultiplayerStore.getState().seatMutateAsync({
         type: "Remove", data: { seatIndex: 1 },
       });

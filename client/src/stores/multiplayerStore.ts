@@ -153,6 +153,8 @@ interface ServerHostSocket {
   session: WsSessionData | null;
   publishedSlots?: PlayerSlot[];
   reconnecting?: true;
+  seatRemovalTimer?: ReturnType<typeof setTimeout>;
+  refreshingSeatLayout?: true;
 }
 
 let hostSocket: ServerHostSocket | null = null;
@@ -1915,6 +1917,7 @@ function closeHostWebSocket(): void {
     hostPingStop = null;
   }
   if (hostSocket) {
+    stopSeatRemovalRecovery(hostSocket);
     hostSocket.ws.close();
     hostSocket = null;
   }
@@ -2039,57 +2042,39 @@ function reconcileHostedAiSleeves(
 
   const published = [...slots].sort((a, b) => a.playerId - b.playerId);
   const next: HostedAiSleeveBindings = {};
-  const assigned = new Set<number>();
-  const occupied = new Set<number>();
-  if (shrink && removals.length === 0 && prior.length === oldSize) {
-    // Surviving copies of an unchanged AI deck retain their relative order,
-    // including copies with no local image.
-    for (const key of new Set(published.map(hostedSlotDeckKey))) {
-      if (key === undefined) continue;
-      const before = prior.filter((slot) => hostedSlotDeckKey(slot) === key)
-        .sort((a, b) => a.playerId - b.playerId);
-      const after = published.filter((slot) => hostedSlotDeckKey(slot) === key);
-      if (before.length !== after.length) continue;
-      before.forEach((slot, index) => {
-        const seat = after[index].playerId;
-        occupied.add(seat);
-        const binding = previous[slot.playerId];
-        if (binding?.identityKey !== key || (!binding.hashes.length && !binding.deckId)) return;
-        next[seat] = binding;
-        assigned.add(slot.playerId);
-      });
+  if (shrink > removals.length) {
+    if (removals.length === 0 && prior.length === oldSize) {
+      // Equal-sized groups of identical decks preserve their relative order.
+      // With fewer copies, the snapshot cannot identify which one survived.
+      for (const key of new Set(published.map(hostedSlotDeckKey))) {
+        if (key === undefined) continue;
+        const before = prior.filter((slot) => hostedSlotDeckKey(slot) === key)
+          .sort((a, b) => a.playerId - b.playerId);
+        const after = published.filter((slot) => hostedSlotDeckKey(slot) === key);
+        if (before.length !== after.length) continue;
+        before.forEach((slot, index) => {
+          const binding = previous[slot.playerId];
+          if (binding?.identityKey === key && binding.pendingFrom === undefined
+            && (binding.hashes.length || binding.deckId)) {
+            next[after[index].playerId] = binding;
+          }
+        });
+      }
     }
-  }
-  for (const slot of published) {
-    const seat = slot.playerId;
-    const binding = previous[seat];
-    if (!binding || assigned.has(seat) || occupied.has(seat)) continue;
-    const value = hostedSlotValue(slot);
-    const pending = pendingHostedSlotValues(binding.pendingFrom);
-    const earlier = pending.indexOf(value);
-    if (earlier >= 0) {
-      // Keep the last observed value for subsequent snapshots of the same deck.
-      next[seat] = earlier === 0 ? binding : { ...binding, pendingFrom: pending.slice(earlier) };
-    } else if (binding.identityKey === value) {
-      if (binding.hashes.length || binding.deckId) {
+  } else {
+    for (const slot of published) {
+      const seat = slot.playerId;
+      const binding = previous[seat];
+      if (!binding) continue;
+      const value = hostedSlotValue(slot);
+      const pending = pendingHostedSlotValues(binding.pendingFrom);
+      const earlier = pending.indexOf(value);
+      if (earlier >= 0) {
+        // Keep the last observed value for subsequent snapshots of the same deck.
+        next[seat] = earlier === 0 ? binding : { ...binding, pendingFrom: pending.slice(earlier) };
+      } else if (binding.identityKey === value && (binding.hashes.length || binding.deckId)) {
         const { pendingFrom, ...confirmed } = binding;
         next[seat] = pendingFrom === undefined ? binding : confirmed;
-      }
-    } else {
-      continue;
-    }
-    assigned.add(seat);
-    occupied.add(seat);
-  }
-  if (shrink > removals.length) {
-    for (const [seat, binding] of Object.entries(previous)) {
-      if (!binding || (!binding.hashes.length && !binding.deckId)
-        || binding.pendingFrom !== undefined || assigned.has(Number(seat))) continue;
-      const match = published.find((slot) =>
-        !occupied.has(slot.playerId) && hostedSlotDeckKey(slot) === binding.identityKey);
-      if (match) {
-        next[match.playerId] = binding;
-        occupied.add(match.playerId);
       }
     }
   }
@@ -2137,6 +2122,48 @@ function requirePublishedServerSeats(room: HostSession | null): void {
   }
 }
 
+const SEAT_REMOVAL_TIMEOUT_MS = 10_000;
+
+function stopSeatRemovalRecovery(held: ServerHostSocket): void {
+  clearTimeout(held.seatRemovalTimer);
+  delete held.seatRemovalTimer;
+  delete held.refreshingSeatLayout;
+}
+
+function scheduleSeatRemovalRecovery(
+  held: ServerHostSocket, room: HostSession, set: MultiplayerSet, get: MultiplayerGet,
+): void {
+  if (held.seatRemovalTimer !== undefined || held.refreshingSeatLayout) return;
+  held.seatRemovalTimer = setTimeout(() => {
+    delete held.seatRemovalTimer;
+    if (hostSocket !== held || get().hostSession !== room || held.ws.readyState !== WebSocket.OPEN) return;
+    const { session } = held;
+    const pending = room.sleeveRemovals;
+    if (!session || !pending?.length) return;
+
+    // A snapshot can establish the current layout but may not tell us which
+    // identical seats survived a batch of removals with missing responses.
+    const firstUncertainSeat = Math.min(...pending);
+    for (const seat of Object.keys(room.aiSleeves ?? {})) {
+      if (Number(seat) >= firstUncertainSeat) delete room.aiSleeves?.[Number(seat)];
+    }
+
+    held.refreshingSeatLayout = true;
+    saveWsSession({ ...session, hostSession: room }, session);
+    // On the current socket, Reconnect runs after earlier seat mutations
+    // and publishes GameCreated followed by the authoritative slots.
+    held.ws.send(JSON.stringify({
+      type: "Reconnect",
+      data: {
+        game_code: session.gameCode,
+        player_token: session.playerToken,
+        full_key: session.fullKey,
+      },
+    }));
+    set({ hostSession: room });
+  }, SEAT_REMOVAL_TIMEOUT_MS);
+}
+
 async function runHostedSeatMutation(
   mutation: SeatMutation, set: MultiplayerSet, get: MultiplayerGet, localSleeve?: readonly string[], deckId?: string,
 ): Promise<void> {
@@ -2155,6 +2182,7 @@ async function runHostedSeatMutation(
       - (room.sleeveRemovals?.length ?? 0);
     if (removal !== undefined && removal > 0 && removal < projectedSize) {
       (room.sleeveRemovals ??= []).push(removal);
+      if (serverSocket) scheduleSeatRemovalRecovery(serverSocket, room, set, get);
     }
     // Deck selections supply hashes or an empty list. Difficulty edits omit them.
     if (localSleeve !== undefined && mutation.type === "SetKind" && mutation.data.kind.type === "Ai") {
@@ -2927,6 +2955,7 @@ function handleServerHostMessage(
       get().cancelHosting();
       return;
     }
+    if (held.refreshingSeatLayout) held.reconnecting = true;
     savePregameHostSession(get, data, serverUrl, held);
     // Reset reconnect counter on successful (re)connection.
     hostReconnectAttempt = 0;
@@ -2934,6 +2963,7 @@ function handleServerHostMessage(
   } else if (msg.type === "GameStarted") {
     gameStartedFired = true;
     hostHandoffs += 1;
+    stopSeatRemovalRecovery(held);
     clearPregameHostMetadataFromWsSession(held);
     held.ws.close();
     if (hostSocket && hostSocket !== held) hostSocket.ws.close();
@@ -2978,6 +3008,7 @@ function handleServerHostMessage(
     // The first reconnect snapshot settles the old connection's removals.
     if (held.reconnecting && room) delete room.sleeveRemovals;
     delete held.reconnecting;
+    if (!room?.sleeveRemovals?.length) stopSeatRemovalRecovery(held);
     if ((sleevesChanged || unconfirmedRemovals) && held.session && room) {
       saveWsSession({ ...held.session, hostSession: room }, held.session);
     }
@@ -2994,6 +3025,7 @@ function handleServerHostMessage(
       || data.message === "Seat mutation failed: BelowFormatMin") {
       const room = get().hostSession;
       if (room?.sleeveRemovals?.shift() !== undefined) {
+        if (!room.sleeveRemovals.length) stopSeatRemovalRecovery(held);
         if (held.session) saveWsSession({ ...held.session, hostSession: room }, held.session);
         set({ hostSession: room });
       }
@@ -3084,11 +3116,13 @@ async function openServerHostSocket(
   };
   socket.ws.onerror = () => {
     if (!gameStartedFired && hostSocket === held) {
+      stopSeatRemovalRecovery(held);
       hostSocket = null;
       onReopen();
     }
   };
   socket.ws.onclose = () => {
+    stopSeatRemovalRecovery(held);
     stopPing();
     if (!gameStartedFired && hostSocket === held) {
       hostSocket = null;
@@ -3514,6 +3548,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         p2pHostingAttempt += 1;
         // A closed host socket leaves the room alive for the reconnect grace.
         if (hostSocket?.ws.readyState === WebSocket.OPEN) {
+          stopSeatRemovalRecovery(hostSocket);
           abandonThenClose(hostSocket.ws);
           hostSocket = null;
         }

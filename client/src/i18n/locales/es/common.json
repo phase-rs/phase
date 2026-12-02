@@ -132,6 +132,8 @@
     "waiting": "Esperando…",
     "seatLabel": "Asiento {{id}}",
     "addAi": "Añadir IA",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Quitar",
     "human": "Humano",
     "kick": "Expulsar",

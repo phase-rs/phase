@@ -132,6 +132,8 @@
     "waiting": "等待中…",
     "seatLabel": "座位 {{id}}",
     "addAi": "添加 AI",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "移除",
     "human": "真人",
     "kick": "移出",
