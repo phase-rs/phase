@@ -2677,7 +2677,7 @@ fn lower_trigger_effect_chain_with_provenance(
     // made as the trigger resolves, as for the same grant in a spell or an
     // activated ability.
     if modifiers.optional
-        && !crate::parser::oracle_ir::ast::is_graveyard_permission_grant(&ability.effect)
+        && !crate::parser::oracle_ir::ast::graveyard_permission_may_is_later_cast(&ability.effect)
     {
         ability.optional = true;
     }
@@ -3399,7 +3399,9 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     if def.optional
         && def.execute.as_ref().is_some_and(|ability| {
             trigger_effect_requires_stack_time_targets(ability)
-                || crate::parser::oracle_ir::ast::is_graveyard_permission_grant(&ability.effect)
+                || crate::parser::oracle_ir::ast::graveyard_permission_may_is_later_cast(
+                    &ability.effect,
+                )
         })
     {
         def.optional = false;
@@ -10775,31 +10777,6 @@ fn parse_enters_verb_phrase(input: &str) -> OracleResult<'_, ()> {
         ),
     )
     .parse(input)
-}
-
-pub(super) fn is_singular_controlled_creature_entry_head(head: &str) -> bool {
-    // Preserve singular occurrence semantics before subject parsing consumes quantifiers.
-    if (
-        tag::<_, _, OracleError<'_>>("a"),
-        space1,
-        tag("creature"),
-        space1,
-    )
-        .parse(head)
-        .is_err()
-    {
-        return false;
-    }
-
-    let mut ctx = ParseContext::default();
-    ctx.enter_delayed_trigger_body();
-    let (subject, remainder) = parse_trigger_subject(head, &mut ctx);
-    subject == TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
-        && ctx.pending_trigger_subject_clause.is_none()
-        && ctx.diagnostics.is_empty()
-        && all_consuming(parse_enters_verb_phrase)
-            .parse(remainder.trim())
-            .is_ok()
 }
 
 fn trigger_head_dies_zone_change(condition_lower: &str) -> Option<(Zone, Zone)> {

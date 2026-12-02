@@ -4988,6 +4988,7 @@ pub(crate) fn priority_checkpoint_is_settled(state: &GameState) -> bool {
         && state.pending_liminal_entry_resume.is_none()
         && state.pending_token_battlefield_entry.is_none()
         && state.pending_team_draw_step.is_empty()
+        && state.pending_draw_step_teams.is_empty()
         && state.pending_untap_declines.is_empty()
 }
 

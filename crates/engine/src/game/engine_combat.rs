@@ -735,11 +735,8 @@ pub(super) fn handle_assign_combat_damage(
     let assigned_total: u32 = assignments.iter().map(|(_, amount)| *amount).sum::<u32>()
         + trample_damage
         + controller_damage;
-    let expected_total = if blockers.is_empty() && trample.is_none() {
-        0
-    } else {
-        total_damage
-    };
+    let expected_total =
+        super::combat_damage::normal_assignment_total(total_damage, blockers, trample);
     if assigned_total != expected_total {
         return Err(EngineError::InvalidAction(format!(
             "Damage assignment total {} != expected {}",

@@ -2516,6 +2516,10 @@ pub(crate) enum ZoneCounterImperativeAst {
         mode: crate::types::ability::CounterTransferMode,
         selection: crate::types::ability::CounterMoveSelection,
         target: TargetFilter,
+        /// CR 115.6: a recipient quantifier ("up to one target …", Heroic
+        /// Sacrifice) announces a zero-inclusive slot; `None` for a single
+        /// required target (modular).
+        multi_target: Option<MultiTargetSpec>,
     },
     /// CR 122.1 + CR 603.2c: "put the same number and kind of counters" / "put
     /// one of each of those kinds of counters" — reproduce the triggering
@@ -2943,6 +2947,22 @@ pub(crate) fn is_graveyard_permission_grant(effect: &Effect) -> bool {
                 crate::types::statics::StaticMode::GraveyardCastPermission { .. }
             )
     )
+}
+
+/// CR 601.3: the choice under a standing graveyard permission occurs when
+/// the player later casts the spell, so resolution installs the grant.
+pub(crate) fn graveyard_permission_may_is_later_cast(effect: &Effect) -> bool {
+    is_graveyard_permission_grant(effect)
+        || matches!(
+            effect,
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    provenance: crate::types::ability::PlayFromExileProvenance::GraveyardAdventure,
+                    ..
+                },
+                ..
+            }
+        )
 }
 
 /// CR 611.2a: stamp the sentence's duration on one cast grant and reconcile its

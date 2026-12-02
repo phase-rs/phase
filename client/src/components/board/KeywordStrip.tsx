@@ -12,6 +12,7 @@ import {
   sortKeywords,
 } from "../../viewmodel/keywordProps";
 import { ManaFontIcon } from "../icons/ManaFontIcon";
+import { KEYWORD_STRIP_GEOMETRY } from "./tapGeometry.ts";
 
 interface KeywordStripProps {
   keywords: Keyword[];
@@ -101,8 +102,13 @@ export const KeywordStrip = memo(function KeywordStrip({
 
   return (
     <div
-      className="pointer-events-none absolute left-0 top-[26%] z-30 flex -translate-x-[15%] flex-col gap-[0.18em]"
-      style={{ fontSize: badgeSize }}
+      className="pointer-events-none absolute left-0 z-30 flex flex-col"
+      style={{
+        fontSize: badgeSize,
+        top: `${KEYWORD_STRIP_GEOMETRY.top * 100}%`,
+        transform: `translateX(-${KEYWORD_STRIP_GEOMETRY.leftOverlap * 100}%)`,
+        gap: `${KEYWORD_STRIP_GEOMETRY.gap}em`,
+      }}
     >
       {shown.map((item, i) => {
         const title = [
@@ -129,8 +135,12 @@ export const KeywordStrip = memo(function KeywordStrip({
             )}
             {item.detail && (
               <span
-                className="absolute -right-[0.12em] -bottom-[0.12em] rounded-[0.1em] bg-black px-[0.08em] font-bold leading-none ring-1 ring-white/20"
-                style={{ fontSize: "0.4em" }}
+                className="absolute rounded-[0.1em] bg-black px-[0.08em] font-bold leading-none ring-1 ring-white/20"
+                style={{
+                  fontSize: `${KEYWORD_STRIP_GEOMETRY.detailFontScale}em`,
+                  right: `-${KEYWORD_STRIP_GEOMETRY.detailOffset}em`,
+                  bottom: `-${KEYWORD_STRIP_GEOMETRY.detailOffset}em`,
+                }}
               >
                 {item.detail}
               </span>

@@ -3170,6 +3170,7 @@ pub(super) fn entry_rider_folds_into(prior: &Effect, cond: &AbilityCondition) ->
             cond,
             AbilityCondition::ZoneChangedThisWay {
                 destination: None | Some(Zone::Battlefield),
+                arrival_controller: None,
                 ..
             }
         )
@@ -5497,7 +5498,27 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
     // Case 2: CreateDelayedTrigger whose inner ability references the token
     // via ParentTarget. Rewrite to LastCreated and recurse into the inner
     // effect for any nested anaphors.
-    if let Effect::CreateDelayedTrigger { effect: inner, .. } = effect {
+    if let Effect::CreateDelayedTrigger {
+        condition,
+        effect: inner,
+        ..
+    } = effect
+    {
+        // CR 701.66a + CR 603.7c: earthbend's delayed return ("When that land
+        // dies or is put into exile, return it …") already names the land
+        // that changed zones through `TriggeringSource`, the zone-change
+        // event's subject. That binding is not an anaphor for a token this
+        // chain created (Bumi's Feast Lecture: "Create a Food token. Then
+        // earthbend X"), so the post-token rebind must preserve it.
+        if matches!(
+            condition,
+            DelayedTriggerCondition::WhenDies { .. }
+                | DelayedTriggerCondition::WhenDiesOrExiled { .. }
+                | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
+                | DelayedTriggerCondition::WhenLeavesPlay { .. }
+        ) {
+            return;
+        }
         rewrite_parent_target_to_last_created(&mut inner.effect, token_is_attachable);
         // CR 603.7c + CR 608.2c (issue #4601): a PHASE-triggered token-copier
         // (Mishra, Eminent One — "At the beginning of combat on your turn,
@@ -9487,7 +9508,8 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// target" is accepted as visible text; no corpus card has one.
 ///
 /// Capacity exclusions: `Counter`, `Attach`, `CopySpell`, `BecomeCopy`,
-/// `MoveCounters` and `Transform` decline. These effects
+/// `MoveCounters` and `Transform` decline. `MoveCounters` gets its recipient
+/// quantifier from the counter AST (bullet below). The other effects
 /// have no safe representation for a declined optional target yet (the resolver
 /// errors, acts on the wrong object, or a later stage drops the spec), so keep
 /// base behavior until the effect grows the capability.
@@ -9503,10 +9525,11 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   of the stack instead (Display of Power).
 /// - `BecomeCopy` errors `MissingParam` on a declined copy source (Fleeting
 ///   Reflection).
-/// - `MoveCounters` reads only `ability.optional_targeting` in its engine arms,
-///   so the stamped spec would be dropped and a declined target still demanded
-///   (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft Surgeon; Host of the
-///   Hereafter and the other stamped carriers).
+/// - `MoveCounters` gets its recipient quantifier from
+///   `counter_recipient_quantifier`, which `try_parse_move_counters` applies and
+///   the counter AST carries onto the clause (Heroic Sacrifice). The engine's
+///   `MoveCounters` target-slot arms read `targeting_is_optional()`. The generic
+///   detector leaves that quantifier to the counter AST.
 /// - `Transform` cannot tell a declined DECLARED target from its printed
 ///   no-target self-transform: `transform_effect::resolve` maps an empty subject
 ///   list to `ability.source_id` (`[] => source_id`), so "Transform up to one
@@ -9516,8 +9539,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   declared optional target instead of falling through to `source_id`, then
 ///   lift the exclusion.
 ///
-/// Follow-ups (the reason each exclusion is temporary): the engine's
-/// `MoveCounters` arms must move to `targeting_is_optional()`; `become_copy.rs`
+/// Follow-ups (the reason each capacity exclusion is temporary): `become_copy.rs`
 /// already honours `multi_target` in its slot path, but its resolver needs an
 /// explicit empty-source no-op instead of `MissingParam` (`become_copy.rs:64-74`);
 /// `copy_spell.rs` needs an explicit zero-target decline; and the
@@ -20856,5 +20878,60 @@ mod change_zone_target_choice_timing_tests {
         let zones = target.extract_zones();
         assert!(zones.contains(&Zone::Hand));
         assert!(zones.contains(&Zone::Graveyard));
+    }
+}
+
+#[cfg(test)]
+mod earthbend_after_token_tests {
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{AbilityDefinition, DelayedTriggerCondition, Effect, TargetFilter};
+    use crate::types::zones::Zone;
+
+    /// Walk the sub-ability chain for the earthbend `CreateDelayedTrigger`.
+    fn delayed_return(def: &AbilityDefinition) -> Option<(&DelayedTriggerCondition, &Effect)> {
+        let mut cur = Some(def);
+        while let Some(d) = cur {
+            if let Effect::CreateDelayedTrigger {
+                condition, effect, ..
+            } = d.effect.as_ref()
+            {
+                return Some((condition, effect.effect.as_ref()));
+            }
+            cur = d.sub_ability.as_deref();
+        }
+        None
+    }
+
+    /// CR 701.66a + CR 603.7c: the earthbend return acts on the land that died,
+    /// even when an earlier clause of the same spell created a token (Bumi's
+    /// Feast Lecture: "Create a Food token. Then earthbend X ...").
+    #[test]
+    fn earthbend_return_after_token_creation_targets_the_dying_land() {
+        let text = "Create a Food token. Then earthbend X, where X is twice the number of Foods you control. (A Food token is an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\" To earthbend X, target land you control becomes a 0/0 creature with haste that's still a land. Put X +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped.)";
+        let parsed = parse_oracle_text(
+            text,
+            "Bumi's Feast Lecture",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let spell = parsed.abilities.first().expect("spell ability");
+        let (condition, effect) = delayed_return(spell).expect("earthbend delayed return");
+        assert!(matches!(
+            condition,
+            DelayedTriggerCondition::WhenDiesOrExiled { .. }
+        ));
+        let Effect::ChangeZone {
+            origin,
+            destination,
+            target,
+            ..
+        } = effect
+        else {
+            panic!("expected ChangeZone, got {effect:?}");
+        };
+        assert_eq!(*target, TargetFilter::TriggeringSource);
+        assert_eq!(*origin, None);
+        assert_eq!(*destination, Zone::Battlefield);
     }
 }

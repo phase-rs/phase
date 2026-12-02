@@ -10771,6 +10771,56 @@ pub(crate) fn settled_logical_zone_change_records(
         .collect()
 }
 
+fn zone_change_record_at(
+    group: &LogicalZoneChangeGroup,
+    occurrence_ordinal: usize,
+) -> Option<&ZoneChangeRecord> {
+    let occurrence = group.all_origin_occurrences.get(occurrence_ordinal)?;
+    let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
+        panic!("moved member names a non-zone-change occurrence");
+    };
+    Some(record)
+}
+
+/// CR 608.2c + CR 730.3c: only moves of this action's selected incarnations
+/// contribute, including every selected component of a previously merged permanent.
+pub(crate) fn selected_battlefield_arrivals(
+    group: &LogicalZoneChangeGroup,
+) -> Vec<crate::types::ability::BattlefieldArrival> {
+    group
+        .all_origin_occurrences
+        .iter()
+        .filter_map(|occurrence| {
+            let record = zone_change_record_at(group, occurrence.ordinal)?;
+            let member = record.trigger_source_context()?.identity.reference;
+            // The legacy group stores ordinal terminals only for battlefield
+            // departures. For other origins, the owned move's exact departure
+            // identity is matched against the announcement instead.
+            if !group.announced_members().contains(&member)
+            || group.member_outcome(member).is_some_and(|outcome| {
+                !matches!(outcome, LogicalZoneChangeTerminalOutcome::Moved { occurrence_ordinal }
+                    if *occurrence_ordinal == occurrence.ordinal)
+            })
+        {
+            return None;
+        }
+            battlefield_arrival_from_record(record)
+        })
+        .collect()
+}
+
+pub(crate) fn battlefield_arrival_from_record(
+    record: &ZoneChangeRecord,
+) -> Option<crate::types::ability::BattlefieldArrival> {
+    if record.to_zone != Zone::Battlefield {
+        return None;
+    }
+    Some(crate::types::ability::BattlefieldArrival {
+        object: ObjectIncarnationRef::of(record.object_id, record.entered_incarnation?),
+        controller: record.arrival.controller,
+    })
+}
+
 /// CR 614.1 + CR 616.1: compute one settled ChangeZone population's exact
 /// facts. Transient per-member inputs only: no member vector is retained.
 pub(crate) fn change_zone_settled_facts(
@@ -10806,12 +10856,9 @@ pub(crate) fn change_zone_settled_facts(
         let mut moved = false;
         match outcome {
             Some(LogicalZoneChangeTerminalOutcome::Moved { occurrence_ordinal }) => {
-                if let Some(occurrence) = group.all_origin_occurrences.get(*occurrence_ordinal) {
-                    let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
-                        panic!("moved member names a non-zone-change occurrence");
-                    };
+                if let Some(record) = zone_change_record_at(group, *occurrence_ordinal) {
                     final_zone = Some(record.to_zone);
-                    moved_record = Some((**record).clone());
+                    moved_record = Some(record.clone());
                     moved = true;
                 }
             }
@@ -13886,6 +13933,50 @@ impl PendingCostMoveResume {
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_) => false,
         }
+    }
+
+    /// CR 603.2c: exact cost occurrences still retained by this typed payment
+    /// owner, including suspended parent mana cursors, awaiting that owner's
+    /// settlement scan. Exhaustive so a new owner has to be classified.
+    pub(crate) fn retained_cost_events(&self) -> Vec<GameEvent> {
+        let mut retained = Vec::new();
+        match self {
+            Self::Cast {
+                deferred_cost_events,
+                ..
+            }
+            | Self::SacrificeForCost {
+                deferred_cost_events,
+                ..
+            }
+            | Self::TurnFaceUpCostMove {
+                deferred_cost_events,
+                ..
+            } => retained.extend(deferred_cost_events.iter().cloned()),
+            Self::ManaAbilityPayment { cursor, .. } => {
+                let mut cursor = cursor;
+                loop {
+                    retained.extend(cursor.deferred_cost_events.iter().cloned());
+                    let Some(parent) = cursor.parent.as_ref() else {
+                        break;
+                    };
+                    cursor = parent.cursor.as_ref();
+                }
+            }
+            Self::WardSacrificePayment { .. }
+            | Self::ReplacementMayCost { .. }
+            | Self::ReplacementMayCostInnerChoice { .. }
+            | Self::Foretell { .. }
+            | Self::CollectEvidencePayment { .. }
+            | Self::UnlessBouncePayment { .. }
+            | Self::ActivationMillPayment { .. }
+            | Self::CounterCostRemovalPayment { .. }
+            | Self::LoyaltyActivation { .. }
+            | Self::CounterAdditionUnlessPayment { .. }
+            | Self::RandomDiscardUnlessPayment(_)
+            | Self::PlayerScopeUnlessSettlement(_) => {}
+        }
+        retained
     }
 
     /// CR 601.2h + CR 602.2b: the payment slot and completion of a root the
@@ -24748,6 +24839,18 @@ pub enum WaitingFor {
         player: PlayerId,
         candidates: Vec<PlayerId>,
     },
+    /// CR 121.2d + CR 805.6a: under the shared team turns option, a team with
+    /// two or more living players drawing in the draw step chooses the order in
+    /// which its players draw. `player` is the team's deciding representative,
+    /// `candidates` are the team's still-unordered seats, and `ordered` holds
+    /// seats already placed ahead of them (for 3+ player teams). Answered by
+    /// `GameAction::ChooseDrawStepPlayer { player }`.
+    ChooseDrawStepOrder {
+        player: PlayerId,
+        candidates: Vec<PlayerId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ordered: Vec<PlayerId>,
+    },
     /// Player must choose from a named set of options (creature type, color, etc.).
     NamedChoice {
         player: PlayerId,
@@ -26228,8 +26331,9 @@ pub enum WaitingFor {
         attacker_id: ObjectId,
         total_damage: u32,
         blockers: Vec<DamageSlot>,
-        /// Available combat-damage assignment modes for this attacker.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        /// Available combat-damage assignment modes for this attacker. A missing
+        /// list in an older snapshot restores the historical normal assignment.
+        #[serde(default = "default_combat_damage_assignment_modes")]
         assignment_modes: Vec<CombatDamageAssignmentMode>,
         /// CR 702.19: Which trample variant applies (None = no trample).
         trample: Option<crate::game::combat::TrampleKind>,
@@ -26487,6 +26591,10 @@ pub enum CombatDamageAssignmentMode {
     #[default]
     Normal,
     AsThoughUnblocked,
+}
+
+fn default_combat_damage_assignment_modes() -> Vec<CombatDamageAssignmentMode> {
+    vec![CombatDamageAssignmentMode::Normal]
 }
 
 /// CR 510.4: which of the two combat-damage sub-steps a simultaneous batch
@@ -27259,6 +27367,7 @@ impl WaitingFor {
             WaitingFor::BetweenGamesSideboard { .. } => "BetweenGamesSideboard",
             WaitingFor::BetweenGamesChoosePlayDraw { .. } => "BetweenGamesChoosePlayDraw",
             WaitingFor::ChooseStartingPlayer { .. } => "ChooseStartingPlayer",
+            WaitingFor::ChooseDrawStepOrder { .. } => "ChooseDrawStepOrder",
             WaitingFor::NamedChoice { .. } => "NamedChoice",
             WaitingFor::OpponentGuess { .. } => "OpponentGuess",
             WaitingFor::SpellbookDraft { .. } => "SpellbookDraft",
@@ -27433,6 +27542,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { player, .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { player, .. }
             | WaitingFor::ChooseStartingPlayer { player, .. }
+            | WaitingFor::ChooseDrawStepOrder { player, .. }
             | WaitingFor::NamedChoice { player, .. }
             | WaitingFor::OpponentGuess { player, .. }
             | WaitingFor::SpellbookDraft { player, .. }
@@ -27816,6 +27926,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
@@ -28033,6 +28144,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
@@ -33132,6 +33244,15 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_team_draw_step: Vec<PlayerId>,
 
+    /// CR 121.2d + CR 805.6a: Remaining team draw groups owed during the
+    /// current draw step (active team first, then each nonactive team with
+    /// granted draw-step draws in APNAP order). A shared-turn team group with
+    /// two or more distinct living players opens
+    /// `WaitingFor::ChooseDrawStepOrder` before its seats are expanded into
+    /// `pending_team_draw_step`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_draw_step_teams: Vec<Vec<PlayerId>>,
+
     /// CR 502.3: Transient untap-step carry. When a `MaxUntapPerType` cap
     /// (Smoke / Stoic Angel / Damping Field) raises `WaitingFor::ChooseUntapSubset`,
     /// the permanents the active player already chose not to untap (from the
@@ -35386,6 +35507,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -43044,6 +43166,7 @@ impl GameState {
             deferred_step_trigger_resume: None,
             step_entry_resume: None,
             pending_team_draw_step: Vec::new(),
+            pending_draw_step_teams: Vec::new(),
             pending_untap_declines: Vec::new(),
             current_trigger_event: None,
             announced_source_x: None,
@@ -47185,6 +47308,7 @@ impl GameState {
             deferred_step_trigger_resume: _,
             step_entry_resume: _,
             pending_team_draw_step: _,
+            pending_draw_step_teams: _,
             pending_untap_declines: _,
             current_trigger_match_count: _,
             announced_source_x: _,
@@ -48866,6 +48990,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         deferred_step_trigger_resume: _,
         step_entry_resume: _,
         pending_team_draw_step: _,
+        pending_draw_step_teams: _,
         pending_untap_declines: _,
         current_trigger_event: _,
         current_trigger_match_count: _,
@@ -63563,6 +63688,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     Some(Box::new(crate::types::ability::ForwardedResultContext {
                         targets: vec![target],
                         object_incarnations: vec![reference],
+                        battlefield_arrivals: None,
                         phase_population: false,
                     }));
             }
