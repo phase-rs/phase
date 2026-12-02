@@ -2396,7 +2396,7 @@ fn keep_prompt_with_reelected_ability(
         }
     });
     if let WaitingFor::TargetSelection { pending_cast, .. } = &mut state.waiting_for {
-        pending_cast.ability = Box::new(ability);
+        *pending_cast.ability = ability;
     }
     DepartureResume::Settled
 }

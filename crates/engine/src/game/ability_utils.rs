@@ -2641,9 +2641,8 @@ fn valid_declaration_runs(specs: &[TargetSlotSpec]) -> bool {
             }
             TargetInstanceId::Fanout { .. } => {
                 let mut seen = [false; 256];
-                let mut pairs = run.chunks_exact(2);
-                if !pairs.by_ref().all(|pair| {
-                    let (binder, object) = (&pair[0], &pair[1]);
+                let (pairs, remainder) = run.as_chunks::<2>();
+                if !pairs.iter().all(|[binder, object]| {
                     let TargetInstanceId::Fanout {
                         seat,
                         role: FanoutSlotRole::Binder,
@@ -2664,7 +2663,7 @@ fn valid_declaration_runs(specs: &[TargetSlotSpec]) -> bool {
                                 seat,
                                 role: FanoutSlotRole::Object,
                             })
-                }) || !pairs.remainder().is_empty()
+                }) || !remainder.is_empty()
                 {
                     return false;
                 }
