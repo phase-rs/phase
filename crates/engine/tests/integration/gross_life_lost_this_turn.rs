@@ -169,6 +169,7 @@ fn resolve_sigil(runner: &mut GameRunner, sigil: ObjectId, expected: [i32; 3]) {
             | WaitingFor::RippleBottomOrder { .. }
             | WaitingFor::RevealUntilBottomOrder { .. }
             | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
@@ -196,6 +197,7 @@ fn resolve_sigil(runner: &mut GameRunner, sigil: ObjectId, expected: [i32; 3]) {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }

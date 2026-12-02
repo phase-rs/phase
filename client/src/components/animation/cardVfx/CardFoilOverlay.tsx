@@ -1,0 +1,332 @@
+import {
+  createContext, useContext, useId, useLayoutEffect, useRef, useState,
+  type ComponentPropsWithoutRef, type ReactNode,
+} from "react";
+import type { MotionValue } from "framer-motion";
+import type { OwnerImageFace } from "../../../hooks/useCardImage.ts";
+import { displayFinish } from "../../../services/cardImageLookup.ts";
+import { cardImageRungs, getCardImageSrcSetProps } from "../../card/cardImageSrcSet.ts";
+import "./cardFoil.css";
+
+const TIME_PROPERTY = "--card-foil-time";
+type Observe = () => void;
+const observers = new Set<Observe>();
+let frame: number | undefined;
+let started: number | undefined;
+
+function tick(time: number) {
+  frame = undefined;
+  started ??= time;
+  document.documentElement.style.setProperty(TIME_PROPERTY, String(time - started));
+  for (const observe of observers) observe();
+  schedule();
+}
+
+function schedule() {
+  if (observers.size && frame === undefined) frame = requestAnimationFrame(tick);
+}
+
+function subscribe(observe: Observe) {
+  observers.add(observe);
+  schedule();
+  return () => {
+    observers.delete(observe);
+    if (observers.size) return;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    started = undefined;
+    document.documentElement.style.removeProperty(TIME_PROPERTY);
+  };
+}
+
+const FoilClock = createContext(false);
+
+export function CardFoilClockProvider({ children }: { children: ReactNode }) {
+  const [moving, setMoving] = useState(() =>
+    typeof window !== "undefined" && !(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false));
+  useLayoutEffect(() => {
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!media) return;
+    const update = () => setMoving(!media.matches);
+    media.addEventListener?.("change", update);
+    update();
+    return () => media.removeEventListener?.("change", update);
+  }, []);
+  return <FoilClock.Provider value={moving}>{children}</FoilClock.Provider>;
+}
+
+export interface CardFoilTilt {
+  x: MotionValue<number>;
+  y: MotionValue<number>;
+}
+
+type ImageProps = ComponentPropsWithoutRef<"img"> & {
+  ownerFace?: OwnerImageFace;
+  foilHidden?: boolean;
+  foilObjectId?: number;
+  foilTilt?: CardFoilTilt;
+};
+
+/** Wrap the observation lifecycle around the original image and keep its layout intact. */
+export function CardFoilImage({ ownerFace, foilHidden, foilObjectId, foilTilt, ...image }: ImageProps) {
+  if (!ownerFace) return <img {...image} />;
+  const finish = foilHidden ? undefined : displayFinish(ownerFace.printing);
+  const { source } = ownerFace;
+  const asset = source.kind === "installed" ? [source.packId, source.catalogRoot, source.assetKey] : source.kind;
+  const generation = JSON.stringify([
+    ownerFace.generation, ownerFace.oracleId, ownerFace.printingId, ownerFace.faceIndex,
+    asset, image.src, image.srcSet,
+  ]);
+  return (
+    <ObservedFace key={generation} image={image} finish={finish} source={source} objectId={foilObjectId} tilt={foilTilt} />
+  );
+}
+
+type Finish = ReturnType<typeof displayFinish>;
+
+function spreadFoilSeed(seed: number) {
+  // MurmurHash3's finalizer spreads nearby identities across the unit interval.
+  let hash = Math.imul(seed ^ (seed >>> 16), 0x85ebca6b);
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+  return ((hash ^ (hash >>> 16)) >>> 0) / 2 ** 32;
+}
+
+function normalize(url: string, node: HTMLImageElement) {
+  if (!url) return "";
+  try {
+    return new URL(url, node.baseURI).href;
+  } catch {
+    return "";
+  }
+}
+
+function alignOverlay(image: HTMLImageElement, overlay: HTMLElement) {
+  const style = getComputedStyle(image);
+  const padding = (value: string) => Number.parseFloat(value) || 0;
+  const borders = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth].map(padding);
+  const insets = [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft]
+    .map((value, side) => padding(value) + borders[side]);
+  if (style.objectFit === "contain" && image.naturalWidth > 0 && image.naturalHeight > 0) {
+    // These card images use the default centered object position.
+    const width = Math.max(0, image.offsetWidth - insets[1] - insets[3]);
+    const height = Math.max(0, image.offsetHeight - insets[0] - insets[2]);
+    const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight);
+    const horizontal = (width - image.naturalWidth * scale) / 2;
+    const vertical = (height - image.naturalHeight * scale) / 2;
+    insets[0] += vertical;
+    insets[1] += horizontal;
+    insets[2] += vertical;
+    insets[3] += horizontal;
+  }
+  Object.assign(overlay.style, {
+    left: `${image.offsetLeft}px`,
+    top: `${image.offsetTop}px`,
+    width: `${image.offsetWidth}px`,
+    height: `${image.offsetHeight}px`,
+    borderRadius: style.borderRadius,
+    clipPath: `inset(${insets.map((inset) => `${inset}px`).join(" ")} round ${style.borderRadius || "0px"})`,
+    visibility: style.visibility,
+    transform: style.transform,
+    transformOrigin: style.transformOrigin,
+    rotate: style.rotate,
+    scale: style.scale,
+    translate: style.translate,
+  });
+  if (overlay.dataset.cardFoil === "surge") {
+    overlay.style.setProperty("--foil-width", overlay.style.width);
+  }
+}
+
+function ObservedFace({ image, finish, source, objectId, tilt }: {
+  image: ComponentPropsWithoutRef<"img">;
+  finish: Finish;
+  source: OwnerImageFace["source"];
+  objectId?: number;
+  tilt?: CardFoilTilt;
+}) {
+  const imageRef = useRef<HTMLImageElement>(null);
+  const overlayRef = useRef<HTMLSpanElement>(null);
+  const observer = useRef<(event?: "load" | "error") => boolean>(() => true);
+  const [paint, setPaint] = useState<{ finish: Finish; url: string; revision: number }>();
+  const moving = useContext(FoilClock);
+  const slot = useId();
+  const identity = String(objectId ?? slot);
+  const seed = Array.from(identity).reduce((hash, char) => Math.imul(hash, 31) + char.charCodeAt(0), 0);
+  const offset = spreadFoilSeed(seed);
+  const periodScale = 0.8 + 0.4 * spreadFoilSeed(seed ^ 0x85ebca6b);
+  const { src, srcSet } = image;
+  const { rungs, src: exactSrc } = source;
+  const candidates = finish && srcSet ? cardImageRungs(exactSrc, rungs) : undefined;
+  const offered = candidates && getCardImageSrcSetProps(exactSrc, candidates)?.srcSet;
+  const eligibleRungs = offered === srcSet ? candidates : undefined;
+  const small = eligibleRungs?.small;
+  const normal = eligibleRungs?.normal;
+
+  useLayoutEffect(() => {
+    const node = imageRef.current;
+    setPaint(undefined);
+    if (!node || !finish || !src || src !== exactSrc) return;
+    const allowed = new Set([src, small, normal]
+      .map((url) => url && normalize(url, node)).filter(Boolean));
+    let retired = false;
+    let revision = 0;
+    let lastUrl = "";
+    let lastComplete = false;
+    let failedUrl = "";
+
+    const read = () => ({
+      url: normalize(node.currentSrc, node),
+      complete: node.complete && node.naturalWidth > 0 && node.naturalHeight > 0,
+    });
+    const observe = (event?: "load" | "error") => {
+      if (retired || imageRef.current !== node) return false;
+      const { url, complete } = read();
+      // A replaced request can leave a queued event. A live failure is a
+      // completed but broken request. Pending and successful replacements
+      // still reconcile here without advancing the source ladder.
+      if (event === "error" && (!node.complete || complete || (url && !allowed.has(url)))) {
+        observe();
+        return false;
+      }
+      if (event === "error") failedUrl = url || normalize(src, node);
+      if (event === "load" && complete) failedUrl = "";
+      const ready = complete && allowed.has(url) && failedUrl !== url;
+      if (lastUrl === url && lastComplete === ready) return event !== "load" || ready;
+      lastUrl = url;
+      lastComplete = ready;
+      const observed = ++revision;
+      // A still-committed overlay must disappear before the error handler
+      // advances its source, and while a replacement is decoding.
+      if (overlayRef.current) overlayRef.current.style.display = "none";
+      setPaint(undefined);
+      if (!ready) return event !== "load";
+      const publish = () => {
+        if (retired || imageRef.current !== node || observed !== revision) return;
+        const live = read();
+        if (live.complete && live.url === url && failedUrl !== url) setPaint({ finish, url, revision: observed });
+      };
+      if (typeof node.decode === "function") {
+        void node.decode().then(publish, () => {
+          if (observed === revision) lastComplete = false;
+        });
+      } else {
+        publish();
+      }
+      return true;
+    };
+
+    observer.current = observe;
+    const reconcile = () => {
+      observe();
+      if (overlayRef.current) alignOverlay(node, overlayRef.current);
+    };
+    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(reconcile);
+    resize?.observe(node);
+    const mutations = new MutationObserver(reconcile);
+    mutations.observe(node, { attributes: true });
+    window.addEventListener("resize", reconcile);
+    const visualViewport = window.visualViewport;
+    visualViewport?.addEventListener("resize", reconcile);
+    node.addEventListener("transitionend", reconcile);
+    reconcile();
+    return () => {
+      retired = true;
+      observer.current = () => false;
+      resize?.disconnect();
+      mutations.disconnect();
+      window.removeEventListener("resize", reconcile);
+      visualViewport?.removeEventListener("resize", reconcile);
+      node.removeEventListener("transitionend", reconcile);
+    };
+  }, [finish, exactSrc, src, srcSet, small, normal]);
+
+  const visible = finish !== undefined && paint?.finish === finish;
+  const tiltX = tilt?.x;
+  const tiltY = tilt?.y;
+  useLayoutEffect(() => {
+    const node = imageRef.current;
+    const overlay = overlayRef.current;
+    if (!visible || !node || !overlay) return;
+    alignOverlay(node, overlay);
+    if (!moving) return;
+
+    const unlisten = subscribe(() => observer.current());
+    if (finish === "surge") return unlisten;
+    const highlight = (x: number, y: number) => {
+      overlay.style.setProperty("--foil-light", "0.32");
+      overlay.style.setProperty("--foil-x", `${x}%`);
+      overlay.style.setProperty("--foil-y", `${y}%`);
+    };
+    const reset = () => {
+      overlay.style.removeProperty("--foil-light");
+      overlay.style.removeProperty("--foil-x");
+      overlay.style.removeProperty("--foil-y");
+    };
+    const pointer = (event: PointerEvent) => {
+      const bounds = node.getBoundingClientRect();
+      if (bounds.width && bounds.height) {
+        highlight(100 * (event.clientX - bounds.left) / bounds.width, 100 * (event.clientY - bounds.top) / bounds.height);
+      }
+    };
+    const updateTilt = () => {
+      if (!tiltX || !tiltY) return;
+      const x = tiltX.get();
+      const y = tiltY.get();
+      if (Math.abs(x) + Math.abs(y) < 0.1) reset();
+      else highlight(50 + x * 7, 50 + y * 9);
+    };
+    const stopX = tiltX?.on("change", updateTilt);
+    const stopY = tiltY?.on("change", updateTilt);
+    node.addEventListener("pointermove", pointer);
+    for (const event of ["pointerleave", "pointercancel", "pointerup", "dragend"]) {
+      node.addEventListener(event, reset);
+    }
+    return () => {
+      unlisten();
+      stopX?.();
+      stopY?.();
+      node.removeEventListener("pointermove", pointer);
+      for (const event of ["pointerleave", "pointercancel", "pointerup", "dragend"]) {
+        node.removeEventListener(event, reset);
+      }
+      reset();
+    };
+  }, [finish, moving, visible, paint?.revision, paint?.url, tiltX, tiltY]);
+
+  return (
+    <>
+      <img
+        {...image}
+        ref={imageRef}
+        onLoad={(event) => {
+          if (!finish || observer.current("load")) image.onLoad?.(event);
+        }}
+        onError={(event) => {
+          if (!finish || observer.current("error")) image.onError?.(event);
+        }}
+      />
+      {visible && (
+        <span
+          key={paint.revision}
+          ref={overlayRef}
+          aria-hidden="true"
+          className="card-foil-overlay"
+          data-card-foil={finish}
+          data-foil-motion={moving ? "moving" : "static"}
+          style={{ "--foil-offset": offset, "--foil-period-scale": periodScale } as React.CSSProperties}
+        >
+          {finish === "surge" ? (
+            <>
+              <span className="surge-strokes" />
+              <span className="surge-sweep" />
+              <span className="surge-sweep-glow" />
+              <span className="surge-patch surge-patch-1" />
+              <span className="surge-patch surge-patch-2" />
+              <span className="surge-patch surge-patch-3" />
+            </>
+          ) : <span />}
+        </span>
+      )}
+    </>
+  );
+}

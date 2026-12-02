@@ -1,4 +1,5 @@
-import type { GameState, PlayerId, WaitingFor } from "../adapter/types";
+import type { InteractionResponseSpec, ViewerInteraction } from "../adapter/generated/interaction";
+import type { GameAction, GameState, PlayerId, WaitingFor } from "../adapter/types";
 import { PLAYER_ID, SPECTATOR_PLAYER_ID } from "../constants/game";
 import type { GameMode } from "../stores/gameStore";
 import { seatSource, useGameStore } from "../stores/gameStore";
@@ -62,12 +63,14 @@ export function getPlayerId(): PlayerId {
 /**
  * The seat that must act next for `waitingFor` — the *semantic* actor, which
  * differs from the engine's `priority_player` (the re-derived authorized
- * submitter). Resolves Vote delegation and Assist's chosen helper; otherwise
+ * submitter). Resolves the variants that name their actor in another field
+ * (Vote delegation, Assist, loop shortcuts, Resolve All consent); otherwise
  * the variant's `player`. Exported so display surfaces (e.g. `useTurnStatus`)
  * read this single authority instead of cloning the logic.
  */
 export function waitingPlayer(waitingFor: WaitingFor | null): PlayerId | null {
   if (!waitingFor || waitingFor.type === "GameOver") return null;
+  if (waitingFor.type === "LibraryTopArrangement") return waitingFor.data.chooser;
   // `VoteChoice.actor` names who submits the next `ChooseOption`. Classic
   // Council's-dilemma votes carry `{ type: "SubjectActs" }` so the current
   // subject (`player`) acts for themselves. Battlebond friend-or-foe (no
@@ -96,7 +99,48 @@ export function waitingPlayer(waitingFor: WaitingFor | null): PlayerId | null {
   ) {
     return waitingFor.data.proposer;
   }
+  // Resolve All consent names its actor `representative` (no `player` field);
+  // mirror engine `WaitingFor::acting_authority()` (game_state.rs). Who may
+  // answer is a separate question: see `consentAnswerIssued`.
+  if (waitingFor.type === "ResolveAllConsent") {
+    return waitingFor.data.representative;
+  }
   return "player" in waitingFor.data ? waitingFor.data.player : null;
+}
+
+/**
+ * Whether the engine issued this client an answer to the live Resolve All
+ * consent prompt. The engine freezes the submitter at proposal time, which a
+ * control effect (CR 723.5) makes differ from the `representative`, and the
+ * client cannot see that record, so seat identity cannot decide this.
+ */
+function consentAnswerIssued(
+  waitingFor: WaitingFor | null,
+  legalActions: GameAction[],
+): boolean {
+  if (waitingFor?.type !== "ResolveAllConsent") return false;
+  return legalActions.some(
+    (action) =>
+      action.type === "RespondResolveAllConsent" &&
+      action.data.epoch === waitingFor.data.epoch,
+  );
+}
+
+/**
+ * Whether the engine issued this viewer a submittable schema of the given type.
+ * CR 723.5 + CR 805.8: a player who controls another player's team makes that
+ * player's decisions, so the engine's issued opportunity, not the named
+ * chooser's seat, decides who answers. `undefined` when the projection is
+ * absent, leaving authorization to the engine-projected submitter fields.
+ */
+function schemaOpportunityIssued(
+  viewerInteraction: ViewerInteraction | null,
+  specType: InteractionResponseSpec["type"],
+): boolean | undefined {
+  if (!viewerInteraction) return undefined;
+  return viewerInteraction.canSubmit && viewerInteraction.opportunities.some(
+    ({ response }) => response.type === "schema" && response.data.spec.type === specType,
+  );
 }
 
 function canActForWaitingState(
@@ -105,12 +149,27 @@ function canActForWaitingState(
   playerId: PlayerId,
   gameState: GameState | null,
   waitingFor: WaitingFor | null,
+  answerIssued: boolean,
+  arrangementIssued: boolean | undefined,
 ): boolean {
   if (gameMode === "spectate" || isSpectator) return false;
+  if (!gameState || playerId === SPECTATOR_PLAYER_ID) return false;
 
+  if (waitingFor?.type === "LibraryTopArrangement") {
+    const authorizedSubmitter = gameState.derived?.unique_authorized_submitter ?? gameState.priority_player;
+    return arrangementIssued ?? (authorizedSubmitter === playerId);
+  }
   const semanticPlayer = waitingPlayer(waitingFor);
-  if (!gameState || semanticPlayer == null) return false;
-  if (playerId === SPECTATOR_PLAYER_ID) return false;
+  if (semanticPlayer == null) return false;
+  if (waitingFor?.type === "ResolveAllConsent") return answerIssued;
+  // CR 723.5 + CR 805.8: when the engine projects a unique authorized
+  // submitter (single-actor prompts including UntapChoice, ChooseUntapSubset,
+  // ChooseDrawStepOrder, and controlled shared-team turns), defer to it rather
+  // than comparing against active_player — a controlled teammate's prompt names
+  // the teammate, not the team's active representative.
+  if (gameState.derived?.unique_authorized_submitter != null) {
+    return gameState.derived.unique_authorized_submitter === playerId;
+  }
   if (semanticPlayer === playerId) return true;
   return gameState.turn_decision_controller === playerId && semanticPlayer === gameState.active_player;
 }
@@ -131,6 +190,8 @@ export function getCanActForWaitingState(): boolean {
     playerId,
     gameStore.gameState,
     gameStore.waitingFor,
+    consentAnswerIssued(gameStore.waitingFor, gameStore.legalActions),
+    schemaOpportunityIssued(gameStore.viewerInteraction, "libraryTopArrangement"),
   );
 }
 
@@ -147,6 +208,18 @@ export function useCanActForWaitingState(): boolean {
   const playerId = usePlayerId();
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const answerIssued = useGameStore((s) => consentAnswerIssued(s.waitingFor, s.legalActions));
+  const arrangementIssued = useGameStore((s) =>
+    schemaOpportunityIssued(s.viewerInteraction, "libraryTopArrangement"),
+  );
 
-  return canActForWaitingState(gameMode, isSpectator, playerId, gameState, waitingFor);
+  return canActForWaitingState(
+    gameMode,
+    isSpectator,
+    playerId,
+    gameState,
+    waitingFor,
+    answerIssued,
+    arrangementIssued,
+  );
 }

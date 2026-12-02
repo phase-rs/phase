@@ -42,31 +42,33 @@ use crate::types::interaction::{
     InteractionAttachmentFan, InteractionAttachmentFanChild, InteractionAttachmentView,
     InteractionAttachmentViewCard, InteractionAvailability, InteractionChoice, InteractionChoiceId,
     InteractionChoiceStatus, InteractionDamageAssignmentMode, InteractionGroupConstraint,
-    InteractionId, InteractionIntentCode, InteractionManaAbilityActivationScope,
-    InteractionManaColor, InteractionManaComparator, InteractionManaRestriction,
-    InteractionManaSpecialAction, InteractionManaSpellCostCriterion,
-    InteractionManaZoneSpendPolarity, InteractionObjectProperty, InteractionOpportunity,
-    InteractionOpportunityResponse, InteractionOutcomeCode, InteractionPresentationSurface,
-    InteractionPreview, InteractionPreviewRequest, InteractionPreviewStatus, InteractionProgress,
-    InteractionReasonCode, InteractionRelationConstraint, InteractionRelationSourceConstraint,
-    InteractionResponse, InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
-    InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutPin,
-    InteractionShortcutPoint, InteractionShortcutPointKind, InteractionShortcutPreview,
-    InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily, InteractionShortcutReply,
-    InteractionShortcutResponseCode, InteractionSlotKind, InteractionSubmission,
-    InteractionSummaryCode, InteractionWaitingForCode, InteractionWaitingForKind,
-    InteractionZoneCode, SelectionConstraint, SimultaneousDecisionKind, ViewerInteraction,
-    MAX_INTERACTION_LIST_LEN, MAX_SHORTCUT_PREVIEW_ELEMENTS,
+    InteractionId, InteractionIntentCode, InteractionLibraryTopSet,
+    InteractionManaAbilityActivationScope, InteractionManaColor, InteractionManaComparator,
+    InteractionManaRestriction, InteractionManaSpecialAction, InteractionManaSpellCostCriterion,
+    InteractionManaSpellProperty, InteractionManaZoneSpendPolarity, InteractionObjectProperty,
+    InteractionOpportunity, InteractionOpportunityResponse, InteractionOutcomeCode,
+    InteractionPresentationSurface, InteractionPreview, InteractionPreviewRequest,
+    InteractionPreviewStatus, InteractionProgress, InteractionReasonCode,
+    InteractionRelationConstraint, InteractionRelationSourceConstraint, InteractionResponse,
+    InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
+    InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutOutcome,
+    InteractionShortcutOutcomeKind, InteractionShortcutPin, InteractionShortcutPoint,
+    InteractionShortcutPointKind, InteractionShortcutPreview, InteractionShortcutPreviewEntry,
+    InteractionShortcutPreviewFamily, InteractionShortcutReply, InteractionShortcutResponseCode,
+    InteractionSlotKind, InteractionSubmission, InteractionSummaryCode, InteractionWaitingForCode,
+    InteractionWaitingForKind, InteractionZoneCode, SelectionConstraint, SimultaneousDecisionKind,
+    ViewerInteraction, MAX_INTERACTION_LIST_LEN, MAX_SHORTCUT_PREVIEW_ELEMENTS,
 };
 use crate::types::mana::{
     AbilityActivationScope, ManaColor, ManaCost, ManaPipId, ManaPool, ManaRestriction, ManaType,
-    SpecialAction, SpellCostCriterion, ZoneSpendPolarity,
+    SpecialAction, SpellCostCriterion, SpellProperty, ZoneSpendPolarity,
 };
 use crate::types::match_config::DeckCardCount;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
 use super::combat::AttackTarget;
+use super::combat_damage::normal_assignment_total;
 use super::derived_views::{family_of, payload_seat, UnboundedFamily};
 use super::dungeon::DungeonId;
 use super::engine::{
@@ -162,6 +164,7 @@ enum HumanResponseModel {
     ShortcutReply,
     DirectChoices,
     SideboardPartition,
+    LibraryTopArrangement,
     NumberRange(NumberResponseAction),
     LoopShortcut,
 }
@@ -173,6 +176,7 @@ enum HumanResponseModel {
 fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> HumanResponseModel {
     match waiting_for {
         WaitingFor::GameOver { .. } => HumanResponseModel::Terminal,
+        WaitingFor::LibraryTopArrangement { .. } => HumanResponseModel::LibraryTopArrangement,
         WaitingFor::OrderTriggers { .. } => HumanResponseModel::TriggerOrder,
         // CR 705.1 / CR 706.6: both are "pick exactly K of N" sequences; the
         // materializer forks on the variant to produce the right action.
@@ -325,6 +329,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::ManifestDreadChoice { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
         | WaitingFor::DamageSourceChoice { .. }
@@ -545,6 +550,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::RippleBottomOrder { .. }
         | WaitingFor::RevealUntilBottomOrder { .. }
         | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
         | WaitingFor::ArrangePlanarDeckTopChoice { .. }
         | WaitingFor::DigChoice { .. }
         | WaitingFor::DigRestSplitChoice { .. }
@@ -595,6 +601,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::ManifestDreadChoice { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
         | WaitingFor::DamageSourceChoice { .. }
@@ -1420,6 +1427,9 @@ struct LoopShortcutProjection {
     suggestion: Option<crate::analysis::decision_template::DecisionTemplate>,
     /// The offer's `ShortcutDecisionSchema::leading_aims`.
     leading_aims: Vec<(crate::analysis::decision_template::DecisionSlot, PlayerId)>,
+    /// CR 732.2a: the outcome the declarer's selected ending reaches (`loop_shortcut_outcome`);
+    /// `None` on a responder's copy, whose outcome rides `ShortcutReply` instead.
+    outcome: Option<InteractionShortcutOutcome>,
 }
 
 #[derive(Debug, Clone)]
@@ -2218,6 +2228,40 @@ fn shortcut_reply_projection(waiting_for: &WaitingFor) -> Option<ShortcutReplyPr
     })
 }
 
+fn payment_window_mana_actions(state: &GameState, player: PlayerId) -> Vec<GameAction> {
+    let mut actions = super::mana_sources::mana_actions_for_player(state, player, EXPLICIT_MANA);
+    let has_written_tap_announcement = |source: ObjectId, index: usize| {
+        state
+            .objects
+            .get(&source)
+            .and_then(|object| object.abilities.get(index))
+            .and_then(|ability| ability.cost.as_ref())
+            .is_some_and(super::casting_costs::activation_has_announced_tap_count)
+    };
+    if actions.iter().any(|action| {
+        matches!(action, GameAction::ActivateAbility { source_id, ability_index, .. }
+            if has_written_tap_announcement(*source_id, *ability_index))
+    }) {
+        actions.extend(
+            super::mana_sources::mana_source_selections(state, player, EXPLICIT_MANA)
+                .into_iter()
+                .filter(|selection| {
+                    selection.ability_index.is_some_and(|index| {
+                        has_written_tap_announcement(selection.source.object_id, index)
+                    })
+                })
+                .filter(|selection| {
+                    !matches!(
+                        super::mana_sources::priority_mana_route(state, selection),
+                        Some(super::mana_sources::PriorityManaRoute::LandTap)
+                    )
+                })
+                .map(|selection| GameAction::ActivateManaSource { selection }),
+        );
+    }
+    actions
+}
+
 fn mana_payment_direct_actions(
     state: &GameState,
     player: PlayerId,
@@ -2241,7 +2285,7 @@ fn mana_payment_direct_actions(
     if activation_upper_bound.is_none_or(|count| count > MAX_INTERACTION_LIST_LEN) {
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
-    let mut actions = super::mana_sources::mana_actions_for_player(state, player, EXPLICIT_MANA);
+    let mut actions = payment_window_mana_actions(state, player);
     let tapped_for_mana = state
         .lands_tapped_for_mana
         .get(&player)
@@ -2487,8 +2531,7 @@ fn direct_choice_projection(
             if *player != semantic_owner {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
-            let mut actions =
-                super::mana_sources::mana_actions_for_player(state, *player, EXPLICIT_MANA);
+            let mut actions = payment_window_mana_actions(state, *player);
             // CR 601.2g-h + CR 118.3a: a manual window adds confirming and
             // directing pool units.
             if super::casting::payment_mode_pays_mana_manually(pending_mana_ability.payment_mode) {
@@ -2836,7 +2879,7 @@ fn damage_assignment_projection(
             available: *total_damage,
         });
     }
-    let mut modes: Vec<_> = assignment_modes
+    let modes = assignment_modes
         .iter()
         .map(|mode| match mode {
             CombatDamageAssignmentMode::Normal => InteractionDamageAssignmentMode::Normal,
@@ -2845,12 +2888,9 @@ fn damage_assignment_projection(
             }
         })
         .collect();
-    if !modes.contains(&InteractionDamageAssignmentMode::Normal) {
-        modes.insert(0, InteractionDamageAssignmentMode::Normal);
-    }
     Ok(Some(DamageAssignmentProjection {
         candidates,
-        total: *total_damage,
+        total: normal_assignment_total(*total_damage, blockers, *trample),
         modes,
         blocker_count: blockers.len(),
         has_trample_target,
@@ -4029,6 +4069,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
             candidates,
             suggestion: None,
             leading_aims: proposal.leading_aims.clone(),
+            outcome: None,
         },
         segments,
     })
@@ -4140,11 +4181,19 @@ fn loop_shortcut_projection(
     let WaitingFor::LoopShortcut {
         schema,
         certificate,
+        period,
         ..
     } = waiting_for
     else {
         return Err(InteractionReasonCode::UnsupportedResponse);
     };
+    if schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+        && certificate.per_cycle.is_none()
+        && period.is_empty()
+        && schema.iteration_count != crate::analysis::decision_template::IterationCount::WithoutEnd
+    {
+        return Err(InteractionReasonCode::InvalidAuthorityState);
+    }
     if schema.points.len() > MAX_INTERACTION_LIST_LEN {
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
@@ -4194,7 +4243,17 @@ fn loop_shortcut_projection(
             if schema.deliverable_capacity == 0 {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
-            let max = schema.deliverable_capacity.min(MAX_SHORTCUT_CYCLES);
+            // CR 732.2a: a count past the repetition at which the offer's game-ending outcome
+            // lands (`win_kind_at`) names repetitions after the game has ended — the response
+            // range stops there too (`ShortcutProposal::shortening_places`) — so the picker stops
+            // there. A zero `win_kind_at` bounds nothing a picker could show and is left to the
+            // capacity guard.
+            let max = schema.deliverable_capacity.min(MAX_SHORTCUT_CYCLES).min(
+                certificate
+                    .win_kind_at
+                    .filter(|&at| at > 0)
+                    .unwrap_or(u32::MAX),
+            );
             InteractionShortcutCountSpec::Fixed {
                 min: 1,
                 max,
@@ -4374,6 +4433,7 @@ fn loop_shortcut_projection(
             candidate_indices: (start..candidates.len()).collect(),
         });
     }
+    let outcome = loop_shortcut_outcome(certificate, &count);
     Ok(LoopShortcutProjection {
         count,
         per_cycle,
@@ -4381,7 +4441,76 @@ fn loop_shortcut_projection(
         candidates,
         suggestion: schema.suggested_declaration.clone(),
         leading_aims: schema.leading_aims.clone(),
+        outcome,
     })
+}
+
+/// The projection-layer code for a loop's classified outcome. Exhaustive, so a new `WinKind`
+/// build-breaks here rather than publishing nothing.
+fn shortcut_outcome_kind(
+    kind: crate::analysis::loop_check::WinKind,
+) -> InteractionShortcutOutcomeKind {
+    use crate::analysis::loop_check::WinKind;
+    match kind {
+        WinKind::LethalDamage => InteractionShortcutOutcomeKind::LethalDamage,
+        WinKind::PoisonLoss => InteractionShortcutOutcomeKind::PoisonLoss,
+        WinKind::Decking => InteractionShortcutOutcomeKind::Decking,
+        WinKind::ImmediateWin => InteractionShortcutOutcomeKind::ImmediateWin,
+        WinKind::ExtraTurns => InteractionShortcutOutcomeKind::ExtraTurns,
+        WinKind::Advantage => InteractionShortcutOutcomeKind::Advantage,
+    }
+}
+
+/// CR 732.2a + CR 704.5a: the outcome the ending a declarer selects reaches, stated through
+/// `loop_check::outcome_at_ending` for the count spec the picker publishes.
+///
+/// A non-numeric ending is stated unkeyed. Over a fixed picker an outcome is monotone in the
+/// count — once a take reaches it, every longer take does — so one reached at the picker's
+/// smallest count is reached at all of them and is stated unkeyed too; otherwise it is keyed to
+/// the proved crossing, the one count inside the picker that reaches it (the picker's maximum
+/// stops at that crossing). A crossing outside the picker states nothing.
+fn loop_shortcut_outcome(
+    certificate: &crate::analysis::loop_check::LoopCertificate,
+    count: &InteractionShortcutCountSpec,
+) -> Option<InteractionShortcutOutcome> {
+    use crate::analysis::decision_template::IterationCount;
+    let stated = |ending: IterationCount, count: Option<u32>| {
+        crate::analysis::loop_check::outcome_at_ending(
+            certificate.win_kind,
+            certificate.win_kind_at,
+            &ending,
+        )
+        .map(|kind| InteractionShortcutOutcome {
+            count,
+            kind: shortcut_outcome_kind(kind),
+        })
+    };
+    match *count {
+        InteractionShortcutCountSpec::WithoutEnd => stated(IterationCount::WithoutEnd, None),
+        InteractionShortcutCountSpec::Fixed { min, max, .. } => {
+            stated(IterationCount::Fixed(min), None).or_else(|| {
+                certificate
+                    .win_kind_at
+                    .filter(|at| (min..=max).contains(at))
+                    .and_then(|at| stated(IterationCount::Fixed(at), Some(at)))
+            })
+        }
+    }
+}
+
+/// CR 732.2a + CR 732.2b: the outcome a pending proposal reaches at its current ending point —
+/// the declared count, or the place a responder named — stated through the same
+/// `loop_check::outcome_at_ending` authority as the declarer's.
+fn shortcut_reply_outcome(waiting_for: &WaitingFor) -> Option<InteractionShortcutOutcomeKind> {
+    let WaitingFor::RespondToShortcut { proposal, .. } = waiting_for else {
+        return None;
+    };
+    crate::analysis::loop_check::outcome_at_ending(
+        proposal.win_kind,
+        proposal.win_kind_at,
+        &proposal.count,
+    )
+    .map(shortcut_outcome_kind)
 }
 
 fn comparator_dto(comparator: Comparator) -> AggregateComparator {
@@ -4644,6 +4773,8 @@ fn selection_projection(
 
     Ok(match waiting_for {
         WaitingFor::ResolveAllConsent { .. } | WaitingFor::ResolveAllReady { .. } => None,
+        // The dedicated response schema carries two ordered piles per library.
+        WaitingFor::LibraryTopArrangement { .. } => None,
         WaitingFor::OpeningHandBottomCards { pending, .. } => pending
             .iter()
             .find(|entry| entry.player == semantic_owner)
@@ -5281,6 +5412,7 @@ fn selection_projection(
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -5669,6 +5801,17 @@ fn interaction_keyword_kind_code(keyword: crate::types::keywords::KeywordKind) -
         .to_owned()
 }
 
+/// CR 106.6: Project the runtime spell-property leaf into the viewer DTO. One
+/// arm per variant, no wildcard, so a new property must choose a wire spelling.
+fn interaction_mana_spell_property(property: SpellProperty) -> InteractionManaSpellProperty {
+    match property {
+        SpellProperty::Commander => InteractionManaSpellProperty::Commander,
+        SpellProperty::NotOwnedByCaster => InteractionManaSpellProperty::NotOwnedByCaster,
+        SpellProperty::NoAbilities => InteractionManaSpellProperty::NoAbilities,
+        SpellProperty::WithoutXInManaCost => InteractionManaSpellProperty::WithoutXInManaCost,
+    }
+}
+
 fn interaction_mana_restriction(restriction: &ManaRestriction) -> InteractionManaRestriction {
     match restriction {
         ManaRestriction::OnlyForSpell => InteractionManaRestriction::OnlyForSpell,
@@ -5749,6 +5892,11 @@ fn interaction_mana_restriction(restriction: &ManaRestriction) -> InteractionMan
             }
         }
         ManaRestriction::OnlyForFaceDownSpell => InteractionManaRestriction::OnlyForFaceDownSpell,
+        ManaRestriction::OnlyForSpellProperty(property) => {
+            InteractionManaRestriction::OnlyForSpellProperty {
+                property: interaction_mana_spell_property(*property),
+            }
+        }
         ManaRestriction::OnlyForAny(restrictions) => InteractionManaRestriction::OnlyForAny {
             restrictions: restrictions
                 .iter()
@@ -6244,6 +6392,22 @@ fn project_action_payload(
             push_object_list(surfaces, state, order, InteractionRoleCode::HandCard)
         }
         GameAction::SpendPoolMana { .. } | GameAction::UnspendPoolMana { .. } => {}
+        GameAction::ArrangeLibraryTop { arrangements } => {
+            for arrangement in arrangements {
+                push_object_list(
+                    surfaces,
+                    state,
+                    &arrangement.top,
+                    InteractionRoleCode::Selected,
+                );
+                push_object_list(
+                    surfaces,
+                    state,
+                    &arrangement.bottom,
+                    InteractionRoleCode::Selected,
+                );
+            }
+        }
         GameAction::SelectCards { cards } => {
             push_object_list(surfaces, state, cards, InteractionRoleCode::Selected)
         }
@@ -6400,6 +6564,9 @@ fn project_action_payload(
             push_value_surface(surfaces, InteractionRoleCode::PlayFirst, play_first)
         }
         GameAction::ChooseStartingPlayer { player } => {
+            push_player_surface(surfaces, *player, InteractionRoleCode::Player)
+        }
+        GameAction::ChooseDrawStepPlayer { player } => {
             push_player_surface(surfaces, *player, InteractionRoleCode::Player)
         }
         GameAction::ChooseOption { choice } => {
@@ -7039,6 +7206,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::UntapLandForMana { .. } => InteractionActionCode::UntapLandForMana,
         GameAction::SpendPoolMana { .. } => InteractionActionCode::SpendPoolMana,
         GameAction::UnspendPoolMana { .. } => InteractionActionCode::UnspendPoolMana,
+        GameAction::ArrangeLibraryTop { .. } => InteractionActionCode::ArrangeLibraryTop,
         GameAction::SelectCards { .. } => InteractionActionCode::SelectCards,
         GameAction::ChooseRemoveCounterCostDistribution { .. } => {
             InteractionActionCode::ChooseRemoveCounterCostDistribution
@@ -7069,6 +7237,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::SubmitSideboard { .. } => InteractionActionCode::SubmitSideboard,
         GameAction::ChoosePlayDraw { .. } => InteractionActionCode::ChoosePlayDraw,
         GameAction::ChooseStartingPlayer { .. } => InteractionActionCode::ChooseStartingPlayer,
+        GameAction::ChooseDrawStepPlayer { .. } => InteractionActionCode::ChooseDrawStepPlayer,
         GameAction::ChooseOption { .. } => InteractionActionCode::ChooseOption,
         GameAction::SubmitVoteCandidate { .. } => InteractionActionCode::SubmitVoteCandidate,
         GameAction::SubmitSpellbookDraft { .. } => InteractionActionCode::SubmitSpellbookDraft,
@@ -8874,6 +9043,7 @@ fn opportunity_for_slot(
                             points,
                             declared,
                             allocation_group,
+                            outcome: shortcut_reply_outcome(&filtered_state.waiting_for),
                             confirm: ConfirmSemantics::Explicit,
                         },
                         candidates,
@@ -8927,6 +9097,35 @@ fn opportunity_for_slot(
                         maximum: Some(1),
                         aggregate: None,
                         confirmable: false,
+                    },
+                },
+                InteractionAvailability::InputRequired,
+            )
+        }
+        HumanResponseModel::LibraryTopArrangement => {
+            let WaitingFor::LibraryTopArrangement { sets, .. } = &filtered_state.waiting_for else {
+                unreachable!()
+            };
+            (
+                InteractionOpportunity {
+                    interaction_id: slot.interaction_id.clone(),
+                    response: InteractionOpportunityResponse::Schema {
+                        spec: InteractionResponseSpec::LibraryTopArrangement {
+                            sets: sets
+                                .iter()
+                                .map(|set| InteractionLibraryTopSet {
+                                    holder: set.holder.0,
+                                    cards: set.cards.iter().map(|id| id.0).collect(),
+                                })
+                                .collect(),
+                            confirm: ConfirmSemantics::Explicit,
+                        },
+                        candidates: Vec::new(),
+                    },
+                    surfaces: Vec::new(),
+                    progress: InteractionProgress {
+                        confirmable: true,
+                        ..InteractionProgress::default()
                     },
                 },
                 InteractionAvailability::InputRequired,
@@ -9065,6 +9264,7 @@ fn opportunity_for_slot(
                             points,
                             allow_decline: true,
                             preview,
+                            outcome: projection.outcome,
                             confirm: ConfirmSemantics::Explicit,
                         },
                         candidates,
@@ -9224,7 +9424,10 @@ fn opportunity_for_slot(
                         minimum: projection.total,
                         maximum: Some(projection.total),
                         aggregate: Some(0),
-                        confirmable: false,
+                        confirmable: projection.total == 0
+                            && projection
+                                .modes
+                                .contains(&InteractionDamageAssignmentMode::Normal),
                     },
                 },
                 InteractionAvailability::InputRequired,
@@ -9650,6 +9853,7 @@ fn attachment_fans_for_slot(
         | HumanResponseModel::TextChoice
         | HumanResponseModel::ShortcutReply
         | HumanResponseModel::DirectChoices
+        | HumanResponseModel::LibraryTopArrangement
         | HumanResponseModel::SideboardPartition
         | HumanResponseModel::NumberRange(_)
         | HumanResponseModel::LoopShortcut => Vec::new(),
@@ -10002,6 +10206,8 @@ fn bound_outbound_mana_restriction(
         | InteractionManaRestriction::OnlyForActivation
         | InteractionManaRestriction::OnlyForXCosts
         | InteractionManaRestriction::OnlyForFaceDownSpell
+        // CR 106.6: the payload is a fieldless enum, not a variable-length string.
+        | InteractionManaRestriction::OnlyForSpellProperty { .. }
         | InteractionManaRestriction::Impossible
         | InteractionManaRestriction::ConvokePayment => {}
         InteractionManaRestriction::OnlyForSpellType { spell_type }
@@ -10069,6 +10275,12 @@ fn bound_outbound_spec(
         InteractionResponseSpec::Sequence { escape, .. } => {
             if let Some(escape) = escape {
                 budget.string(escape.as_str())?;
+            }
+        }
+        InteractionResponseSpec::LibraryTopArrangement { sets, .. } => {
+            budget.list(sets.len())?;
+            for set in sets {
+                budget.list(set.cards.len())?;
             }
         }
         InteractionResponseSpec::GroupedSequence { groups, .. } => budget.list(groups.len())?,
@@ -10139,6 +10351,13 @@ fn bound_outbound_response(
     budget: &mut OutboundBudget,
 ) -> Result<(), InteractionReasonCode> {
     match response {
+        InteractionResponse::LibraryTopArrangement { arrangements } => {
+            budget.list(arrangements.len())?;
+            for arrangement in arrangements {
+                budget.list(arrangement.top.len())?;
+                budget.list(arrangement.bottom.len())?;
+            }
+        }
         InteractionResponse::Choose { choice_id } => budget.string(choice_id.as_str())?,
         InteractionResponse::Select { choice_ids }
         | InteractionResponse::Sequence { choice_ids }
@@ -10262,6 +10481,9 @@ fn bound_ids(ids: &[InteractionChoiceId]) -> Result<(), InteractionReasonCode> {
 
 fn validate_response_bounds(response: &InteractionResponse) -> Result<(), InteractionReasonCode> {
     match response {
+        InteractionResponse::LibraryTopArrangement { .. } => {
+            bound_outbound_response(response, &mut OutboundBudget::default())
+        }
         InteractionResponse::Choose { choice_id } => bound_string(choice_id.as_str()),
         InteractionResponse::Select { choice_ids } => bound_ids(choice_ids),
         InteractionResponse::AssignAmounts { assignments }
@@ -11737,6 +11959,36 @@ fn materialize_response(
         .map(|slot| PlayerId(slot.semantic_owner))
         .ok_or(InteractionReasonCode::StaleInteraction)?;
     match human_response_model(&filtered_state.waiting_for, semantic_owner) {
+        HumanResponseModel::LibraryTopArrangement => {
+            let InteractionResponse::LibraryTopArrangement { arrangements } = response else {
+                return Err(InteractionReasonCode::UnsupportedResponse);
+            };
+            let WaitingFor::LibraryTopArrangement { sets, .. } = &authoritative_state.waiting_for
+            else {
+                return Err(InteractionReasonCode::StaleInteraction);
+            };
+            let arrangements: Vec<_> = arrangements
+                .iter()
+                .map(|entry| crate::types::actions::LibraryTopArrangement {
+                    holder: PlayerId(entry.holder),
+                    top: entry.top.iter().copied().map(ObjectId).collect(),
+                    bottom: entry.bottom.iter().copied().map(ObjectId).collect(),
+                })
+                .collect();
+            super::engine_resolution_choices::validate_library_top_arrangement(
+                authoritative_state,
+                sets,
+                &arrangements,
+            )
+            .map_err(|_| InteractionReasonCode::ConstraintUnsatisfied)?;
+            return Ok((
+                GameAction::ArrangeLibraryTop { arrangements },
+                InteractionProgress {
+                    confirmable: true,
+                    ..InteractionProgress::default()
+                },
+            ));
+        }
         HumanResponseModel::Terminal => return Err(InteractionReasonCode::UnsupportedResponse),
         HumanResponseModel::TriggerOrder => {
             let projection = trigger_order_projection(&filtered_state.waiting_for)?
@@ -12565,6 +12817,7 @@ mod tests {
             points: Vec::new(),
             allow_decline: true,
             preview,
+            outcome: None,
             confirm: ConfirmSemantics::Explicit,
         };
         let element = |count: u32, allocation: Vec<AmountAssignment>| InteractionShortcutPreview {
@@ -12832,6 +13085,7 @@ mod tests {
                     repetition_bound: measured
                         .map_or(RepetitionBound::Unmeasured, |_| RepetitionBound::Measured),
                     deliverable_capacity: capacity,
+                    headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                     ..Default::default()
                 },
                 declaration: None,

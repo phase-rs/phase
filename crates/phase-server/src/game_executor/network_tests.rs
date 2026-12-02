@@ -679,6 +679,193 @@ fn codec_confirmation_precedes_state() {
     });
 }
 
+/// A seated channel may also register as spectator of the same game. Both
+/// routes stay installed; a publication must deliver the seat projection once,
+/// not a second, spectator-projected copy beside it.
+#[test]
+fn codec_seated_socket_spectating_gets_only_the_seat_frame() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut seat = codec_seat(&table, PlayerId(0), false).await;
+            seat.fence(false).await;
+            seat.send(&ClientMessage::SpectatorJoin {
+                game_code: table.key.game_code.clone(),
+            })
+            .await;
+            // The explicit join keeps its bootstrap: one spectator projection.
+            let bootstrap = seat.state().await;
+            assert_eq!(bootstrap.kind, Some(state_codec::FrameKind::Full));
+            assert_projection(&bootstrap.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            seat.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let update = seat.state().await;
+            assert_projection(&update.value, &table.key, PlayerId(0));
+            // Exactly one frame: a spectator copy would be queued before this
+            // fence's LobbyUpdate and would panic there.
+            seat.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("a seated socket receives only its seat frame");
+    });
+}
+
+/// A channel that spectates and then reconnects into a seat keeps both routes;
+/// the seat projection must still be the only frame delivered.
+#[test]
+fn codec_spectator_reconnecting_as_seat_gets_only_the_seat_frame() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut peer = codec_spectator(&table, false).await;
+            peer.fence(false).await;
+            peer.send(&ClientMessage::Reconnect {
+                game_code: table.key.game_code.clone(),
+                player_token: table.tokens[0].clone(),
+                full_key: table.key.clone(),
+            })
+            .await;
+            let bootstrap = peer.state().await;
+            assert_eq!(bootstrap.kind, Some(state_codec::FrameKind::Full));
+            assert_projection(&bootstrap.value, &table.key, PlayerId(0));
+            peer.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let update = peer.state().await;
+            assert_projection(&update.value, &table.key, PlayerId(0));
+            // Exactly one frame: the retained spectator registration must not
+            // publish a second copy under the live seat route.
+            peer.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("a spectator that takes a seat receives only the seat frame");
+    });
+}
+
+/// The spectator registration survives a seat attach, so losing the seat route
+/// (here, a reconnect on another socket) falls back to spectator frames.
+#[test]
+fn codec_lost_seat_route_falls_back_to_spectator_frames() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut peer = codec_seat(&table, PlayerId(1), false).await;
+            peer.fence(false).await;
+            peer.send(&ClientMessage::SpectatorJoin {
+                game_code: table.key.game_code.clone(),
+            })
+            .await;
+            let bootstrap = peer.state().await;
+            assert_eq!(bootstrap.kind, Some(state_codec::FrameKind::Full));
+            assert_projection(&bootstrap.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            peer.fence(false).await;
+            // The reconnect moves the seat route to another channel; this one
+            // keeps only its spectator registration.
+            let mut replacement = codec_seat(&table, PlayerId(1), false).await;
+            replacement.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let seat_update = replacement.state().await;
+            assert_projection(&seat_update.value, &table.key, PlayerId(1));
+            let spectator_update = peer.state().await;
+            assert_projection(
+                &spectator_update.value,
+                &table.key,
+                crate::SPECTATOR_PLAYER_ID,
+            );
+            replacement.fence(false).await;
+            peer.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("a channel without a seat route receives spectator frames");
+    });
+}
+
+/// Lobby pruning removes routes without the session lease. A seat route removed
+/// after its frame was enqueued must not let the same publication follow as a
+/// spectator frame; the next publication falls back.
+#[test]
+fn codec_seat_route_removed_before_flush_does_not_repeat_the_publication() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut peer = codec_seat(&table, PlayerId(0), false).await;
+            peer.fence(false).await;
+            peer.send(&ClientMessage::SpectatorJoin {
+                game_code: table.key.game_code.clone(),
+            })
+            .await;
+            let bootstrap = peer.state().await;
+            assert_projection(&bootstrap.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            peer.fence(false).await;
+            let connections = table.app.connections.clone();
+            let code = table.key.game_code.clone();
+            lifecycle_publication_before_flush(&table, &table.key, |_| {}, async move {
+                connections
+                    .lock()
+                    .await
+                    .get_mut(&code)
+                    .unwrap()
+                    .remove(&PlayerId(0))
+                    .unwrap();
+            })
+            .await;
+            let update = peer.state().await;
+            assert_projection(&update.value, &table.key, PlayerId(0));
+            peer.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let fallback = peer.state().await;
+            assert_projection(&fallback.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            peer.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("one publication reaches one channel once");
+    });
+}
+
+/// Seat precedence filters the seated channel only; a separate spectator of the
+/// same game keeps its own frame.
+#[test]
+fn codec_other_spectator_still_receives_its_frame() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut seat = codec_seat(&table, PlayerId(0), false).await;
+            seat.fence(false).await;
+            seat.send(&ClientMessage::SpectatorJoin {
+                game_code: table.key.game_code.clone(),
+            })
+            .await;
+            let bootstrap = seat.state().await;
+            assert_projection(&bootstrap.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            seat.fence(false).await;
+            let mut spectator = codec_spectator(&table, false).await;
+            spectator.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let seat_update = seat.state().await;
+            assert_projection(&seat_update.value, &table.key, PlayerId(0));
+            let spectator_update = spectator.state().await;
+            assert_projection(
+                &spectator_update.value,
+                &table.key,
+                crate::SPECTATOR_PLAYER_ID,
+            );
+            seat.fence(false).await;
+            spectator.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("an unrelated spectator keeps receiving spectator frames");
+    });
+}
+
 #[test]
 fn codec_absent_and_unknown_remain_legacy() {
     run_async_test(|| async {
@@ -1531,6 +1718,7 @@ fn queued_reconnect_before_departure_keeps_contest_presence_causal() {
                 &table.app.game_spectators,
                 &table.app.lobby,
                 &table.app.lobby_subscribers,
+                &table.app.tournament_hosting,
                 &table.key.game_code,
             )
             .await;
@@ -2724,7 +2912,7 @@ fn legitimate_forty_click_bursts_keep_plain_and_gzip_contests_running() {
                 crate::ensure_contest_driver(
                     &table.app.context.game_executor, &table.app.sessions, &table.app.connections,
                     &table.app.draft_sessions, &table.app.game_db, &table.app.game_spectators,
-                    &table.app.lobby, &table.app.lobby_subscribers, &table.key.game_code,
+                    &table.app.lobby, &table.app.lobby_subscribers, &table.app.tournament_hosting, &table.key.game_code,
                 ).await;
                 loop {
                     let lease = crate::lock_session(&table.app.sessions, &table.key.game_code).await.unwrap();
@@ -2846,6 +3034,7 @@ fn policy_compliant_click_refill_preserves_correlated_completion() {
                     &table.app.game_spectators,
                     &table.app.lobby,
                     &table.app.lobby_subscribers,
+                    &table.app.tournament_hosting,
                     &table.key.game_code,
                 )
                 .await;
@@ -3073,6 +3262,8 @@ fn socket_hosted_json_pings_keep_the_listing_alive() {
                                         &app.lobby_subscribers,
                                         &app.connections,
                                         &app.game_spectators,
+                                        &app.sessions,
+                                        &app.tournament_hosting,
                                         &sweep,
                                         routes,
                                     )
@@ -3296,6 +3487,17 @@ async fn lifecycle_publication(
     key: &FullSessionKey,
     mutate: impl FnOnce(&mut GameSession) + Send + 'static,
 ) -> (Vec<serde_json::Value>, u64) {
+    lifecycle_publication_before_flush(table, key, mutate, async {}).await
+}
+
+/// [`lifecycle_publication`] with `before_flush` run between the seat enqueue
+/// and the spectator flush.
+async fn lifecycle_publication_before_flush(
+    table: &NativeTable,
+    key: &FullSessionKey,
+    mutate: impl FnOnce(&mut GameSession) + Send + 'static,
+    before_flush: impl std::future::Future<Output = ()>,
+) -> (Vec<serde_json::Value>, u64) {
     let session = crate::lock_session(&table.app.sessions, &key.game_code)
         .await
         .unwrap();
@@ -3335,6 +3537,7 @@ async fn lifecycle_publication(
             (publisher, references, session.state_revision)
         })
         .await;
+    before_flush.await;
     publisher.finish(&table.app.context.game_executor).await;
     drop(lease);
     (references, revision)
@@ -5439,8 +5642,8 @@ mod oversized_publication {
         assert!(exiled.iter().all(|card| card["zone"] == "Exile"));
     }
 
-    /// Enough cards in P1's graveyard that exiling it, and P1's concession (CR 104.3a), each
-    /// emit more than MAX_SNAPSHOT_EVENTS events.
+    /// Enough cards in P1's graveyard that exiling it, and P1's concession from a multiplayer
+    /// game (CR 104.3a + CR 800.4a), each emit more than MAX_SNAPSHOT_EVENTS events.
     const GRAVEYARD: usize = 2_000;
 
     /// P0 has cast Ravenous Trap ("Exile target player's graveyard.") at P1's graveyard of
@@ -5688,15 +5891,28 @@ mod oversized_publication {
         });
     }
 
+    /// CR 800.1 + CR 800.4a: P1's concession in a game that began with three players
+    /// takes P1's whole graveyard out of the game, and P0 and P2 play on. (A concession
+    /// that ends a two-player game moves nothing, so it would emit no oversized update.)
     #[test]
     fn oversized_concession_reaches_the_opponent_trimmed() {
         run_async_test(|| async {
             capture_server_log();
-            let table = NativeTable::duel().await;
+            let table = NativeTable::seated(
+                GameExecutor::new(NonZeroUsize::MIN),
+                3,
+                FormatConfig::free_for_all(),
+            )
+            .await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut opponent = table.connect(P0).await;
                 let mut conceder = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[]).await;
+                install(
+                    &table,
+                    trap_held_by(GameScenario::new_n_player(3, 42), P1),
+                    &[],
+                )
+                .await;
                 send_test_message(&mut conceder, &ClientMessage::Concede, false).await;
                 let update = loop {
                     let frame = receive_command_frame(&mut opponent).await;

@@ -132,6 +132,8 @@
     "waiting": "In attesa…",
     "seatLabel": "Posto {{id}}",
     "addAi": "Aggiungi IA",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Rimuovi",
     "human": "Umano",
     "kick": "Espelli",
@@ -455,5 +457,66 @@
   },
   "savedDeckChanged": {
     "description": "Questo mazzo è cambiato prima che la tua azione venisse eseguita, quindi non è stato modificato nulla. Controlla il mazzo e riprova."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "Rinomina {{name}}",
+    "custom": "Immagine personalizzata {{number}}",
+    "library": "Bustine personalizzate",
+    "uploadImages": "Carica immagini personalizzate in Impostazioni → Dati",
+    "manageImages": "Gestisci le immagini personalizzate in Impostazioni → Dati",
+    "delete": "Elimina",
+    "deleteNamed": "Elimina {{name}}",
+    "deleteTitle": "Eliminare la bustina personalizzata?",
+    "deleteMessage": "Eliminare questa immagine dal dispositivo?",
+    "deleteUsed": "Questa immagine è usata da {{uses}}. Le selezioni interessate useranno un altro dorso per le carte.",
+    "upload": "Carica un’immagine per la bustina",
+    "saving": "Salvataggio della bustina…",
+    "errors": {
+      "secureContext": "Le bustine personalizzate richiedono una connessione sicura (HTTPS o localhost).",
+      "limit": "Puoi conservare fino a 3 immagini personalizzate. Eliminane una prima di aggiungerne un’altra.",
+      "type": "Scegli un’immagine PNG, JPEG o WebP.",
+      "size": "Scegli un’immagine di dimensioni non superiori a 5 MB.",
+      "dimensions": "Scegli un’immagine di massimo 4096 pixel per lato.",
+      "decode": "Impossibile leggere l’immagine o convertirla in WebP.",
+      "storage": "Impossibile salvare la bustina su questo dispositivo."
+    },
+    "title": "Bustine protettive",
+    "deck": "Bustina del mazzo",
+    "profile": "Bustina del profilo",
+    "inherit": "Usa quella del profilo",
+    "default": "Dorso predefinito",
+    "showOpponents": "Mostra le bustine degli avversari",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Ardesia",
+      "coral": "Corallo",
+      "lagoon": "Laguna",
+      "moss": "Muschio",
+      "dune": "Duna",
+      "frost": "Brina",
+      "orbit": "Orbita",
+      "lattice": "Reticolo"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

@@ -3,29 +3,70 @@ import {
   applyCardKnockback,
   applyCardSlam,
 } from "../../components/animation/CardSlamAnimation.tsx";
-import { CARD_SLAM_FLIGHT_MS } from "../types.ts";
+import { damageCauseState } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
+import {
+  CARD_SLAM_FLIGHT_MS,
+  impactDelayMsForAnimationEvent,
+  lifeChangeImpactDelayMs,
+  type StepEffect,
+} from "../types.ts";
 import type { Choreography } from "../presenters/types.ts";
 import { visiblePreEventSnapshot } from "./snapshots.ts";
+
+/** Hits whose card slam actually started, so a pair's return can follow it. */
+const slammedHits = new WeakSet<StepEffect>();
 
 export const presentDamageDealt: Choreography = (effect, context) => {
   const { event } = effect;
   if (event.type !== "DamageDealt") return;
-  const { classic, cardVfx, owningStepMs, pace, stepEffects, vfxQuality } = context;
+  const { classic, cardVfx, owningStepMs, pace, reduceMotion, stepEffects, vfxQuality } = context;
 
   const { source_id, target, amount } = event.data;
   const pos = classic.damageTargetPosition(target);
+  // Reduced motion keeps the hit's non-motion feedback — its sound, number and
+  // (for a player) vignette — and drops the swing, knockback, impact particles
+  // and screen shake, as the forge does.
+  const still = reduceMotion === true;
+
+  /**
+   * The reduced-motion hit. There is no travel to show, but the hit keeps its
+   * landing clock: the life total and its flash wait
+   * `lifeChangeImpactDelayMs` for this same step, so the number, sound and
+   * vignette land on that frame instead of jumping ahead of them.
+   */
+  const landStillHit = () => {
+    const delayMs =
+      ("Player" in target
+        ? lifeChangeImpactDelayMs(effect, stepEffects, target.Player, damageCauseState())
+        : impactDelayMsForAnimationEvent(event, damageCauseState(), effect.strikeBand)) * pace;
+    const isPlayerTarget = "Player" in target;
+    if (delayMs > 0) {
+      classic.scheduleStepTimeout(
+        () => classic.landDamageHit(pos, amount, isPlayerTarget),
+        delayMs,
+      );
+    } else {
+      classic.landDamageHit(pos, amount, isPlayerTarget);
+    }
+  };
 
   // Creature-on-creature: slam the actual card element (Arena-style)
   if ("Object" in target && vfxQuality !== "minimal") {
+    if (still) {
+      landStillHit();
+      return;
+    }
     // For bidirectional pairs (combat or fight), only slam the first direction.
     // The second direction still gets its floating damage number below.
     const effectIndex = stepEffects.indexOf(effect);
-    const isPairedReturn = stepEffects.slice(0, effectIndex).some((e) => {
+    const pairedWith = stepEffects.slice(0, effectIndex).find((e) => {
       if (e.event.type !== "DamageDealt") return false;
       const other = e.event.data.target;
       if (!("Object" in other)) return false;
       return e.event.data.source_id === target.Object && other.Object === source_id;
     });
+
+    const isPairedReturn = pairedWith !== undefined;
 
     // Resolve via the group representative when this attacker is a
     // non-rendered member of a collapsed swarm (findCardElement).
@@ -60,10 +101,12 @@ export const presentDamageDealt: Choreography = (effect, context) => {
             classic.landDamageHit(pos, amount, false);
           },
           slamStartMs,
+          effect.strikeBand,
         )
       : false;
     if (slammed) {
-      const impactDelayMs = CARD_SLAM_FLIGHT_MS * pace;
+      slammedHits.add(effect);
+      const impactDelayMs = (effect.strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS) * pace;
       const slam = { amount, pace, startMs: slamStartMs, impactDelayMs };
       landBlow = cardVfx.presentBlow(
         { kind: "blow", sourceId: source_id, target, ...slam },
@@ -87,14 +130,27 @@ export const presentDamageDealt: Choreography = (effect, context) => {
     if (!slammed) {
       // Paired return, missing source element, or representative already
       // mid-slam: show the floating damage number (+ SFX) without a slam.
-      audioManager.playSfx("DamageDealt");
-      classic.spawnFloat(pos, -amount, "#ef4444");
+      const showHit = () => {
+        audioManager.playSfx("DamageDealt");
+        classic.spawnFloat(pos, -amount, "#ef4444");
+      };
+      // A combat pair is one exchange: its return lands when the slam does. With
+      // no slam to wait for, both numbers show at once.
+      if (pairedWith && effect.strikeBand && slammedHits.has(pairedWith)) {
+        classic.scheduleStepTimeout(showHit, effect.strikeBand.flightMs * pace);
+      } else {
+        showHit();
+      }
     }
     return;
   }
 
   // Creature-to-player: card slam at the player HUD
   {
+    if (still) {
+      landStillHit();
+      return;
+    }
     // Resolve via the group representative for a collapsed swarm member.
     const sourceEl = vfxQuality !== "minimal" ? classic.cardElement(source_id) : null;
     let landBlow = () => classic.particles.playerDamage(pos.x, pos.y, amount);
@@ -110,6 +166,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
             classic.landDamageHit(pos, amount, "Player" in target);
           },
           slamStartMs,
+          effect.strikeBand,
         )
       : false;
     if (slammed) {
@@ -121,7 +178,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           amount,
           pace,
           startMs: slamStartMs,
-          impactDelayMs: CARD_SLAM_FLIGHT_MS * pace,
+          impactDelayMs: (effect.strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS) * pace,
         },
         landBlow,
       );

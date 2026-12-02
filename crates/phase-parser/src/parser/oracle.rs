@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ops::ControlFlow};
+use std::{borrow::Cow, num::NonZeroU8, ops::ControlFlow};
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
@@ -18,12 +18,12 @@ use crate::types::ability::{
     AdditionalCost, CardPlayMode, CastFromZoneDriver, CastManaSpentMetric, CastTimingPermission,
     CastingPermission, CastingRestriction, ChoiceType, ChosenSubtypeKind, ContinuousModification,
     ControllerRef, CostReduction, CounterSourceRider, DamageRedirectTarget,
-    DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp, GuardReading, ModalChoice,
-    ParitySource, ParsedCondition, PermissionGrantee, PlayerFilter, QuantityExpr, QuantityRef,
-    ReplacementDefinition, ReplacementMode, ResolutionCastWindow, SolveCondition,
-    SpellCastingOption, StaticCondition, StaticDefinition, SubAbilityLink, TapStateChange,
-    TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, UnloweredGuard,
-    VoteSubject,
+    DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp, GuardReading,
+    LingeringCastBudget, ModalChoice, ParitySource, ParsedCondition, PermissionGrantee,
+    PlayerFilter, QuantityExpr, QuantityRef, ReplacementDefinition, ReplacementMode,
+    ResolutionCastWindow, SolveCondition, SpellCastingOption, StaticCondition, StaticDefinition,
+    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter,
+    TypedFilter, UnloweredGuard, VoteSubject,
 };
 use crate::types::ability_visit::{
     granter_symbols, visit_ability_def_scoped, visit_direct_effect_ability_payloads,
@@ -31,7 +31,7 @@ use crate::types::ability_visit::{
 };
 use crate::types::card::DraftEffect;
 use crate::types::card_type::CoreType;
-use crate::types::format::{DeckCopyLimit, DeckSizeOverride};
+use crate::types::format::{DeckCopyLimit, DeckSizeOverride, PregameColorChoice};
 use crate::types::keywords::{EscapeCost, FlashbackCost, Keyword, KeywordKind};
 use crate::types::mana::{ManaCost, ManaSpellGrant};
 use crate::types::phase::Phase;
@@ -65,14 +65,14 @@ use super::oracle_classifier::{
     is_collect_evidence_alt_cost_pattern, is_compound_turn_limit, is_defiler_cost_pattern,
     is_enters_tapped_cant_untap_compound, is_enters_with_counter_replacement_line,
     is_enters_with_counter_trigger, is_flashback_equal_mana_cost, is_granted_static_line,
-    is_instead_replacement_line, is_one_time_boon_grant_line, is_opening_hand_begin_game,
-    is_pay_life_as_colored_mana_pattern, is_replacement_pattern,
+    is_instead_replacement_line, is_instruction_led_replacement_rider, is_one_time_boon_grant_line,
+    is_opening_hand_begin_game, is_pay_life_as_colored_mana_pattern, is_replacement_pattern,
     is_spells_alternative_cost_pattern, is_static_pattern, is_vehicle_tier_line, lower_starts_with,
     should_defer_spell_to_effect, split_flashback_trailing_self_spell_cost_reduction,
     strip_entry_this_way_riders,
 };
 use super::oracle_condition::parse_restriction_condition;
-use super::oracle_cost::{parse_oracle_cost, parse_single_cost, try_parse_cost_reduction};
+use super::oracle_cost::{parse_activation_cost, parse_single_cost, try_parse_cost_reduction};
 use super::oracle_dispatch::{dispatch_line_nom, NomDispatchIr};
 use super::oracle_effect::gap_diagnosis;
 use super::oracle_effect::imperative::{
@@ -132,9 +132,9 @@ use super::oracle_replacement::{
     find_copy_verb_present, is_as_self_enters_frame, lower_as_enters_becomes_choice_modal,
     lower_as_enters_or_face_up_counters, lower_replacement_ir,
     parse_as_enters_one_shot_replacement_with_provenance, parse_bidirectional_damage_prevention,
-    parse_oneshot_damage_replacement, parse_replacement_line, parse_replacement_line_ir,
-    parse_whenever_you_cast_enters_with_outcome, parse_windowed_graveyard_redirect_install,
-    CastEntersWithOutcome, EntersWithGap,
+    parse_escape_entry_counter_override, parse_oneshot_damage_replacement, parse_replacement_line,
+    parse_replacement_line_ir, parse_whenever_you_cast_enters_with_outcome,
+    parse_windowed_graveyard_redirect_install, CastEntersWithOutcome, EntersWithGap,
 };
 use super::oracle_saga::{is_saga_chapter, parse_saga_chapters};
 use super::oracle_spacecraft::parse_spacecraft_threshold_lines;
@@ -332,9 +332,19 @@ fn parse_replacement_sentence_sequence_ir(
     }
 
     let mut replacements = Some(Vec::with_capacity(sentences.len()));
-    for sentence in sentences {
+    let mut sentences = sentences.into_iter().peekable();
+    while let Some(sentence) = sentences.next() {
         if !is_replacement_pattern(&sentence.to_lowercase()) {
             return Ok(None);
+        }
+        if let Some(next) = sentences.peek().copied() {
+            if let Some(pair) = parse_escape_entry_counter_override(sentence, next, card_name) {
+                sentences.next();
+                if let Some(parsed) = replacements.as_mut() {
+                    parsed.extend(pair);
+                }
+                continue;
+            }
         }
         match parse_replacement_line_ir(sentence, card_name) {
             Some(ir) => {
@@ -493,32 +503,58 @@ pub fn is_deck_construction_copy_limit_sentence(line: &str) -> bool {
         || lower.trim() == "megalegendary"
 }
 
-/// CR 903.5a: Strip one leading "<Word> — " ability-word label ("Rulebreaker — ")
-/// from a deck-construction size sentence. The label carries no rules meaning
-/// (CR 207.2c); the dispatch loop reaches the size sentence with the label
-/// still attached, so this runs inside the size-sentence combinator rather than
-/// in the ability-word strip pass. Combinators only: `opt` backtracks when the
-/// dash tail is absent, leaving ordinary sentences untouched.
-fn strip_deck_size_label(input: &str) -> OracleResult<'_, ()> {
+/// CR 207.2c / CR 207.2d: Strip one leading italic label from a deck-construction sentence.
+///
+/// The label is an ability word or a flavor word ("Rulebreaker", "Impossible Girl") and
+/// carries no rules meaning. It is a run of alphanumeric words before " — " or " - ".
+/// Sentence punctuation (a comma, a period, a brace) ends the run, so no ordinary sentence
+/// reads as a label. Every caller is an all-consuming recognizer that re-validates the
+/// remainder, so no word cap applies. Combinators only: `opt` backtracks when no dash
+/// follows, leaving the input untouched.
+fn strip_deck_construction_label(input: &str) -> OracleResult<'_, ()> {
+    use nom::bytes::complete::take_while1;
     opt(terminated(
-        take_while(|c: char| c.is_alphanumeric()),
+        separated_list1(
+            tag(" "),
+            take_while1(|character: char| character.is_alphanumeric()),
+        ),
         alt((tag(" \u{2014} "), tag(" - "))),
     ))
     .parse(input)
     .map(|(rest, _)| (rest, ()))
 }
 
+/// Parse `"if <this card> is your commander, "`, binding the subject to this face.
+///
+/// The subject is this face's own name or `~`. Shared by the CR 903.5a maximum-size sentence
+/// and the CR 903.4b pre-game color choice; a partner that merely shares the deck never
+/// matches. `~` is tried first, so an empty card name cannot short-circuit the `alt`.
+fn parse_if_this_card_is_your_commander<'a>(
+    input: &'a str,
+    card_name_lower: &str,
+) -> OracleResult<'a, ()> {
+    value(
+        (),
+        (
+            tag("if "),
+            alt((tag("~"), tag(card_name_lower))),
+            tag(" is your commander, "),
+        ),
+    )
+    .parse(input)
+}
+
 /// CR 903.5a: Parse a deck-construction maximum-size sentence into ().
 /// Class A (Whtz, the Bibliophile): "a deck with this commander has no
 /// maximum deck size". Class B (Covert Blue Mage): "if <subject> is your
 /// commander, your starting deck can contain any number of cards beyond the
-/// maximum deck size" — the subject must be this face (card name or "~");
-/// a partner that merely shares the deck MUST NOT match (the hostile
-/// partner-neither-Rulebreaker row). Class C/D (companions, Rulebreaker
-/// keyword) never reach this shape. The leading ability-word label is
-/// stripped by [`strip_deck_size_label`].
+/// maximum deck size" — the subject must be this face (card name or "~"), bound
+/// by [`parse_if_this_card_is_your_commander`]; a partner that merely shares the
+/// deck MUST NOT match (the hostile partner-neither-Rulebreaker row). Class C/D
+/// (companions, Rulebreaker keyword) never reach this shape. The leading
+/// ability-word label is stripped by [`strip_deck_construction_label`].
 fn parse_deck_size_sentence<'a>(input: &'a str, card_name_lower: &str) -> OracleResult<'a, ()> {
-    let (input, _) = strip_deck_size_label(input)?;
+    let (input, _) = strip_deck_construction_label(input)?;
     alt((
         // Class A: no-maximum marker (Whtz).
         value(
@@ -529,16 +565,8 @@ fn parse_deck_size_sentence<'a>(input: &'a str, card_name_lower: &str) -> Oracle
             ),
         ),
         // Class B: beyond-maximum marker (Covert Blue Mage).
-        (|input: &'a str| {
-            let (input, subject) =
-                preceded(tag("if "), take_until(" is your commander, ")).parse(input)?;
-            if subject.trim() != card_name_lower && subject.trim() != "~" {
-                return Err(nom::Err::Error(OracleError::new(
-                    input,
-                    nom::error::ErrorKind::Fail,
-                )));
-            }
-            let (input, _) = tag(" is your commander, ").parse(input)?;
+        (|input: &'a str| -> OracleResult<'a, ()> {
+            let (input, _) = parse_if_this_card_is_your_commander(input, card_name_lower)?;
             let (input, _) = tag(
                 "your starting deck can contain any number of cards beyond the maximum deck size",
             )
@@ -582,6 +610,59 @@ pub fn compute_no_maximum_deck_size_from_text(
         }
         if is_deck_construction_size_sentence(&stripped, card_name) {
             return Some(DeckSizeOverride::NoMaximum);
+        }
+    }
+    None
+}
+
+/// CR 903.4b + CR 607.2p: Parse a commander's pre-game color choice paragraph into its choice.
+///
+/// Both sentences are required: the choice and the characteristic-defining ability printed
+/// with it in the same paragraph are linked, and only the pair is the ability CR 903.4b
+/// describes. Both subjects must be this face, its own name or `~`. The paragraph may sit
+/// behind a flavor word ("Impossible Girl — "), stripped by [`strip_deck_construction_label`].
+fn parse_pregame_color_choice_paragraph<'a>(
+    input: &'a str,
+    card_name_lower: &str,
+) -> OracleResult<'a, PregameColorChoice> {
+    let (input, _) = strip_deck_construction_label(input)?;
+    let (input, _) = parse_if_this_card_is_your_commander(input, card_name_lower)?;
+    // "Choose a color" has the player choose exactly one color. Every printed member of the
+    // class says this, so the parser never produces another count.
+    let (input, choice) = value(
+        PregameColorChoice::Colors(NonZeroU8::MIN),
+        tag("choose a color"),
+    )
+    .parse(input)?;
+    let (input, _) = tag(" before the game begins. ").parse(input)?;
+    // CR 607.2p: the linked characteristic-defining ability, whose subject is this face too.
+    let (input, _) = alt((tag("~"), tag(card_name_lower))).parse(input)?;
+    let (input, _) = tag(" is the chosen color").parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    Ok((input, choice))
+}
+
+/// CR 903.4b + CR 607.2p: Extract a commander's pre-game color choice from its Oracle text.
+///
+/// The paragraph is one printed line, optionally behind a flavor word ("Impossible Girl — "
+/// on Clara Oswald). Reminder text is stripped per line and the first match wins. The
+/// card-data build is the only caller. Line dispatch and the coverage skip lists never call
+/// it, so the paragraph's "~ is the chosen color" sentence still parses as unimplemented and
+/// the card stays red in coverage until the prompt for a choice the deck leaves open and the
+/// Layer-5 color are modelled (phase-rs/phase#5819).
+pub fn compute_pregame_color_choice_from_text(
+    text: &str,
+    card_name: &str,
+) -> Option<PregameColorChoice> {
+    let card_name_lower = card_name.trim().to_ascii_lowercase();
+    for line in text.lines() {
+        let lower = strip_reminder_text(line).trim().to_ascii_lowercase();
+        // Bound to locals so no temporary parser outlives `lower`.
+        let mut recognize =
+            all_consuming(|input| parse_pregame_color_choice_paragraph(input, &card_name_lower));
+        let parsed = recognize.parse(lower.as_str());
+        if let Ok((_, choice)) = parsed {
+            return Some(choice);
         }
     }
     None
@@ -2445,7 +2526,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -2462,6 +2543,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
@@ -2581,6 +2663,7 @@ fn player_filter_uses_filter_prop(
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ParentObjectTargetOwner => false,
     }
 }
@@ -3269,7 +3352,15 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                         && *bounds == ResolutionCastWindow::UNBOUNDED
                 }
                 // CR 611.2a: Magus of the Mind — "Until end of turn".
-                CastFromZoneDriver::LingeringPermission => duration.is_some(),
+                CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                } => duration.is_some(),
+                // CR 608.2c: a grant-scoped cap of one cannot be folded into a
+                // "play lands and cast spells" conjunct, which has no budget channel.
+                // Exhaustiveness guard: the typed linked-exile pile does not reach this fold.
+                CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::SharedSingleCast,
+                } => false,
                 CastFromZoneDriver::DuringResolution => false,
             };
             faithful.then(|| {
@@ -4541,7 +4632,7 @@ fn is_spell_resolution_instruction_line(
         return false;
     }
 
-    if is_saga_chapter(&lower)
+    if is_saga_chapter(line)
         || is_flashback_equal_mana_cost(&lower)
         || lower_starts_with(&lower, "commander ninjutsu ")
         || lower_starts_with(&lower, "escape")
@@ -5746,6 +5837,7 @@ fn ltb_return_of_exiled_by_source(effect: &Effect) -> Option<Effect> {
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: Vec::new(),
+        conditional_enter_with_counters: Vec::new(),
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -6753,7 +6845,7 @@ fn parse_normalized_oracle_ir(
             let effect_text = ability_text[colon_pos + 1..].trim();
             let (effect_text, constraints) = strip_activated_constraints(effect_text);
             let normalized_cost_text = normalize_self_refs_for_static(cost_text, card_name);
-            let cost = parse_oracle_cost(&normalized_cost_text);
+            let cost = parse_activation_cost(&normalized_cost_text);
 
             ctx.subject = None;
             ctx.actor = None;
@@ -7467,7 +7559,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest[..colon_pos].trim();
                 let effect_text = rest[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
 
                 // The `ParseContext` reset is a parser side effect, not part of
                 // the CR 602.1 envelope: it must keep firing here, before the
@@ -7507,7 +7599,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -7555,7 +7647,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -7602,7 +7694,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -7640,7 +7732,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -7696,7 +7788,7 @@ fn parse_normalized_oracle_ir(
                 let cost_text = rest_original[..colon_pos].trim();
                 let effect_text = rest_original[colon_pos + 1..].trim();
                 let (effect_text, constraints) = strip_activated_constraints(effect_text);
-                let cost = parse_oracle_cost(cost_text);
+                let cost = parse_activation_cost(cost_text);
                 ctx.subject = None;
                 ctx.actor = None;
                 let mut ir =
@@ -8761,7 +8853,26 @@ fn parse_normalized_oracle_ir(
         // routing it here feeds the wrapper to the counter grammar and
         // publishes a prose counter type (issue #7495). The spell catch-all
         // below parses the grant via `try_parse_boon_creation` instead.
-        if is_replacement_pattern(&lower) && !is_one_time_boon_grant_line(&lower) {
+        //
+        // CR 608.2c + CR 611.2a: an instant/sorcery line that LEADS with an
+        // instruction and carries its replacement wording only in a later
+        // sentence ("~ deals 4 damage to target player or planeswalker. … If that
+        // player … would gain life this turn, that player gains no life
+        // instead." — Flames of the Blood Hand) is one spell ability: the rider is
+        // a continuous effect with a stated duration created by the resolution,
+        // read together with the instruction it follows. It skips the card-hosted
+        // replacement routes here, which would claim the whole line as a single
+        // replacement and drop the instruction, and reaches the spell chain at
+        // Priority 9. Lines whose head sentence is itself the replacement — a
+        // standalone replacement line (Nexus of Fate), a windowed installer
+        // (Yawgmoth's Will), a durational lead (Plagiarize) — keep every route
+        // below.
+        let is_spell_instruction_with_replacement_rider =
+            is_spell && is_instruction_led_replacement_rider(&lower);
+        if !is_spell_instruction_with_replacement_rider
+            && is_replacement_pattern(&lower)
+            && !is_one_time_boon_grant_line(&lower)
+        {
             // The replacement classifier correctly recognizes this prevention
             // wording, but the engine cannot yet model its continuous,
             // repeatable damage-event watcher. Preserve the precise `prevent`
@@ -9555,7 +9666,7 @@ fn parse_normalized_oracle_ir(
         }
 
         // Priority 12: Roman numeral chapters (saga) — skip
-        if is_saga_chapter(&lower) {
+        if is_saga_chapter(dispatch_line) {
             i += 1;
             continue;
         }
@@ -9964,7 +10075,7 @@ fn parse_activated_ability_ir(
     // (Priority-6b path) or absent.
     let cost_text = strip_activated_cost_label(cost_text).unwrap_or(cost_text);
     let normalized_cost_text = normalize_self_refs_for_static(cost_text, card_name);
-    let cost = parse_oracle_cost(&normalized_cost_text);
+    let cost = parse_activation_cost(&normalized_cost_text);
 
     // CR 608.2k: expose this ability's exile-cost source zone so the effect
     // parser can disambiguate "the exiled card" as a cost-paid-object
@@ -11105,6 +11216,7 @@ fn resolve_guards_in_effect(effect: &mut Effect) {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -11190,6 +11302,7 @@ fn resolve_guards_in_effect(effect: &mut Effect) {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -11245,7 +11358,6 @@ fn resolve_guards_in_casting_permission(permission: &mut CastingPermission) {
         }
         CastingPermission::AdventureCreature
         | CastingPermission::PlayFromExile { .. }
-        | CastingPermission::ExileWithEnergyCost
         | CastingPermission::ExileWithAltAbilityCost { .. }
         | CastingPermission::WarpExile { .. }
         | CastingPermission::Plotted { .. }
@@ -12204,6 +12316,7 @@ fn demote_lifetimes_in_effect(effect: &mut Effect) {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -12290,6 +12403,7 @@ fn demote_lifetimes_in_effect(effect: &mut Effect) {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -13174,7 +13288,7 @@ fn equip_target_has_explicit_attachable_type(typed: &TypedFilter) -> bool {
 }
 
 fn parse_equip_cost(cost_text: &str) -> AbilityCost {
-    let cost = parse_oracle_cost(cost_text);
+    let cost = parse_activation_cost(cost_text);
     if !matches!(cost, AbilityCost::Unimplemented { .. }) {
         return cost;
     }

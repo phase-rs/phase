@@ -341,7 +341,10 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::SharedCardTypes { .. } => true,
         QuantityRef::ManaSpentToCast { scope, .. } => match scope {
             CastManaObjectScope::SelfObject => true,
-            CastManaObjectScope::TriggeringSpell | CastManaObjectScope::AbilityTarget => false,
+            // CR 602.2b: an activation's own payment is read while it resolves.
+            CastManaObjectScope::TriggeringSpell
+            | CastManaObjectScope::AbilityTarget
+            | CastManaObjectScope::ResolvingActivation => false,
         },
         QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -392,6 +395,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
             | PlayerFilter::ChosenPlayer { .. }
             | PlayerFilter::ParentObjectTargetOwner
             | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
             | PlayerFilter::GrantingObjectCaster
             | PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::ControlsCount { .. }
@@ -459,7 +463,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -472,6 +476,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::TurnsTaken

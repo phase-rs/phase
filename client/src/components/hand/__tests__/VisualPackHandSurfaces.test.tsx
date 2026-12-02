@@ -285,3 +285,53 @@ describe("visual-pack owned hand surfaces", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 });
+
+it("gates the drawer face before pickup and the companion face while admitted", () => {
+  const name = "Lurrus of the Dream-Den";
+  const oracleId = "3bc757c1-3adb-4321-8832-8e1cc9e687f7";
+  const printingId = "c2c9065c-54e5-473b-b2cd-f2826d92bc17";
+  const src = `https://cards.scryfall.io/normal/front/c/2/${printingId}.jpg?1783916788`;
+  const printing = { set_code: "mul", collector_number: "181z", resolved_finish: { foil: "standard" } } as const;
+  const hand = buildGameObject({
+    id: 31, owner: 0, controller: 0, zone: "Hand", name, printing,
+    printed_ref: { oracle_id: oracleId, face_name: name },
+  });
+  useGameStore.setState({
+    gameMode: "local", gameState: buildGameState({
+      players: buildPlayers([{ id: 0, hand: [hand.id] }, 1]), objects: buildObjectMap(hand), seat_order: [0, 1],
+    }),
+    legalActionsByObject: {}, spellCosts: {},
+  });
+  useUiStore.setState({ mobileHandOpen: true });
+  mockUseCardImage.mockImplementation((_name, options) => ({
+    src, isLoading: false, isRotated: false, isFlip: false,
+    ownerFace: options?.ownerPrinting ? {
+      oracleId, printingId, faceIndex: 0, generation: name, printing: options.ownerPrinting, source: { kind: "remote", src },
+    } : undefined,
+  }));
+  const complete = () => {
+    const node = screen.getByRole("img", { name });
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src }, complete: { value: true },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+  };
+  const drawer = render(<MobileHandDrawer />);
+  complete();
+  drawer.unmount();
+  const companion = (projected: boolean) => (
+    <CompanionFanCard
+      companion={{ card: { card: { name, scryfall_oracle_id: oracleId }, count: 1 }, used: false, printing: projected ? printing : undefined }}
+      canActivate={false} theme={ZONE_THEME.companion} rotation={0} arcOffset={0} restingY={0} hoverY={0} marginLeft={0} zIndex={1}
+    />
+  );
+  const { rerender, container } = render(companion(true));
+  complete();
+  rerender(companion(false));
+  expect(screen.getByRole("img", { name })).toHaveAttribute("src", src);
+  expect(container.querySelector("[data-card-foil]")).toBeNull();
+});

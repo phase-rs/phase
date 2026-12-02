@@ -1508,6 +1508,13 @@ impl GameSession {
         // persist rewrites. `from_persisted` puts them back.
         let mut captured = self.state.clone();
         let deck_pools = std::mem::take(&mut captured.deck_pools);
+        if !self.game_started {
+            // Persist the resolved seat's display choice even when its provenance names
+            // a starter deck. The live player receives the choice when the game starts.
+            for (player, deck) in captured.players.iter_mut().zip(&self.decks) {
+                player.set_setup_sleeve(deck.as_ref().and_then(|deck| deck.sleeve));
+            }
+        }
 
         PersistedSession {
             game_code: self.game_code.clone(),
@@ -1662,7 +1669,10 @@ impl GameSession {
                         // a seat with nothing tying it to the vanished name.
                         DeckChoice::Named(name) => {
                             match crate::starter_decks::find_starter_deck(name) {
-                                Some(data) => data,
+                                Some(mut data) => {
+                                    data.sleeve = state.players.get(seat).and_then(|player| *player.sleeve.get());
+                                    data
+                                }
                                 None => {
                                     warn!(
                                         seat,
@@ -3006,7 +3016,7 @@ mod tests {
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::game::zones::{add_to_zone, remove_from_zone};
-    use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
+    use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetRef};
     use engine::types::actions::{
         DebugCardCreationKind, MulliganChoice, PrecastCopyShortcutResponse,
         ResolveAllConsentDecision, ResolveAllScope,
@@ -3142,6 +3152,7 @@ mod tests {
                     is_oathbreaker: false,
                     deck_copy_limit: None,
                     deck_size_override: None,
+                    pregame_color_choice: None,
                     metadata: Default::default(),
                     rarities: Default::default(),
                     attraction_lights: vec![],
@@ -5679,15 +5690,15 @@ mod tests {
 
     /// CR 104.3a: "A player who concedes leaves the game immediately." The
     /// concession commits at the engine's action boundary; when its follow-up
-    /// auto-pass resolves an unrepresentable life gain, that follow-up is
+    /// auto-pass resolves an unrepresentable energy gain, that follow-up is
     /// discarded and the session still publishes the departure and its events.
     /// The next ordinary action starts without any concession state and is
-    /// rejected by the same failing tail.
+    /// rejected by the same failing tail. The stack entry is built in code: no
+    /// printed card's ability only gives energy from a hand-placed stack entry;
+    /// the nearest printed card is Fabrication Module ("{4}, {T}: You get
+    /// {E}.").
     #[test]
     fn a_concession_with_a_failing_follow_up_is_published_by_the_session() {
-        use engine::types::ability::{QuantityExpr, TargetFilter};
-        use engine::types::game_state::{AutoPassMode, StackEntry, StackEntryKind};
-
         let mut mgr = SessionManager::new();
         let (code, token0) = mgr
             .create_game_n_players(
@@ -5717,7 +5728,7 @@ mod tests {
                 .expect("another seat");
             state.waiting_for = WaitingFor::Priority { player: holder };
             state.priority_player = holder;
-            state.players[usize::from(holder.0)].life = i32::MAX - 1;
+            state.players[usize::from(holder.0)].energy = u32::MAX - 1;
             state.stack = vec![StackEntry {
                 id: ObjectId(9_001),
                 source_id: ObjectId(9_001),
@@ -5725,9 +5736,8 @@ mod tests {
                 kind: StackEntryKind::ActivatedAbility {
                     source_id: ObjectId(9_001),
                     ability: Box::new(ResolvedAbility::new(
-                        Effect::GainLife {
+                        Effect::GainEnergy {
                             amount: QuantityExpr::Fixed { value: 2 },
-                            player: TargetFilter::Controller,
                         },
                         vec![],
                         ObjectId(9_001),
@@ -5781,8 +5791,8 @@ mod tests {
                 "the failed tail is discarded whole"
             );
             assert_eq!(
-                session.state.players[usize::from(holder.0)].life,
-                i32::MAX - 1
+                session.state.players[usize::from(holder.0)].energy,
+                u32::MAX - 1
             );
         }
 
@@ -9200,6 +9210,83 @@ mod tests {
         (mgr, code, token0, token1)
     }
 
+    #[test]
+    fn library_top_arrangement_session_authorizes_only_the_current_decision_controller() {
+        use engine::types::game_state::LibraryTopSet;
+        use engine::types::interaction::{
+            InteractionLibraryTopArrangement, InteractionOpportunityResponse, InteractionResponse,
+            InteractionResponseSpec, InteractionSubmission,
+        };
+
+        let db = lands_db();
+        let (mgr, code) = seated_room(&db, &name_deck("Forest", 40));
+        let mut session = mgr.try_session(&code).unwrap();
+        session.start_game(&db).expect("the decked room starts");
+        let chooser = PlayerId(0);
+        let holder = PlayerId(1);
+        let holder_token = session.player_tokens[usize::from(holder.0)].clone();
+        let cards: Vec<_> = session
+            .state
+            .library_of(holder)
+            .iter()
+            .take(2)
+            .copied()
+            .collect();
+        assert_eq!(cards.len(), 2, "the started holder has two cards to offer");
+        session.state.active_player = chooser;
+        session.state.turn_decision_controller = None;
+        session.state.waiting_for = WaitingFor::LibraryTopArrangement {
+            chooser,
+            sets: vec![LibraryTopSet {
+                holder,
+                cards: cards.clone(),
+            }],
+        };
+        let authority = session.state.interaction_session_id.clone().unwrap();
+        bind_interaction_authority(&mut session.state, authority).unwrap();
+        let chooser_view = derive_viewer_interaction(
+            &session.state,
+            &filter_state_for_player(&session.state, chooser),
+            chooser,
+        );
+        assert!(chooser_view.can_submit);
+        let [opportunity] = chooser_view.opportunities.as_slice() else {
+            panic!("the chooser must receive exactly one arrangement opportunity");
+        };
+        assert!(matches!(
+            &opportunity.response,
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::LibraryTopArrangement { sets, .. },
+                ..
+            } if sets.len() == 1
+                && sets[0].holder == holder.0
+                && sets[0].cards.iter().copied().eq(cards.iter().map(|id| id.0))
+        ));
+        let answer = InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::LibraryTopArrangement {
+                arrangements: vec![InteractionLibraryTopArrangement {
+                    holder: holder.0,
+                    top: vec![cards[1].0],
+                    bottom: vec![cards[0].0],
+                }],
+            },
+        };
+
+        let error = session
+            .handle_interaction(&holder_token, answer.clone())
+            .expect_err("the holder cannot answer for the chooser");
+        assert_eq!(error, "You are not authorized to answer that interaction.");
+        assert_eq!(session.state.library_of(holder).front(), Some(&cards[0]));
+        session.state.turn_decision_controller = Some(holder);
+        session
+            .handle_interaction(&holder_token, answer.clone())
+            .unwrap();
+        assert_eq!(session.state.library_of(holder).front(), Some(&cards[1]));
+        assert_eq!(session.state.library_of(holder).back(), Some(&cards[0]));
+        assert!(session.handle_interaction(&holder_token, answer).is_err());
+    }
+
     /// The multi-authority hostile fixture: two seats, both legitimately
     /// authenticated, one capability. Seat B holding a *valid* token for the
     /// same game must not be able to spend seat A's `interaction_id`.
@@ -10271,10 +10358,8 @@ mod tests {
         DeckChoice::DeckList(Box::new(name_deck(name, count)))
     }
 
-    /// Stands in for `phase-server`'s `ServerDeckResolver`. A `DeckList` maps
-    /// to its own names; the starter table's decks are not in these fixture
-    /// databases, and these rows assert what the session RECORDS as the
-    /// choice, not what the resolver produced from it.
+    /// Uses the real conversion for submitted lists. Starter and random decks
+    /// use Forest because the fixture databases don't include the starter table.
     struct NameListResolver;
 
     impl seat_reducer::types::DeckResolver for NameListResolver {
@@ -10282,13 +10367,14 @@ mod tests {
             &self,
             choice: &DeckChoice,
         ) -> Result<engine::game::deck_loading::PlayerDeckList, String> {
-            let main_deck = match choice {
-                DeckChoice::DeckList(data) => data.main_deck.clone(),
-                DeckChoice::Named(_) | DeckChoice::Random => vec!["Forest".to_string()],
-            };
-            Ok(engine::game::deck_loading::PlayerDeckList {
-                main_deck,
-                ..Default::default()
+            Ok(match choice {
+                DeckChoice::DeckList(data) => (**data).clone().into(),
+                DeckChoice::Named(_) | DeckChoice::Random => {
+                    engine::game::deck_loading::PlayerDeckList {
+                        main_deck: vec!["Forest".to_string()],
+                        ..Default::default()
+                    }
+                }
             })
         }
     }
@@ -10610,6 +10696,15 @@ mod tests {
             )
             .expect("commander supports four seats");
         let db = lands_db();
+        let sleeve = Some(engine::types::sleeve::SleeveRef::Pattern {
+            pattern: engine::types::sleeve::SleevePattern::Slash,
+            color: engine::types::sleeve::SleeveColor::from_rgb(0x763137),
+        });
+        let decorated_choice = {
+            let mut data = name_deck("Forest", 1);
+            data.sleeve = sleeve;
+            DeckChoice::DeckList(Box::new(data))
+        };
         // The removed seat must itself be an AI: the reducer only reports a
         // seat in `removed_ai` when it was one, and that list is the input to
         // the cleanup pass that renumbering can put out of step. Removing a
@@ -10621,12 +10716,17 @@ mod tests {
             &db,
             seat_ai_at(1, list_choice("Mountain", 1)),
         );
-        run_seat_mutation(
+        let DeckChoice::DeckList(human_deck) = &decorated_choice else {
+            unreachable!()
+        };
+        join_game_with_name(
             &mut mgr,
             &code,
-            &db,
-            seat_ai_at(2, list_choice("Forest", 1)),
-        );
+            crate::resolve_deck(&db, &ComboTable::default(), human_deck).unwrap(),
+            Some(decorated_choice.clone()),
+            "Guest".to_owned(),
+        )
+        .unwrap();
         run_seat_mutation(
             &mut mgr,
             &code,
@@ -10641,13 +10741,21 @@ mod tests {
         for (seat, name) in [(1usize, "Forest"), (2usize, "Mountain")] {
             assert_eq!(
                 session.deck_choices[seat],
-                Some(list_choice(name, 1)),
+                Some(if seat == 1 {
+                    decorated_choice.clone()
+                } else {
+                    list_choice(name, 1)
+                }),
                 "seat {seat} choice"
             );
             assert_eq!(
                 main_deck_names(session.decks[seat].as_ref().expect("seat has a deck")),
                 vec![name.to_string()],
                 "seat {seat} resolved deck"
+            );
+            assert_eq!(
+                session.decks[seat].as_ref().unwrap().sleeve,
+                if seat == 1 { sleeve } else { None }
             );
         }
     }
@@ -11027,6 +11135,249 @@ mod tests {
         let mut mgr = SessionManager::new();
         let code = seat_room_in(&mut mgr, db, data);
         (mgr, code)
+    }
+
+    #[test]
+    fn ai_sleeve_survives_install_start_and_restore() {
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        // Both are explicit wire lists: one pinned to a saved deck, and one
+        // produced by a catalog draw, which omits the sleeve at submission.
+        for sleeve in [
+            Some(SleeveRef::Pattern {
+                pattern: SleevePattern::Slash,
+                color: SleeveColor::from_rgb(0x763137),
+            }),
+            None,
+        ] {
+            assert_ai_sleeve_across_session_lifecycle(sleeve);
+        }
+    }
+
+    fn assert_ai_sleeve_across_session_lifecycle(
+        bot_sleeve: Option<engine::types::sleeve::SleeveRef>,
+    ) {
+        use crate::protocol::ClientMessage;
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        use serde_json::json;
+
+        let db = lands_db();
+        let human_sleeve = Some(SleeveRef::Pattern {
+            pattern: SleevePattern::Panel,
+            color: SleeveColor::from_rgb(0x171e2a),
+        });
+        let mut bot_deck = json!({"main_deck": vec!["Mountain"; 60]});
+        if let Some(sleeve) = bot_sleeve {
+            bot_deck["sleeve"] = json!(sleeve);
+        }
+        let frame: ClientMessage = serde_json::from_value(json!({
+            "type": "CreateGameWithSettings",
+            "data": {
+                "deck": {"main_deck": vec!["Forest"; 60], "sleeve": human_sleeve},
+                "display_name": "Host",
+                "public": false,
+                "ai_seats": [{
+                    "seatIndex": 1, "difficulty": "Easy",
+                    "deck": {"type": "DeckList", "data": bot_deck}
+                }]
+            }
+        }))
+        .unwrap();
+        let ClientMessage::CreateGameWithSettings { deck, ai_seats, .. } = frame else {
+            unreachable!()
+        };
+        let choice = ai_seats[0].deck.clone().unwrap();
+        let DeckChoice::DeckList(bot) = &choice else {
+            unreachable!()
+        };
+        assert_eq!(bot.sleeve, bot_sleeve);
+
+        for hosting in [HostingMode::Shared, HostingMode::SingleUser] {
+            let mut manager = match hosting {
+                HostingMode::Shared => SessionManager::new(),
+                HostingMode::SingleUser => SessionManager::single_user(Duration::from_secs(60)),
+            };
+            let code = host_room_in(&mut manager, &db, &deck);
+            let pending = if hosting == HostingMode::Shared {
+                let mut session = manager.try_session(&code).unwrap();
+                session.seat_ai(AiSeatSetup {
+                    seat_index: 1,
+                    difficulty: AiDifficulty::Easy,
+                    choice: choice.clone(),
+                    resolved: crate::resolve_deck(&db, &ComboTable::default(), bot).unwrap(),
+                });
+                assert_eq!(session.decks[1].as_ref().unwrap().sleeve, bot_sleeve);
+                round_trip_through_disk(&session, &db)
+            } else {
+                run_seat_mutation(&mut manager, &code, &db, seat_ai_at(1, choice.clone()));
+                let session = manager.try_session(&code).unwrap();
+                assert_eq!(session.decks[1].as_ref().unwrap().sleeve, bot_sleeve);
+                round_trip_through_disk(&session, &db)
+            };
+            manager.restore_session(pending);
+            let mut pending = manager.try_session(&code).unwrap();
+            assert_eq!(pending.hosting(), hosting);
+            assert_eq!(pending.decks[0].as_ref().unwrap().sleeve, human_sleeve);
+            assert_eq!(pending.decks[1].as_ref().unwrap().sleeve, bot_sleeve);
+            pending.start_game(&db).unwrap();
+            let restored = round_trip_through_disk(&pending, &db);
+            for session in [&*pending, &restored] {
+                let viewer = filter_state_for_player(&session.state, PlayerId(0));
+                assert_eq!(*viewer.players[0].sleeve.get(), human_sleeve);
+                assert_eq!(*viewer.players[1].sleeve.get(), bot_sleeve);
+            }
+        }
+    }
+
+    #[test]
+    fn native_guest_sleeve_admission_projects_on_start_and_reconnect() {
+        use crate::protocol::ClientMessage;
+        use serde_json::{json, Value};
+
+        let db = lands_db();
+        for (sleeve, expected_design) in [
+            (
+                Some(json!({"type": "Pattern", "pattern": "Slash", "color": "#763137"})),
+                Some("Slash"),
+            ),
+            (None, None),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Future", "color": "#171e2a"})),
+                None,
+            ),
+            (
+                Some(json!({"type": "Pattern", "pattern": 7, "color": "#171e2a"})),
+                None,
+            ),
+        ] {
+            let mut manager = SessionManager::single_user(Duration::from_secs(60));
+            let code = host_room_in(&mut manager, &db, &name_deck("Forest", 60));
+            let mut deck = json!({"main_deck": vec!["Mountain"; 60]});
+            if let Some(sleeve) = sleeve {
+                deck["sleeve"] = sleeve;
+            }
+            // Native P2P guests attach through the same Full JoinGameWithPassword decoder and
+            // session methods as other WebSocket clients.
+            let message = serde_json::from_value::<ClientMessage>(json!({
+                "type": "JoinGameWithPassword",
+                "data": {"game_code": code, "deck": deck, "display_name": "Guest"}
+            }));
+            let ClientMessage::JoinGameWithPassword {
+                game_code,
+                deck,
+                display_name,
+                ..
+            } = message.unwrap()
+            else {
+                unreachable!()
+            };
+            let (guest_token, _) = join_game_with_name(
+                &mut manager,
+                &game_code,
+                crate::resolve_deck(&db, &ComboTable::default(), &deck).unwrap(),
+                Some(DeckChoice::DeckList(Box::new(deck))),
+                display_name,
+            )
+            .unwrap();
+
+            let assert_projection = |view: &GameState| {
+                let wire = serde_json::to_value(view).unwrap();
+                assert_eq!(
+                    wire["players"][1]["sleeve"]["pattern"].as_str(),
+                    expected_design
+                );
+                let object = view.players[1].hand.front().expect("opening hand");
+                assert_eq!(
+                    wire["card_back_seats"][object.0.to_string()],
+                    expected_design.map_or(Value::Null, |_| json!(1))
+                );
+            };
+            {
+                let mut session = manager.try_session(&code).unwrap();
+                session.start_game(&db).unwrap();
+                let setup = filter_state_for_player(&session.state, PlayerId(1));
+                let setup = serde_json::to_value(setup).unwrap();
+                assert_eq!(
+                    setup["players"][1]["sleeve"]["pattern"].as_str(),
+                    expected_design
+                );
+                let WaitingFor::ChooseStartingPlayer { player, .. } = session.state.waiting_for
+                else {
+                    panic!("expected starting-player choice");
+                };
+                let token = session.player_tokens[usize::from(player.0)].clone();
+                session
+                    .handle_action(
+                        &token,
+                        GameAction::ChooseStartingPlayer {
+                            player: PlayerId(0),
+                        },
+                    )
+                    .unwrap();
+                assert_projection(&filter_state_for_player(&session.state, PlayerId(0)));
+                assert_projection(&filter_state_for_player(&session.state, PlayerId(1)));
+            }
+            handle_disconnect(&mut manager, &code, PlayerId(1));
+            assert_projection(&handle_reconnect(&mut manager, &code, &guest_token).unwrap());
+        }
+    }
+
+    #[test]
+    fn ws_create_and_join_sleeves_survive_pending_and_started_restore() {
+        use crate::protocol::ClientMessage;
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        use serde_json::json;
+
+        let db = lands_db();
+        for (design, expected) in [
+            (
+                Some("Panel"),
+                Some(SleeveRef::Pattern {
+                    pattern: SleevePattern::Panel,
+                    color: SleeveColor::from_rgb(0x171e2a),
+                }),
+            ),
+            (None, None),
+            (Some("Future"), None),
+        ] {
+            let mut data = json!({"main_deck": vec!["Forest"; 60]});
+            if let Some(design) = design {
+                data["sleeve"] = json!({"type": "Pattern", "pattern": design, "color": "#171e2a"});
+            }
+            let host: ClientMessage = serde_json::from_value(json!({
+                "type": "CreateGame", "data": {"deck": data}
+            }))
+            .unwrap();
+            let ClientMessage::CreateGame { deck } = host else {
+                unreachable!()
+            };
+            let (mut manager, code) = hosted_room(&db, &deck);
+            let guest: ClientMessage = serde_json::from_value(json!({
+                "type": "JoinGame", "data": {"game_code": code, "deck": data}
+            }))
+            .unwrap();
+            let ClientMessage::JoinGame { game_code, deck } = guest else {
+                unreachable!()
+            };
+            join_game_with_name(
+                &mut manager,
+                &game_code,
+                crate::resolve_deck(&db, &ComboTable::default(), &deck).unwrap(),
+                Some(DeckChoice::DeckList(Box::new(deck))),
+                "Guest".to_owned(),
+            )
+            .unwrap();
+
+            let mut pending = round_trip_through_disk(&manager.try_session(&code).unwrap(), &db);
+            pending.start_game(&db).unwrap();
+            let restored = round_trip_through_disk(&pending, &db);
+            for session in [&pending, &restored] {
+                assert_eq!(*session.state.players[0].sleeve.get(), expected);
+                assert_eq!(*session.state.players[1].sleeve.get(), expected);
+                let viewer = filter_state_for_player(&session.state, PlayerId(0));
+                assert_eq!(*viewer.players[1].sleeve.get(), expected);
+            }
+        }
     }
 
     /// CR 103.1: `GameSession::start_game` rolls the contest on an OS-random seed
@@ -11442,27 +11793,35 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_named_seat_resolves_to_its_starter_deck() {
-        let starter = crate::starter_decks::find_starter_deck("Red Deck Wins")
+    fn a_restored_named_seat_resolves_to_its_starter_deck_and_keeps_its_sleeve() {
+        let mut starter = crate::starter_decks::find_starter_deck("Red Deck Wins")
             .expect("the starter table names this deck");
+        starter.sleeve = Some(engine::types::sleeve::SleeveRef::Pattern {
+            pattern: engine::types::sleeve::SleevePattern::Panel,
+            color: engine::types::sleeve::SleeveColor::from_rgb(0x171e2a),
+        });
         let mut names = starter.main_deck.clone();
         names.push("Forest".to_string());
         let db = db_with_names(&names);
-        let data = name_deck("Forest", 40);
-        let (mut mgr, code) = hosted_room(&db, &data);
-        install_ai_seat(
-            &mut mgr,
-            &code,
-            &db,
-            AiDifficulty::Easy,
-            DeckChoice::Named("Red Deck Wins".to_string()),
-            &starter,
-        );
+        let mut mgr = SessionManager::new();
+        let (code, _) = mgr
+            .create_game_n_players(
+                crate::resolve_deck(&db, &ComboTable::default(), &starter).unwrap(),
+                Some(DeckChoice::Named("Red Deck Wins".to_string())),
+                "Host".to_string(),
+                None,
+                2,
+                MatchConfig::default(),
+                None,
+            )
+            .unwrap();
 
         let restored = round_trip_through_disk(&mgr.try_session(&code).unwrap(), &db);
 
+        let restored_deck = restored.decks[0].as_ref().expect("named seat restored");
+        assert_eq!(restored_deck.sleeve, starter.sleeve);
         assert_eq!(
-            main_deck_names(restored.decks[1].as_ref().expect("named seat restored")),
+            main_deck_names(restored_deck),
             main_deck_names(&crate::resolve_deck(&db, &ComboTable::default(), &starter).unwrap(),)
         );
     }

@@ -1006,6 +1006,39 @@ impl GameScenario {
         self.add_spell_to_zone(player, name, is_instant, Zone::Library)
     }
 
+    /// Add a creature card to the top of a player's library. Mirrors
+    /// [`Self::add_creature_to_graveyard`]; used to stage the creature an
+    /// "exile/reveal cards until a creature card" loop stops on.
+    pub fn add_creature_to_library_top(
+        &mut self,
+        player: PlayerId,
+        name: &str,
+        power: i32,
+        toughness: i32,
+    ) -> CardBuilder<'_> {
+        let card_id = CardId(self.state.next_object_id);
+        let id = create_object(
+            &mut self.state,
+            card_id,
+            player,
+            name.to_string(),
+            Zone::Library,
+        );
+        let obj = self.state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.base_card_types = obj.card_types.clone();
+        obj.power = Some(power);
+        obj.toughness = Some(toughness);
+        obj.base_power = Some(power);
+        obj.base_toughness = Some(toughness);
+        self.place_on_library_top(player, id);
+
+        CardBuilder {
+            state: &mut self.state,
+            id,
+        }
+    }
+
     /// Add a land to the top of a player's library. Mirrors
     /// `add_spell_to_library_top`/`add_land_to_hand`; used to stage a
     /// non-spell library top (a land has no spell face, so exile-then-cast
@@ -2246,6 +2279,7 @@ impl GameRunner {
             WaitingFor::RippleBottomOrder { .. } => "RippleBottomOrder",
             WaitingFor::RevealUntilBottomOrder { .. } => "RevealUntilBottomOrder",
             WaitingFor::DigBottomOrder { .. } => "DigBottomOrder",
+            WaitingFor::LibraryTopArrangement { .. } => "LibraryTopArrangement",
             WaitingFor::ArrangePlanarDeckTopChoice { .. } => "ArrangePlanarDeckTopChoice",
             WaitingFor::RedistributeLifeTotals { .. } => "RedistributeLifeTotals",
             WaitingFor::CoinFlipKeepChoice { .. } => "CoinFlipKeepChoice",
@@ -2272,6 +2306,7 @@ impl GameRunner {
             WaitingFor::BetweenGamesSideboard { .. } => "BetweenGamesSideboard",
             WaitingFor::BetweenGamesChoosePlayDraw { .. } => "BetweenGamesChoosePlayDraw",
             WaitingFor::ChooseStartingPlayer { .. } => "ChooseStartingPlayer",
+            WaitingFor::ChooseDrawStepOrder { .. } => "ChooseDrawStepOrder",
             WaitingFor::NamedChoice { .. } => "NamedChoice",
             WaitingFor::OpponentGuess { .. } => "OpponentGuess",
             WaitingFor::SpellbookDraft { .. } => "SpellbookDraft",
@@ -3408,6 +3443,7 @@ fn waiting_for_variant_name(waiting: &WaitingFor) -> &'static str {
         WaitingFor::Priority { .. } => "Priority",
         WaitingFor::OrderTriggers { .. } => "OrderTriggers",
         WaitingFor::ScryChoice { .. } => "ScryChoice",
+        WaitingFor::LibraryTopArrangement { .. } => "LibraryTopArrangement",
         WaitingFor::ArrangePlanarDeckTopChoice { .. } => "ArrangePlanarDeckTopChoice",
         WaitingFor::SearchChoice { .. } => "SearchChoice",
         WaitingFor::OptionalCostChoice { .. } => "OptionalCostChoice",
@@ -4241,7 +4277,7 @@ fn drive_resolution(
                 // stack, so the spell under test would never resolve.
                 match runner.pass_holding_team() {
                     Ok(passed) => events.extend(passed),
-                    // An unrepresentable life change is an engine limit, not an
+                    // An unrepresentable player-counter or energy change is an engine limit, not an
                     // unhandled prompt: the driver must report it rather than
                     // silently stop with a partially resolved effect.
                     Err(error @ EngineError::LifeChangeUnrepresentable { .. }) => {

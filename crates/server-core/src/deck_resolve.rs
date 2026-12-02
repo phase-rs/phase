@@ -107,6 +107,7 @@ pub fn resolve_deck(
         bracket_tier: deck.bracket_tier,
         estimated_bracket_tier,
         printings: deck.printings.clone(),
+        sleeve: deck.sleeve,
         printing_entry_names: Vec::new(),
     };
     normalize_deck_printings(db, &mut payload);
@@ -154,6 +155,7 @@ pub fn deck_data_from_payload(db: &CardDatabase, payload: &PlayerDeckPayload) ->
         combo_declaration: ComboDeclaration::Undeclared,
         // Display-only (CR 203.1 + CR 206.1): carried so a restored or re-paired
         // seat keeps the owner's printing choices.
+        sleeve: payload.sleeve,
         printings: payload.printings.clone(),
     }
 }

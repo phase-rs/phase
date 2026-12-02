@@ -16,6 +16,7 @@ use crate::game::quantity::{
     resolve_quantity_with_targets_slice,
 };
 use crate::game::replacement::{self, ReplacementResult};
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, DamageContextSnapshot,
     DamageInstructionResult, DamageKindFilter, DamageSource, DeferredDamageChoice,
@@ -87,9 +88,15 @@ fn player_context_target(
 ) -> Option<PlayerRecipient> {
     if matches!(
         target_filter,
-        TargetFilter::DeclaredPlayer { .. } | TargetFilter::SpecificPlayer { .. }
+        TargetFilter::DeclaredPlayer { .. }
+            | TargetFilter::SpecificPlayer { .. }
+            | TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            }
     ) {
         // CR 608.2b: a declared player with no legal referent is dealt nothing.
+        // CR 508.7a: likewise the player an attack was declared against, once
+        // absent.
         return Some(
             match super::resolve_player_for_context_ref(state, ability, target_filter) {
                 Some(player) => PlayerRecipient::Bound(TargetRef::Player(player)),
@@ -169,7 +176,7 @@ fn bound_player_context_target(
             | TargetFilter::TriggeringSpellController
             | TargetFilter::TriggeringSpellOwner
             | TargetFilter::TriggeringPlayer
-            | TargetFilter::DefendingPlayer
+            | TargetFilter::DefendingPlayer { .. }
             | TargetFilter::ParentTargetOwner
             | TargetFilter::PostReplacementSourceController
             | TargetFilter::PostReplacementDamageTargetOwner
@@ -562,7 +569,12 @@ pub(crate) fn pre_replacement_damage_gate(
 
     // CR 120.2: Source-side "can't deal damage" prohibition. The source deals
     // zero damage of any kind, regardless of target.
-    if crate::game::static_abilities::object_has_static_other(
+    if ctx.source_incarnation.is_none_or(|incarnation| {
+        state
+            .objects
+            .get(&ctx.source_id)
+            .is_some_and(|source| source.incarnation == incarnation)
+    }) && crate::game::static_abilities::object_has_static_other(
         state,
         ctx.source_id,
         "CantDealDamage",
@@ -4212,6 +4224,14 @@ fn single_damage_source(
                 .and_then(|id| DamageContext::from_source(state, id))
                 .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
         ),
+        Some(DamageSource::Referent { object }) => object.and_then(|pin| {
+            filter::read_pinned_permanent(
+                state,
+                pin,
+                |live| Some(exact_live_damage_context(state, live)),
+                |lki| Some(latched_damage_context(pin.object_id, pin.incarnation, lki)),
+            )
+        }),
         None => Some(damage_context_from_ability(state, ability)),
         // CR 120.1: multi-source per-power damage is dispatched to
         // `resolve_each_target_power_damage` (each source has its own
@@ -4248,10 +4268,13 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
                 // resolves through `resolve_each_target_power_damage`); a
                 // deserialized prompt carrying one has no single source.
                 Some(DamageSource::EachTarget) => false,
-                Some(DamageSource::Target | DamageSource::TriggeringSource) | None => {
-                    single_damage_source(state, pending_effect, *damage_source)
-                        .is_some_and(|ctx| ctx.has_deathtouch)
-                }
+                Some(
+                    DamageSource::Target
+                    | DamageSource::TriggeringSource
+                    | DamageSource::Referent { .. },
+                )
+                | None => single_damage_source(state, pending_effect, *damage_source)
+                    .is_some_and(|ctx| ctx.has_deathtouch),
             }
         }
         DistributionScope::AnnouncedTargets => false,
@@ -4691,8 +4714,11 @@ fn resolve_all_portions(
     // never disagree about which object CR 120.1 says the damage is from. `None`
     // means the declared subject was an illegal target: the clause deals no
     // damage at all, so there is no recipient set to enumerate.
-    let target_source_ctx = if matches!(damage_source, Some(DamageSource::Target)) {
-        match target_damage_source(state, ability) {
+    let target_source_ctx = if matches!(
+        damage_source,
+        Some(DamageSource::Target | DamageSource::Referent { .. })
+    ) {
+        match single_damage_source(state, ability, damage_source) {
             Some(source_ctx) => Some(source_ctx),
             None => {
                 no_damage_source_resolved(ability, events);
@@ -4739,8 +4765,8 @@ fn resolve_all_portions(
         // CR 120.1 + CR 608.2b: already resolved above (and already bailed when
         // the declared subject was illegal), so the recipient filter and the
         // damage source share one answer.
-        Some(DamageSource::Target) => {
-            target_source_ctx.expect("Target damage source resolved before the recipient set")
+        Some(DamageSource::Target | DamageSource::Referent { .. }) => {
+            target_source_ctx.expect("Damage source resolved before the recipient set")
         }
         Some(DamageSource::TriggeringSource) => state
             .current_trigger_event
@@ -4894,7 +4920,9 @@ fn collect_matching_players(
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
-                            &TargetFilter::DefendingPlayer,
+                            &TargetFilter::DefendingPlayer {
+                                reading: AttackRelationReading::Current,
+                            },
                             source_id,
                             state.current_trigger_event.as_ref(),
                         )
@@ -5021,6 +5049,7 @@ fn collect_matching_players(
                     PlayerFilter::ParentObjectTargetController
                     | PlayerFilter::ParentObjectTargetOwner
                     | PlayerFilter::TargetPlayer
+                    | PlayerFilter::DeclaredPlayers { .. }
                     | PlayerFilter::GrantingObjectCaster
                     | PlayerFilter::ChosenPlayer { .. } => false,
                     // CR 109.4 + CR 109.5: "each [player class] who controls
@@ -5204,7 +5233,9 @@ fn resolve_each_player_portions(
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
-                            &TargetFilter::DefendingPlayer,
+                            &TargetFilter::DefendingPlayer {
+                                reading: AttackRelationReading::Current,
+                            },
                             ability.source_id,
                             state.current_trigger_event.as_ref(),
                         )
@@ -5333,6 +5364,7 @@ fn resolve_each_player_portions(
                     PlayerFilter::ParentObjectTargetController
                     | PlayerFilter::ParentObjectTargetOwner
                     | PlayerFilter::TargetPlayer
+                    | PlayerFilter::DeclaredPlayers { .. }
                     | PlayerFilter::GrantingObjectCaster
                     | PlayerFilter::ChosenPlayer { .. } => false,
                     // CR 109.4 + CR 109.5: "each [player class] who controls

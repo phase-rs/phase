@@ -16,6 +16,7 @@ use crate::game::conditions::{
     eval_source_is_tapped_on_battlefield,
 };
 use crate::game::devotion::count_devotion;
+use crate::game::effects::effect::is_live_object_rule_effect;
 use crate::game::filter::{
     attachment_relation_rejects, matches_target_filter, target_filter_characteristic_reads,
     target_filter_characteristic_reads_at, CharacteristicKinds, FilterContext,
@@ -32,13 +33,16 @@ use crate::game::quantity::{
     quantity_expr_characteristic_reads_at, QuantityContext,
 };
 use crate::game::speed::{effective_speed, has_max_speed};
+#[cfg(test)]
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     quantity_expr_uses_recipient, AbilityCost, AbilityDefinition, AbilityKind,
-    ActivationRestriction, AttachmentReferent, AttackedYouScope, BasicLandType, CardTypeSetSource,
-    CastingPermission, ChosenSubtypeKind, CommanderOwnership, ContinuousModification,
-    CopiableValues, DefinitionOrigin, Designation, Duration, Effect, FilterProp, ManaContribution,
-    ManaProduction, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, StaticCondition,
-    StaticDefinition, TargetFilter, TriggerGrantProducerKey, TriggerProducerOrigin, TypedFilter,
+    ActivationRestriction, AttachmentKind, AttachmentReferent, AttackedYouScope, BasicLandType,
+    CardTypeSetSource, CastingPermission, ChosenSubtypeKind, CommanderOwnership,
+    ContinuousModification, CopiableValues, DefinitionOrigin, Designation, Duration, Effect,
+    FilterProp, ManaContribution, ManaProduction, PlayerFilter, PlayerScope, QuantityExpr,
+    QuantityRef, StaticCondition, StaticDefinition, TargetFilter, TriggerGrantProducerKey,
+    TriggerProducerOrigin, TypedFilter,
 };
 use crate::types::ability_visit::{
     each_granter_symbol, granter_symbols_mut, names_unbound_granter, own_fields_name_granter,
@@ -54,7 +58,7 @@ use crate::types::game_state::{
     DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
     TransientContinuousEffectBindings,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, ProtectionTarget};
 use crate::types::layers::{
     ActiveContinuousEffect, Layer, ProtectionGrantOccurrence, ProtectionRiderGrant,
@@ -330,6 +334,38 @@ fn core_type_subtype_set(core_type: CoreType) -> Option<SubtypeSet> {
 /// are authoritative; every other subtype is a creature type (CR 205.3m).
 fn subtype_set_of(subtype: &str) -> SubtypeSet {
     noncreature_subtype_set(subtype).unwrap_or(SubtypeSet::Creature)
+}
+
+/// CR 702.73a + CR 613.3: A Changeling CDA has already applied in layer 4.
+/// Expand keyword-only grants, but don't undo a type replacement after a CDA.
+fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<Item = ObjectId>) {
+    let all_types = &state.all_creature_types;
+    if all_types.is_empty() {
+        return;
+    }
+    for id in ids {
+        let needs_fixup = state.objects.get(&id).is_some_and(|obj| {
+            // CR 205.3d + CR 205.3m: The derived types must still own the creature set.
+            obj.has_keyword(&Keyword::Changeling)
+                && obj.card_types.core_types.iter().any(|core_type| {
+                    core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
+                })
+                && !obj.static_definitions.iter_all().any(|def| {
+                    def.characteristic_defining
+                        && def
+                            .modifications
+                            .contains(&ContinuousModification::AddAllCreatureTypes)
+                })
+        });
+        if needs_fixup {
+            let obj = state.objects.get_mut(&id).expect("Changeling still exists");
+            for subtype in all_types {
+                if !obj.card_types.subtypes.contains(subtype) {
+                    obj.card_types.subtypes.push(subtype.clone());
+                }
+            }
+        }
+    }
 }
 
 // CR 205.3c: Each subtype is correlated to its appropriate card type.
@@ -616,11 +652,8 @@ impl PermissionSeam {
 /// forever. That is the same shape of hole this change closes for
 /// `UntilNextStepOf { step: Untap }`.
 ///
-/// `UntilEndOfNextTurnOf` is NOT answered here, and deliberately: it is ARMED
-/// rather than selected, and `prune_untap_step_casting_permissions` arms it for
-/// `PlayerScope::Controller` alone — stricter than keyability, which would also
-/// admit `AnyTurn` and `SpecificPlayer`. That arm asks the arming condition
-/// directly.
+/// `UntilEndOfNextTurnOf` is armed separately, for `PlayerScope::Controller`
+/// alone. Keyability would also admit `AnyTurn` and `SpecificPlayer`.
 ///
 /// The three `true` scopes name a player a turn boundary can resolve.
 /// `Controller` and `AnyTurn` are the two
@@ -638,7 +671,7 @@ fn permission_scope_is_keyable(scope: &PlayerScope) -> bool {
         | PlayerScope::Opponent { .. }
         | PlayerScope::AllPlayers { .. }
         | PlayerScope::RecipientController
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ParentObjectTarget { .. }
         | PlayerScope::SourceChosenPlayer => false,
     }
@@ -672,7 +705,7 @@ fn permission_scope_selects(
         | PlayerScope::Opponent { .. }
         | PlayerScope::AllPlayers { .. }
         | PlayerScope::RecipientController
-        | PlayerScope::DefendingPlayer
+        | PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ParentObjectTarget { .. }
         | PlayerScope::SourceChosenPlayer => false,
     }
@@ -704,10 +737,8 @@ fn permission_duration_expires_at(
             seam == PermissionSeam::TurnStart
                 && permission_scope_selects(player, keyed, active_player)
         }
-        // CR 514.2: "until the end of your next turn" is ARMED at the untap
-        // step that begins the grantee's turn, never an added one (rewritten to `UntilEndOfTurn` by
-        // `prune_untap_step_casting_permissions`) and ended by the cleanup arm
-        // above. It never expires directly, at any seam.
+        // CR 514.2: arming "until the end of your next turn" rewrites it to
+        // `UntilEndOfTurn`, so the cleanup arm above expires it.
         Duration::UntilEndOfNextTurnOf { .. } => false,
         // CR 611.2a: the granted-turn window is never a seam expiry; the
         // bound turn's end and both skip sites retire it (`turns.rs`).
@@ -770,15 +801,8 @@ pub(crate) fn casting_permission_duration_is_enforceable(
         // `permission_duration_expires_at` already consumes, asked here too so
         // a scope cannot be unselectable at the table and enforceable here.
         Duration::UntilNextTurnOf { player } => permission_scope_is_keyable(player),
-        // CR 514.2: this shape is ARMED rather than expired — rewritten to
-        // `UntilEndOfTurn` at the untap step that begins a turn, which is why the expiry table
-        // answers `false` for it at every seam. The arming in
-        // `prune_untap_step_casting_permissions` matches
-        // `PlayerScope::Controller` alone, so any other scope is never armed
-        // and never ends: nothing would revoke the permission.
-        Duration::UntilEndOfNextTurnOf { player } => {
-            matches!(player, PlayerScope::Controller)
-        }
+        // CR 514.2: turn-start arming rewrites this shape to `UntilEndOfTurn`.
+        Duration::UntilEndOfNextTurnOf { .. } => is_grantee_next_turn_marker(duration),
         // CR 611.2b: enforceable ONLY on an exile-resident grant, and this is
         // the one arm where residency decides.
         //
@@ -866,6 +890,9 @@ pub fn prune_end_of_turn_casting_permissions(state: &mut GameState) {
                         single_use: true,
                         ..
                     } => *single_use_group,
+                    CastingPermission::ExileWithAltCost {
+                        single_use_group, ..
+                    } => *single_use_group,
                     _ => None,
                 })
             })
@@ -875,68 +902,57 @@ pub fn prune_end_of_turn_casting_permissions(state: &mut GameState) {
         .retain(|group| live_single_use_groups.contains(group));
 }
 
-/// CR 500.4 + CR 514.2 + CR 611.2a: the casting-permission seams of the untap
-/// step that begins a turn. An untap step an effect adds begins no turn; it
-/// runs [`prune_added_untap_step_casting_permissions`] instead.
-///
-/// Two jobs, in order:
-///
-/// 1. **Arm** `UntilEndOfNextTurnOf { Controller }` grants keyed on
-///    `active_player` by rewriting them to `UntilEndOfTurn`, so the cleanup
-///    prune ends them at the end of THIS turn (CR 514.2) rather than at its
-///    beginning.
-/// 2. **Expire** every permission whose duration ends here:
-///    `UntilNextTurnOf` ("until your next turn", `PermissionSeam::TurnStart`)
-///    and `UntilNextStepOf { step: Untap }` ("until the next untap step" /
-///    "until its controller's next untap step", `PermissionSeam::UntapStep`).
-///    CR 500.4 is the authority for the second — "As a step or phase begins,
-///    if there are effects that last until that step or phase, those effects
-///    expire." CR 502.3 describes the untap turn-based action and says nothing
-///    about effects ending.
-///
-/// The second shape had no prune before: the parser emits it
-/// (`oracle_nom::duration::step_deadline_scope` pairs `ObjectController` with
-/// `Phase::Untap`) and `prune_controller_untap_step_effects` — the only pass
-/// the untap transition invoked that keyed on an untap-step deadline — retains
-/// `state.transient_continuous_effects` only, which is not where a casting
-/// permission lives.
+/// CR 500.4 + CR 611.2a: the opening untap prunes casting permissions that
+/// last until the next turn or until the next untap step. An added untap step
+/// runs [`prune_added_untap_step_casting_permissions`] for step deadlines only.
 pub fn prune_untap_step_casting_permissions(state: &mut GameState, active_player: PlayerId) {
-    arm_grantee_next_turn_casting_permissions(state, active_player);
     prune_casting_permissions_at(state, PermissionSeam::TurnStart, Some(active_player));
     prune_casting_permissions_at(state, PermissionSeam::UntapStep, Some(active_player));
 }
 
-/// Rewrites every casting permission that lasts "until the end of the
-/// grantee's next turn" and was granted to `active_player` so that it ends at
-/// the end of the turn now beginning. This is the arming step of
-/// `prune_untap_step_casting_permissions`, its only caller. Objects holding no
-/// casting permission are not written, so they stay shared with clones of the
-/// state.
-fn arm_grantee_next_turn_casting_permissions(state: &mut GameState, active_player: PlayerId) {
+/// CR 514.2 + CR 614.10a + CR 805.4a: arm end-of-next-turn grants at the start
+/// of the grantee's first unskipped turn, including a shared turn or one with
+/// no untap step. Only the duration is rewritten. Cleanup then expires it.
+pub(super) fn arm_grantee_next_turn_casting_permissions(state: &mut GameState, active: PlayerId) {
+    let active_key = super::topology::normalize_shared_turn_recipient(state, active);
+    let grantees: Vec<_> = state
+        .players
+        .iter()
+        .map(|player| player.id)
+        .filter(|&player| {
+            super::topology::normalize_shared_turn_recipient(state, player) == active_key
+        })
+        .collect();
     state.objects.update_where(
-        |_, obj| !obj.casting_permissions.is_empty(),
         |_, obj| {
-            for p in obj.casting_permissions.iter_mut() {
-                // CR 514.2: arming keys on the GRANTEE — "until the end of THEIR
-                // next turn" names the player the grant was made to, not the player
-                // a `PlayerScope::Controller` deadline resolves "your" against. See
-                // `CastingPermission::lifetime_mut` for why the two differ and what
-                // collapsing them costs (Suspend Aggression).
-                let (Some(duration), grantee) = p.lifetime_mut() else {
-                    continue;
-                };
-                if matches!(
-                    duration,
-                    Duration::UntilEndOfNextTurnOf {
-                        player: PlayerScope::Controller
-                    }
-                ) && grantee == Some(active_player)
-                {
+            obj.casting_permissions.iter().any(|permission| {
+                permission
+                    .lifetime()
+                    .duration
+                    .is_some_and(is_grantee_next_turn_marker)
+            })
+        },
+        |_, obj| {
+            for permission in &mut obj.casting_permissions {
+                let (duration, grantee) = permission.lifetime_mut();
+                if let Some(duration) = duration.filter(|duration| {
+                    is_grantee_next_turn_marker(duration)
+                        && grantee.is_some_and(|grantee| grantees.contains(&grantee))
+                }) {
                     *duration = Duration::UntilEndOfTurn;
                 }
             }
         },
     );
+}
+
+fn is_grantee_next_turn_marker(duration: &Duration) -> bool {
+    matches!(
+        duration,
+        Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller
+        }
+    )
 }
 
 /// CR 500.4 + CR 500.8 + CR 500.9 + CR 500.10: the casting-permission seam
@@ -1560,8 +1576,8 @@ impl ConditionContext {
         match scope {
             PlayerScope::Controller => true,
             PlayerScope::RecipientController => self.recipient.is_some(),
-            // No static designation resolver currently binds this subject.
-            PlayerScope::DefendingPlayer => false,
+            // No static designation resolver currently binds these subjects.
+            PlayerScope::DefendingPlayer { .. } => false,
             // Engine limitation, not CR-mandated: no binding authority for
             // these scopes is carried by this layer evaluation context.
             PlayerScope::ScopedPlayer
@@ -1669,7 +1685,7 @@ fn designation_player(
             .recipient
             .and_then(|id| state.objects.get(&id))
             .map(|object| object.controller),
-        PlayerScope::DefendingPlayer
+        PlayerScope::DefendingPlayer { .. }
         | PlayerScope::ScopedPlayer
         | PlayerScope::Target
         | PlayerScope::Opponent { .. }
@@ -2788,6 +2804,19 @@ pub(crate) fn evaluate_condition_with_context(
     evaluate_condition_inner(state, condition, controller, source_id, context)
 }
 
+fn source_has_attachment_subtype(
+    state: &GameState,
+    source_id: ObjectId,
+    kind: &AttachmentKind,
+) -> bool {
+    state.objects.get(&source_id).is_some_and(|host| {
+        // CR 702.26b: phased-out attachments do not exist for this check;
+        // `phased_in_attachment_of_kinds` excludes them while their links persist.
+        crate::game::filter::phased_in_attachment_of_kinds(state, host, std::slice::from_ref(kind))
+            .any(|att| att.attached_to.and_then(|target| target.as_object()) == Some(source_id))
+    })
+}
+
 fn evaluate_condition_inner(
     state: &GameState,
     condition: &StaticCondition,
@@ -3129,7 +3158,8 @@ fn evaluate_condition_inner(
             | crate::types::ability::ObjectScope::AmassedArmy
             | crate::types::ability::ObjectScope::ChainRootTarget
             | crate::types::ability::ObjectScope::GrantingObject
-            | crate::types::ability::ObjectScope::BatchSource => false,
+            | crate::types::ability::ObjectScope::BatchSource
+            | crate::types::ability::ObjectScope::RingBearer => false,
             // CR 110.5d + CR 400.7: the bound object is tapped only while it is that same
             // incarnation on the battlefield.
             crate::types::ability::ObjectScope::SpecificObject { object } => {
@@ -3152,22 +3182,13 @@ fn evaluate_condition_inner(
             .get(&source_id)
             .is_some_and(|obj| obj.controller == *player),
         // CR 301.5a: True when at least one Equipment is attached to the source object.
-        // Mirrors the attacher-is-equipment subtype check from `effects/attach.rs:64-67`.
-        // CR 301.5: Equipment can only attach to objects, so any non-Object host
-        // is rejected by `as_object`.
-        StaticCondition::SourceIsEquipped => state.objects.values().any(|obj| {
-            obj.attached_to.and_then(|t| t.as_object()) == Some(source_id)
-                && obj.card_types.subtypes.iter().any(|s| s == "Equipment")
-        }),
-        // CR 303.4: True when at least one Aura is attached to the source object.
-        // Aura-twin of `SourceIsEquipped` (CR 301.5a); the only delta is the
-        // subtype check ("Aura" vs "Equipment"). An Aura attaches to objects or
-        // players (CR 303.4), but a creature host is always an Object, so
-        // non-Object hosts are rejected by `as_object`.
-        StaticCondition::SourceIsEnchanted => state.objects.values().any(|obj| {
-            obj.attached_to.and_then(|t| t.as_object()) == Some(source_id)
-                && obj.card_types.subtypes.iter().any(|s| s == "Aura")
-        }),
+        StaticCondition::SourceIsEquipped => {
+            source_has_attachment_subtype(state, source_id, &AttachmentKind::Equipment)
+        }
+        // CR 303.4b: True when at least one Aura is attached to the source object.
+        StaticCondition::SourceIsEnchanted => {
+            source_has_attachment_subtype(state, source_id, &AttachmentKind::Aura)
+        }
         // CR 701.37: True when the source permanent is monstrous.
         StaticCondition::SourceIsMonstrous => state
             .objects
@@ -4252,32 +4273,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
         }
     }
 
-    // CR 702.73a: Changeling — object has all creature types.
-    // Step 3b: Changeling post-fixup — if Changeling was granted via AddKeyword
-    // in Layer 6 (Ability), the CDA in Layer 4 (Type) was already processed.
-    // Expand creature types for any object that now has Changeling but wasn't
-    // covered by its own CDA static definition.
-    if !state.all_creature_types.is_empty() {
-        for &id in &bf_ids {
-            let has_changeling = state.objects.get(&id).is_some_and(|o| {
-                // CR 205.3d/m: the derived types must still own the creature set.
-                o.has_keyword(&Keyword::Changeling)
-                    && o.card_types.core_types.iter().any(|core_type| {
-                        core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
-                    })
-            });
-            if has_changeling {
-                let all_types = state.all_creature_types.clone();
-                if let Some(obj) = state.objects.get_mut(&id) {
-                    for subtype in &all_types {
-                        if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                            obj.card_types.subtypes.push(subtype.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    apply_changeling_keyword_fixup(state, bf_ids.iter().copied());
 
     // CR 122.1b + CR 613.1f: Keyword counters grant their keyword at layer 6.
     // The CR enumerates the keyword counters a permanent can gain a keyword from:
@@ -4933,6 +4929,7 @@ fn player_filter_reads_zone(filter: &PlayerFilter, zone: Zone) -> bool {
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -5032,7 +5029,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::ObjectTypelineComponentCount { .. }
         | QuantityRef::ManaSymbolsInManaCost { .. }
         | QuantityRef::SelfManaValue
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
@@ -5049,6 +5046,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
         | QuantityRef::SacrificedThisTurn { .. }
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::LifeGainedThisTurn { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
@@ -5448,7 +5446,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -5464,6 +5462,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
+        | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::CardsDrawnThisTurn { .. }
@@ -5548,6 +5547,7 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -5644,6 +5644,7 @@ fn filter_prop_reads_life(prop: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::InTrackedSet { .. }
         | FilterProp::HasColor { .. }
@@ -5777,7 +5778,7 @@ fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -7984,29 +7985,7 @@ fn apply_layers_incremental(
         }
     }
 
-    // CR 702.73a: Changeling — entered object gains all creature types if it now
-    // has Changeling but no CDA covered it.
-    if !state.all_creature_types.is_empty() {
-        for &id in &recipient_ids {
-            let has_changeling = state.objects.get(&id).is_some_and(|o| {
-                // CR 205.3d/m: the derived types must still own the creature set.
-                o.has_keyword(&Keyword::Changeling)
-                    && o.card_types.core_types.iter().any(|core_type| {
-                        core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
-                    })
-            });
-            if has_changeling {
-                let all_types = state.all_creature_types.clone();
-                if let Some(obj) = state.objects.get_mut(&id) {
-                    for subtype in &all_types {
-                        if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                            obj.card_types.subtypes.push(subtype.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    apply_changeling_keyword_fixup(state, recipient_ids.iter().copied());
 
     // CR 122.1b + CR 613.1f: Keyword counters grant their keyword (Layer 6).
     // CR 306.5c: loyalty re-derives from loyalty counters. Per-entered fixups
@@ -8238,9 +8217,9 @@ impl ModificationAdmission {
 /// Whether the continuous-effect gather drops this modification before
 /// producing an effect for it. The single skip predicate shared by the static
 /// loop (top-level modifications), `expand_granted_static_effects` (a granted
-/// definition's inner modifications) and the admission scan in
-/// `ModificationAdmission::reaches_admitted`, which tests it before the
-/// admission predicate.
+/// definition's inner modifications), the admission scan in
+/// `ModificationAdmission::reaches_admitted`, and the write scan in
+/// `granted_inner_writes_at_or_before`.
 fn continuous_gather_skips(modification: &ContinuousModification) -> bool {
     is_combat_assignment_rule_modification(modification)
         || matches!(
@@ -8845,14 +8824,12 @@ fn active_continuous_effects_from_static_definitions(
         // to the shared `functioning_abilities::static_functions_in_zone`
         // authority — the same predicate
         // `active_combat_assignment_rule_effects_from_static_definitions`
-        // (below) already uses — so a definition with empty `active_zones`
-        // correctly defaults to battlefield-only even when this source was
+        // uses through `object_functioning_statics` — so a definition with
+        // empty `active_zones` defaults to battlefield-only when this source was
         // only visited because a DIFFERENT definition on it opts into a
         // non-battlefield zone, UNLESS the definition is itself a CDA, which
         // `static_functions_in_zone` admits unconditionally per CR 604.3
-        // (checked there, not duplicated here, so all six call sites that
-        // delegate to it — not just this one — get the CDA exception; see
-        // that function's doc comment for the full three-way split). A source
+        // (see that function's doc comment for the full three-way split). A source
         // that has since vanished from `state.objects` (`source_obj: None`)
         // is treated as functioning nowhere, same as the door check above.
         // `PreFilteredBaseStatic` already had this screening applied by its
@@ -9335,6 +9312,7 @@ impl LateGrantPassSteps {
 /// CR 613.1 + CR 613.6: the kinds a granted static's inner parts at or before
 /// `start` can write, recursing through nested `GrantStaticAbility` up to
 /// `depth` (`ALL` past it, as `modification_characteristic_writes_at` does).
+/// CR 613.11: post-layer rules contribute no writes in this window.
 fn granted_inner_writes_at_or_before(
     def: &StaticDefinition,
     start: Layer,
@@ -9345,6 +9323,7 @@ fn granted_inner_writes_at_or_before(
     };
     def.modifications
         .iter()
+        .filter(|m| !continuous_gather_skips(m))
         .fold(CharacteristicKinds::EMPTY, |acc, m| {
             let own = if m.layer() <= start {
                 modification_characteristic_writes(m)
@@ -9674,6 +9653,10 @@ fn expand_granted_activated_abilities(
                     host_source_id,
                     recipient_controller,
                 );
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads
+                // the host's link store once for the provider scan, not per provider.
+                let pile = super::filter::scan_linked_pile(state, source, &provider_ctx);
+                let provider_ctx = provider_ctx.scoped_to(&pile);
                 provider_ids
                     .iter()
                     .copied()
@@ -9851,6 +9834,10 @@ fn expand_granted_triggered_abilities(
                     host_source_id,
                     recipient_controller,
                 );
+                // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads
+                // the host's link store once for the provider scan, not per provider.
+                let pile = super::filter::scan_linked_pile(state, source, &provider_ctx);
+                let provider_ctx = provider_ctx.scoped_to(&pile);
                 provider_ids
                     .iter()
                     .copied()
@@ -10036,25 +10023,17 @@ fn gather_transient_continuous_effects_with(
             // `iter_cast_free_permission_source_ids`, giving one grant two
             // sources. CR 701.15b: `Goaded` is likewise a designation, not
             // an ability on the recipient; combat reads the live TCE directly.
-            // CR 611.2c + CR 613.11: a resolved `CantBeTargeted` rule effect
-            // (Vines of Vastwood, Veilstone Amulet) is read directly off the TCE by
-            // `static_abilities::transient_cant_be_targeted_prohibits`, so it is
-            // not an ability on the recipient and "loses all abilities" cannot
-            // clear it.
-            // CR 611.2c + CR 101.2: CantBeCountered is likewise a live rule
-            // prohibition, not an ability that can be removed from its recipient.
-            // CR 611.2c + CR 613.11: Combat reads admitted opponent-relative
-            // restrictions after characteristic and ability changes.
-            if transient_relative_blocker_filter(modification).is_some()
+            // CR 613.11: Direct transient object rules and opponent-relative
+            // combat restrictions apply after characteristic and ability changes.
+            if is_live_object_rule_effect(modification)
+                || transient_relative_blocker_filter(modification).is_some()
                 || matches!(
                     modification,
                     ContinuousModification::AddStaticMode {
                         mode: StaticMode::MayLookAtFaceDown
                             | StaticMode::ReduceAbilityCost { .. }
                             | StaticMode::CastFromHandFree { .. }
-                            | StaticMode::Goaded
-                            | StaticMode::CantBeTargeted { .. }
-                            | StaticMode::CantBeCountered,
+                            | StaticMode::Goaded,
                     }
                 )
             {
@@ -10210,19 +10189,23 @@ pub(crate) fn transient_gate_conditions(
         .chain(tce.condition.as_ref())
 }
 
-/// CR 611.2a + CR 500.7: whether a granted-turn window still holds — the
-/// single authority for the `UntilEndOfGrantedTurn` reading, shared by
-/// liveness (`transient_effect_is_live`) and both
-/// `transient_grants_static_mode_to_*` queries. The window holds exactly
-/// while its bound turn is the turn in progress (mirrors the
-/// `AtBeginningOfGrantedTurn` firing gate in `triggers.rs`); an unbound
-/// anaphor never holds (fail-closed). Every other duration holds here —
-/// this predicate answers only the granted-turn window.
+/// CR 611.2a + CR 500.7: whether granted turn `turn` is the turn in progress —
+/// the single authority for every `UntilEndOfGrantedTurn` reading (transient
+/// durations and stored restrictions alike). The window holds exactly while
+/// its bound turn is `current_extra_turn` (mirrors the
+/// `AtBeginningOfGrantedTurn` firing gate in `triggers.rs`); `None` or the
+/// default id (which `begin_next_turn` never binds) never holds
+/// (fail-closed).
+pub(crate) fn granted_turn_window_holds(state: &GameState, turn: Option<ExtraTurnId>) -> bool {
+    turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
+}
+
+/// CR 611.2a + CR 500.7: whether a transient effect's granted-turn duration
+/// still holds. Every other duration holds here — this predicate answers only
+/// the granted-turn window.
 pub(crate) fn granted_turn_duration_window_holds(state: &GameState, duration: &Duration) -> bool {
     match duration {
-        Duration::UntilEndOfGrantedTurn { turn } => {
-            turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
-        }
+        Duration::UntilEndOfGrantedTurn { turn } => granted_turn_window_holds(state, *turn),
         _ => true,
     }
 }
@@ -10520,10 +10503,13 @@ fn apply_combat_assignment_rule_effects_filtered(
         let condition_controller = combat_effect_condition_controller(state, &effect);
         let ctx =
             FilterContext::from_source_with_controller(effect.source_id, condition_controller);
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+        let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
+        let scan_ctx = ctx.scoped_to(&pile);
         let affected_ids: Vec<ObjectId> = scan_ids
             .iter()
             .filter(|&&id| restrict_to.is_none_or(|ids| ids.contains(&id)))
-            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &ctx))
+            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &scan_ctx))
             .filter(|&&id| {
                 effect.condition.as_ref().is_none_or(|condition| {
                     evaluate_condition_with_recipient(
@@ -10608,79 +10594,41 @@ fn apply_cant_have_keyword_denials(
     }
 }
 
+/// CR 613.1f + CR 613.11: Layer 6 can grant a static to an object that had no
+/// continuous statics when the layer pass built its source index. Read live
+/// definitions after layer evaluation to include those sources.
 fn collect_active_combat_assignment_rule_effects(
     state: &GameState,
 ) -> Vec<ActiveCombatAssignmentRuleEffect> {
-    let mut effects = Vec::new();
-
-    for_each_static_effect_source(state, |state, obj| {
-        effects.extend(active_combat_assignment_rule_effects_from_static_source(
-            state, obj,
-        ));
-    });
+    let mut effects = state
+        .objects
+        .values()
+        .flat_map(active_combat_assignment_rule_effects_from_static_definitions)
+        .collect();
 
     collect_transient_combat_assignment_rule_effects(state, &mut effects);
     effects
 }
 
-fn active_combat_assignment_rule_effects_from_static_source(
-    state: &GameState,
-    source: &crate::game::game_object::GameObject,
-) -> Vec<ActiveCombatAssignmentRuleEffect> {
-    active_combat_assignment_rule_effects_from_static_definitions(
-        state,
-        source.id,
-        source.controller,
-        source.timestamp,
-        source.static_definitions.as_slice(),
-    )
-}
-
 fn active_combat_assignment_rule_effects_from_static_definitions(
-    state: &GameState,
-    source_id: ObjectId,
-    controller: PlayerId,
-    timestamp: u64,
-    static_definitions: &[StaticDefinition],
-) -> Vec<ActiveCombatAssignmentRuleEffect> {
-    let mut effects = Vec::new();
-    let Some(source_obj) = state.objects.get(&source_id) else {
-        return effects;
-    };
-
-    for def in static_definitions {
-        if def.mode != StaticMode::Continuous {
-            continue;
-        }
-
-        // CR 113.6 + CR 113.6b: shared zone-of-function gate, matching
-        // `active_static_definitions`. Combat-assignment-rule effects are
-        // `StaticMode::Continuous`-only (checked above), so the CR 113.6g
-        // stack exception is irrelevant here.
-        if !super::functioning_abilities::static_functions_in_zone(source_obj, def) {
-            continue;
-        }
-
-        let retained_condition = def.condition.clone();
-
-        let affected_filter = static_affected_filter(def).into_owned();
-        effects.extend(
+    source: &GameObject,
+) -> impl Iterator<Item = ActiveCombatAssignmentRuleEffect> + '_ {
+    super::functioning_abilities::object_functioning_statics(source)
+        .filter(|def| def.mode == StaticMode::Continuous)
+        .flat_map(move |def| {
             def.modifications
                 .iter()
                 .filter(|modification| is_combat_assignment_rule_modification(modification))
-                .map(|modification| ActiveCombatAssignmentRuleEffect {
-                    source_id,
-                    controller,
+                .map(move |modification| ActiveCombatAssignmentRuleEffect {
+                    source_id: source.id,
+                    controller: source.controller,
                     transient_id: None,
-                    timestamp,
+                    timestamp: source.timestamp,
                     modification: modification.clone(),
-                    affected_filter: affected_filter.clone(),
-                    condition: retained_condition.clone(),
-                }),
-        );
-    }
-
-    effects
+                    affected_filter: static_affected_filter(def).into_owned(),
+                    condition: def.condition.clone(),
+                })
+        })
 }
 
 fn collect_transient_combat_assignment_rule_effects(
@@ -11816,6 +11764,11 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         | StaticMode::CantBeTargeted { .. }
         | StaticMode::CantBeCast { .. }
         | StaticMode::CantBeActivated { .. }
+        // CR 109.5: a sacrifice prohibition's "you" is resolved by
+        // `player_cant_sacrifice` from the carrier's controller, and no
+        // producer grafts `CantSacrifice` onto another player's permanent, so
+        // no installing-player anchor is snapshotted.
+        | StaticMode::CantSacrifice { .. }
         | StaticMode::CantSearchLibrary { .. }
         | StaticMode::RestrictLibrarySearchToTop { .. }
         | StaticMode::ControlPlayersDuringOwnLibrarySearch { .. }
@@ -11922,6 +11875,7 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::MaxUntapPerType { .. }
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountersCantBeRemoved { .. }
@@ -12867,13 +12821,16 @@ fn apply_continuous_effect_filtered(
             condition_uses_recipient
                 || evaluate_condition(state, condition, condition_controller, effect.source_id)
         });
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+        let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
+        let scan_ctx = ctx.scoped_to(&pile);
         newly_affected_ids = scan_ids
             .iter()
             // Incremental fast path: re-apply only to the freshly-entered objects.
             // The rest of the battlefield was not reset and keeps its prior derived
             // values, so re-applying to it would double-apply.
             .filter(|&&id| restrict_to.is_none_or(|ids| ids.contains(&id)))
-            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &ctx))
+            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &scan_ctx))
             .filter(|&&id| {
                 non_recipient_condition_passes
                     && effect.condition.as_ref().is_none_or(|condition| {
@@ -23014,6 +22971,7 @@ mod tests {
             exiled_id: exiled,
             source_id: host,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         state.layers_dirty.mark_full();
@@ -24226,6 +24184,7 @@ mod tests {
             exiled_id: material,
             source_id: locus,
             kind: ExileLinkKind::CraftMaterial,
+            supplier: None,
         });
 
         // A card exiled by a DIFFERENT source (not Locus) with a {T}: gain 9
@@ -24258,6 +24217,7 @@ mod tests {
             exiled_id: other_exiled,
             source_id: other_source,
             kind: ExileLinkKind::CraftMaterial,
+            supplier: None,
         });
 
         state.layers_dirty.mark_full();
@@ -24667,6 +24627,7 @@ mod tests {
             exiled_id: exiled_creature,
             source_id: cauldron,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         // Exiled NON-creature (artifact) card with {T}: gain 7 life — excluded by
@@ -24697,6 +24658,7 @@ mod tests {
             exiled_id: exiled_artifact,
             source_id: cauldron,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         // A creature you control WITH a +1/+1 counter — SHOULD receive the grant.
@@ -25364,6 +25326,7 @@ mod tests {
                 exiled_id: provider,
                 source_id: host,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
             provider_abilities.push((provider, ability));
         }
@@ -25469,6 +25432,7 @@ mod tests {
             exiled_id: provider,
             source_id: host,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
         let m = state.objects.len() as u64;
@@ -26570,6 +26534,14 @@ mod tests {
             obj.card_types.subtypes.push("Equipment".to_string());
             obj.attached_to = Some(AttachTarget::Object(creature));
         }
+        // CR 301.5a: keep the host's `attachments` list in sync with the
+        // attachment's `attached_to` back-pointer, as the attach action does.
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .attachments
+            .push(equipment);
         assert!(!evaluate_condition_for_test(
             &state,
             &StaticCondition::SourceIsEnchanted,
@@ -26590,6 +26562,13 @@ mod tests {
             obj.card_types.subtypes.push("Aura".to_string());
             obj.attached_to = Some(AttachTarget::Object(creature));
         }
+        // CR 303.4: sync both attachment links, as the attach action does.
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .attachments
+            .push(aura);
         assert!(evaluate_condition_for_test(
             &state,
             &StaticCondition::SourceIsEnchanted,
@@ -27832,14 +27811,18 @@ mod tests {
             (
                 "affirmative",
                 StaticCondition::IsMonarch {
-                    player: PlayerScope::DefendingPlayer,
+                    player: PlayerScope::DefendingPlayer {
+                        reading: AttackRelationReading::Current,
+                    },
                 },
             ),
             (
                 "negated",
                 StaticCondition::Not {
                     condition: Box::new(StaticCondition::IsMonarch {
-                        player: PlayerScope::DefendingPlayer,
+                        player: PlayerScope::DefendingPlayer {
+                            reading: AttackRelationReading::Current,
+                        },
                     }),
                 },
             ),
@@ -28073,6 +28056,8 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         }
     }
 
@@ -28517,8 +28502,7 @@ mod tests {
     /// exiled this way" — and its `UntilNextTurnOf { Controller }` deadline is
     /// keyed the other way round (`PermissionLifetime::keyed_player`).
     ///
-    /// Reading the arming through the deadline's key arms the grant on the
-    /// ACTIVATOR's untap step, which extends it by a full turn cycle.
+    /// The deadline's key would arm the grant when the activator's turn begins.
     ///
     /// DISCRIMINATING: both assertions are needed. The first fails if arming
     /// keys on `exiled_by_ability_controller`; the second fails if it keys on
@@ -28567,30 +28551,23 @@ mod tests {
         let mut state = setup();
         let exiled = make_exiled_card(&mut state, PlayerId(1));
         per_owner_grant(&mut state, exiled);
-        prune_untap_step_casting_permissions(&mut state, PlayerId(0));
+        arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(0));
         assert!(
             !armed(&state, exiled),
-            "the ACTIVATOR's untap step must not arm a grant made to someone else"
+            "the activator's turn must leave the owner's grant unarmed"
         );
 
-        let mut state = setup();
-        let exiled = make_exiled_card(&mut state, PlayerId(1));
-        per_owner_grant(&mut state, exiled);
-        prune_untap_step_casting_permissions(&mut state, PlayerId(1));
+        arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(1));
         assert!(
             armed(&state, exiled),
-            "the GRANTEE's untap step arms it (CR 514.2)"
+            "the grantee's turn must arm the same grant"
         );
     }
 
     #[test]
-    fn until_end_of_next_turn_permission_armed_at_untap_expires_at_cleanup() {
-        // CR 514.2: a "until the end of your next turn" play-permission (Light Up
-        // the Stage class) must SURVIVE the grantee's untap step — armed to
-        // UntilEndOfTurn — and expire only at that turn's cleanup, so the exiled
-        // cards are playable throughout the next turn. Contrast
-        // `until_your_next_turn_prune_expires_for_grantee_only`, where
-        // UntilNextTurnOf is removed outright at untap.
+    fn until_end_of_next_turn_permission_armed_at_turn_start_expires_at_cleanup() {
+        // CR 514.2: a Light Up the Stage permission lasts through the grantee's
+        // next turn and expires at that turn's cleanup.
         let mut state = setup();
         let exiled = make_exiled_card(&mut state, PlayerId(0));
         state
@@ -28619,7 +28596,7 @@ mod tests {
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             });
 
-        // Untap step of the grantee's next turn: armed to UntilEndOfTurn, kept.
+        arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(0));
         prune_untap_step_casting_permissions(&mut state, PlayerId(0));
         let perms = &state.objects[&exiled].casting_permissions;
         assert_eq!(
@@ -28635,7 +28612,7 @@ mod tests {
                     ..
                 }
             ),
-            "permission must be armed to UntilEndOfTurn at untap, got {:?}",
+            "permission must be armed to UntilEndOfTurn at turn start, got {:?}",
             perms[0]
         );
 
@@ -28644,6 +28621,67 @@ mod tests {
         assert!(
             state.objects[&exiled].casting_permissions.is_empty(),
             "armed permission expires at the cleanup of the grantee's next turn"
+        );
+    }
+
+    #[test]
+    fn next_turn_casting_permissions_arm_for_the_grantees_shared_turn() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let opponent = PlayerId(2);
+        let exiled = make_exiled_card(&mut state, P1);
+        let marker = Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        };
+        let other_scope = Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::AnyTurn,
+        };
+        let with_alt_ability_cost =
+            |duration, granted_to| CastingPermission::ExileWithAltAbilityCost {
+                cost: AbilityCost::PayLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                },
+                constraint: None,
+                granted_to,
+                duration,
+                source_id: None,
+                cast_cost_modifier: None,
+            };
+        let mut with_alt_mana_cost = alt_cost_permission(Some(marker.clone()), None);
+        let CastingPermission::ExileWithAltCost { granted_to, .. } = &mut with_alt_mana_cost else {
+            unreachable!("the fixture creates a mana alternative cost");
+        };
+        *granted_to = Some(P1);
+        state
+            .objects
+            .get_mut(&exiled)
+            .unwrap()
+            .casting_permissions
+            .extend([
+                with_alt_mana_cost,
+                with_alt_ability_cost(Some(marker.clone()), Some(P1)),
+                with_alt_ability_cost(Some(marker.clone()), Some(opponent)),
+                with_alt_ability_cost(Some(other_scope.clone()), Some(P1)),
+                with_alt_ability_cost(None, Some(P1)),
+                alt_cost_permission(Some(marker.clone()), None),
+            ]);
+
+        arm_grantee_next_turn_casting_permissions(&mut state, P0);
+
+        let durations: Vec<_> = state.objects[&exiled]
+            .casting_permissions
+            .iter()
+            .map(|permission| permission.lifetime().duration)
+            .collect();
+        assert_eq!(
+            durations,
+            [
+                Some(&Duration::UntilEndOfTurn),
+                Some(&Duration::UntilEndOfTurn),
+                Some(&marker),
+                Some(&other_scope),
+                None,
+                Some(&marker),
+            ]
         );
     }
 
@@ -28957,11 +28995,9 @@ mod tests {
         );
     }
 
-    /// CR 500.4 + CR 500.10 + CR 611.2a: an untap step an effect adds ends a
-    /// permission that lasts until the untap step, and neither ends an "until
-    /// your next turn" permission nor arms an "until the end of your next
-    /// turn" one. Paired positive: the untap step that begins the turn does
-    /// both.
+    /// CR 500.4 + CR 500.10 + CR 611.2a: an added untap step expires only the
+    /// untap deadline. The opening untap also prunes "until your next turn".
+    /// The end-of-next-turn grant remains unchanged by either prune.
     #[test]
     fn an_added_untap_step_ends_only_untap_step_permissions() {
         let board = || {
@@ -29031,7 +29067,9 @@ mod tests {
         prune_untap_step_casting_permissions(&mut state, PlayerId(0));
         assert_eq!(
             durations(&state, exiled),
-            vec![Some(Duration::UntilEndOfTurn)]
+            vec![Some(Duration::UntilEndOfNextTurnOf {
+                player: PlayerScope::Controller,
+            })]
         );
     }
 
@@ -31465,7 +31503,12 @@ mod tests {
         let TargetFilter::Typed(filter) = target else {
             panic!("annihilator target must be a typed permanent filter");
         };
-        assert_eq!(filter.controller, Some(ControllerRef::DefendingPlayer));
+        assert_eq!(
+            filter.controller,
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            })
+        );
         assert!(filter
             .type_filters
             .iter()
@@ -31515,7 +31558,7 @@ mod tests {
                         target: TargetFilter::Typed(filter),
                         count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
                         ..
-                    }) if filter.controller == Some(ControllerRef::DefendingPlayer)
+                    }) if filter.controller == Some(ControllerRef::DefendingPlayer { reading: AttackRelationReading::Current })
                 )
             })
             .count();
@@ -31557,7 +31600,7 @@ mod tests {
                         target: TargetFilter::Typed(filter),
                         count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed { value: 3 }),
                         ..
-                    }) if filter.controller == Some(ControllerRef::DefendingPlayer)
+                    }) if filter.controller == Some(ControllerRef::DefendingPlayer { reading: AttackRelationReading::Current })
                 )
             })
             .expect("dynamic Annihilator 3 should install a sacrifice trigger");
@@ -32231,6 +32274,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -38424,7 +38468,7 @@ mod object_sweep_sharing_tests {
 
     // ---- S2: arm_grantee_next_turn_casting_permissions ----
 
-    /// BASE-shaped unguarded `arm_grantee_next_turn_casting_permissions`.
+    /// Unguarded reference for the individual-turn fixture below.
     fn reference_arm_grantee_next_turn_casting_permissions(
         state: &mut GameState,
         active_player: PlayerId,
@@ -38458,10 +38502,11 @@ mod object_sweep_sharing_tests {
         )
     }
 
-    /// Sharing witness: no object holds a casting permission.
+    /// Sharing witness: no object holds the end-of-next-turn marker.
     #[test]
-    fn arming_without_permissions_keeps_store_shared() {
-        let (state, _) = exiled_fixture();
+    fn arming_without_next_turn_markers_keeps_store_shared() {
+        let (mut state, ids) = exiled_fixture();
+        grant(&mut state, ids[0], turn_start_kept());
         assert_sweep_keeps_store_shared(state, |state| {
             arm_grantee_next_turn_casting_permissions(state, P0)
         });
@@ -38496,7 +38541,7 @@ mod object_sweep_sharing_tests {
         grant(&mut state, ids[0], next_turn_grant(P0));
         grant(&mut state, ids[1], next_turn_grant(P1));
         grant(&mut state, ids[1], next_turn_grant(P0));
-        // Needs the sweep (holds a permission) but nothing is armed.
+        // Passes the marker filter, but the other player's grant stays unarmed.
         grant(&mut state, ids[2], next_turn_grant(P1));
         assert_sweep_matches_reference(
             &state,
@@ -38827,20 +38872,17 @@ mod object_sweep_sharing_tests {
 
     // ---- Call-site pins ----
 
-    /// Call-site pin (S2): the untap-step seam still arms the active
-    /// player's "until the end of your next turn" grants.
+    /// The start-of-turn armer owns this marker. The opening untap prune
+    /// leaves an unarmed grant alone when exercised directly.
     #[test]
-    fn untap_step_prune_arms_grantee_next_turn_permissions() {
+    fn untap_step_prune_leaves_grantee_next_turn_permissions_unarmed() {
         let (mut state, ids) = exiled_fixture();
         grant(&mut state, ids[0], next_turn_grant(P0));
         prune_untap_step_casting_permissions(&mut state, P0);
-        assert!(matches!(
+        assert_eq!(
             state.objects[&ids[0]].casting_permissions.as_slice(),
-            [CastingPermission::PlayFromExile {
-                duration: Duration::UntilEndOfTurn,
-                ..
-            }]
-        ));
+            &[next_turn_grant(P0)]
+        );
     }
 
     /// Call-site pin (S13): a full layer evaluation still retires an active

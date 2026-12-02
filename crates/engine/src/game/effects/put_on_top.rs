@@ -161,6 +161,10 @@ pub fn resolve(
     // evaluates the full filter, every `And` leg together.
     if collected_targets.is_empty() && target_filter.references_exiled_by_source() {
         let ctx = crate::game::filter::FilterContext::from_ability(ability);
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link
+        // store once for the exile scan, not once per exile card.
+        let pile = crate::game::filter::scan_linked_pile(state, &target_filter, &ctx);
+        let ctx = ctx.scoped_to(&pile);
         // CR 400.7j + CR 608.2c: after an "exile cards … until …" loop, "the
         // other cards exiled this way" (Invasion of Alara) and "put the rest"
         // (Jodah, the Unifier) are found among the exact batch that loop handed
@@ -350,10 +354,10 @@ pub fn resolve(
     // `Resolution` timing is excluded because those targets are empty by design
     // until the resolution-time choice is made.
     //
-    // This SUBSUMES `ability_utils::is_per_opponent_target_fanout`, whose three
+    // This SUBSUMES `ability_utils::per_player_target_fanout_population`, whose three
     // conjuncts are a strict superset of these two, so the fanout behaviour is
     // preserved rather than changed. That helper is left in place for its other
-    // callers (`grep -rn is_per_opponent_target_fanout crates/engine/src/`).
+    // callers (`grep -rn per_player_target_fanout_population crates/engine/src/`).
     let announced_target_set =
         ability.multi_target.is_some() && ability.target_choice_timing == TargetChoiceTiming::Stack;
     let expected = if announced_target_set {
@@ -628,12 +632,23 @@ pub fn resolve(
     // library shuffle consumer exists (tracked_set_publication_mode).
     publish_finalized_owner_library_subjects(state, ability, &collected_targets);
 
+    let looked_at_bottom_selection =
+        match crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter) {
+            TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. }
+                if matches!(position, LibraryPosition::Bottom)
+                    && state.chain_tracked_set_id == Some(id) =>
+            {
+                Some((id, to_place.to_vec()))
+            }
+            _ => None,
+        };
     zone_pipeline::move_objects_simultaneously_then(
         state,
         requests,
         Some(BatchCompletion::PutOnTopComplete {
             source_id: ability.source_id,
             removed_exile_links,
+            looked_at_bottom_selection,
         }),
         events,
     );
@@ -1705,6 +1720,7 @@ mod tests {
                 exiled_id,
                 source_id: source,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 

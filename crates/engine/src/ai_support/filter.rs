@@ -1150,6 +1150,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         // CR 205.3m + CR 903.3: POISON, and deliberately NOT grouped with
         // `IsCommander` above. `IsCommander` reads `obj.is_commander` — a field ON
         // the candidate. This one reads the CONTROLLER'S COMMANDER (the deck-pool
@@ -1425,6 +1426,8 @@ impl LegalityPoisonGates {
             }
             // CR 602.5 / CR 117.1b: activation prohibitions and per-turn limit
             // modifiers (the latter make the folded activation count insufficient).
+            // CR 701.21a: a sacrifice prohibition bars sacrifice costs of activations,
+            // the same effect `CantPayCost` has on them.
             if matches!(
                 def.mode,
                 StaticMode::CantBeActivated { .. }
@@ -1432,6 +1435,7 @@ impl LegalityPoisonGates {
                     | StaticMode::CantTap
                     | StaticMode::CantUntap
                     | StaticMode::CantPayCost { .. }
+                    | StaticMode::CantSacrifice { .. }
                     | StaticMode::ModifyActivationLimit { .. }
             ) {
                 g.has_activation = true;
@@ -3105,9 +3109,10 @@ mod tests {
     // `structurally_valid_named_choice_answer` — the sixth structural hatch.
     //
     // The hatch decides the submission guard's verdict, not the apply's: an
-    // answer it admits can still fail later in the action (a life gain the
-    // engine cannot represent), so the condition is agreement on the fixtures
-    // below, not a general implication as for the pass-priority hatch above:
+    // answer it admits can still fail later in the action (an energy or
+    // player-counter change the engine cannot represent), so the condition is
+    // agreement on the fixtures below, not a general implication as for the
+    // pass-priority hatch above:
     //
     //   structurally_valid_named_choice_answer(state, action) == true
     //     ⇒ fallback_simulation(state, candidate) == true
@@ -3496,7 +3501,7 @@ mod tests {
     //
     // Agreement on the fixtures below, against both simulation entries (not a
     // general implication: an admitted answer can still fail when applied, e.g.
-    // a life gain the engine cannot represent, which is why phase-ai's chooser
+    // an energy gain the engine cannot represent, which is why phase-ai's chooser
     // simulates the answer it submits):
     //
     //   structurally_valid_prompt_answer(state, action) == true
@@ -3677,6 +3682,7 @@ mod tests {
                     leading_aims: Vec::new(),
                     counted_take: Default::default(),
                     period: Default::default(),
+                    deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
                 },
             };
             state
@@ -3753,6 +3759,7 @@ mod tests {
                     leading_aims: Vec::new(),
                     counted_take,
                     period: Default::default(),
+                    deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
                 },
             };
             state

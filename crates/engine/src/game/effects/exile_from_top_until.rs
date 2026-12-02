@@ -691,7 +691,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -800,7 +800,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -2496,7 +2496,7 @@ mod tests {
 
     /// The normalized "put the rest on the bottom" cleanup target: every card
     /// this ability exiled EXCEPT the ParentTarget hit (declined hit stays in
-    /// exile). Mirrors `normalize_exile_until_cast_bottom_cleanup`.
+    /// exile). Mirrors `normalize_exile_until_hit_bottom_cleanup`.
     fn jodah_rest_cleanup_target() -> TargetFilter {
         TargetFilter::And {
             filters: vec![

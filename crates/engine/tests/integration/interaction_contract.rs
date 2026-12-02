@@ -590,8 +590,12 @@ struct GlacianBoard {
 
 /// Glacian on a board where Bonesplitter is attached to a creature and
 /// `plain_artifacts` unattached Spellbooks sit beside it, activated through
-/// production dispatch so the tap-X cost prompt is the live decision.
-fn glacian_board(plain_artifacts: usize) -> (engine::game::scenario::GameRunner, GlacianBoard) {
+/// production dispatch with `x` announced (CR 107.3a + CR 601.2b), so the
+/// exact tap prompt is the live decision.
+fn glacian_board(
+    plain_artifacts: usize,
+    x: u32,
+) -> (engine::game::scenario::GameRunner, GlacianBoard) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let glacian = scenario
@@ -639,7 +643,19 @@ fn glacian_board(plain_artifacts: usize) -> (engine::game::scenario::GameRunner,
             ability_index,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("activating Glacian surfaces its tap-X cost prompt");
+        .expect("activating Glacian asks for X");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseXValue { player: P0, min: 0, max, .. }
+                if max == plain_artifacts as u32 + 1
+        ),
+        "reach guard: X is announced before the tap payment, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseX { value: x })
+        .expect("announcing X surfaces Glacian's exact tap prompt");
     bind(runner.state_mut(), "glacian-tap-x");
 
     (
@@ -656,14 +672,14 @@ fn glacian_board(plain_artifacts: usize) -> (engine::game::scenario::GameRunner,
     )
 }
 
-/// Asserts the live decision is Glacian's tap-X prompt with the given bounds
-/// and that the host creature — not an artifact — is not offered.
+/// Asserts the live decision is Glacian's exact tap prompt for the announced
+/// X and that the host creature — not an artifact — is not offered.
 fn assert_glacian_tap_x_prompt(state: &GameState, board: &GlacianBoard, count: usize) {
     let WaitingFor::PayCost {
         player,
         kind:
             engine::types::game_state::PayCostKind::TapCreatures {
-                mode: engine::types::ability::TapCreaturesSelectionMode::VariableX,
+                mode: engine::types::ability::TapCreaturesSelectionMode::Fixed,
             },
         choices,
         count: published_count,
@@ -679,8 +695,8 @@ fn assert_glacian_tap_x_prompt(state: &GameState, board: &GlacianBoard, count: u
     assert_eq!(*player, P0);
     assert_eq!(
         (*published_count, *min_count),
-        (count, 0),
-        "CR 107.3a: X ranges from zero to the number of eligible artifacts"
+        (count, count),
+        "CR 601.2h: the announced X is the exact number of artifacts to tap"
     );
     assert!(
         choices.contains(&board.bonesplitter)
@@ -726,15 +742,15 @@ fn chosen_x_on_stack(state: &GameState, source: ObjectId) -> Option<u32> {
         .expect("Glacian's ability is on the stack")
 }
 
-/// "Tap X untapped artifacts" lets the controller choose X (CR 107.3a), so the
-/// cost prompt is a multi-pick decision. An attached Equipment is one of its
+/// "Tap X untapped artifacts" announces X (CR 107.3a), so at X = 2 the cost
+/// prompt is a two-object pick. An attached Equipment is one of its
 /// candidates; clicking it on the host's fan must not submit it as the whole
 /// answer. The engine therefore publishes no fan pick for it, and the
-/// Equipment is still payable alongside the other artifacts the player picks.
+/// Equipment is still payable alongside the other artifact the player picks.
 #[test]
 fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surface() {
-    let (mut runner, board) = glacian_board(2);
-    assert_glacian_tap_x_prompt(runner.state(), &board, 3);
+    let (mut runner, board) = glacian_board(2, 2);
+    assert_glacian_tap_x_prompt(runner.state(), &board, 2);
 
     let view = priority_view(runner.state());
     let opportunity = select_opportunity(&view);
@@ -744,8 +760,8 @@ fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surfac
             InteractionOpportunityResponse::Schema {
                 spec: InteractionResponseSpec::Select {
                     constraint: engine::types::interaction::SelectionConstraint::Count {
-                        min: 0,
-                        max: 3
+                        min: 2,
+                        max: 2
                     },
                     ..
                 },
@@ -774,7 +790,7 @@ fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surfac
     );
     assert!(
         bonesplitter_card.submission.is_none(),
-        "the attached Equipment carries no submission that would finalize X = 1: {:?}",
+        "the attached Equipment carries no submission that would answer a two-object pick: {:?}",
         bonesplitter_card.submission
     );
 
@@ -801,7 +817,7 @@ fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surfac
     assert_eq!(
         chosen_x_on_stack(state, board.glacian),
         Some(2),
-        "CR 107.3a: X is the number of artifacts tapped"
+        "CR 107.3a: the announced X rides the ability onto the stack"
     );
 
     runner.resolve_top();
@@ -822,11 +838,12 @@ fn glacian_tap_x_artifacts_leaves_an_attached_equipment_on_the_multi_pick_surfac
     );
 }
 
-/// When the attached Equipment is the only eligible artifact, the decision
-/// admits a single pick, so the host's fan still answers it in one step.
+/// When the attached Equipment is the only eligible artifact and X = 1, the
+/// decision admits a single pick, so the host's fan still answers it in one
+/// step.
 #[test]
 fn glacian_with_only_the_attached_equipment_eligible_keeps_its_one_step_fan_pick() {
-    let (mut runner, board) = glacian_board(0);
+    let (mut runner, board) = glacian_board(0, 1);
     assert_glacian_tap_x_prompt(runner.state(), &board, 1);
 
     let view = priority_view(runner.state());
@@ -850,7 +867,7 @@ fn glacian_with_only_the_attached_equipment_eligible_keeps_its_one_step_fan_pick
     assert_eq!(
         chosen_x_on_stack(runner.state(), board.glacian),
         Some(1),
-        "CR 107.3a: X is the number of artifacts tapped"
+        "CR 107.3a: the announced X rides the ability onto the stack"
     );
 }
 
@@ -3439,6 +3456,7 @@ fn loop_shortcut_zero_deliverable_capacity_is_rejected_not_clamped() {
             schema: engine::analysis::decision_template::ShortcutDecisionSchema {
                 iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
                 deliverable_capacity,
+                headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
                 ..Default::default()
             },
             declaration: None,
@@ -3507,6 +3525,7 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(9),
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Measured,
             deliverable_capacity: 3,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             ..Default::default()
         },
         declaration: None,
@@ -3560,6 +3579,7 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
             // No narrowed CR 732.2a bound — `Default` carries the global cap.
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             ..Default::default()
         },
         declaration: None,
@@ -3673,6 +3693,7 @@ fn preview_offer_with_points(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
             ),
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points,
             ..Default::default()
         },
@@ -4315,6 +4336,7 @@ fn the_preview_list_and_its_allocation_default_when_absent_and_are_omitted_when_
         points: Vec::new(),
         allow_decline: true,
         preview,
+        outcome: None,
         confirm: engine::types::interaction::ConfirmSemantics::Explicit,
     };
 
@@ -4388,6 +4410,7 @@ fn respond_window_on(
             leading_aims: Vec::new(),
             counted_take: Default::default(),
             period: Default::default(),
+            deliverable_capacity: Some(1000),
         },
     };
     bind(&mut state, "respond-declared");
@@ -6127,6 +6150,7 @@ fn the_respond_side_points_and_declared_default_when_absent_and_are_omitted_when
             points,
             declared,
             allocation_group,
+            outcome: None,
             confirm: engine::types::interaction::ConfirmSemantics::Explicit,
         }
     };
@@ -6987,6 +7011,7 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             // a capacity at the global cap.
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
             deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: vec![
                 DecisionPoint {
                     slot: slot(ChoicePoint::AnnouncedTarget),
@@ -7218,6 +7243,7 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
             iteration_count: IterationCount::Fixed(2),
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
             deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: vec![DecisionPoint {
                 slot: slot.clone(),
                 kind: DecisionPointKind::Targets {
@@ -8295,6 +8321,7 @@ fn tap_land_for_mana_labels_a_choice_among_exiled_colors_land() {
             exiled_id: exiled,
             source_id: pit,
             kind: engine::types::game_state::ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
 
     let labels = projected_land_mana_labels(runner.state_mut(), pit, "pit-of-offerings-label");
@@ -8544,7 +8571,9 @@ fn stage_sequenced_offer(
             unbounded: Vec::new(),
             rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
-            win_kind_at: None,
+            // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its
+            // take ends at, as every production mint does.
+            win_kind_at: Some(1_000),
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
@@ -8562,6 +8591,7 @@ fn stage_sequenced_offer(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
             ),
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: slots
                 .iter()
                 .cloned()
@@ -11241,6 +11271,7 @@ fn p10_row_7_a_restored_multi_entry_ranking_still_loads_and_still_drives_head_on
             leading_aims: Vec::new(),
             counted_take: Default::default(),
             period: Default::default(),
+            deliverable_capacity: Some(1000),
         },
     };
     let wire = serde_json::to_string(&carrying).expect("serialize the pending proposal");

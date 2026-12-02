@@ -2196,6 +2196,197 @@ pub enum ReservationVerdict {
 /// [`ReservationVerdict::Exhausted`].
 pub const RESERVATION_PROBE_BUDGET: usize = 4_096;
 
+/// CR 118.3 + CR 601.2g-h: limit mana checks made to reserve counted
+/// activation tap legs. An exhausted search leaves the manual route open.
+const ACTIVATION_TAP_PROBE_BUDGET: usize = 32;
+
+/// CR 601.2g + CR 107.6: the mana window can change which permanents are
+/// untapped only when the payer controls a mana ability with the untap symbol
+/// (Pili-Pala's "{2}, {Q}: Add one mana of any color"). Every other board keeps
+/// the ordinary planner-backed bounds: the mana leg's affordability, the
+/// `max_x_value` cap and an untapped-only helper count.
+pub(super) fn activation_mana_window_is_static(state: &GameState, player: PlayerId) -> bool {
+    !state.battlefield.iter().any(|id| {
+        state.objects.get(id).is_some_and(|object| {
+            object.controller == player
+                && object.abilities.iter().any(|ability| {
+                    mana_abilities::is_mana_ability(ability)
+                        && super::mana_sources::has_untap_component(&ability.cost)
+                })
+        })
+    })
+}
+
+fn tighten_activation_tap_x_max(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    exclusions: &HashSet<ObjectId>,
+    min: u32,
+    max: u32,
+) -> u32 {
+    let Some(residual) = pending
+        .activation_cost
+        .as_ref()
+        .filter(|cost| activation_has_announced_tap_count(cost))
+    else {
+        return max;
+    };
+    let mut scratch;
+    let state = if state.layers_dirty.is_dirty() {
+        scratch = state.clone();
+        super::layers::flush_layers(&mut scratch);
+        &scratch
+    } else {
+        state
+    };
+    if pending.cost.is_without_paying_mana()
+        || !activation_mana_window_is_static(state, player)
+        || pending
+            .activation_cost_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| {
+                !snapshot.reductions.is_empty()
+                || matches!(snapshot.lock, crate::types::casting_costs::ActivationCostLock::Open {
+                    point: crate::types::casting_costs::ActivationCostLockPoint::TargetSettlement,
+                })
+            })
+    {
+        return max;
+    }
+    let mut explored = 0;
+    let mut quote = pending.clone();
+    for x in (min..=max).rev().take(ACTIVATION_TAP_PROBE_BUDGET) {
+        if explored >= ACTIVATION_TAP_PROBE_BUDGET {
+            break;
+        }
+        let mut mana = pending.cost.clone();
+        mana.concretize_x(x);
+        quote.activation_cost = Some(bind_activation_tap_count(residual, x));
+        // CR 107.3a + CR 601.2h: only a conclusive rejection lowers the
+        // ceiling. An inconclusive probe keeps X offered; submission and the
+        // payment itself validate the actual total.
+        match activation_tap_mana_exclusions(
+            state,
+            player,
+            &quote,
+            &mana,
+            exclusions,
+            &mut explored,
+        ) {
+            TapManaPlan::Plan(_) | TapManaPlan::Inconclusive => return x,
+            TapManaPlan::Rejected => {}
+        }
+    }
+    max
+}
+
+/// The outcome of searching for an automatic plan that pays the mana while a
+/// disjoint assignment stays reserved for the written taps.
+enum TapManaPlan {
+    /// The members to exclude from automatic mana-source use.
+    Plan(HashSet<ObjectId>),
+    /// The planner can't model the payer's mana abilities, or the search ran
+    /// out of budget: the payment may still be legal.
+    Inconclusive,
+    /// No assignment pays the total.
+    Rejected,
+}
+
+impl TapManaPlan {
+    fn into_plan(self) -> Option<HashSet<ObjectId>> {
+        match self {
+            Self::Plan(plan) => Some(plan),
+            Self::Inconclusive | Self::Rejected => None,
+        }
+    }
+}
+
+/// When an automatic plan is known, reserve a disjoint assignment for the
+/// written taps by excluding its members from automatic mana-source use.
+fn activation_tap_mana_exclusions(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    mana: &ManaCost,
+    source_excluded: &HashSet<ObjectId>,
+    explored: &mut usize,
+) -> TapManaPlan {
+    let Some(residual) = pending.activation_cost.as_ref() else {
+        return TapManaPlan::Rejected;
+    };
+    let legs = match residual {
+        AbilityCost::Composite { costs } => costs.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    let reservable =
+        super::cost_payability::reservable_battlefield_legs(state, player, pending.object_id, legs);
+    if reservable.is_empty() {
+        return TapManaPlan::Plan(source_excluded.clone());
+    }
+    let mana_sources: HashSet<_> =
+        super::mana_sources::activatable_mana_source_selections(state, player)
+            .iter()
+            .map(|selection| selection.source.object_id)
+            .collect();
+    let reach = super::mana_sources::player_mana_ability_reach(state, player);
+    let all_interact = reach.other_objects != super::mana_sources::OtherObjectUse::None
+        || reach.production == super::mana_sources::ProductionAmount::BoardDependent;
+    let activation_context = super::casting::activation_payment_context(
+        state,
+        pending.object_id,
+        pending.activation_ability_index,
+    );
+    let pool_can_pay = mana_payment::select_mana_payment(
+        &state.players[player.0 as usize].mana_pool,
+        mana,
+        None,
+        Some(&activation_context.as_payment_context()),
+        None,
+        None,
+        crate::types::mana::LifePaymentColors::EMPTY,
+        &[],
+    )
+    .is_ok_and(|(_, life)| life.is_empty());
+    if all_interact && !pool_can_pay {
+        return TapManaPlan::Inconclusive;
+    }
+    let mut held: Vec<_> = source_excluded
+        .iter()
+        .map(|id| (*id, super::casting::ReservedUse::Untapped))
+        .collect();
+    let witness = std::cell::RefCell::new(None);
+    let verdict = assign_reserved_legs(
+        &reservable,
+        &|id| !all_interact && !mana_sources.contains(&id),
+        &mut held,
+        explored,
+        ACTIVATION_TAP_PROBE_BUDGET,
+        &|held| {
+            let excluded: HashSet<_> = held.iter().map(|(id, _)| *id).collect();
+            if !pool_can_pay
+                && !super::casting::can_pay_ability_mana_cost_after_auto_tap_excluding(
+                    state,
+                    player,
+                    pending.object_id,
+                    pending.activation_ability_index,
+                    mana,
+                    &excluded,
+                )
+            {
+                return false;
+            }
+            witness.replace(Some(excluded));
+            true
+        },
+    );
+    match (witness.into_inner(), verdict) {
+        (Some(plan), _) => TapManaPlan::Plan(plan),
+        (None, None) => TapManaPlan::Inconclusive,
+        (None, Some(_)) => TapManaPlan::Rejected,
+    }
+}
+
 /// The most assignments a search over an additional cost's hand and graveyard
 /// cards explores. Each one runs the mana feasibility authority, which copies
 /// the state, and the search runs for every contended spell whenever the legal
@@ -5843,7 +6034,7 @@ fn commit_deferred_spell_taps_and_energy(
     let mut energy = std::mem::take(&mut pending.unpaid_replicate_energy);
     while energy > 0 {
         let amount = i32::try_from(energy).unwrap_or(i32::MAX);
-        debit_cast_energy(state, player, amount, events);
+        debit_cast_energy(state, player, amount, events)?;
         energy -= amount as u32;
     }
     Ok(())
@@ -5884,15 +6075,17 @@ fn validate_deferred_spell_tap_reservations(
                     filter,
                 );
                 let n = tap.object_ids.len();
-                let mode = requirement.selection_mode();
+                let Some(mode) = requirement.selection_mode() else {
+                    // CR 107.3a: an unannounced tap X can't hold a reservation.
+                    return false;
+                };
                 let count = match requirement {
-                    crate::types::ability::TapCreaturesRequirement::Count { count }
-                        if mode == TapCreaturesSelectionMode::Fixed =>
-                    {
+                    crate::types::ability::TapCreaturesRequirement::Count { count } => {
                         *count as usize
                     }
-                    crate::types::ability::TapCreaturesRequirement::Count { .. }
+                    crate::types::ability::TapCreaturesRequirement::ResolutionX
                     | crate::types::ability::TapCreaturesRequirement::Aggregate { .. } => n,
+                    crate::types::ability::TapCreaturesRequirement::AnnouncedX => return false,
                 };
                 validate_tap_creatures_selection(
                     state,
@@ -5918,14 +6111,15 @@ fn validate_deferred_spell_tap_structure(pending: &PendingCast) -> Result<(), En
     let mut seen = std::collections::BTreeSet::new();
     for tap in &pending.deferred_tapped_permanents {
         let valid_count = match super::casting::find_tap_creatures_cost(&tap.cost) {
-            Some((TapCreaturesRequirement::Count { count }, _)) if *count != u32::MAX => {
+            Some((TapCreaturesRequirement::Count { count }, _)) => {
                 tap.object_ids.len() == *count as usize
             }
             Some((
-                TapCreaturesRequirement::Count { .. } | TapCreaturesRequirement::Aggregate { .. },
+                TapCreaturesRequirement::ResolutionX | TapCreaturesRequirement::Aggregate { .. },
                 _,
             )) => true,
-            None => false,
+            // CR 107.3a: an unannounced tap X never holds a reservation.
+            Some((TapCreaturesRequirement::AnnouncedX, _)) | None => false,
         };
         if !valid_count || tap.object_ids.iter().any(|id| !seen.insert(*id)) {
             return Err(invalid_deferred_spell_tap());
@@ -5958,17 +6152,17 @@ fn debit_cast_energy(
     player: PlayerId,
     amount: i32,
     events: &mut Vec<GameEvent>,
-) {
+) -> Result<(), EngineError> {
     let delta = -amount;
     if amount > 0 {
-        state
-            .resolve_and_apply_player_edit(
-                player,
-                crate::types::resolved_commands::ResolvedPlayerEdit::Energy { delta },
-            )
-            .expect("preflighted cast energy payment must apply");
+        super::effects::life::apply_final_player_resource_edit(
+            state,
+            player,
+            crate::types::resolved_commands::ResolvedPlayerEdit::Energy { delta },
+        )?;
     }
     events.push(GameEvent::EnergyChanged { player, delta });
+    Ok(())
 }
 fn validate_deferred_spell_sacrifices_at_commit(
     state: &GameState,
@@ -6020,7 +6214,9 @@ fn validate_deferred_spell_sacrifices_at_commit(
                 "Deferred sacrifice permanent cannot be sacrificed as a cost".to_string(),
             ));
         }
-        if super::static_abilities::player_cant_sacrifice_as_cost(state, player, id) {
+        // CR 118.3: the general bar was evaluated by object_cant_be_sacrificed_by;
+        // only the CantPayCost half runs here.
+        if super::static_abilities::player_cant_pay_sacrifice_cost(state, player, id) {
             return Err(EngineError::ActionNotAllowed(
                 "Deferred sacrifice permanent cannot be sacrificed as a cost".to_string(),
             ));
@@ -8192,7 +8388,7 @@ pub(crate) fn pay_tap_creatures_selection(
 
 /// CR 601.2b + CR 118.3: Validate a tap-creatures selection against the cost's
 /// requirement shape and the offered creatures, without tapping anything.
-fn validate_tap_creatures_selection(
+pub(super) fn validate_tap_creatures_selection(
     state: &GameState,
     min_count: usize,
     count: usize,
@@ -8200,34 +8396,22 @@ fn validate_tap_creatures_selection(
     legal_creatures: &[ObjectId],
     chosen: &[ObjectId],
 ) -> Result<(), EngineError> {
-    // CR 601.2b: Validate the chosen set against the cost's requirement shape.
-    // `Fixed`/`VariableX` are the count-bounded forms (tap a count within
-    // [min_count, count]); `Aggregate(a)` is the Crew/Saddle/Teamwork form (tap
-    // any number whose total signed power, CR 107.1b + CR 208.1, satisfies the
-    // advertised comparator vs `a.value`). Bounds/aggregate-satisfaction is checked first,
-    // mirroring `handle_sacrifice_for_cost` and
-    // `handle_tap_creatures_for_mana_ability` — the same-mechanism sibling that
-    // validates this exact `TapCreaturesSelectionMode` type for the mana-ability
-    // leg of the same cost.
     match mode {
-        // CR 107.3a: `min_count < count` only for the X-sentinel shape ("Tap X
-        // untapped [type] you control"), where X is chosen freely by the
-        // controller within [min_count, count]. A fixed (non-X) requirement
-        // still has min_count == count, so this subsumes the prior
-        // exact-match behavior unchanged for every existing card.
-        TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX => {
-            if chosen.len() < min_count || chosen.len() > count {
-                let requirement = if min_count == count {
-                    format!("exactly {count} creature(s)")
-                } else {
-                    format!("between {min_count} and {count} creature(s)")
-                };
-                return Err(EngineError::InvalidAction(format!(
-                    "Must tap {requirement}, got {}",
-                    chosen.len()
-                )));
-            }
+        TapCreaturesSelectionMode::Fixed if chosen.len() != count => {
+            return Err(EngineError::InvalidAction(format!(
+                "Must tap exactly {count} creature(s), got {}",
+                chosen.len()
+            )));
         }
+        TapCreaturesSelectionMode::VariableX
+            if chosen.len() < min_count || chosen.len() > count =>
+        {
+            return Err(EngineError::InvalidAction(format!(
+                "Must tap between {min_count} and {count} creature(s), got {}",
+                chosen.len()
+            )));
+        }
+        TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX => {}
         TapCreaturesSelectionMode::Aggregate(aggregate) => {
             let total_power = tap_creatures_signed_total_power(state, chosen);
             if !aggregate.satisfied_by(total_power) {
@@ -8293,6 +8477,39 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
     paid_cost: Option<SpellCostPayment<'_>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if pending.activation_ability_index.is_some() && mode == TapCreaturesSelectionMode::VariableX {
+        return Err(EngineError::InvalidAction(
+            "Activation tap count must be announced first".into(),
+        ));
+    }
+    if pending.activation_ability_index.is_some()
+        && !chosen.iter().all(|id| {
+            state.objects.get(id).is_some_and(|object| {
+                object.zone == Zone::Battlefield && object.controller == player && !object.tapped
+            })
+        })
+    {
+        return Err(EngineError::InvalidAction(
+            "A selected permanent can no longer tap for this cost".into(),
+        ));
+    }
+    if pending.activation_ability_index.is_some()
+        && pending.ability.chosen_x.is_some()
+        && pending.activation_cost.as_ref().is_some_and(|residual| {
+            !super::cost_payability::activation_tap_selection_leaves_joint_payment(
+                state,
+                player,
+                pending.object_id,
+                pending.ability.context.granting_object,
+                residual,
+                chosen,
+            )
+        })
+    {
+        return Err(EngineError::InvalidAction(
+            "Selection leaves no way to pay the remaining cost".into(),
+        ));
+    }
     if defers_spell_tap_cost(&pending) {
         let cost = paid_cost
             .map(|payment| payment.cost.clone())
@@ -8332,16 +8549,6 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
             chosen,
             events,
         )?;
-    }
-    // CR 107.3a: the selected payment count defines X for this activation while
-    // its ability is on the stack — but *only* for the X-sentinel shape. The
-    // mode is the single authority here: `min_count == 0` is not a usable X
-    // signal, because an aggregate (Crew/Saddle/Teamwork, CR 208.1) selection
-    // also has a zero floor and must never redefine the ability's X.
-    if matches!(mode, TapCreaturesSelectionMode::VariableX) {
-        pending
-            .ability
-            .set_chosen_x_recursive(chosen.len().try_into().unwrap_or(u32::MAX));
     }
     finish_pending_cost_or_cast(state, player, pending, events)
 }
@@ -9748,14 +9955,20 @@ fn surface_next_interactive_activation_cost_leg(
     }
 
     if let Some((requirement, filter)) = super::casting::find_tap_creatures_cost(cost) {
-        // CR 107.3a: compute the selection semantics once from the
-        // requirement and carry them verbatim to the completion handler.
-        let mode = requirement.selection_mode();
+        let mode = TapCreaturesSelectionMode::Fixed;
         let count = requirement.fixed_count().ok_or_else(|| {
-            EngineError::ActionNotAllowed(
-                "Aggregate-power tap cost is not valid for this activation".into(),
-            )
-        })?;
+            EngineError::ActionNotAllowed("Activation tap cost must have a bound count".into())
+        })? as usize;
+        if count == 0 {
+            pending.activation_cost = remove_first_activation_cost_matching(
+                pending
+                    .activation_cost
+                    .take()
+                    .expect("checked activation cost is present"),
+                |cost| matches!(cost, AbilityCost::TapCreatures { .. }),
+            );
+            return surface_next_unpaid_interactive_activation_cost(state, player, pending, events);
+        }
         let eligible = super::casting::find_eligible_tap_creatures_for_cost(
             state,
             player,
@@ -9764,12 +9977,7 @@ fn surface_next_interactive_activation_cost_leg(
             cost,
             filter,
         );
-        // CR 107.3a + CR 601.2b: mirror the adjacent Sacrifice arm above —
-        // a "Tap X untapped [type] you control" cost uses the u32::MAX
-        // sentinel for X, bounding the choice to [0, eligible.len()], not a
-        // literal exact/minimum match on u32::MAX.
-        let (min_count, max_count) = super::casting::sacrifice_cost_bounds(count, eligible.len());
-        if eligible.len() < min_count {
+        if eligible.len() < count {
             return Err(EngineError::ActionNotAllowed(
                 "Not enough eligible creatures to tap".into(),
             ));
@@ -9786,8 +9994,8 @@ fn surface_next_interactive_activation_cost_leg(
             player,
             kind: PayCostKind::TapCreatures { mode },
             choices: eligible,
-            count: max_count,
-            min_count,
+            count,
+            min_count: count,
             resume: CostResume::Spell {
                 spell: Box::new(pending),
             },
@@ -10202,6 +10410,50 @@ fn validate_x_mana_sacrifice_residual(
     Ok(recognized_count)
 }
 
+/// CR 606.3 + CR 606.4: Check the unpaid loyalty cost's activation
+/// prerequisites independently of target selection and cost settlement.
+fn validate_activation_cost_prerequisites(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    cost: &AbilityCost,
+) -> Result<bool, EngineError> {
+    let pays_loyalty = crate::types::ability::is_loyalty_ability_cost(cost);
+    if pays_loyalty
+        && !super::planeswalker::can_activate_loyalty_ability(
+            state,
+            source_id,
+            player,
+            ability_index,
+        )
+    {
+        return Err(EngineError::ActionNotAllowed(
+            "Cannot activate loyalty ability".to_string(),
+        ));
+    }
+    Ok(pays_loyalty)
+}
+
+pub(super) fn validate_pending_activation_cost_prerequisites(
+    state: &GameState,
+    pending: &PendingCast,
+) -> Result<(), EngineError> {
+    if let (Some(ability_index), Some(cost)) = (
+        pending.activation_ability_index,
+        pending.activation_cost.as_ref(),
+    ) {
+        validate_activation_cost_prerequisites(
+            state,
+            pending.ability.controller,
+            pending.object_id,
+            ability_index,
+            cost,
+        )?;
+    }
+    Ok(())
+}
+
 /// Push an activated ability to the stack after costs are paid.
 /// Shared by: direct path in `handle_activate_ability`, sacrifice detour, and
 /// waterbend/ManaPayment finalization in the PassPriority handler.
@@ -10361,8 +10613,9 @@ pub(super) fn push_activated_ability_to_stack(
     // Pay the exact activation-cost suffix still outstanding. Interactive cost
     // handlers remove the leg they paid before this boundary, so a parked mana
     // root never replays an earlier selection.
-    if let Some(cost) = remaining_cost {
-        let recognized_count = validate_x_mana_sacrifice_residual(cost, activation_residual)?;
+    if let Some(unpaid_cost) = remaining_cost {
+        let recognized_count =
+            validate_x_mana_sacrifice_residual(unpaid_cost, activation_residual)?;
 
         let mut pending_interactive = PendingCast::for_activation(
             source_id,
@@ -10372,7 +10625,7 @@ pub(super) fn push_activated_ability_to_stack(
             carrier(),
             payment_mode,
         );
-        pending_interactive.activation_cost = Some(cost.clone());
+        pending_interactive.activation_cost = Some(unpaid_cost.clone());
         if recognized_count {
             pending_interactive.activation_residual = ActivationResidual::XMana;
             pending_interactive.crime_candidate = crime_candidate;
@@ -10395,18 +10648,15 @@ pub(super) fn push_activated_ability_to_stack(
             return finish_pending_cost_or_cast(state, player, pending_interactive, events);
         }
 
-        // CR 606.3 + CR 606.5: Capture the symbolic `[−X]` loyalty shape before
-        // chosen-X concretization turns it into a fixed counter-removal count.
-        let should_record_loyalty = crate::types::ability::is_loyalty_ability_cost(cost);
         let concretized_cost;
         let cost = if let Some(chosen_x) = resolved.chosen_x {
             // CR 602.2b + CR 601.2f + CR 122.1: Once X is announced for an
             // activation cost, the symbolic counter-removal cost becomes a
             // concrete count before payment removes counters.
-            concretized_cost = concretize_chosen_x_cost(cost, chosen_x);
+            concretized_cost = concretize_chosen_x_cost(unpaid_cost, chosen_x);
             &concretized_cost
         } else {
-            cost
+            unpaid_cost
         };
         if super::casting::variable_speed_payment_range(
             cost,
@@ -10454,18 +10704,15 @@ pub(super) fn push_activated_ability_to_stack(
             &mut resolved,
             cost,
         );
-        if should_record_loyalty
-            && !super::planeswalker::can_activate_loyalty_ability(
-                state,
-                source_id,
-                player,
-                ability_index,
-            )
-        {
-            return Err(EngineError::ActionNotAllowed(
-                "Cannot activate loyalty ability".to_string(),
-            ));
-        }
+        // CR 606.3 + CR 107.3a: Classify the symbolic cost before payment
+        // using the original `[−X]` shape, which concretization erases.
+        let should_record_loyalty = validate_activation_cost_prerequisites(
+            state,
+            player,
+            source_id,
+            ability_index,
+            unpaid_cost,
+        )?;
         if let super::casting::PaymentOutcome::Paused { remaining_cost } =
             super::costs::pay_ability_cost_for_activation_with_loyalty_tally(
                 state,
@@ -10575,6 +10822,36 @@ pub(super) fn push_activated_ability_to_stack(
     )
 }
 
+pub(super) fn activation_has_announced_tap_count(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::TapCreatures {
+            requirement: crate::types::ability::TapCreaturesRequirement::AnnouncedX,
+            ..
+        } => true,
+        AbilityCost::Composite { costs } => costs.iter().any(activation_has_announced_tap_count),
+        _ => false,
+    }
+}
+
+pub(super) fn bind_activation_tap_count(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
+    match cost {
+        AbilityCost::TapCreatures {
+            requirement,
+            filter,
+        } => AbilityCost::TapCreatures {
+            requirement: requirement.bind_announced_x(chosen_x),
+            filter: filter.clone(),
+        },
+        AbilityCost::Composite { costs } => AbilityCost::Composite {
+            costs: costs
+                .iter()
+                .map(|cost| bind_activation_tap_count(cost, chosen_x))
+                .collect(),
+        },
+        _ => cost.clone(),
+    }
+}
+
 fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
     match cost {
         AbilityCost::Blight { count } => AbilityCost::Blight {
@@ -10632,6 +10909,124 @@ fn concretize_chosen_x_cost(cost: &AbilityCost, chosen_x: u32) -> AbilityCost {
     }
 }
 
+/// CR 601.2a + CR 601.2f + CR 709.3a: an alternative cost that reads the spell's
+/// own mana value ("pay life equal to its mana value", "an amount of {E} equal to
+/// its mana value") is a fixed amount once the spell is proposed: the card is on
+/// the stack then, so a split card is only its chosen half. The engine keeps the
+/// card in its origin zone until the cast finalizes, where `SelfManaValue` would
+/// read the combined off-stack value (CR 709.4b), so the amount is bound to
+/// `spell_mana_value` here, the same way an announced X is bound above.
+pub(crate) fn concretize_spell_mana_value_cost(
+    cost: &AbilityCost,
+    spell_mana_value: u32,
+) -> AbilityCost {
+    let bind = |amount: &QuantityExpr| bind_spell_mana_value(amount, spell_mana_value);
+    // Only the life and energy amounts a printed "equal to its mana value"
+    // alternative cost uses are bound; every other cost keeps its shape, listed
+    // so a new cost variant has to decide.
+    match cost {
+        AbilityCost::PayLife { amount } => AbilityCost::PayLife {
+            amount: bind(amount),
+        },
+        AbilityCost::PayEnergy { amount } => AbilityCost::PayEnergy {
+            amount: bind(amount),
+        },
+        AbilityCost::Composite { costs } => AbilityCost::Composite {
+            costs: costs
+                .iter()
+                .map(|cost| concretize_spell_mana_value_cost(cost, spell_mana_value))
+                .collect(),
+        },
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => cost.clone(),
+    }
+}
+
+/// `SelfManaValue` anywhere in `amount` becomes `spell_mana_value`
+/// ([`concretize_spell_mana_value_cost`]).
+fn bind_spell_mana_value(amount: &QuantityExpr, spell_mana_value: u32) -> QuantityExpr {
+    let bind = |inner: &QuantityExpr| Box::new(bind_spell_mana_value(inner, spell_mana_value));
+    let bind_all = |exprs: &[QuantityExpr]| {
+        exprs
+            .iter()
+            .map(|expr| bind_spell_mana_value(expr, spell_mana_value))
+            .collect()
+    };
+    match amount {
+        QuantityExpr::Ref {
+            qty: QuantityRef::SelfManaValue,
+        } => QuantityExpr::Fixed {
+            value: i32::try_from(spell_mana_value).unwrap_or(i32::MAX),
+        },
+        QuantityExpr::Ref { .. } | QuantityExpr::Fixed { .. } => amount.clone(),
+        QuantityExpr::DivideRounded {
+            inner,
+            divisor,
+            rounding,
+        } => QuantityExpr::DivideRounded {
+            inner: bind(inner),
+            divisor: *divisor,
+            rounding: *rounding,
+        },
+        QuantityExpr::Offset { inner, offset } => QuantityExpr::Offset {
+            inner: bind(inner),
+            offset: *offset,
+        },
+        QuantityExpr::ClampMin { inner, minimum } => QuantityExpr::ClampMin {
+            inner: bind(inner),
+            minimum: *minimum,
+        },
+        QuantityExpr::Multiply { factor, inner } => QuantityExpr::Multiply {
+            factor: *factor,
+            inner: bind(inner),
+        },
+        QuantityExpr::Sum { exprs } => QuantityExpr::Sum {
+            exprs: bind_all(exprs),
+        },
+        QuantityExpr::UpTo { max } => QuantityExpr::UpTo { max: bind(max) },
+        QuantityExpr::Power { base, exponent } => QuantityExpr::Power {
+            base: *base,
+            exponent: bind(exponent),
+        },
+        QuantityExpr::Difference { left, right } => QuantityExpr::Difference {
+            left: bind(left),
+            right: bind(right),
+        },
+        QuantityExpr::Max { exprs } => QuantityExpr::Max {
+            exprs: bind_all(exprs),
+        },
+    }
+}
+
 /// Final step: create stack entry and record activation.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_ability_entry(
@@ -10677,8 +11072,10 @@ pub(super) fn push_ability_entry(
     // to hold a stale value between activations.
     if let Some(obj) = state.objects.get_mut(&source_id) {
         if !obj.mana_spent_to_activate.is_empty() {
+            let spend = std::mem::take(&mut obj.mana_spent_to_activate);
             let payment = NotedManaPayment {
-                types: std::mem::take(&mut obj.mana_spent_to_activate),
+                types: spend.types,
+                mana_spent_source_snapshots: spend.mana_spent_source_snapshots,
                 source_incarnation: obj.incarnation,
             };
             resolved.set_noted_mana_payment_recursive(payment);
@@ -10842,6 +11239,23 @@ pub(super) fn finish_pending_cast_cost_or_pay(
         // `begin_deferred_target_selection` clears the deferral, and the
         // authority's own pendings never defer targets, so each cast meets the
         // tail once, here or in the authority.
+        //
+        // CR 118.9 + CR 118.9d: the elected alternative cost is owed here too
+        // (Amped Raptor's energy on a kicker spell), from the same source the
+        // authority reads.
+        if let Some(alt_cost) = cast_alternative_ability_cost(
+            state,
+            player,
+            pending.object_id,
+            &pending.ability,
+            pending.casting_variant,
+            pending.casting_permission_index,
+        ) {
+            pending.alternative_cost_election =
+                crate::types::game_state::SpellAlternativeCostElection::Accepted;
+            pending.ability.context.alternative_mana_cost_paid = true;
+            return pay_elected_alternative_ability_cost(state, player, pending, alt_cost, events);
+        }
         let residual = cast_variant_cost_residual(
             state,
             player,
@@ -11366,9 +11780,73 @@ pub(super) fn committed_required_cast_cost(
     }
 }
 
+/// CR 118.9 + CR 601.2f + CR 709.3a: the non-mana alternative cost this cast
+/// pays instead of its mana cost — the top-of-library latch (Bolas's Citadel)
+/// or the elected permission's — with an amount that reads the spell's mana
+/// value bound to the proposed spell. The one source both cost routes read: the
+/// authority in `check_additional_cost_or_pay_with_kept_cost`, and the
+/// declaration tail of a cast that declared its additional costs before its
+/// targets.
+fn cast_alternative_ability_cost(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    ability: &ResolvedAbility,
+    casting_variant: CastingVariant,
+    casting_permission_index: Option<CastingPermissionIndex>,
+) -> Option<AbilityCost> {
+    let cost = if let Some(latch) = &ability.context.top_of_library_cast_latch {
+        latch.alt_cost.clone()
+    } else {
+        elected_cast_alternative_ability_cost(
+            state,
+            player,
+            object_id,
+            casting_variant,
+            casting_permission_index,
+        )
+    }?;
+    // CR 601.2f + CR 709.3a: the amount is the proposed spell's own mana value.
+    Some(state.objects.get(&object_id).map_or(cost.clone(), |obj| {
+        concretize_spell_mana_value_cost(
+            &cost,
+            obj.spell_mana_value_with_announced_x(
+                casting_variant == CastingVariant::Fuse,
+                ability.chosen_x.unwrap_or(0),
+            ),
+        )
+    }))
+}
+
+/// CR 601.2f + CR 601.2h + CR 118.9d: a non-mana alternative (Bolas's
+/// Citadel's life) is owed with the cast's other costs, so it rides the
+/// declaration tail as the cast's residual, after a matching Defiler's offer.
+/// An alternative with a mana part keeps its direct payment.
+fn pay_elected_alternative_ability_cost(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: PendingCast,
+    alt_cost: AbilityCost,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let (alt_mana_part, _) = super::casting::split_alt_cost_components(&alt_cost);
+    if alt_mana_part.is_none() && !matches!(alt_cost, AbilityCost::KeywordCostOfCastSpell { .. }) {
+        return continue_cost_declarations(
+            state,
+            player,
+            pending,
+            Some(alt_cost),
+            DeclarationExit::Finish,
+            events,
+        );
+    }
+    pay_additional_cost(state, player, alt_cost, pending, events)
+}
+
 /// CR 118.9 + CR 401.5 + CR 601.2a: Active alternative ability cost granted by an
-/// object-level permission in exile (ExileWithAltAbilityCost / PlayFromExile) or on
-/// the top of the library (Bolas's Citadel). Single-authority extraction for the
+/// object-level permission in exile (ExileWithAltAbilityCost / PlayFromExile), by
+/// the elected during-resolution permission in any zone, or on the top of the
+/// library (Bolas's Citadel). Single-authority extraction for the
 /// additional-cost authority.
 pub(super) fn elected_cast_alternative_ability_cost(
     state: &GameState,
@@ -11378,9 +11856,21 @@ pub(super) fn elected_cast_alternative_ability_cost(
     casting_permission_index: Option<CastingPermissionIndex>,
 ) -> Option<AbilityCost> {
     let obj = state.objects.get(&object_id)?;
+    let selected_permission = casting_permission_index
+        .and_then(|CastingPermissionIndex(index)| obj.casting_permissions.get(index));
+    // CR 118.9 + CR 608.2g: a cast made while the granting ability resolves,
+    // paying a non-mana alternative cost. The offer admits a card in exile, a
+    // graveyard, a hand or a library, and the permission's mana cost is zero
+    // wherever it is, so the cost is read for every zone.
+    if let Some(crate::types::ability::CastingPermission::ExileWithAltCost {
+        alt_ability_cost: Some(cost),
+        granted_to,
+        ..
+    }) = selected_permission
+    {
+        return (granted_to.is_none() || *granted_to == Some(player)).then(|| (**cost).clone());
+    }
     if obj.zone == Zone::Exile {
-        let selected_permission = casting_permission_index
-            .and_then(|CastingPermissionIndex(index)| obj.casting_permissions.get(index));
         selected_permission
             .into_iter()
             .find_map(|p| match p {
@@ -11885,17 +12375,14 @@ fn check_additional_cost_or_pay_with_kept_cost(
     // (Bolas's Citadel). Paid before additional costs; queued keyword costs and
     // required additional costs (e.g. Entwine) are attached to `pending` so they
     // are collected and paid on the alternative cost per CR 118.9d.
-    let alt_ability_cost = if let Some(latch) = &ability.context.top_of_library_cast_latch {
-        latch.alt_cost.clone()
-    } else {
-        elected_cast_alternative_ability_cost(
-            state,
-            player,
-            object_id,
-            casting_variant,
-            casting_permission_index,
-        )
-    };
+    let alt_ability_cost = cast_alternative_ability_cost(
+        state,
+        player,
+        object_id,
+        &ability,
+        casting_variant,
+        casting_permission_index,
+    );
     if let Some(alt_cost) = alt_ability_cost {
         let mut pending = pending_cast_keeping(
             object_id,
@@ -11927,24 +12414,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
             pending.deferred_required_additional_cost =
                 required_cost_from_additional(deferred_required.clone());
         }
-        // CR 601.2f + CR 601.2h + CR 118.9d: a non-mana alternative (Bolas's
-        // Citadel's life) is owed with the cast's other costs, so it rides the
-        // declaration tail as the cast's residual, after a matching Defiler's
-        // offer. An alternative with a mana part keeps its direct payment.
-        let (alt_mana_part, _) = super::casting::split_alt_cost_components(&alt_cost);
-        if alt_mana_part.is_none()
-            && !matches!(alt_cost, AbilityCost::KeywordCostOfCastSpell { .. })
-        {
-            return continue_cost_declarations(
-                state,
-                player,
-                pending,
-                Some(alt_cost),
-                DeclarationExit::Finish,
-                events,
-            );
-        }
-        return pay_additional_cost(state, player, alt_cost, pending, events);
+        return pay_elected_alternative_ability_cost(state, player, pending, alt_cost, events);
     }
 
     // CR 118.9d + CR 601.2f: the cast variant's non-mana residual is part of the
@@ -12643,9 +13113,6 @@ fn encode_declaration_exit(
 /// when the cast is paying it; `None` otherwise. The mana sub-cost, if any, was
 /// already substituted as the spell's mana cost upstream.
 ///
-/// - CR 107.14: casting from exile for energy (`ExileWithEnergyCost`) pays {E}
-///   equal to the card's mana value (CR 202.3d + CR 709.4b: a split card off the
-///   stack has its combined mana value).
 /// - CR 702.81a: Retrace's land discard.
 /// - CR 702.133a: Jump-start's discard.
 /// - A card's own compound alternative cost (`alternative_cost_residual`),
@@ -12660,23 +13127,6 @@ fn cast_variant_cost_residual(
     casting_variant: CastingVariant,
     alternative_cost_keyword: Option<&crate::types::keywords::Keyword>,
 ) -> Result<Option<AbilityCost>, EngineError> {
-    let energy_mv = state.objects.get(&object_id).and_then(|obj| {
-        (obj.zone == Zone::Exile
-            && obj.casting_permissions.iter().any(|p| {
-                matches!(
-                    p,
-                    crate::types::ability::CastingPermission::ExileWithEnergyCost
-                )
-            }))
-        .then(|| obj.effective_mana_value())
-    });
-    if let Some(energy_mv) = energy_mv {
-        return Ok(Some(AbilityCost::PayEnergy {
-            amount: QuantityExpr::Fixed {
-                value: energy_mv as i32,
-            },
-        }));
-    }
     match casting_variant {
         CastingVariant::Retrace => return Ok(Some(retrace_discard_land_cost())),
         CastingVariant::JumpStart => return Ok(Some(jumpstart_discard_card_cost())),
@@ -14001,7 +14451,7 @@ fn pay_additional_cost_with_source(
             if energy.saturating_sub(pending.unpaid_replicate_energy) < amount {
                 return Err(EngineError::ActionNotAllowed("Not enough energy".into()));
             }
-            debit_cast_energy(state, player, amount as i32, events);
+            debit_cast_energy(state, player, amount as i32, events)?;
         }
         AbilityCost::Waterbend { cost: wb_cost } => {
             let split = DeclaredManaSplit {
@@ -14152,21 +14602,27 @@ fn pay_additional_cost_with_source(
             //
             // CR 107.3a: compute the selection semantics once from the
             // requirement and carry them verbatim to the completion handler.
-            let mode = requirement.selection_mode();
             let (kind, count, min_count) = match requirement {
                 crate::types::ability::TapCreaturesRequirement::Count { count } => {
-                    // CR 601.2h: partial payments are not allowed — a fixed-count
-                    // additional cost has `min_count == count`, so an under-count
-                    // selection is refused by the shared validator. Only the
-                    // X-sentinel shape gets a zero floor (CR 107.3a).
-                    let (min_count, max_count) =
-                        super::casting::sacrifice_cost_bounds(*count, eligible.len());
-                    if eligible.len() < min_count {
+                    let count = *count as usize;
+                    if eligible.len() < count {
                         return Err(EngineError::ActionNotAllowed(
                             "Not enough eligible creatures to tap".into(),
                         ));
                     }
-                    (PayCostKind::TapCreatures { mode }, max_count, min_count)
+                    (
+                        PayCostKind::TapCreatures {
+                            mode: TapCreaturesSelectionMode::Fixed,
+                        },
+                        count,
+                        count,
+                    )
+                }
+                crate::types::ability::TapCreaturesRequirement::AnnouncedX
+                | crate::types::ability::TapCreaturesRequirement::ResolutionX => {
+                    return Err(EngineError::ActionNotAllowed(
+                        "Unbound tap count in spell payment".into(),
+                    ));
                 }
                 crate::types::ability::TapCreaturesRequirement::Aggregate {
                     stat,
@@ -14195,7 +14651,13 @@ fn pay_additional_cost_with_source(
                     // — any subset satisfying the power threshold is a complete
                     // payment — which is precisely why `min_count == 0` is not a
                     // usable X signal downstream; `mode` carries that distinction.
-                    (PayCostKind::TapCreatures { mode }, eligible.len(), 0)
+                    (
+                        PayCostKind::TapCreatures {
+                            mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                        },
+                        eligible.len(),
+                        0,
+                    )
                 }
             };
             // CR 601.2h: a deferred selection keeps the cost it pays, so the
@@ -14554,6 +15016,62 @@ pub(super) fn can_pay_emerge_cost(
     })
 }
 
+/// CR 107.3a + CR 601.2b: the coarse bound from the written tap legs.
+/// A separate source tap is reserved even when the source matches a leg.
+pub(super) fn activation_tap_x_max(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    cost: &AbilityCost,
+    eligibility: TapCountEligibility<'_>,
+) -> Option<u32> {
+    fn bound(cost: &AbilityCost, count: &impl Fn(&TargetFilter) -> u32) -> Option<u32> {
+        match cost {
+            AbilityCost::TapCreatures {
+                requirement: crate::types::ability::TapCreaturesRequirement::AnnouncedX,
+                filter,
+            } => Some(count(filter)),
+            AbilityCost::Composite { costs } => {
+                costs.iter().filter_map(|leg| bound(leg, count)).min()
+            }
+            _ => None,
+        }
+    }
+    let exclude_source = super::casting::requires_untapped(cost);
+    let filter_context = super::filter::FilterContext::from_source_with_controller(source, player)
+        .with_granting_object(granting_object);
+    bound(cost, &|filter| {
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| {
+                (!exclude_source || *id != source)
+                    && !eligibility.excluded.contains(id)
+                    && !super::restrictions::payment_tap_reserved(state, *id)
+                    && state.objects.get(id).is_some_and(|object| {
+                        object.controller == player
+                            && (!object.tapped || eligibility.mana_can_change_taps)
+                            && super::filter::matches_target_filter(
+                                state,
+                                *id,
+                                filter,
+                                &filter_context,
+                            )
+                    })
+            })
+            .count()
+            .min(i32::MAX as usize) as u32
+    })
+}
+
+#[derive(Default)]
+pub(super) struct TapCountEligibility<'a> {
+    pub(super) excluded: &'a [ObjectId],
+    pub(super) mana_can_change_taps: bool,
+}
+
 fn additional_cost_x_max(
     state: &GameState,
     player: PlayerId,
@@ -14891,6 +15409,10 @@ pub(super) fn activation_cost_needs_x_choice(
 /// here.
 fn cost_needs_activation_x_announcement(cost: &AbilityCost) -> bool {
     match cost {
+        AbilityCost::TapCreatures {
+            requirement: crate::types::ability::TapCreaturesRequirement::AnnouncedX,
+            ..
+        } => true,
         AbilityCost::RemoveCounter { count, .. } => is_chosen_remove_counter_cost_count(*count),
         AbilityCost::PayEnergy { amount } => amount.contains_x(),
         AbilityCost::Discard { count, filter, .. } => {
@@ -16959,6 +17481,34 @@ fn finalize_cast_with_phyrexian_choices_inner(
         })
     });
 
+    // CR 608.2c + CR 611.2a: the shared cast budget of an `ExileWithAltCost` grant
+    // ("you may cast a creature spell from among cards exiled with this artifact"
+    // — Serpent's Soul-Jar), read from the elected permission before the move drops
+    // it, like the `PlayFromExile` group above.
+    //
+    // CR 118.9a + CR 601.2a: a cast whose own independent alternative cost
+    // (the face-down {3}, Evoke, Bestow, ...) elects no cost slot is still
+    // admitted through a normal-cost grant's zone authority; that authority is
+    // what the shared budget is charged to. It feeds ONLY this group lookup —
+    // cost preparation and every other reader keep `casting_permission_index`.
+    let budget_permission_index = casting_permission_index.or_else(|| {
+        state.objects.get(&object_id).and_then(|obj| {
+            super::casting::selected_rider_zone_authority_permission_index(
+                state,
+                obj,
+                player,
+                Some(casting_variant),
+            )
+        })
+    });
+    let single_use_alt_cost_group =
+        super::casting::selected_exile_alt_cost_permission_single_use_group(
+            state,
+            object_id,
+            player,
+            budget_permission_index,
+        );
+
     // CR 614.1a + CR 608.2n + CR 400.7 / CR 113.6e: Capture the `CastFromZone`
     // grant's graveyard-redirect destination BEFORE the Exile→Stack move. For an
     // exile-origin cast (a card "exiled with it" then cast — Kylox's Voltstrider),
@@ -17422,7 +17972,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // every other card still in the tracked set so the remaining exiled cards
     // can no longer be cast (Chandra, Hope's Beacon +1: "an instant or sorcery
     // spell" — one total).
-    if let Some(group) = single_use_play_group {
+    if let Some(group) = single_use_play_group.or(single_use_alt_cost_group) {
         super::casting::consume_single_use_play_from_exile(state, group);
     }
 
@@ -17597,24 +18147,32 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         .expect("object present above")
         .casting_permissions[index]
         .clone();
-    let (constraint, cast_transformed, cleanup, mana_spend_permission, granted_to) =
-        match permission {
-            CastingPermission::ExileWithAltCost {
-                constraint,
-                cast_transformed,
-                resolution_cleanup: Some(cleanup),
-                mana_spend_permission,
-                granted_to,
-                ..
-            } => (
-                constraint,
-                cast_transformed,
-                cleanup,
-                mana_spend_permission,
-                granted_to,
-            ),
-            _ => unreachable!("position() already filtered to this variant"),
-        };
+    let (
+        constraint,
+        cast_transformed,
+        cleanup,
+        mana_spend_permission,
+        granted_to,
+        alt_ability_cost,
+    ) = match permission {
+        CastingPermission::ExileWithAltCost {
+            constraint,
+            cast_transformed,
+            resolution_cleanup: Some(cleanup),
+            mana_spend_permission,
+            granted_to,
+            alt_ability_cost,
+            ..
+        } => (
+            constraint,
+            cast_transformed,
+            cleanup,
+            mana_spend_permission,
+            granted_to,
+            alt_ability_cost,
+        ),
+        _ => unreachable!("position() already filtered to this variant"),
+    };
 
     // CR 702.85a / CR 701.57a: evaluate the resulting-MV gate carried on the
     // permission (`< source_mv` for Cascade, `<= N` for Discover).
@@ -17649,12 +18207,26 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         // a sibling permission into the elected slot. Normal zone-exit cleanup
         // removes the neutral entry when the spell leaves exile for the stack.
         let cleanup_for_pending_cancel = cleanup.clone();
+        // CR 118.9 + CR 118.9a: a cast paying a non-mana alternative cost (Amped
+        // Raptor's energy) keeps that shape, zero mana and the alternative cost
+        // itself, so the re-homed entry still says what this cast paid.
+        // Otherwise `SelfManaCost` is the card's own printed cost, a
+        // normal-payment shape.
+        let (cost, cost_provenance) = if alt_ability_cost.is_some() {
+            (
+                crate::types::mana::ManaCost::zero(),
+                crate::types::ability::ExileGrantCostProvenance::Alternative,
+            )
+        } else {
+            (
+                crate::types::mana::ManaCost::SelfManaCost,
+                crate::types::ability::ExileGrantCostProvenance::NormalCost,
+            )
+        };
         if let Some(obj) = state.objects.get_mut(&object_id) {
             obj.casting_permissions[index] = CastingPermission::ExileWithAltCost {
-                cost: crate::types::mana::ManaCost::SelfManaCost,
-                // CR 609.4b + CR 118.9a: `SelfManaCost` is the card's own
-                // printed cost — a normal-payment shape, not an alternative.
-                cost_provenance: crate::types::ability::ExileGrantCostProvenance::NormalCost,
+                cost,
+                cost_provenance,
                 cast_transformed: false,
                 constraint: None,
                 granted_to,
@@ -17667,6 +18239,8 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 enters_with_modifications: Default::default(),
                 mana_spend_permission,
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost,
             };
         }
         let waiting_for = handle_resolution_cast_success(
@@ -21246,8 +21820,29 @@ pub fn enter_payment_step(
         let activation_counter_x_max = pending.activation_cost.as_ref().and_then(|cost| {
             activation_counter_cost_x_max(state, player, pending.object_id, &pending.ability, cost)
         });
+        let tap_count_uses_mana_window = pending.activation_cost.as_ref().is_some_and(|cost| {
+            activation_has_announced_tap_count(cost)
+                && (!pending.cost.is_without_paying_mana() || pending.cost.has_x())
+        });
+        let mana_can_change_taps =
+            tap_count_uses_mana_window && !activation_mana_window_is_static(state, player);
+        let tap_x_max = pending.activation_cost.as_ref().and_then(|cost| {
+            activation_tap_x_max(
+                state,
+                player,
+                pending.object_id,
+                pending.ability.context.granting_object,
+                cost,
+                TapCountEligibility {
+                    mana_can_change_taps,
+                    ..Default::default()
+                },
+            )
+        });
         if pending.ability.chosen_x.is_none()
-            && (cost_has_x(&pending.cost) || activation_counter_x_max.is_some())
+            && (cost_has_x(&pending.cost)
+                || activation_counter_x_max.is_some()
+                || tap_x_max.is_some())
         {
             // CR 601.2f: Every spell-cast path that reaches X announcement must
             // carry the captured tax-inclusive base so the X cap and the locked-in
@@ -21266,7 +21861,16 @@ pub fn enter_payment_step(
                     super::casting::ability_mana_payment_excluded_sources(cost, pending.object_id)
                 })
                 .unwrap_or_default();
-            let mana_max = if cost_has_x(&pending.cost) {
+            let target_dependent_mana = pending.activation_cost_snapshot.as_ref().is_some_and(
+                |snapshot| {
+                    matches!(snapshot.lock, crate::types::casting_costs::ActivationCostLock::Open {
+                    point: crate::types::casting_costs::ActivationCostLockPoint::TargetSettlement,
+                })
+                },
+            );
+            let mana_max = if cost_has_x(&pending.cost)
+                && !(tap_x_max.is_some() && (mana_can_change_taps || target_dependent_mana))
+            {
                 // CR 601.2b + CR 118.13a: X is announced before an
                 // activation's printed Phyrexian symbols, so the cap must admit
                 // every symbol the player may still pay with 2 life: an upper
@@ -21304,6 +21908,9 @@ pub fn enter_payment_step(
                 })
                 .or(activation_counter_x_max)
                 .map_or(mana_max, |cost_max| mana_max.min(cost_max));
+            let max = tap_x_max.map_or(max, |tap_max| max.min(tap_max));
+            let max =
+                tighten_activation_tap_x_max(state, player, pending, &excluded_sources, min, max);
             if min > max {
                 let pending_for_cancel = pending.clone();
                 state.pending_cast = None;
@@ -21765,6 +22372,57 @@ fn finalize_mana_payment_with_resume(
                 let (pay_cost, pay_choices) = match manual_payment.as_ref() {
                     Some(payment) => (&payment.view, Some(payment.choices.as_slice())),
                     None => (&pending.cost, None),
+                };
+                let has_locked_taps = pending.ability.chosen_x.is_some()
+                    && pending
+                        .activation_cost
+                        .as_ref()
+                        .and_then(super::casting::find_tap_creatures_cost)
+                        .is_some();
+                if has_locked_taps
+                    && manual_payment.is_some()
+                    && pending.activation_cost.as_ref().is_some_and(|residual| {
+                        !super::cost_payability::activation_tap_selection_leaves_joint_payment(
+                            state,
+                            player,
+                            pending.object_id,
+                            pending.ability.context.granting_object,
+                            residual,
+                            &[],
+                        )
+                    })
+                {
+                    return Err(EngineError::ActionNotAllowed(
+                        "Cannot pay the written taps after the mana window".into(),
+                    ));
+                }
+                let excluded_sources = if has_locked_taps && manual_payment.is_none() {
+                    let Some(plan) = activation_tap_mana_exclusions(
+                        state,
+                        player,
+                        &pending,
+                        pay_cost,
+                        &excluded_sources,
+                        &mut 0,
+                    )
+                    .into_plan() else {
+                        // CR 601.2g: the automatic planner need not understand every
+                        // legal sequence of mana abilities. Keep the mana window open.
+                        if mana_payment::native_phyrexian_shards(pay_cost).is_empty() {
+                            pending.payment_mode = CastPaymentMode::Manual;
+                            state.pending_cast = Some(pending);
+                            return Ok(WaitingFor::ManaPayment {
+                                player,
+                                convoke_mode: None,
+                            });
+                        }
+                        return Err(EngineError::ActionNotAllowed(
+                            "Cannot automatically pay mana and reserve the written taps".into(),
+                        ));
+                    };
+                    plan
+                } else {
+                    excluded_sources
                 };
                 match super::casting::pay_ability_mana_cost_with_choices_excluding_and_resume(
                     state,
@@ -24539,7 +25197,7 @@ mod tests {
                 u32::MAX,
             )),
             AbilityCost::TapCreatures {
-                requirement: TapCreaturesRequirement::Count { count: u32::MAX },
+                requirement: TapCreaturesRequirement::ResolutionX,
                 filter: TargetFilter::Typed(TypedFilter::creature()),
             },
             AbilityCost::PayLife {
@@ -31528,6 +32186,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
 
             (state, hit, vec![miss_a, miss_b])
@@ -31657,6 +32317,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
 
             let outcome = evaluate_cascade_constraint_with_resulting_mv(
@@ -31741,6 +32403,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
 
             let outcome = evaluate_cascade_constraint_with_resulting_mv(
@@ -31792,6 +32456,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -31852,6 +32518,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -31870,6 +32538,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -31922,6 +32592,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             state.players[0].mana_pool.add(ManaUnit {
                 color: ManaType::Colorless,
@@ -31994,6 +32666,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -32032,6 +32706,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -32105,6 +32781,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             hit_obj
                 .casting_permissions
@@ -32123,6 +32801,8 @@ mod tests {
                     enters_with_modifications: Default::default(),
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
+                    single_use_group: None,
+                    alt_ability_cost: None,
                 });
             push_announcement_stack_entry(&mut state, hit);
 
@@ -39275,7 +39955,10 @@ its replicate cost was paid.)\nDraw a card.";
 
 #[cfg(test)]
 mod card_hold_probe_budget_tests {
-    use super::{assign_reserved_legs, bounded_replicate_tap_choices, CARD_HOLD_PROBE_BUDGET};
+    use super::{
+        assign_reserved_legs, bounded_replicate_tap_choices, ACTIVATION_TAP_PROBE_BUDGET,
+        CARD_HOLD_PROBE_BUDGET,
+    };
     use crate::game::casting::ReservedUse;
     use crate::game::cost_payability::ReservableLeg;
     use crate::types::identifiers::ObjectId;
@@ -39291,20 +39974,22 @@ mod card_hold_probe_budget_tests {
             count: 6,
             candidates: (0..20).map(ObjectId).collect(),
         };
-        let probes = Cell::new(0usize);
-        let verdict = assign_reserved_legs(
-            &[leg],
-            &|_| false,
-            &mut Vec::new(),
-            &mut 0,
-            CARD_HOLD_PROBE_BUDGET,
-            &|_| {
-                probes.set(probes.get() + 1);
-                false
-            },
-        );
-        assert_eq!(verdict, None);
-        assert_eq!(probes.get(), CARD_HOLD_PROBE_BUDGET);
+        for budget in [CARD_HOLD_PROBE_BUDGET, ACTIVATION_TAP_PROBE_BUDGET] {
+            let probes = Cell::new(0usize);
+            let verdict = assign_reserved_legs(
+                std::slice::from_ref(&leg),
+                &|_| false,
+                &mut Vec::new(),
+                &mut 0,
+                budget,
+                &|_| {
+                    probes.set(probes.get() + 1);
+                    false
+                },
+            );
+            assert_eq!(verdict, None);
+            assert_eq!(probes.get(), budget);
+        }
     }
 
     #[test]

@@ -52,6 +52,10 @@ fn db() -> &'static CardDatabase {
 enum Ask {
     /// Announcing a spell's or ability's target (CR 601.2c): `pick` must be among the legal targets.
     Target { actor: PlayerId, pick: TargetRef },
+    /// Choosing the host of a triggered Role token: the trigger declares its
+    /// targets while it is put on the stack, so it arrives as
+    /// `TriggerTargetSelection`. Asserts the slot is declinable and picks `pick`.
+    TriggerTarget { actor: PlayerId, pick: TargetRef },
     /// Choosing the value of X (CR 107.3a).
     X { actor: PlayerId, value: u32 },
     /// "You may choose new targets for the copy": keep every target (CR 707.10c).
@@ -104,6 +108,30 @@ impl Ask {
                 GameAction::SelectTargets {
                     targets: vec![pick],
                 }
+            }
+            (
+                Ask::TriggerTarget { actor, pick },
+                WaitingFor::TriggerTargetSelection {
+                    player,
+                    target_slots,
+                    ..
+                },
+            ) => {
+                assert_eq!(
+                    *player, actor,
+                    "trigger target announced by the wrong player"
+                );
+                assert_eq!(target_slots.len(), 1, "one trigger target slot");
+                assert!(
+                    target_slots[0].optional,
+                    "the Role host is declinable: {target_slots:?}"
+                );
+                assert!(
+                    target_slots[0].legal_targets.contains(&pick),
+                    "{pick:?} must be a legal target, options {:?}",
+                    target_slots[0].legal_targets
+                );
+                GameAction::ChooseTarget { target: Some(pick) }
             }
             (
                 Ask::X { actor, value },
@@ -2186,7 +2214,15 @@ fn gadwicks_first_duel_chapter_one_attaches_a_cursed_role() {
     let (mut s, saga) = saga_board("Gadwick's First Duel");
     let giant = card(&mut s, "Hill Giant", Zone::Battlefield);
     let mut r = s.build();
-    run_chapter(&mut r, saga, 1, vec![]);
+    run_chapter(
+        &mut r,
+        saga,
+        1,
+        vec![Ask::TriggerTarget {
+            actor: P0,
+            pick: TargetRef::Object(giant),
+        }],
+    );
     engine::game::layers::evaluate_layers(r.state_mut());
     assert!(r
         .state()
