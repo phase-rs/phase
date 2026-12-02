@@ -1849,7 +1849,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordina le copie",
-      "subtitle": "Scegli la magia la cui copia va successivamente in pila"
+      "subtitle": "Scegli la magia o l’abilità la cui copia va successivamente in pila",
+      "unknownEntry": "Magia o abilità"
     },
     "memberOrder": {
       "title": "Ordina le carte",

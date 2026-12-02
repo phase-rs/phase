@@ -1849,7 +1849,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordenar las copias",
-      "subtitle": "Elige el hechizo cuya copia se pone a continuación en la pila"
+      "subtitle": "Elige el hechizo o la habilidad cuya copia se pone a continuación en la pila",
+      "unknownEntry": "Hechizo o habilidad"
     },
     "memberOrder": {
       "title": "Ordena las cartas",

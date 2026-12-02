@@ -1,6 +1,9 @@
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
+use engine::game::zones::{move_to_zone, remove_from_zone};
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, ControllerRef,
     CopyRetargetPermission, Effect, EffectOutcomeSignal, FilterProp, QuantityExpr, QuantityRef,
@@ -182,6 +185,80 @@ fn copy_events(events: &[GameEvent]) -> Vec<(ObjectId, ObjectId)> {
         .collect()
 }
 
+fn assert_departed_order_projection(
+    runner: &GameRunner,
+    members: &[ObjectId],
+    departing: ObjectId,
+) {
+    let mut retarget = GameRunner::from_state(runner.state().clone());
+    let description = "Snapshot spell description";
+    retarget
+        .state_mut()
+        .stack
+        .iter_mut()
+        .find(|entry| entry.id == departing)
+        .unwrap()
+        .ability_mut()
+        .unwrap()
+        .description = Some(description.to_owned());
+    choose_copy(&mut retarget, members, departing);
+    assert!(matches!(
+        retarget.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, .. }
+    ));
+    let id = departing.0.to_string();
+    for destination in [Zone::Graveyard, Zone::Library] {
+        let mut branch = GameRunner::from_state(retarget.state().clone());
+        let state = branch.state_mut();
+        move_to_zone(state, departing, destination, &mut Vec::new());
+        if destination == Zone::Graveyard {
+            remove_from_zone(state, departing, destination, P0);
+            state.objects.remove(&departing);
+            // The repeat frame's exact snapshot must suffice on its own.
+            state.departed_stack_spells.remove(&departing);
+        }
+        act(&mut branch, GameAction::KeepAllCopyTargets);
+        let state = branch.state();
+        let WaitingFor::MemberOrderChoice {
+            player: P0,
+            purpose: MemberOrderPurpose::SpellCopies,
+            choices,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("expected another copy order prompt");
+        };
+        assert!(
+            choices.contains(&departing),
+            "remaining copy is still offered"
+        );
+        let filtered = filter_state_for_viewer(state, P0);
+        let wire = serde_json::to_value(ClientGameStateRef::wrap_filtered(
+            state,
+            &filtered,
+            Some(P0),
+        ))
+        .unwrap();
+        assert!(wire["derived"]["stack_entry_details"][&id].is_null());
+        let row = &wire["derived"]["departed_copy_order_details"][&id];
+        assert_eq!(row["kind_label"], "Spell");
+        if destination == Zone::Graveyard {
+            assert!(!filtered.objects.contains_key(&departing));
+            assert_eq!(row["source_name"], "Lightning Bolt");
+            assert_eq!(row["ability_description"], description);
+        } else {
+            assert_eq!(row["source_name"], HIDDEN_CARD_NAME);
+            assert!(row["ability_description"].is_null());
+        }
+        let choices = choices.clone();
+        choose_copy(&mut branch, &choices, departing);
+        assert!(matches!(
+            branch.state().waiting_for,
+            WaitingFor::CopyRetarget { player: P0, .. }
+        ));
+    }
+}
+
 #[test]
 fn ulalek_bulk_copy_publishes_spells_then_abilities_with_deferred_observers() {
     for (staff, retarget) in [
@@ -342,6 +419,10 @@ fn ulalek_bulk_copy_publishes_spells_then_abilities_with_deferred_observers() {
             runner.state().resolving_stack_entry.as_ref().map(|e| e.id),
             Some(resolving_firing)
         );
+        if staff {
+            assert_departed_order_projection(&runner, &spell_members, bolt);
+        }
+
         let mut changed = None;
         while spell_members.len() > 1 {
             let selected = *spell_members.last().unwrap();

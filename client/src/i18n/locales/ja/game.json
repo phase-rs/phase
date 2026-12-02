@@ -1890,7 +1890,8 @@
     },
     "spellCopyOrder": {
       "title": "コピーの順番",
-      "subtitle": "次にコピーをスタックに置く呪文を選ぶ"
+      "subtitle": "次にコピーをスタックに置く呪文や能力を選ぶ",
+      "unknownEntry": "呪文や能力"
     },
     "memberOrder": {
       "title": "カードの順序",

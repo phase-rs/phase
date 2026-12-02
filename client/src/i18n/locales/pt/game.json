@@ -1849,7 +1849,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordenar as cópias",
-      "subtitle": "Escolha a mágica cuja cópia vai para a pilha em seguida"
+      "subtitle": "Escolha a mágica ou habilidade cuja cópia vai para a pilha em seguida",
+      "unknownEntry": "Mágica ou habilidade"
     },
     "memberOrder": {
       "title": "Ordene os cards",
