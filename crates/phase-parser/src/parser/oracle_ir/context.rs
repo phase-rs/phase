@@ -564,6 +564,23 @@ pub enum ConditionObjectAntecedent {
     BlockedAttacker,
 }
 
+/// CR 608.2k: which grammatical positions `ParseContext::object_pronoun_ref`
+/// may bind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObjectPronounRole {
+    /// Antecedent may bind both subject-position ("it deals ...") and
+    /// object-position ("destroy it") pronouns.
+    #[default]
+    SubjectAndObject,
+    /// Antecedent is strictly the trigger's grammatical object recipient
+    /// (active-voice "Whenever ~ deals combat damage to a creature", e.g. Phage;
+    /// the planeswalker-recipient form is a synthetic parser control whose
+    /// nearest printed clause is Questing Beast's "deals combat damage to an
+    /// opponent"): object-position pronouns bind to it, while subject-position
+    /// "it" falls through to `ctx.subject` (the dealer).
+    ObjectOnly,
+}
+
 /// Unified parsing context — threaded through all parser branches for
 /// pronoun/reference resolution ("it", "that creature", "that many").
 ///
@@ -722,6 +739,10 @@ pub struct ParseContext {
     /// set this to `TriggeringSource` so "Whenever you cast a spell, put it ..."
     /// moves the spell on the stack, not the trigger source or a parent target.
     pub object_pronoun_ref: Option<TargetFilter>,
+    /// CR 608.2k: Grammatical positions that `object_pronoun_ref` may bind
+    /// (`SubjectAndObject` by default; `ObjectOnly` for active-voice damage
+    /// triggers so subject-position "it deals ..." still binds to the dealer).
+    pub object_pronoun_role: ObjectPronounRole,
     /// CR 509.3c + CR 608.2k: what `object_pronoun_ref` names, when the pinned
     /// `TargetFilter` alone doesn't say it. `ParentTarget` is also the ordinary
     /// "it" of a spell's earlier target; under a bare "becomes blocked" trigger
@@ -1626,9 +1647,14 @@ impl ParseContext {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let prev = self.object_pronoun_ref.replace(antecedent);
+        let prev_role = std::mem::replace(
+            &mut self.object_pronoun_role,
+            ObjectPronounRole::SubjectAndObject,
+        );
         let prev_antecedent = self.condition_object_antecedent.take();
         let result = f(self);
         self.object_pronoun_ref = prev;
+        self.object_pronoun_role = prev_role;
         self.condition_object_antecedent = prev_antecedent;
         result
     }
@@ -1698,6 +1724,7 @@ mod tests {
         for enclosing in [None, Some(TargetFilter::TriggeringSource)] {
             let mut ctx = ParseContext {
                 object_pronoun_ref: enclosing.clone(),
+                object_pronoun_role: ObjectPronounRole::ObjectOnly,
                 condition_object_antecedent: Some(ConditionObjectAntecedent::BlockedAttacker),
                 ..ParseContext::default()
             };
@@ -1705,6 +1732,7 @@ mod tests {
                 (
                     ctx.object_pronoun_ref.clone(),
                     ctx.condition_object_antecedent,
+                    ctx.object_pronoun_role,
                 )
             });
             assert_eq!(
@@ -1718,6 +1746,11 @@ mod tests {
                 "the companion antecedent label is cleared for the span"
             );
             assert_eq!(
+                seen.2,
+                ObjectPronounRole::SubjectAndObject,
+                "the companion pronoun role resets to SubjectAndObject for the nearer pin"
+            );
+            assert_eq!(
                 ctx.object_pronoun_ref, enclosing,
                 "the enclosing antecedent must be restored, including when it was None"
             );
@@ -1725,6 +1758,11 @@ mod tests {
                 ctx.condition_object_antecedent,
                 Some(ConditionObjectAntecedent::BlockedAttacker),
                 "and so must its companion label"
+            );
+            assert_eq!(
+                ctx.object_pronoun_role,
+                ObjectPronounRole::ObjectOnly,
+                "and so must its companion pronoun role"
             );
         }
     }

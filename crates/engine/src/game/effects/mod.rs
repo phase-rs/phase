@@ -6269,6 +6269,9 @@ fn is_one_sided_fight_damage_sub(effect: &Effect) -> bool {
         } | Effect::DamageAll {
             damage_source: Some(crate::types::ability::DamageSource::Target),
             ..
+        } | Effect::DamageEachPlayer {
+            damage_source: Some(crate::types::ability::DamageSource::Target),
+            ..
         }
     )
 }
@@ -40337,6 +40340,7 @@ mod tests {
                     Effect::DamageEachPlayer {
                         amount: QuantityExpr::Fixed { value: 1 },
                         player_filter: scope.clone(),
+                        damage_source: None,
                     },
                     Effect::RevealChosenNumbers {
                         players: scope.clone(),
@@ -52031,6 +52035,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         }];
 
         let snapshot = damaged_object_context_from_events(&state, &events)
@@ -52066,6 +52071,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
             GameEvent::DamageDealt {
                 source_id: ObjectId(99),
@@ -52074,6 +52080,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
         ];
         assert!(damaged_object_context_from_events(&state, &events).is_none());
@@ -52091,6 +52098,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         }];
         assert!(damaged_object_context_from_events(&state, &events).is_none());
     }
@@ -79023,6 +79031,7 @@ mod resolution_progress_contract_tests {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             });
             let branch = AbilityDefinition::new(
                 AbilityKind::Spell,
@@ -83096,6 +83105,7 @@ mod saturating_amount_tests {
             is_combat: false,
             excess,
             source_incarnation: None,
+            target_incarnation: None,
         }
     }
 

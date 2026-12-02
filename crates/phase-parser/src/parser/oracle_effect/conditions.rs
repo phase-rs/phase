@@ -7106,6 +7106,7 @@ pub(super) fn try_parse_generic_instead_clause(
     kind: AbilityKind,
     ctx: &mut ParseContext,
     parent_target_available: bool,
+    body_pronoun_override: Option<TargetFilter>,
 ) -> InsteadLowering {
     // Forward form: "If <cond>, [body] instead." — split on the leading "If, "
     // and strip a trailing/leading "instead" from the body.
@@ -7116,6 +7117,7 @@ pub(super) fn try_parse_generic_instead_clause(
             kind,
             ctx,
             parent_target_available,
+            body_pronoun_override,
             order,
         );
     }
@@ -7132,6 +7134,7 @@ pub(super) fn try_parse_generic_instead_clause(
             kind,
             ctx,
             parent_target_available,
+            body_pronoun_override,
             InsteadClauseOrder::Inverted,
         );
     }
@@ -7285,6 +7288,7 @@ fn build_instead_def(
     kind: AbilityKind,
     ctx: &mut ParseContext,
     parent_target_available: bool,
+    body_pronoun_override: Option<TargetFilter>,
     order: InsteadClauseOrder,
 ) -> InsteadLowering {
     // CR 608.2c: An additional-cost-paid "instead" fold ("if it/this spell was
@@ -7325,12 +7329,25 @@ fn build_instead_def(
         };
     };
 
-    let instead_def = super::parse_child_ability_with_parent_target(
-        &effect_text,
-        kind,
-        parent_target_available,
-        ctx,
-    );
+    // CR 201.5 + CR 608.2c: Keep `ctx` untouched for `lower_instead_condition`
+    // above so condition pronouns still read the trigger's referent, and scope
+    // any self-antecedent override strictly to the replacement body parse.
+    let instead_def = match body_pronoun_override {
+        Some(antecedent) => ctx.with_object_pronoun_ref(antecedent, |body_ctx| {
+            super::parse_child_ability_with_parent_target(
+                &effect_text,
+                kind,
+                parent_target_available,
+                body_ctx,
+            )
+        }),
+        None => super::parse_child_ability_with_parent_target(
+            &effect_text,
+            kind,
+            parent_target_available,
+            ctx,
+        ),
+    };
     let mut result = super::instead_override_definition(
         instead_def,
         AbilityCondition::ConditionInstead {
@@ -18580,6 +18597,7 @@ mod tests {
             AbilityKind::Spell,
             &mut ParseContext::default(),
             false,
+            None,
         ) else {
             panic!("instead clause must lower to a conditional branch");
         };
@@ -18595,6 +18613,143 @@ mod tests {
             inner.as_ref(),
             AbilityCondition::Or { conditions } if conditions.len() == 2
         ));
+    }
+
+    /// CR 201.5 + CR 608.2c: `body_pronoun_override` applies strictly to the
+    /// replacement body so condition pronouns still read the untouched enclosing
+    /// trigger context, and `ctx` is restored after the call.
+    ///
+    /// Primary case grounded verbatim on **The Destined Black Mage** (FIC):
+    /// `"If you have a full party, it deals 3 damage to each opponent instead."`
+    ///
+    /// Second helper probe: no printed card simultaneously pairs a `TriggeringSource`
+    /// condition-side `"it"` pronoun (as in **Electrostatic Bolt**'s `"If it's an
+    /// artifact creature, ..."`) with a `SelfRef` `DamageEachPlayer` instead-override
+    /// body (as in **The Destined Black Mage**). We exercise the helper directly on
+    /// that minimal composition to verify `lower_instead_condition` still reads the
+    /// untouched enclosing trigger context (`ObjectScope::EventSource`) while the
+    /// override body obeys `body_pronoun_override`.
+    #[test]
+    fn try_parse_generic_instead_clause_scopes_body_pronoun_override_without_touching_condition() {
+        use crate::types::ability::{DamageSource, PlayerFilter};
+
+        let mut ctx = ParseContext {
+            in_trigger: true,
+            object_pronoun_ref: Some(TargetFilter::TriggeringSource),
+            ..ParseContext::default()
+        };
+
+        // (1) Printed card verbatim sentence — The Destined Black Mage (FIC).
+        let black_mage_clause =
+            "If you have a full party, it deals 3 damage to each opponent instead.";
+        let InsteadLowering::Branch(bm_overridden) = try_parse_generic_instead_clause(
+            black_mage_clause,
+            AbilityKind::Spell,
+            &mut ctx,
+            false,
+            Some(TargetFilter::SelfRef),
+        ) else {
+            panic!("The Destined Black Mage instead clause must lower to a branch");
+        };
+        assert_eq!(
+            ctx.object_pronoun_ref,
+            Some(TargetFilter::TriggeringSource),
+            "with_object_pronoun_ref must restore enclosing ctx.object_pronoun_ref"
+        );
+        assert!(
+            matches!(
+                bm_overridden.condition.as_ref(),
+                Some(AbilityCondition::ConditionInstead { .. })
+            ),
+            "expected ConditionInstead for full party, got {:?}",
+            bm_overridden.condition
+        );
+        assert!(
+            matches!(
+                bm_overridden.effect.as_ref(),
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    player_filter: PlayerFilter::Opponent,
+                    damage_source: None,
+                }
+            ),
+            "The Destined Black Mage override with Some(SelfRef) must bind 'it' to self (damage_source: None), got {:?}",
+            bm_overridden.effect
+        );
+
+        // Paired control on The Destined Black Mage's verbatim sentence: with
+        // `body_pronoun_override: None`, the exact same enclosing SpellCast ctx binds
+        // "it" in the override body to `TriggeringSource`.
+        let InsteadLowering::Branch(bm_unoverridden) = try_parse_generic_instead_clause(
+            black_mage_clause,
+            AbilityKind::Spell,
+            &mut ctx,
+            false,
+            None,
+        ) else {
+            panic!("control instead clause must lower to a branch");
+        };
+        assert!(
+            matches!(
+                bm_unoverridden.effect.as_ref(),
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    player_filter: PlayerFilter::Opponent,
+                    damage_source: Some(DamageSource::TriggeringSource),
+                }
+            ),
+            "control with None override must bind 'it' to TriggeringSource, got {:?}",
+            bm_unoverridden.effect
+        );
+
+        // (2) Direct helper probe combining condition-side "it" (cf. Electrostatic Bolt)
+        // with SelfRef DamageEachPlayer body override (cf. The Destined Black Mage) to
+        // verify condition lowering reads the untouched enclosing TriggeringSource context.
+        let probe_clause = "If it's a Saga spell, it deals 3 damage to each opponent instead.";
+        let InsteadLowering::Branch(probe_overridden) = try_parse_generic_instead_clause(
+            probe_clause,
+            AbilityKind::Spell,
+            &mut ctx,
+            false,
+            Some(TargetFilter::SelfRef),
+        ) else {
+            panic!("helper probe with body_pronoun_override must lower to a branch");
+        };
+        assert_eq!(
+            ctx.object_pronoun_ref,
+            Some(TargetFilter::TriggeringSource),
+            "with_object_pronoun_ref must restore enclosing ctx.object_pronoun_ref"
+        );
+        let Some(AbilityCondition::ConditionInstead { inner }) =
+            probe_overridden.condition.as_ref()
+        else {
+            panic!(
+                "expected ConditionInstead, got {:?}",
+                probe_overridden.condition
+            );
+        };
+        assert!(
+            matches!(
+                inner.as_ref(),
+                AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::EventSource,
+                    ..
+                }
+            ),
+            "lower_instead_condition must read untouched enclosing trigger context, got {inner:?}"
+        );
+        assert!(
+            matches!(
+                probe_overridden.effect.as_ref(),
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    player_filter: PlayerFilter::Opponent,
+                    damage_source: None,
+                }
+            ),
+            "override body with Some(SelfRef) must bind 'it' to self (damage_source: None), got {:?}",
+            probe_overridden.effect
+        );
     }
 
     /// L02 BB-FU4 narrowing fence (CR 601.2a + CR 707.10): the copy-correct
@@ -20084,6 +20239,7 @@ fn its_a_subtype_spell_in_a_cast_trigger_binds_the_event_spell() {
     let Effect::DamageEachPlayer {
         amount,
         player_filter,
+        ..
     } = &*printed_rider.effect
     else {
         panic!("expected DamageEachPlayer, got {:?}", printed_rider.effect);

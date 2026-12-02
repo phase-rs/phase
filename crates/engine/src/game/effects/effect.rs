@@ -2870,6 +2870,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: Some(source_epoch),
+            target_incarnation: None,
         });
 
         let static_def = StaticDefinition::continuous()
@@ -3845,6 +3846,7 @@ mod tests {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: Some(source_epoch),
+                target_incarnation: None,
             });
             if blink_recipient {
                 let mut zone_events = Vec::new();
