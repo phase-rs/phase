@@ -149,6 +149,7 @@ mod game_over_clears_pending_resolution_choice;
 mod general_marhault_stale_trigger;
 mod giggling_skitterspike_issue_890;
 mod gimbal_gremlin_prodigy;
+mod glaring_spotlight_mixed_broadcast_split;
 mod goaded_creature_under_pacifism_visible;
 mod gorbag_assault_suit_when_you_do;
 mod graveyard_permission_announcement;

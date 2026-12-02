@@ -686,16 +686,46 @@ fn bind_transient_effect(
     }) {
         if let Some(affected) = static_def.affected.clone() {
             if affected.names_enumerable_population() {
+                // CR 611.2c: a broadcast definition mixing bare evasion with
+                // characteristic/keyword grants (Glaring Spotlight: "Creatures
+                // you control gain hexproof until end of turn and can't be
+                // blocked this turn"; 2013-01-24 ruling: later creatures "won't
+                // have hexproof but they can't be blocked that turn") determines
+                // the two object sets independently. Only the evasion half keeps
+                // its filter intact for the live layer re-read; the remainder
+                // re-enters `bind_transient_effect` for resolution-time binding.
+                // Mirrors the rule/characteristic partition in the
+                // `is_live_object_rule_effect` branch below. A pure-evasion
+                // definition leaves `rest` empty and behaves as before.
+                let (live, rest): (Vec<_>, Vec<_>) = modifications.into_iter().partition(|m| {
+                    matches!(
+                        m,
+                        ContinuousModification::AddStaticMode {
+                            mode: crate::types::statics::StaticMode::CantBeBlocked,
+                        }
+                    )
+                });
                 install_transient(
                     state,
                     end_permission,
                     ability,
                     duration.clone(),
                     affected,
-                    modifications,
+                    live,
                     static_def.condition.clone(),
                     bound_actor,
                 );
+                if !rest.is_empty() {
+                    bind_transient_effect(
+                        state,
+                        ability,
+                        static_def,
+                        target_filter,
+                        duration,
+                        end_permission,
+                        rest,
+                    );
+                }
                 return;
             }
         }
