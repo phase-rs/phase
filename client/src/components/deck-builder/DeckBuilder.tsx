@@ -15,6 +15,7 @@ import type { DeckEntry } from "../../services/deckParser";
 import type { DeckCardTarget } from "./deckGrouping";
 import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
+import { SupplementaryDeckEditor } from "./SupplementaryDeckEditor";
 import { StatsPanel } from "./StatsPanel";
 import type { GameFormat } from "../../adapter/types";
 import { CommanderPanel } from "./CommanderPanel";
@@ -96,6 +97,8 @@ export function DeckBuilder({
     handleSearchTrigger,
     handleAddCard,
     handleRemoveCard,
+    handleAddSupplementary,
+    handleRemoveSupplementary,
     handleIncrementCard,
     canIncrement,
     handleMoveCard,
@@ -511,6 +514,11 @@ export function DeckBuilder({
                     ))}
                   </div>
                 )}
+                <SupplementaryDeckEditor
+                  deck={deck}
+                  onAdd={handleAddSupplementary}
+                  onRemove={handleRemoveSupplementary}
+                />
                 <div className="min-h-0 flex-1 overflow-hidden">
                   {deckView === "list" ? (
                     <div className="thin-scrollbar h-full overflow-y-auto px-3 pt-3 pb-16">

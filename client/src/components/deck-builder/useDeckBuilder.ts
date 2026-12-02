@@ -61,6 +61,8 @@ import {
   type DeckCopyLimit,
 } from "../../services/engineRuntime";
 
+export type SupplementarySection = keyof Pick<ParsedDeck, "attraction_deck" | "contraption_deck" | "sticker_sheets">;
+
 const PRECON_PREFIX = "[Pre-built] ";
 
 /** "saved-then-changed": the write committed, but the editor changed while it was pending, so it no longer holds what was written. */
@@ -430,6 +432,17 @@ export function useDeckBuilder({
 
     setDeck((prev) => ({ ...prev, main: addOneCopy(prev.main, card.name) }));
   }, [cacheCards, markDirty]);
+
+  const handleAddSupplementary = useCallback((section: SupplementarySection, name: string) => {
+    markDirty();
+    setDeck((prev) => ({ ...prev, [section]: [...(prev[section] ?? []), name] }));
+  }, [markDirty]);
+
+  const handleRemoveSupplementary = useCallback((section: SupplementarySection, index: number) => {
+    if (deck[section]?.[index] === undefined) return;
+    markDirty();
+    setDeck((prev) => ({ ...prev, [section]: prev[section]?.filter((_, i) => i !== index) }));
+  }, [deck, markDirty]);
 
   const handleRemoveCard = useCallback(
     (entry: DeckEntry, section: "main" | "sideboard") => {
@@ -1117,6 +1130,8 @@ export function useDeckBuilder({
     handleSearchTrigger,
     handleAddCard,
     handleRemoveCard,
+    handleAddSupplementary,
+    handleRemoveSupplementary,
     handleIncrementCard,
     canIncrement,
     handleMoveCard,

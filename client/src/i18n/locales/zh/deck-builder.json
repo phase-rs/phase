@@ -269,6 +269,15 @@
     "saveMine": "保存我的版本",
     "title": "套牌已在别处更改"
   },
+  "supplementary": {
+    "title": "辅助套牌",
+    "section": "分区",
+    "attraction_deck": "景点",
+    "contraption_deck": "机巧",
+    "sticker_sheets": "贴纸页",
+    "chooseEntry": "选择条目",
+    "add": "添加"
+  },
   "search": {
     "addSet": "添加",
     "addSetPlaceholder": "添加系列代码…",

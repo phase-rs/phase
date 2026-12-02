@@ -1,4 +1,4 @@
-import { deckEntryKey, type DeckEntry } from "../../../services/deckParser";
+import { deckEntryKey, type DeckEntry, type ParsedDeck } from "../../../services/deckParser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -9,6 +9,8 @@ import type { GameFormat } from "../../../adapter/types";
 import { getSharedAdapter } from "../../../adapter/wasm-adapter";
 import { loadPreconDeckMap } from "../../../hooks/useDecks";
 import { canonicalizeSavedDeckNames } from "../../../services/deckMigrations";
+import * as engineRuntime from "../../../services/engineRuntime";
+import { buildLocalSearchCard } from "../../../services/scryfall";
 import { resolveCommander } from "../../../services/commanderResolution";
 import { useIsMobile } from "../../../hooks/useIsMobile";
 import {
@@ -947,6 +949,155 @@ describe("DeckBuilder", () => {
         localStorage.getItem(STORAGE_KEY_PREFIX + "Planechase Deck") ?? "{}",
       );
       expect(persisted.planar_deck).toEqual(["The Aether Flues", "Spatial Merging"]);
+    });
+  });
+
+  describe("supplementary deck editor", () => {
+    const ordinary = { main: [{ name: "Island", count: 1 }], sideboard: [{ name: "Forest", count: 2 }] };
+    const seed = (name: string, registration: Partial<ParsedDeck> = {}) =>
+      localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({ ...ordinary, ...registration }));
+    const stored = (name: string): ParsedDeck => JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + name)!);
+    const catalogue = (...names: string[]) => ({
+      total: names.length,
+      cards: names.map((name) => buildLocalSearchCard({ name, cmc: 0, colorIdentity: [], legalities: {} })),
+    });
+    const builder = (name: string) => <DeckBuilder
+      format="Standard" onFormatChange={vi.fn()} initialDeckName={name}
+      searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+      onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()}
+    />;
+    type User = ReturnType<typeof userEvent.setup>;
+    const open = async (user: User, name: string) => {
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue(name));
+      await user.click(screen.getByRole("button", { name: "Supplementary decks" }));
+    };
+    const section = () => screen.getByRole("combobox", { name: "Section" });
+    const add = () => screen.getByRole("button", { name: "Add" });
+    const choose = async (user: User, name: string) => {
+      const option = await screen.findByRole("option", { name });
+      await user.selectOptions(screen.getByRole("combobox", { name: "Choose an entry" }), option);
+      await user.click(add());
+    };
+    const save = async (user: User) => {
+      await user.click(screen.getByRole("button", { name: /^(Save|Saved ✓)$/ }));
+    };
+
+    afterEach(() => vi.mocked(engineRuntime.searchCards).mockRestore());
+
+    it("edits all three sections in Standard, guards the dirty draft, saves and reopens four sheets", async () => {
+      const user = userEvent.setup();
+      seed("Standard deck");
+      const lookup = vi.spyOn(engineRuntime, "searchCards").mockImplementation(async ({ type }) =>
+        type === "Attraction" ? catalogue("Clown Extruder") : catalogue("Arms Depot"));
+      const view = render(builder("Standard deck"));
+      expect(lookup).not.toHaveBeenCalled();
+      await open(user, "Standard deck");
+      await choose(user, "Clown Extruder");
+      await user.click(screen.getByRole("button", { name: /Menu/ }));
+      expect(await screen.findByRole("button", { name: "Discard" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.selectOptions(section(), "contraption_deck");
+      expect(add()).toBeDisabled();
+      await choose(user, "Arms Depot");
+      await user.selectOptions(section(), "sticker_sheets");
+      const sheets = ["Playable Delusionary Hydra", "Notorious Sliver War", "Demonic Tourist Laser", "Night Brushwagg Ringmaster"];
+      for (const sheet of sheets) await choose(user, sheet);
+      expect(lookup.mock.calls).toEqual([[{ type: "Attraction" }], [{ type: "Contraption" }]]);
+      await save(user);
+      await waitFor(() => expect(stored("Standard deck")).toMatchObject({
+        ...ordinary, attraction_deck: ["Clown Extruder"], contraption_deck: ["Arms Depot"], sticker_sheets: sheets,
+      }));
+      view.unmount();
+      render(builder("Standard deck"));
+      await open(user, "Standard deck");
+      expect(screen.getByRole("button", { name: "Remove one Clown Extruder" })).toBeEnabled();
+      await user.selectOptions(section(), "contraption_deck");
+      expect(screen.getByRole("button", { name: "Remove one Arms Depot" })).toBeEnabled();
+      await user.selectOptions(section(), "sticker_sheets");
+      expect(within(screen.getByRole("list", { name: "Sticker sheets" })).getAllByRole("listitem")).toHaveLength(4);
+      expect(screen.getByRole("button", { name: "Remove one Night Brushwagg Ringmaster" })).toBeEnabled();
+    });
+
+    it("removes the selected imported occurrence even when its catalogue fails, then refills an empty section", async () => {
+      const user = userEvent.setup();
+      seed("Imported", {
+        attraction_deck: ["Clown Extruder", "Balloon Stand", "Clown Extruder", "Unknown attraction"],
+        contraption_deck: ["Arms Depot"],
+      });
+      const lookup = vi.spyOn(engineRuntime, "searchCards").mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(catalogue()).mockResolvedValue(catalogue("Clown Extruder"));
+      render(builder("Imported"));
+      await open(user, "Imported");
+      await screen.findByText("Search failed");
+      expect(add()).toBeDisabled();
+      const duplicates = screen.getAllByRole("button", { name: "Remove one Clown Extruder" });
+      expect(duplicates).toHaveLength(2);
+      await user.click(duplicates[1]);
+      await user.click(screen.getByRole("button", { name: "Remove one Unknown attraction" }));
+      await save(user);
+      await waitFor(() => expect(stored("Imported")).toMatchObject({
+        attraction_deck: ["Clown Extruder", "Balloon Stand"], contraption_deck: ["Arms Depot"],
+      }));
+      await user.click(screen.getByRole("button", { name: "Remove one Clown Extruder" }));
+      await user.click(screen.getByRole("button", { name: "Remove one Balloon Stand" }));
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      await user.selectOptions(section(), "contraption_deck");
+      expect(lookup).toHaveBeenCalledWith({ type: "Contraption" });
+      expect(add()).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Remove one Arms Depot" })).toBeEnabled();
+      await user.selectOptions(section(), "attraction_deck");
+      await choose(user, "Clown Extruder");
+      await save(user);
+      await waitFor(() => expect(stored("Imported").attraction_deck).toEqual(["Clown Extruder"]));
+    });
+
+    it("ignores a late subtype result and offers the entire active catalogue on the mobile stack", async () => {
+      const user = userEvent.setup();
+      vi.mocked(useIsMobile).mockReturnValue(true);
+      seed("Mobile", { attraction_deck: ["Balloon Stand"], sticker_sheets: ["Notorious Sliver War"] });
+      let release!: (result: ReturnType<typeof catalogue>) => void;
+      const lookup = vi.spyOn(engineRuntime, "searchCards")
+        .mockReturnValueOnce(new Promise((resolve) => { release = resolve; }))
+        .mockResolvedValueOnce({ ...catalogue("Accessories to Murder"), total: 2 })
+        .mockResolvedValueOnce(catalogue("Accessories to Murder", "Arms Depot"));
+      render(builder("Mobile"));
+      await user.click(screen.getByRole("tab", { name: /deck/i }));
+      await user.click(screen.getByRole("button", { name: "Stack view" }));
+      await open(user, "Mobile");
+      expect(screen.getByRole("button", { name: "Remove one Balloon Stand" })).toBeEnabled();
+      await user.selectOptions(section(), "contraption_deck");
+      await screen.findByRole("option", { name: "Arms Depot" });
+      await act(async () => release(catalogue("Clown Extruder")));
+      expect(screen.queryByRole("option", { name: "Clown Extruder" })).not.toBeInTheDocument();
+      await choose(user, "Arms Depot");
+      expect(lookup.mock.calls).toEqual([[{ type: "Attraction" }], [{ type: "Contraption" }], [{ type: "Contraption", limit: 2 }]]);
+      await save(user);
+      await waitFor(() => expect(stored("Mobile")).toMatchObject({
+        attraction_deck: ["Balloon Stand"], contraption_deck: ["Arms Depot"], sticker_sheets: ["Notorious Sliver War"],
+      }));
+    });
+
+    it("shows the newly loaded deck during a pending lookup and edits it only on Add", async () => {
+      const user = userEvent.setup();
+      seed("First", { attraction_deck: ["Balloon Stand"] });
+      seed("Legacy");
+      let release!: (result: ReturnType<typeof catalogue>) => void;
+      vi.spyOn(engineRuntime, "searchCards").mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+      const view = render(builder("First"));
+      await open(user, "First");
+      expect(screen.getByRole("button", { name: "Remove one Balloon Stand" })).toBeEnabled();
+      view.rerender(builder("Legacy"));
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue("Legacy"));
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      await act(async () => release(catalogue("Clown Extruder")));
+      await screen.findByRole("option", { name: "Clown Extruder" });
+      expect(add()).toBeDisabled();
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      expect(stored("Legacy")).toEqual(ordinary);
+      await choose(user, "Clown Extruder");
+      await save(user);
+      await waitFor(() => expect(stored("Legacy").attraction_deck).toEqual(["Clown Extruder"]));
+      expect(stored("First").attraction_deck).toEqual(["Balloon Stand"]);
     });
   });
 
