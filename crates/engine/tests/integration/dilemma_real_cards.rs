@@ -1,7 +1,11 @@
-//! Whole-card witnesses for "face a dilemma" using printed cards from the
-//! curated card database
-//! (`add_real_card`): a random modal trigger's dilemma observers are placed above the
-//! whole original trigger batch (CR 603.3b).
+//! Real-card engine witnesses for "face a dilemma". `face_a_dilemma` covers
+//! ordinary casts, activations, triggers, and stack copies. Here a random
+//! modal trigger's dilemma observers are placed above the whole original
+//! trigger batch (CR 603.3b).
+//!
+//! These witnesses do not establish whole-card support: the six dilemma
+//! observers remain marked unsupported until casting a fresh modal card copy
+//! announces modes (CR 707.12 + CR 601.2b).
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -393,19 +397,15 @@ fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
     );
 }
 
-/// The printed "face a dilemma" class: nine cards. Captain Benjamin Sisko, The
-/// Caretaker and Jett Reno, Problem Solver are reported unsupported, each
-/// through its typed confirmed-misparse row (`other`): Sisko's activated
-/// ability and The Caretaker's resolution-cast never offer a prototype card's
-/// alternative mana value (CR 718.3a + CR 702.160a). Jett's condition itself
-/// parses correctly, but the quantity reads trigger-time power instead of her
-/// last-known power after she leaves the battlefield (CR 608.2h). The other six
-/// printed cards have no coverage gap; Tell Me What You See's `condition_wrong`
-/// row was deleted with the draw-allowance fix. Paired reach-guard: Palantir of
-/// Orthanc, a separate marked card in the same database, still reports its own
-/// `wrong_object` gap, so the gap query reaches marked faces.
+/// All nine printed "face a dilemma" cards report `Misparse:other`. The six
+/// observers miss the dilemma when a fresh modal card copy is cast without
+/// announcing modes (CR 707.12 + CR 601.2b). Captain Benjamin Sisko's activated
+/// ability and The Caretaker's resolution cast miss the prototype option
+/// (CR 718.3a + CR 702.160a). Jett Reno, Problem Solver reads trigger-time
+/// power instead of last-known power after she leaves (CR 608.2h). Palantír
+/// of Orthanc and Grizzly Bears control for a different marker and no gap.
 #[test]
-fn only_sisko_the_caretaker_jett_reno_and_palantir_of_the_dilemma_class_report_a_gap() {
+fn all_nine_dilemma_class_cards_report_a_gap() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
     let gaps_of = |name: &str| {
         card_face_gaps(
@@ -419,36 +419,23 @@ fn only_sisko_the_caretaker_jett_reno_and_palantir_of_the_dilemma_class_report_a
         vec!["Misparse:wrong_object".to_string()],
         "reach-guard: a marked face reports its typed gap"
     );
-    assert_eq!(
-        gaps_of("Captain Benjamin Sisko"),
-        vec!["Misparse:other".to_string()],
-        "Sisko is unsupported through the prototype-admission gap"
-    );
-    assert_eq!(
-        gaps_of("The Caretaker"),
-        vec!["Misparse:other".to_string()],
-        "The Caretaker is unsupported through the prototype free-cast election gap \
-         (CR 702.160a, CR 718.3a)"
-    );
-    assert_eq!(
-        gaps_of("Jett Reno, Problem Solver"),
-        vec!["Misparse:other".to_string()],
-        "Jett Reno is unsupported: the power condition parses, but the quantity \
-         reads trigger-time power instead of last-known power after she leaves \
-         the battlefield (CR 608.2h)"
-    );
+    assert!(gaps_of("Grizzly Bears").is_empty(), "unmarked control");
+
     for name in [
-        "Seven of Nine",
-        "Tell Me What You See",
+        "Captain Benjamin Sisko",
+        "The Caretaker",
+        "Jett Reno, Problem Solver",
         "Elim Garak, Simple Tailor",
         "Gabriel Lorca, Mirror Menace",
         "Melkotian Adjudicator",
         "Obsidian Order Operative",
+        "Seven of Nine",
+        "Tell Me What You See",
     ] {
-        assert!(
-            gaps_of(name).is_empty(),
-            "{name} stays supported: {:?}",
-            gaps_of(name)
+        assert_eq!(
+            gaps_of(name),
+            vec!["Misparse:other".to_string()],
+            "{name} reports its typed gap"
         );
     }
 }

@@ -8,10 +8,15 @@
 //! One dilemma is faced per mode-choice announcement, not per mode. The trigger
 //! event happens as the modes are announced (CR 603.2); the per-turn history is
 //! written once the announcement reaches the stack (CR 601.2i + CR 733.1: an
-//! undone announcement records nothing). Copies (CR 707.10, CR 700.2g) face
-//! no dilemma (a copy copies the chosen modes and chooses none, CR 700.2g). Ruling
-//! 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
-//! random", so a nonempty random draw faces one dilemma.
+//! undone announcement records nothing). A stack copy inherits the chosen
+//! modes and faces no dilemma (CR 707.10 + CR 700.2g). Ruling 2025-06-06
+//! (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at random",
+//! so a nonempty random draw faces one dilemma.
+//!
+//! These tests exercise the engine paths for ordinary casts, activations,
+//! triggers, and stack copies. The six dilemma observers remain marked
+//! unsupported until casting a fresh modal card copy announces modes
+//! (CR 707.12 + CR 601.2b).
 //!
 //! Every named card below is the printed card, added from the curated card
 //! database through `add_real_card`; its printed cost is paid with basic lands.
@@ -499,7 +504,7 @@ fn the_mode_chooser_faces_the_dilemma_not_the_caster() {
     assert_eq!(dilemmas(&runner, P1), 1);
 }
 
-/// R9 — CR 707.10 + CR 700.2g: a copy copies the modes and faces no dilemma.
+/// R9 — CR 707.10 + CR 700.2g: a stack copy inherits the modes and faces no dilemma.
 #[test]
 fn a_copy_faces_no_dilemma() {
     let Some(db) = shared_card_db() else { return };
@@ -867,9 +872,8 @@ fn random_modes_face_a_dilemma() {
 }
 
 /// R21 — Tell Me What You See: "Whenever you face a dilemma, you may return
-/// this enchantment to its owner's hand." Only the dilemma observer is
-/// witnessed here; the face is otherwise claimed, since its causative draw
-/// now checks the draw allowance and its `condition_wrong` row was deleted.
+/// this enchantment to its owner's hand." This row witnesses the bounce after
+/// an ordinary cast's mode choice, not fresh modal card-copy casting.
 #[test]
 fn tell_me_what_you_see_may_return_to_hand() {
     let Some(db) = shared_card_db() else { return };
@@ -3464,8 +3468,8 @@ fn the_narrated_dilemma_names_the_mode_chooser() {
     assert_one_upkeep_delayed_trigger(&runner, P0);
 }
 
-/// N12 — CR 707.10 + CR 700.2g: a copy copies the modes and faces no dilemma,
-/// so the copy adds no line.
+/// N12 — CR 707.10 + CR 700.2g: a stack copy inherits the modes, faces no
+/// dilemma, and adds no line.
 #[test]
 fn a_copy_narrates_no_dilemma() {
     let Some(db) = shared_card_db() else { return };

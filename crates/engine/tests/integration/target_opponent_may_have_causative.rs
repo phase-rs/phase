@@ -12,7 +12,7 @@
 //! Gearhulk; Palantír of Orthanc; Terrapact Intimidator; Risk Factor. Tell Me
 //! What You See, the sixth member, lives in `tell_me_what_you_see_etb.rs`; its
 //! causative draw now checks the controller's draw allowance (CR 121.2b + CR
-//! 121.3a), so its `condition_wrong` row is gone and the face is claimed.
+//! 121.3a), but its separate dilemma observer still has a confirmed misparse.
 //! Printed costs are made payable by adding basic lands; the other hand and
 //! library cards are textless builder fillers.
 //!
@@ -2297,9 +2297,10 @@ fn minn_illusion_death_puts_only_from_the_controllers_hand() {
 /// I's positive-only sacrifice picker still stalls on a concession exactly as
 /// on main (it is pinned by
 /// positive_only_braids_sacrifice_pickers_are_outside_departure_decline), so
-/// this row is not a claim about chapter I. Tell Me What You See also
-/// sits here: its draw-allowance defect is fixed, so its `condition_wrong` row
-/// was deleted with that change.
+/// this row is not a claim about chapter I. Tell Me What You See's
+/// `condition_wrong` row was removed with the draw-allowance fix. It and the
+/// other five dilemma observers carry `other` for the fresh modal card-copy
+/// announcement gap (CR 707.12 + CR 601.2b).
 #[test]
 fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
@@ -2319,6 +2320,32 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
             "palantír of orthanc",
             "Palantír of Orthanc",
             MisparseClass::WrongObject,
+        ),
+        (
+            "elim garak, simple tailor",
+            "Elim Garak, Simple Tailor",
+            MisparseClass::Other,
+        ),
+        (
+            "gabriel lorca, mirror menace",
+            "Gabriel Lorca, Mirror Menace",
+            MisparseClass::Other,
+        ),
+        (
+            "melkotian adjudicator",
+            "Melkotian Adjudicator",
+            MisparseClass::Other,
+        ),
+        (
+            "obsidian order operative",
+            "Obsidian Order Operative",
+            MisparseClass::Other,
+        ),
+        ("seven of nine", "Seven of Nine", MisparseClass::Other),
+        (
+            "tell me what you see",
+            "Tell Me What You See",
+            MisparseClass::Other,
         ),
     ] {
         assert_eq!(registry.class_of(key), Some(class), "registry row {key}");
@@ -2342,7 +2369,6 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
         "Combustible Gearhulk",
         "Terrapact Intimidator",
         "Risk Factor",
-        "Tell Me What You See",
     ] {
         let face = db
             .get_face_by_name(name)
