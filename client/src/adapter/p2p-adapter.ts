@@ -3188,9 +3188,14 @@ export class P2PHostAdapter implements EngineAdapter {
         const rosterSize = 1 + (formatConfigForInit.horde_ruleset?.co_horde_decks?.length ?? 0);
         const hordeSeat = hordeAnchorSeat(this.pregameSeatState.seats, rosterSize);
         if (hordeSeat <= 0) {
+          // Actionable, mirroring the WS path's `HordeSeatsNotAi`: a
+          // full-human room cannot gain seats, so the message names both
+          // outs — convert seats or re-host.
+          const seats = rosterSize === 1 ? "seat" : "seats";
           throw new AdapterError(
             "P2P_ERROR",
-            `Cannot start Horde game: no run of ${rosterSize} contiguous AI seats for the Horde roster`,
+            `Cannot start Horde game: no run of ${rosterSize} contiguous AI ${seats} for the Horde roster — ` +
+              `the Horde cannot take a human seat. Switch ${rosterSize} ${seats} to AI, or re-host with an extra seat kept as AI`,
             false,
           );
         }

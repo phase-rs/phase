@@ -1,0 +1,275 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+const testPreparationEpoch = { current: 0, invalidate() { this.current += 1; } };
+
+// Same WebStorage shadowing workaround as HostSetup.test.tsx.
+const localStorageItems = vi.hoisted(() => {
+  const items = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        items.set(key, value);
+      },
+      removeItem: (key: string) => {
+        items.delete(key);
+      },
+      clear: () => {
+        items.clear();
+      },
+      key: (index: number) => [...items.keys()][index] ?? null,
+      get length() {
+        return items.size;
+      },
+    },
+  });
+  return items;
+});
+
+vi.mock("../../../adapter/wasm-adapter", () => ({
+  getHostAdapter: () => ({}),
+}));
+
+vi.mock("../../../services/engineRuntime", async () => ({
+  ...(await vi.importActual<typeof import("../../../services/engineRuntime")>("../../../services/engineRuntime")),
+  bestOfThreeCeilingForFormat: vi.fn(async () => "Bo1"),
+  deckSupplyForFormat: vi.fn(async () => "PlayerBuilt"),
+}));
+
+const catalogState = vi.hoisted(() => ({ candidates: [] as unknown[] }));
+vi.mock("../../../services/aiDeckCatalog", async () => ({
+  ...(await vi.importActual<typeof import("../../../services/aiDeckCatalog")>("../../../services/aiDeckCatalog")),
+  useAiDeckCatalog: () => ({ candidates: catalogState.candidates, allCandidates: catalogState.candidates, loading: false, error: null }),
+}));
+
+import { HostSetup } from "../HostSetup";
+import * as serverDirectory from "../../../services/serverDirectory";
+import type { AiDeckCandidate } from "../../../services/aiDeckCatalog";
+import { FORMAT_DEFAULTS, useMultiplayerStore } from "../../../stores/multiplayerStore";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
+import { suppliedAiDeckChoice } from "../../../services/pileSource";
+import { LOBBY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../../adapter/ws-adapter";
+import { DEFAULT_MULTIPLAYER_SERVER_URL } from "../../../config/multiplayerServer";
+import { refuseRealWebSockets } from "../../../test/helpers/refusingWebSocket";
+
+function candidate(
+  id: string,
+  overrides: Partial<AiDeckCandidate> = {},
+): AiDeckCandidate {
+  return {
+    id,
+    name: id,
+    source: { type: "precon", deckId: id, code: "TST" },
+    deck: { main: [{ name: `${id} Card`, count: 60 }], sideboard: [] },
+    coveragePct: 100,
+    archetype: null,
+    bracket: null,
+    declaredBracket: null,
+    comboDeclaration: { kind: "undeclared" },
+    ...overrides,
+  };
+}
+
+function renderHostSetup(onHost = vi.fn().mockResolvedValue(false)) {
+  render(<HostSetup preparationEpoch={testPreparationEpoch} onHost={onHost} onBack={vi.fn()} connectionMode="server" onConnectionModeChange={vi.fn()} />);
+  return onHost;
+}
+
+async function selectHorde(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Format" }));
+  await user.click(screen.getByRole("option", { name: "Horde" }));
+}
+
+describe("HostSetup — Horde seat reservation", () => {
+  beforeEach(() => {
+    refuseRealWebSockets();
+    vi.spyOn(serverDirectory, "refreshServerDirectory").mockResolvedValue(undefined);
+    vi.spyOn(useMultiplayerStore.getState(), "ensureSubscriptionSocket").mockResolvedValue(null);
+    localStorageItems.clear();
+    usePreferencesStore.setState({ artChain: [], artOverrides: {}, cedhMode: false });
+    catalogState.candidates = [candidate("Alpha"), candidate("Bravo")];
+    usePreferencesStore.getState().setAiArchetypeFilter("Any");
+    usePreferencesStore.getState().setAiCoverageFloor(50);
+    usePreferencesStore.getState().setAiBracketFilter([]);
+    useMultiplayerStore.setState({
+      displayName: "",
+      formatConfig: null,
+      lastHostConfig: null,
+      userLobbySources: [],
+      sourceStatus: new Map([[DEFAULT_MULTIPLAYER_SERVER_URL, {
+        state: "open", playerCount: 0,
+        serverInfo: {
+          version: "test", buildCommit: "test", mode: "Full",
+          protocolVersion: PROTOCOL_VERSION, lobbyProtocolVersion: LOBBY_PROTOCOL_VERSION,
+        },
+      }]]),
+      directorySources: [],
+      disabledDirectorySources: [],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("reserves the last seat as the AI Horde with a locked badge", async () => {
+    const user = userEvent.setup();
+    renderHostSetup();
+    await selectHorde(user);
+
+    // The 2-seat default is host + Horde: no Human/AI toggle anywhere (the
+    // only other seat is the reserved Horde), the badge names it, and the
+    // hint says the seat count includes the Horde deck.
+    expect(screen.queryByRole("button", { name: "Human" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AI" })).not.toBeInTheDocument();
+    // The format trigger label plus the one Horde badge (both render "Horde" in a span).
+    expect(screen.getAllByText("Horde", { selector: "span" })).toHaveLength(2);
+    // The seat count is labeled as including the Horde, so a host cannot
+    // read "2 seats" as "me plus my friend".
+    expect(screen.getByText("Players (including Horde)")).toBeInTheDocument();
+    expect(screen.getByText("Seat count includes the self-piloting Horde deck (AI).")).toBeInTheDocument();
+    expect(screen.getByText("Reserved seats play the Horde deck (AI) and cannot be changed to human.")).toBeInTheDocument();
+    // The Horde seat submits the supplied placeholder, so it gets no deck picker.
+    expect(screen.queryByRole("button", { name: "Deck" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the reservation on the last seat as the count grows for co-op", async () => {
+    const user = userEvent.setup();
+    renderHostSetup();
+    await selectHorde(user);
+
+    await user.click(screen.getByRole("button", { name: "3" }));
+
+    // Seat 1 is the Horde; seat 2 stays a human seat the partner joins.
+    expect(screen.getByRole("button", { name: "Human" })).toBeInTheDocument();
+    expect(screen.getAllByText("Horde", { selector: "span" })).toHaveLength(2);
+  });
+
+  it("submits the Horde seat with the supplied placeholder deck", async () => {
+    const user = userEvent.setup();
+    const onHost = renderHostSetup();
+    await selectHorde(user);
+
+    await user.click(screen.getByRole("button", { name: "3" }));
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+
+    expect(onHost).toHaveBeenCalledTimes(1);
+    const { aiSeats, formatConfig } = onHost.mock.calls[0][0];
+    expect(formatConfig).toMatchObject({ format: "Horde", max_players: 3 });
+    expect(aiSeats).toEqual([
+      expect.objectContaining({
+        seatIndex: 1,
+        difficulty: "Medium",
+        deck: suppliedAiDeckChoice().choice,
+      }),
+    ]);
+  });
+
+  it("keeps the placeholder on the Horde when an AI survivor is added later", async () => {
+    const user = userEvent.setup();
+    const onHost = renderHostSetup();
+    await selectHorde(user);
+
+    // Seat 2 becomes an AI survivor ally; seat 1 stays the reserved Horde.
+    // The engine anchors the Horde on the LOWEST AI run, so the placeholder
+    // must ride seat 1 — a reservation at the end would let this survivor
+    // steal the designation and strand the Horde seat on an empty library.
+    await user.click(screen.getByRole("button", { name: "3" }));
+    await user.click(screen.getByRole("button", { name: "Human" }));
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+
+    expect(onHost).toHaveBeenCalledTimes(1);
+    const { aiSeats } = onHost.mock.calls[0][0];
+    expect(aiSeats).toHaveLength(2);
+    const horde = aiSeats.find((seat: { seatIndex: number }) => seat.seatIndex === 1);
+    const survivor = aiSeats.find((seat: { seatIndex: number }) => seat.seatIndex === 2);
+    expect(horde.deck).toEqual(suppliedAiDeckChoice().choice);
+    expect(survivor.deck.type).toBe("DeckList");
+    expect(survivor.deck.data.main_deck.length).toBeGreaterThan(0);
+  });
+
+  it("hosts with an empty AI catalog — the Horde seat needs no catalog deck", async () => {
+    const user = userEvent.setup();
+    // No survivor-compatible saved deck: the catalog scan comes back empty.
+    catalogState.candidates = [];
+    const onHost = renderHostSetup();
+    await selectHorde(user);
+
+    // The catalog gate must not block: the only AI seat submits the
+    // placeholder, and the draw must not crash over the empty catalog.
+    expect(screen.getByRole("button", { name: "Host Game" })).not.toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+
+    expect(onHost).toHaveBeenCalledTimes(1);
+    const { aiSeats } = onHost.mock.calls[0][0];
+    expect(aiSeats).toEqual([
+      expect.objectContaining({ seatIndex: 1, deck: suppliedAiDeckChoice().choice }),
+    ]);
+  });
+
+  it("bumps a Two Towers table to three seats and reserves both Horde seats", async () => {
+    const user = userEvent.setup();
+    const hordeRuleset = FORMAT_DEFAULTS.Horde.horde_ruleset;
+    if (!hordeRuleset) throw new Error("Horde default must carry a ruleset");
+    useMultiplayerStore.setState({
+      lastHostConfig: {
+        format: "Horde",
+        formatConfig: {
+          ...FORMAT_DEFAULTS.Horde,
+          horde_ruleset: { ...hordeRuleset, co_horde_decks: ["SarumanHorde"] },
+        },
+        savedCustomFormatId: null,
+        // A stale 2-seat count cannot hold the 2-seat roster plus a survivor.
+        playerCount: 2,
+        matchType: "Bo1",
+        loopDetection: { type: "Off" },
+        isPublic: true,
+        startWhenFull: true,
+        ranked: false,
+        aiSeats: [],
+      },
+    });
+    const onHost = renderHostSetup();
+
+    // Mounted at 3 seats with both non-host seats reserved for the Horde
+    // (format trigger label plus two badges).
+    expect(screen.queryByRole("button", { name: "Human" })).not.toBeInTheDocument();
+    expect(screen.getAllByText("Horde", { selector: "span" })).toHaveLength(3);
+
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+    expect(onHost).toHaveBeenCalledTimes(1);
+    const { aiSeats, formatConfig } = onHost.mock.calls[0][0];
+    expect(formatConfig).toMatchObject({ format: "Horde", max_players: 3 });
+    expect(aiSeats.map((seat: { seatIndex: number }) => seat.seatIndex)).toEqual([1, 2]);
+  });
+
+  it("coerces a remembered cEDH difficulty off the Horde seat", async () => {
+    const user = userEvent.setup();
+    useMultiplayerStore.setState({
+      lastHostConfig: {
+        format: "Horde",
+        formatConfig: FORMAT_DEFAULTS.Horde,
+        savedCustomFormatId: null,
+        playerCount: 2,
+        matchType: "Bo1",
+        loopDetection: { type: "Off" },
+        isPublic: true,
+        startWhenFull: true,
+        ranked: false,
+        aiSeats: [{ seatIndex: 1, difficulty: "CEDH", deckName: null }],
+      },
+    });
+    const onHost = renderHostSetup();
+
+    // A cEDH tag on the Horde seat would make the server's bracket gate
+    // refuse the placeholder every start, so the reservation coerces it.
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+    expect(onHost).toHaveBeenCalledTimes(1);
+    const { aiSeats } = onHost.mock.calls[0][0];
+    expect(aiSeats).toEqual([expect.objectContaining({ seatIndex: 1, difficulty: "Medium" })]);
+  });
+});

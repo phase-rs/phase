@@ -5224,9 +5224,10 @@ impl FormatConfig {
             // ruleset and only fall back to this if a Horde config were built
             // without one. Kept at the community base so that fallback is sane.
             starting_life: 100,
-            // 1 survivor + the Horde seat, up to 4 survivors + the Horde.
+            // 1 survivor + the Horde seat, up to 5 survivors + the Horde
+            // (4 survivors for a two-Horde deck like LOTR Two Towers).
             min_players: 2,
-            max_players: 5,
+            max_players: 6,
             deck_size,
             singleton,
             command_zone: true,
@@ -7127,7 +7128,7 @@ mod tests {
             100
         );
         assert_eq!(config.min_players, 2);
-        assert_eq!(config.max_players, 5);
+        assert_eq!(config.max_players, 6);
         assert!(config.command_zone);
         assert!(!config.team_based);
         assert!(!config.uses_commander);

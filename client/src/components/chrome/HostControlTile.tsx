@@ -85,6 +85,7 @@ function SeatRow({
   hideDeckPicker,
   mutate,
   assign,
+  isHordeSeat,
 }: {
   slot: PlayerSlot;
   minPlayers: number;
@@ -96,6 +97,8 @@ function SeatRow({
   hideDeckPicker: boolean;
   mutate: (mutation: SeatMutation) => void;
   assign: (assignments: AiAssignment[]) => void;
+  /** True when Start would designate this seat as the self-piloting Horde. */
+  isHordeSeat: boolean;
 }) {
   const { t } = useTranslation(["common", "menu"]);
   const isOpen = slot.kind.type === "WaitingHuman";
@@ -119,6 +122,11 @@ function SeatRow({
           {teamLabel && (
             <span className="rounded border border-white/10 px-1.5 py-0.5 text-[0.65rem] font-medium text-slate-400">
               {teamLabel}
+            </span>
+          )}
+          {isHordeSeat && (
+            <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[0.65rem] font-semibold text-amber-300">
+              {t("hostControl.hordeSeat")}
             </span>
           )}
           <span className={`text-xs font-medium ${seatColor(slot.kind)}`}>
@@ -384,6 +392,40 @@ export function HostControlTile() {
   const waitingSeats = playerSlots.filter((slot) => slot.kind.type === "WaitingHuman");
   const occupiedSeats = playerSlots.length - waitingSeats.length;
   const canEditSeats = hostingStatus === "waiting";
+  // Horde Magic: the roster (primary + one seat per co-Horde deck) must sit
+  // on one contiguous run of AI seats — the same rule as server-core's
+  // `horde_anchor` and the P2P path's `hordeAnchorSeat`, which both refuse
+  // to start a table with no such run rather than reassigning a human seat.
+  // The host form reserves those seats, but a Discord-seeded room, an older
+  // client, or flipping a Horde seat back to human can still land here, so
+  // warn instead of letting Start fail unexplained.
+  const hordeRosterSize =
+    hostSession?.formatConfig.format === "Horde"
+      ? 1 + (hostSession.formatConfig.horde_ruleset?.co_horde_decks?.length ?? 0)
+      : 0;
+  // The seats Start would designate as the Horde under the live layout: the
+  // lowest AI run covering the roster, or empty when there is none. Doubles
+  // as the no-run warning's predicate and as the per-row Horde badge, so the
+  // occupied Horde seats read as taken rather than as filler AI.
+  const hordeSeatIds: ReadonlySet<number> = (() => {
+    if (hordeRosterSize === 0) return new Set<number>();
+    const anchor = playerSlots.findIndex((_, s) =>
+      Array.from(
+        { length: hordeRosterSize },
+        (_, o) => playerSlots[s + o]?.kind.type === "Ai",
+      ).every(Boolean),
+    );
+    if (anchor < 0) return new Set<number>();
+    // The predicate above verified every offset holds an AI seat, so each
+    // maps to a real player id.
+    const ids = new Set<number>();
+    for (let o = 0; o < hordeRosterSize; o += 1) {
+      const slot = playerSlots[anchor + o];
+      if (slot) ids.add(slot.playerId);
+    }
+    return ids;
+  })();
+  const hordeHasAiRun = hordeRosterSize === 0 || hordeSeatIds.size > 0;
   // Live room with open seats → glow the panel to advertise it's waiting for the
   // table to fill. Drops the moment the room is full (or while still connecting).
   const awaitingPlayers = hostingStatus === "waiting" && waitingSeats.length > 0;
@@ -619,6 +661,7 @@ export function HostControlTile() {
                 hideDeckPicker={suppliedFormat}
                 mutate={mutate}
                 assign={assignAi}
+                isHordeSeat={hordeSeatIds.has(slot.playerId)}
               />
             ))}
           </div>
@@ -634,6 +677,14 @@ export function HostControlTile() {
                 className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200"
               >
                 {t("menu:randomPool.emptyWarning", { total: deckChoices.length })}
+              </div>
+            )}
+            {hordeRosterSize > 0 && !hordeHasAiRun && (
+              <div
+                role="status"
+                className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200"
+              >
+                {t("hostControl.hordeNeedsAiSeat")}
               </div>
             )}
             <div className="flex flex-wrap gap-2">

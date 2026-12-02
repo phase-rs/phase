@@ -513,10 +513,22 @@ impl std::fmt::Display for StartGameError {
             StartGameError::HordeSeatsNotAi {
                 horde_seat_count,
                 player_count,
-            } => write!(
-                f,
-                "Horde needs {horde_seat_count} contiguous AI seats and this {player_count}-player table has no such run; the Horde roster cannot take a human seat"
-            ),
+            } => {
+                // Actionable: a full-human room cannot be repaired in place
+                // (seats can only be removed, never added), so the message
+                // names both outs — convert seats or re-host.
+                let seats = if *horde_seat_count == 1 {
+                    "seat"
+                } else {
+                    "seats"
+                };
+                write!(
+                    f,
+                    "Horde needs {horde_seat_count} contiguous AI {seats} and this {player_count}-player table has no such run; \
+                     the Horde roster cannot take a human seat. Switch {horde_seat_count} {seats} to AI, \
+                     or re-host with an extra seat kept as AI",
+                )
+            }
         }
     }
 }
@@ -8194,6 +8206,179 @@ mod tests {
             "split layout must be rejected, got: {result:?}",
         );
         assert!(!session.game_started);
+    }
+
+    /// The reported 2-human Horde co-op failure: a single-Horde table whose
+    /// seats are ALL human has no AI run for the 1-seat roster, so
+    /// `start_game` rejects it instead of loading the challenge library
+    /// onto a human seat. The multiplayer host flow must therefore reserve
+    /// an AI seat for the Horde — the server never reassigns one.
+    #[test]
+    fn horde_all_human_table_is_rejected_at_start() {
+        let db = Arc::new(CardDatabase::default());
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                2,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("2-player Horde room creates");
+        let (_token1, _) = join_game(&mut mgr, &code, make_deck(), None).unwrap();
+
+        let mut session = mgr.try_session(&code).unwrap();
+        assert!(session.ai_seats.is_empty());
+        let result = session.start_game(&db);
+        assert!(
+            matches!(
+                result,
+                Err(StartGameError::HordeSeatsNotAi {
+                    horde_seat_count: 1,
+                    player_count: 2,
+                })
+            ),
+            "all-human layout must be rejected, got: {result:?}",
+        );
+        assert!(!session.game_started);
+    }
+
+    /// The repaired layout for the report above: two human survivors plus
+    /// one AI seat starts, anchors the Horde on the AI seat, and loads the
+    /// challenge library there (replacing the placeholder the AI seat
+    /// submitted) while the humans stay the survivor team.
+    #[test]
+    fn horde_two_humans_plus_ai_horde_starts() {
+        use engine::game::decks::cyberman_horde::{
+            CYBERMAN_HORDE_NONTOKEN_CARDS, CYBERMAN_HORDE_TOKENS,
+        };
+
+        let mut names = vec!["Forest".to_string(), "Mountain".to_string()];
+        names.extend(
+            CYBERMAN_HORDE_NONTOKEN_CARDS
+                .iter()
+                .map(|(_, name)| name.to_string()),
+        );
+        let db = db_with_names(&names);
+        let data = name_deck("Forest", 40);
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                None,
+                "Host".to_string(),
+                None,
+                3,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("3-player Horde room creates");
+        join_game_with_name(
+            &mut mgr,
+            &code,
+            crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+            Some(DeckChoice::DeckList(Box::new(data.clone()))),
+            "Guest".to_string(),
+        )
+        .unwrap();
+        // Seat 2 becomes the AI Horde through the seat reducer, the way the
+        // pregame lobby assigns it.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Forest", 40)),
+        );
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session
+            .start_game(&db)
+            .expect("two survivors plus an AI Horde starts");
+        assert!(session.game_started);
+        assert_eq!(
+            session.state.format_config.archenemy_player,
+            Some(PlayerId(2))
+        );
+        let expected_library: usize = CYBERMAN_HORDE_NONTOKEN_CARDS
+            .iter()
+            .map(|(count, _)| *count as usize)
+            .sum::<usize>()
+            + CYBERMAN_HORDE_TOKENS
+                .iter()
+                .map(|(count, _)| *count as usize)
+                .sum::<usize>();
+        let horde_library = session
+            .state
+            .players
+            .iter()
+            .find(|p| p.id == PlayerId(2))
+            .expect("Horde seat exists")
+            .library
+            .len();
+        assert_eq!(
+            horde_library, expected_library,
+            "the Horde seat plays the injected challenge library, not the submitted placeholder"
+        );
+    }
+
+    /// The Horde ceiling is 6 seats: five survivors plus the Horde starts,
+    /// anchoring the roster on the lone AI seat.
+    #[test]
+    fn horde_six_seat_table_starts() {
+        use engine::game::decks::cyberman_horde::CYBERMAN_HORDE_NONTOKEN_CARDS;
+
+        let mut names = vec!["Forest".to_string(), "Mountain".to_string()];
+        names.extend(
+            CYBERMAN_HORDE_NONTOKEN_CARDS
+                .iter()
+                .map(|(_, name)| name.to_string()),
+        );
+        let db = db_with_names(&names);
+        let data = name_deck("Forest", 40);
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                None,
+                "Host".to_string(),
+                None,
+                6,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("6-player Horde room creates");
+        for guest in 1..5 {
+            join_game_with_name(
+                &mut mgr,
+                &code,
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                Some(DeckChoice::DeckList(Box::new(data.clone()))),
+                format!("Guest{guest}"),
+            )
+            .unwrap();
+        }
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(5, list_choice("Forest", 40)),
+        );
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session
+            .start_game(&db)
+            .expect("five survivors plus an AI Horde starts");
+        assert!(session.game_started);
+        assert_eq!(
+            session.state.format_config.archenemy_player,
+            Some(PlayerId(5))
+        );
     }
 
     /// R2-#4: the Horde anchor is the lowest seat starting a full-AI run

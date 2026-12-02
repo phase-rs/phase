@@ -124,6 +124,7 @@
     "passwordPlaceholder": "牌局密码",
     "playerSeats": "牌手座位",
     "players": "牌手",
+    "hordePlayers": "牌手（包括部落）",
     "ranked": "排名",
     "roomName": "房间名称",
     "roomNameDefaultPlaceholder": "{{name}} 的牌桌",
@@ -140,6 +141,9 @@
     "startingLife": "起始生命",
     "useCustomFormat": "使用",
     "waitingForPlayer": "等待牌手",
+    "hordePlayersHint": "座位数量包括自动运行的部落套牌（AI）。",
+    "hordeSeat": "部落",
+    "hordeSeatHint": "预留座位使用部落套牌（AI），不能更改为人类。",
     "youHost": "你（房主）",
     "poolBracketConflict": "所选 {{selected}} 套牌在当前过滤器下均不可用，因此随机对手将从全部 {{total}} 套牌中选择。"
   },

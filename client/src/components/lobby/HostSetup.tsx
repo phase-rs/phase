@@ -199,6 +199,20 @@ const CEDH_SEAT_PROBLEM_KEYS = {
   PinnedDeckNotCedh: "menu:aiOpponent.cedhToggle.hint",
 } as const satisfies Record<CedhSeatProblem, string>;
 
+/**
+ * Horde Magic: seats the Horde roster needs inside the room's seat count —
+ * the primary plus one seat per co-Horde deck (the LOTR two-Horde pairing),
+ * read off the LIVE ruleset so a remembered Two Towers config reserves two.
+ * Zero for non-Horde formats. Both transports refuse to start a Horde table
+ * with no contiguous AI run covering these seats (`horde_anchor` on the
+ * server, `hordeAnchorSeat` on P2P), so the seat panel reserves exactly this
+ * many of the first seats after the host as the AI Horde.
+ */
+function hordeRosterSeatCount(config: FormatConfig): number {
+  if (config.format !== "Horde") return 0;
+  return 1 + (config.horde_ruleset?.co_horde_decks?.length ?? 0);
+}
+
 /** Uppercase field label + optional hint wrapper (mirrors the design mockup's
  *  Host-setup `Field`). Pure presentation. */
 function Field({
@@ -495,8 +509,15 @@ export function HostSetup({
   );
   const [formatConfig, setLocalFormatConfig] =
     useState<FormatConfig>(initialFormatConfig);
+  // Horde: one survivor plus the roster (a remembered count from an older
+  // client, or a Two Towers config inherited from single-player, can sit
+  // below it — the picker floor below holds it from then on).
+  const initialMinPlayers =
+    initialFormatConfig.format === "Horde"
+      ? Math.max(initialFormatConfig.min_players, hordeRosterSeatCount(initialFormatConfig) + 1)
+      : initialFormatConfig.min_players;
   const [playerCount, setPlayerCount] = useState(
-    seedPlayers ?? Math.min(remembered?.playerCount ?? initialFormatConfig.min_players, seatCeiling),
+    seedPlayers ?? Math.min(Math.max(remembered?.playerCount ?? initialMinPlayers, initialMinPlayers), seatCeiling),
   );
   const [matchType, setMatchType] = useState<MatchType>(remembered?.matchType ?? "Bo1");
   // CR 732.2a: combo (infinite-loop) detector opt-in, chosen at match creation and
@@ -574,10 +595,48 @@ export function HostSetup({
   // players, and an all-AI table would never register the requested code.
   const aiSeatsSupported =
     seed === undefined && !formatConfig.team_based && !isPlanechaseFamilyFormat(formatConfig.format);
-  const effectiveAiSeats = aiSeatsSupported ? aiSeats : [];
+  // Horde Magic: seats 1..roster are the self-piloting Horde and must be AI
+  // — both transports refuse a table with no AI run covering the roster, and
+  // seats cannot be added once the room opens, so a hosted room is born with
+  // them reserved rather than letting the host build an all-human table that
+  // Start then refuses. The reservation sits on the LOWEST seats because the
+  // engine anchors the Horde on the lowest AI run covering the roster: seats
+  // reserved at the end would let a host-toggled AI survivor below them steal
+  // the designation, stranding a reserved seat on its discarded placeholder
+  // as a survivor with an empty library. Seat 0 is always the human host, so
+  // the anchor always lands on this run. Derived (not state) so a seat the
+  // host toggles, a count change, and a remembered config all land on the
+  // same reservation; the panel locks the toggle on these seats. A remembered
+  // cEDH difficulty cannot survive here: the server's bracket gate validates
+  // the seat's submitted deck, and the Horde seat submits a placeholder the
+  // engine discards — a cEDH tag on it would refuse every start.
+  const hordeRosterSize = aiSeatsSupported ? hordeRosterSeatCount(formatConfig) : 0;
+  const hordeReservedSeat = (seatIndex: number) =>
+    hordeRosterSize > 0 && seatIndex >= 1 && seatIndex <= hordeRosterSize;
+  const effectiveAiSeats: AiSeatConfig[] = (() => {
+    if (!aiSeatsSupported) return [];
+    if (hordeRosterSize === 0) return aiSeats;
+    const reserved: AiSeatConfig[] = [];
+    for (let seatIndex = 1; seatIndex <= hordeRosterSize; seatIndex += 1) {
+      const existing = aiSeats.find((s) => s.seatIndex === seatIndex);
+      reserved.push(
+        existing?.difficulty === CEDH_DIFFICULTY
+          ? { ...existing, difficulty: "Medium" }
+          : (existing ?? { seatIndex, difficulty: "Medium", deckName: null, deckId: AI_DECK_RANDOM }),
+      );
+    }
+    return [...reserved, ...aiSeats.filter((s) => s.seatIndex < 1 || s.seatIndex > hordeRosterSize)];
+  })();
+  // AI seats that draw a catalog deck at submit. Horde-reserved seats submit
+  // the supplied placeholder (the engine discards it and injects the
+  // challenge library), so they skip the catalog gate, the cEDH seat check,
+  // and the Random draw — a host with no survivor-compatible saved deck can
+  // still host, and an empty catalog never blocks or crashes the submit.
+  const catalogAiSeats =
+    hordeRosterSize === 0 ? effectiveAiSeats : effectiveAiSeats.filter((s) => !hordeReservedSeat(s.seatIndex));
   // A remembered config can carry a CEDH seat; the table is then cEDH and its
   // Random pool is restricted to bracket 5 (Commander formats only).
-  const hostCedh = effectiveAiSeats.some((s) => s.difficulty === CEDH_DIFFICULTY);
+  const hostCedh = catalogAiSeats.some((s) => s.difficulty === CEDH_DIFFICULTY);
   // Same layering as game start (`pickAiSeatDecks`): bracket with catalog
   // fallback, then the folder/deck curation (falling back when it matches
   // nothing), then the archetype + coverage soft preferences (falling back to
@@ -645,10 +704,10 @@ export function HostSetup({
   // an empty bracket-5 pool, or a seat pinned to a non-bracket-5 deck) would be
   // refused by the engine's bracket gate, so block hosting.
   const cedhSeatProblemForHost: CedhSeatProblem | null =
-    effectiveAiSeats.length > 0 && !suppliesDeck && !aiDeckCatalog.loading
+    catalogAiSeats.length > 0 && !suppliesDeck && !aiDeckCatalog.loading
       ? cedhSeatProblem({
           catalog: aiDeckCatalog.candidates,
-          requestedDeckIds: effectiveAiSeats.map((s) => s.deckId ?? AI_DECK_RANDOM),
+          requestedDeckIds: catalogAiSeats.map((s) => s.deckId ?? AI_DECK_RANDOM),
           bracketFilter: aiBracketFilter,
           cedhMode: hostCedh,
           selectedFormat: formatConfig.format,
@@ -671,6 +730,13 @@ export function HostSetup({
   const maxPlayers = isP2P
     ? Math.min(formatConfig.max_players, P2P_MAX_PEERS)
     : formatConfig.max_players;
+  // Horde: the seat count holds one survivor plus the roster. Read off the
+  // live ruleset (not the reservation, which a Discord seed disables) — the
+  // seats are needed whether or not this form may staff them with AI.
+  const minSeatCount =
+    formatConfig.format === "Horde"
+      ? Math.max(formatConfig.min_players, hordeRosterSeatCount(formatConfig) + 1)
+      : formatConfig.min_players;
   const accentTone = isP2P ? "cyan" : "emerald";
   /** Apply a freshly-resolved format config. Shared by the built-in picker and
    *  the saved-custom-format picker so both reset the same dependent state. */
@@ -684,7 +750,12 @@ export function HostSetup({
     setSavedCustomFormatId(savedId);
     // Let multi-seat formats start at their own minimum (e.g. Commander's
     // min is 2, so it still defaults to a duel but users can bump up to 4).
-    const newCount = config.min_players;
+    // Horde starts at one survivor plus the roster — a smaller table could
+    // never seat both.
+    const newCount =
+      format === "Horde"
+        ? Math.max(config.min_players, hordeRosterSeatCount(config) + 1)
+        : config.min_players;
     setPlayerCount(newCount);
     setCompatibilityPlayerCount(newCount);
     if (newCount !== 2) {
@@ -867,11 +938,16 @@ export function HostSetup({
   /** Each AI seat paired with a concrete catalog decklist: Random seats are drawn
    *  from the single-player pool preferences, pinned seats keep their pick. The
    *  seat's `deckId` stays the user's selection (Random remains Random) so the
-   *  all-AI local start can still apply its own Random draw and cEDH fail-fast. */
+   *  all-AI local start can still apply its own Random draw and cEDH fail-fast.
+   *  Horde-reserved seats submit the supplied placeholder instead — the engine
+   *  discards it and injects the challenge library at load — so they stay out
+   *  of the catalog draw (which has nothing Horde-tagged to offer and would
+   *  hand back `undefined` over an empty catalog). */
   const resolveCatalogAiSeats = async (): Promise<AiSeatConfig[]> => {
     const snapshot = captureSubmissionArtPreferences();
     const ordered = [...effectiveAiSeats].sort((a, b) => a.seatIndex - b.seatIndex);
-    const requestedDeckIds = ordered.map((seat) => seat.deckId ?? AI_DECK_RANDOM);
+    const catalogOrdered = ordered.filter((seat) => !hordeReservedSeat(seat.seatIndex));
+    const requestedDeckIds = catalogOrdered.map((seat) => seat.deckId ?? AI_DECK_RANDOM);
     const picks = pickAiSeatDecks({
       catalog: aiDeckCatalog.candidates,
       requestedDeckIds,
@@ -882,14 +958,20 @@ export function HostSetup({
       selectedFormat: formatConfig.format,
       poolSelection: aiPoolSelection,
     });
-    return Promise.all(ordered.map(async (seat, i) => ({
-      ...seat,
-      deckId: requestedDeckIds[i],
-      deck: {
-        type: "DeckList" as const,
-        data: await submitCandidateSeatDeck(picks[i], snapshot),
-      },
-    })));
+    const submittedBySeat = new Map<number, AiSeatConfig>();
+    await Promise.all(catalogOrdered.map(async (seat, i) => {
+      submittedBySeat.set(seat.seatIndex, {
+        ...seat,
+        deckId: requestedDeckIds[i],
+        deck: {
+          type: "DeckList" as const,
+          data: await submitCandidateSeatDeck(picks[i], snapshot),
+        },
+      });
+    }));
+    return ordered.map(
+      (seat) => submittedBySeat.get(seat.seatIndex) ?? { ...seat, deck: suppliedAiDeckChoice().choice },
+    );
   };
 
   const handleHost = async () => {
@@ -1069,7 +1151,7 @@ export function HostSetup({
     || isSubmitting
     || isResolvingFormat
     || hostingStatus !== "idle"
-    || (effectiveAiSeats.length > 0
+    || (catalogAiSeats.length > 0
       && !suppliesDeck
       && (aiDeckCatalog.loading || aiDeckCatalog.candidates.length === 0))
     || cedhSeatProblemForHost !== null
@@ -1198,12 +1280,15 @@ export function HostSetup({
             {/* Player count — hidden for fixed-seat formats like Standard
                 (min==max==2). `maxPlayers` already clamps to the P2P mesh
                 ceiling so the picker never offers an unhostable seat. */}
-            {formatConfig.min_players !== maxPlayers && (
-              <Field label={t("hostSetup.players")}>
+            {minSeatCount !== maxPlayers && (
+              <Field
+                label={t(formatConfig.format === "Horde" ? "hostSetup.hordePlayers" : "hostSetup.players")}
+                hint={formatConfig.format === "Horde" ? t("hostSetup.hordePlayersHint") : undefined}
+              >
                 <div className={segWrap}>
                   {Array.from(
-                    { length: maxPlayers - formatConfig.min_players + 1 },
-                    (_, i) => formatConfig.min_players + i,
+                    { length: maxPlayers - minSeatCount + 1 },
+                    (_, i) => minSeatCount + i,
                   ).map((count) => (
                     <button type="button" key={count} onClick={() => handlePlayerCountChange(count)} className={seg(playerCount === count)}>
                       {count}
@@ -1508,6 +1593,13 @@ export function HostSetup({
                 {/* Seats 1..playerCount-1 */}
                 {Array.from({ length: playerCount - 1 }, (_, i) => i + 1).map((seatIndex) => {
                   const aiSeat = effectiveAiSeats.find((s) => s.seatIndex === seatIndex);
+                  // Horde Magic: a reserved Horde seat is always AI — its toggle
+                  // is a fixed badge, its deck picker is hidden (the seat
+                  // submits the supplied placeholder the engine discards), and
+                  // cEDH is not offered (the server's bracket gate would refuse
+                  // the placeholder). Difficulty still applies: it drives the
+                  // Horde's combat decisions.
+                  const hordeSeat = hordeReservedSeat(seatIndex);
                   return (
                     <div key={seatIndex} className="flex flex-col gap-2 rounded-[12px] border border-hairline bg-black/20 px-3 py-2">
                       <div className="flex items-center gap-2.5">
@@ -1515,16 +1607,22 @@ export function HostSetup({
                         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] border border-hairline bg-white/5 text-fg-meta">
                           {aiSeat ? <BotGlyph /> : <HumanGlyph />}
                         </span>
-                        {aiSeatsSupported && (
-                          <button
-                            type="button"
-                            onClick={() => toggleAiSeat(seatIndex)}
-                            className={`shrink-0 whitespace-nowrap rounded-badge px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                              aiSeat ? "bg-amber-500/20 text-amber-300" : "bg-cyan-500/20 text-cyan-300"
-                            }`}
-                          >
-                            {aiSeat ? t("hostSetup.ai") : t("hostSetup.human")}
-                          </button>
+                        {hordeSeat ? (
+                          <span className="shrink-0 whitespace-nowrap rounded-badge bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                            {t("hostSetup.hordeSeat")}
+                          </span>
+                        ) : (
+                          aiSeatsSupported && (
+                            <button
+                              type="button"
+                              onClick={() => toggleAiSeat(seatIndex)}
+                              className={`shrink-0 whitespace-nowrap rounded-badge px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                                aiSeat ? "bg-amber-500/20 text-amber-300" : "bg-cyan-500/20 text-cyan-300"
+                              }`}
+                            >
+                              {aiSeat ? t("hostSetup.ai") : t("hostSetup.human")}
+                            </button>
+                          )
                         )}
                         {aiSeat ? (
                           <MenuSelect
@@ -1536,7 +1634,7 @@ export function HostSetup({
                                 : t("menu:aiDifficulty.label"))
                             }
                             selectedValue={aiSeat.difficulty}
-                            items={difficultyMenuItems}
+                            items={hordeSeat ? difficultyMenuItems.filter((item) => item.value !== CEDH_DIFFICULTY) : difficultyMenuItems}
                             onSelect={(value) => setAiDifficulty(seatIndex, value)}
                             menuLayout="dropdown"
                             wrapperClassName="ml-auto min-w-0"
@@ -1546,7 +1644,7 @@ export function HostSetup({
                           <span className="ml-auto text-[11px] text-fg-meta">{t("hostSetup.waitingForPlayer")}</span>
                         )}
                       </div>
-                      {aiSeat && !suppliesDeck && (
+                      {aiSeat && !suppliesDeck && !hordeSeat && (
                         <AiDeckPicker
                           value={aiSeat.deckId ?? AI_DECK_RANDOM}
                           candidates={aiDeckCatalog.candidates}
@@ -1560,6 +1658,11 @@ export function HostSetup({
                   );
                 })}
               </div>
+              {hordeRosterSize > 0 && (
+                <p role="status" className="mt-3 text-xs text-fg-meta">
+                  {t("hostSetup.hordeSeatHint")}
+                </p>
+              )}
               {cedhSeatProblemForHost !== null && (
                 <p role="status" className="mt-3 text-xs text-amber-300">
                   {t(CEDH_SEAT_PROBLEM_KEYS[cedhSeatProblemForHost])}
@@ -1572,7 +1675,7 @@ export function HostSetup({
               )}
             </div>
           )}
-          {effectiveAiSeats.length > 0 && !suppliesDeck && !aiDeckCatalog.loading && (
+          {catalogAiSeats.length > 0 && !suppliesDeck && !aiDeckCatalog.loading && (
             <div className="surface-card rounded-panel border border-hairline p-4">
               <RandomPoolTree pool="ai" items={poolTreeItems} allItems={poolToggleItems} baseIds={poolBaseIds} />
             </div>

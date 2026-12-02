@@ -920,4 +920,95 @@ describe("HostControlTile", () => {
       expect(selectedLabel(deckSelect("FI"))).toBe("IF");
     });
   });
+
+  describe("Horde AI-run warning", () => {
+    const WARNING =
+      "No AI seat is left for the Horde, so Start will fail. Replace a player with AI, or re-host with an extra seat kept as AI.";
+
+    function renderHordeTile(playerSlots: PlayerSlot[]) {
+      useMultiplayerStore.setState({
+        hostGameCode: "ABCD1",
+        hostingStatus: "waiting",
+        hostSession: {
+          formatConfig: FORMAT_DEFAULTS.Horde,
+          timerSeconds: null,
+          matchType: "Bo1",
+        },
+        playerSlots,
+        serverInfo: null,
+      });
+      render(
+        <MemoryRouter initialEntries={["/multiplayer"]}>
+          <HostControlTile />
+        </MemoryRouter>,
+      );
+    }
+
+    const host: PlayerSlot = { playerId: 0, name: "Host", kind: { type: "HostHuman" } };
+    const guest: PlayerSlot = { playerId: 1, name: "Guest", kind: { type: "JoinedHuman" } };
+    const hordeAi: PlayerSlot = {
+      playerId: 2,
+      name: "AI",
+      kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+    };
+
+    it("warns when an all-human Horde table has no AI run for the roster", () => {
+      renderHordeTile([host, guest]);
+      expect(screen.getByText(WARNING)).toBeInTheDocument();
+      // The header format label is the only "Horde" text; no seat is badged.
+      expect(screen.getAllByText("Horde")).toHaveLength(1);
+    });
+
+    it("stays quiet when an AI seat covers the Horde roster", () => {
+      renderHordeTile([host, guest, hordeAi]);
+      expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+      // Header format label plus the one Horde seat badge.
+      expect(screen.getAllByText("Horde")).toHaveLength(2);
+    });
+
+    it("badges only the AI seats in the anchor run, not AI survivors", () => {
+      const hordeSeat: PlayerSlot = {
+        playerId: 1,
+        name: "HordeAI",
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      };
+      const survivorSeat: PlayerSlot = {
+        playerId: 2,
+        name: "SurvivorAI",
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      };
+      renderHordeTile([host, hordeSeat, survivorSeat]);
+
+      // Single-Horde roster anchors on the lowest AI run: seat 1 is the
+      // Horde, seat 2 an allied survivor. Scope by row: each seat name's
+      // parent row either carries the badge or does not.
+      const hordeRow = screen.getByText("HordeAI").closest("div");
+      const survivorRow = screen.getByText("SurvivorAI").closest("div");
+      expect(hordeRow).not.toBeNull();
+      expect(survivorRow).not.toBeNull();
+      expect(within(hordeRow as HTMLElement).getByText("Horde")).toBeInTheDocument();
+      expect(within(survivorRow as HTMLElement).queryByText("Horde")).not.toBeInTheDocument();
+    });
+
+    it("stays quiet outside Horde games", () => {
+      useMultiplayerStore.setState({
+        hostGameCode: "ABCD1",
+        hostingStatus: "waiting",
+        hostSession: {
+          formatConfig: FORMAT_DEFAULTS.Commander,
+          timerSeconds: null,
+          matchType: "Bo1",
+        },
+        playerSlots: [host, guest],
+        serverInfo: null,
+      });
+      render(
+        <MemoryRouter initialEntries={["/multiplayer"]}>
+          <HostControlTile />
+        </MemoryRouter>,
+      );
+      expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+      expect(screen.queryByText("Horde")).not.toBeInTheDocument();
+    });
+  });
 });
