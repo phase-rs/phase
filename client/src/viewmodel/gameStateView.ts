@@ -60,6 +60,24 @@ export function getOpponentIds(
   return getAllOpponentIds(gameState, playerId).filter((id) => !eliminated.has(id));
 }
 
+/**
+ * Opposing seats whose battlefield the board renders. Live seats, except after a
+ * 1v1 game ends: the engine keeps a two-player loser's permanents on the
+ * battlefield (CR 104.1), so the post-game review shows that seat too. In a
+ * multiplayer game a departed seat's objects are already gone (CR 800.4a), so it
+ * stays hidden, which keeps board focus in line with OpponentHud.
+ */
+export function getBoardOpponentIds(
+  gameState: GameState | null,
+  playerId: PlayerId,
+): PlayerId[] {
+  const isPostGameOneOnOne =
+    gameState?.waiting_for?.type === "GameOver" && isOneOnOne(gameState);
+  return isPostGameOneOnOne
+    ? getAllOpponentIds(gameState, playerId)
+    : getOpponentIds(gameState, playerId);
+}
+
 /** Resolve the opponent tab/board focus, ignoring eliminated seats. */
 export function resolveFocusedOpponent(
   focusedOpponent: PlayerId | null,
@@ -114,7 +132,7 @@ export function getVisibleBoardPlayerIds(
 ): PlayerId[] {
   if (!gameState) return [];
 
-  const opponents = getOpponentIds(gameState, viewerId);
+  const opponents = getBoardOpponentIds(gameState, viewerId);
   if (isOneOnOne(gameState)) {
     return opponents[0] == null ? [viewerId] : [viewerId, opponents[0]];
   }

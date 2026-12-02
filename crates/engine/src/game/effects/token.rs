@@ -2461,6 +2461,46 @@ pub fn apply_resolved_token_creation(
     Ok(())
 }
 
+/// CR 702.73a + CR 604.3: a token that carries the Changeling keyword has the
+/// characteristic-defining "every creature type" ability, exactly like a
+/// printed Changeling. Install the shared CDA into both the live and base
+/// static sets (CR 613.1: the layers reset copies `base_*` over `*`).
+///
+/// Without the CDA the keyword-only fixup (`layers::apply_changeling_keyword_fixup`)
+/// re-expands every creature type AFTER the layer pass, undoing a later
+/// layer-4 type change (Unnatural Selection's "becomes a Bear"). The fixup
+/// already skips objects that carry this CDA, so the token must carry the same
+/// one printed cards synthesize. Idempotent: the two materialization seams
+/// (spec statics, then the keyword merge) may both run.
+fn ensure_changeling_cda(object: &mut GameObject) {
+    if !object
+        .keywords
+        .iter()
+        .any(|keyword| matches!(keyword, Keyword::Changeling))
+    {
+        return;
+    }
+    // Construction-time presence check over the token's own definition sets —
+    // not a rules read: both lists are materialized here and the reset in
+    // CR 613.1 must see the ability on the base list too.
+    let already_present = object
+        .base_static_definitions
+        .iter()
+        .chain(object.static_definitions.iter_all())
+        .any(|definition| {
+            definition.characteristic_defining
+                && definition
+                    .modifications
+                    .contains(&ContinuousModification::AddAllCreatureTypes)
+        });
+    if already_present {
+        return;
+    }
+    let definition = crate::database::synthesis::changeling_cda_definition();
+    Arc::make_mut(&mut object.base_static_definitions).push(definition.clone());
+    object.static_definitions.push(definition);
+}
+
 /// CR 111.1 + CR 113.3d: Installs an ordinary token's body onto `object`.
 ///
 /// Single authority for the ordinary-token body, shared by the resolve path and
@@ -2586,6 +2626,10 @@ pub(crate) fn materialize_token_spec_body(
             }
         }
     }
+    // CR 702.73a + CR 604.3: Changeling is a CDA, not a keyword-only grant —
+    // install it after the spec's own statics (and whether or not it has any),
+    // so a later layer-4 type change is ordered after it.
+    ensure_changeling_cda(object);
 }
 
 /// CR 707.2 + CR 707.5: Installs a copy token's body onto `object`.
@@ -6441,6 +6485,9 @@ fn apply_token_ability_payload(obj: &mut GameObject, materialized: TokenAbilityM
     if obj.token_rules_text.is_none() {
         obj.token_rules_text = materialized.rules_text;
     }
+    // CR 702.73a + CR 604.3: a catalog rules text that grants Changeling
+    // ("… creature token with changeling") is a CDA on the token itself.
+    ensure_changeling_cda(obj);
 }
 
 fn catalog_rules_text_abilities(
@@ -10601,6 +10648,53 @@ mod tests {
             obj.base_static_definitions.len(),
             1,
             "base_static_definitions must mirror live so the layers reset (CR 613.1) preserves it"
+        );
+    }
+
+    /// CR 702.73a + CR 604.3: a token that carries Changeling gets the shared
+    /// "every creature type" CDA in both static sets, and the two
+    /// materialization seams (spec statics, then the keyword merge) cannot
+    /// install it twice.
+    #[test]
+    fn changeling_cda_install_is_idempotent_across_both_static_sets() {
+        let mut state = GameState::new_two_player(42);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Synthetic Changeling Test Object".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let object = state.objects.get_mut(&id).unwrap();
+            object.keywords.push(Keyword::Changeling);
+            object.base_keywords.push(Keyword::Changeling);
+            ensure_changeling_cda(object);
+            ensure_changeling_cda(object);
+        }
+
+        fn cda_count(definitions: &[StaticDefinition]) -> usize {
+            definitions
+                .iter()
+                .filter(|definition| {
+                    definition.characteristic_defining
+                        && definition
+                            .modifications
+                            .contains(&ContinuousModification::AddAllCreatureTypes)
+                })
+                .count()
+        }
+
+        let object = &state.objects[&id];
+        assert_eq!(
+            cda_count(object.base_static_definitions.as_slice()),
+            1,
+            "base_static_definitions must carry exactly one Changeling CDA"
+        );
+        assert_eq!(
+            cda_count(object.static_definitions.as_slice()),
+            1,
+            "live static_definitions must carry exactly one Changeling CDA"
         );
     }
 

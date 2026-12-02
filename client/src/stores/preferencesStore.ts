@@ -152,9 +152,9 @@ export const DEFAULT_MIDDLE_ROW_ORDER: readonly MiddleCell[] = ["lands", "suppor
 /** Table sizes the opponent HUD position is keyed by: 1v1 renders a single pill,
  *  multiplayer a tab strip, so a shared offset wouldn't fit both. */
 export type FlexTableSize = "oneVsOne" | "multiplayer";
-/** A board grid row capped at `min(pct%, pxCap px)` — mirrors today's
- *  `minmax(0,min(12%,100px))` track. The middle (battlefield) row is always
- *  `1fr` and absorbs the remainder, so only the top/bottom bands are stored. */
+/** Pixel caps are reference-viewport lengths: desktop rows paint
+ * `min(pct%, pxCap × screenScale px)`. Percentages remain viewport-relative;
+ * the battlefield's middle `1fr` absorbs the remainder. */
 export interface CappedTrack {
   pct: number;
   pxCap: number;
