@@ -23,12 +23,20 @@
 //! Elspeth Resplendent's -3 ("... onto the battlefield with a shield counter
 //! on it") is the same counter class with a single keep, and is pinned here
 //! too.
+//!
+//! Pacifism (Enchantment — Aura, Scryfall-verified): "Enchant creature" /
+//! "Enchanted creature can't attack or block." The paused-entry regression
+//! keeps a Pacifism-shaped Aura (Enchantment core + Aura subtype +
+//! Enchant(creature) keyword) so the first keep pauses on a CR 303.4f
+//! attachment choice while a second keep is still pending.
 
 use engine::database::mtgjson::AtomicCard;
 use engine::database::synthesis::build_oracle_face;
 use engine::game::coverage::card_face_gaps;
+use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::zones::create_object;
+use engine::types::ability::{TargetFilter, TargetRef, TypedFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
@@ -79,6 +87,183 @@ fn add_library_creature(runner: &mut GameRunner, name: &str) -> ObjectId {
 
 fn counters_of(runner: &GameRunner, id: ObjectId) -> std::collections::HashMap<CounterType, u32> {
     runner.state().objects[&id].counters.clone()
+}
+
+/// Put a Pacifism-shaped Aura card into P0's library: Enchantment core, Aura
+/// subtype, and an Enchant(creature) keyword (the dig_rest_pile recipe).
+/// CR 303.4f: with two legal hosts this Aura's battlefield entry pauses for
+/// an attachment choice.
+fn add_library_aura(runner: &mut GameRunner, name: &str) -> ObjectId {
+    let card_id = CardId(runner.state().next_object_id);
+    let id = create_object(
+        runner.state_mut(),
+        card_id,
+        P0,
+        name.to_string(),
+        Zone::Library,
+    );
+    let obj = runner.state_mut().objects.get_mut(&id).unwrap();
+    obj.card_types.core_types = vec![CoreType::Enchantment];
+    obj.card_types.subtypes = vec!["Aura".to_string()];
+    obj.keywords.push(Keyword::Enchant(TargetFilter::Typed(
+        TypedFilter::creature(),
+    )));
+    id
+}
+
+/// Put a textless sorcery card into P0's library. A nonpermanent in the pile
+/// proves filter integrity on both prompts (it must be unselectable and its
+/// submit rejected twice). Synthetic filler, exempt from the verbatim-Oracle
+/// rule: nearest class is every sorcery, and no printed text is exercised.
+fn add_library_sorcery(runner: &mut GameRunner) -> ObjectId {
+    let card_id = CardId(runner.state().next_object_id);
+    let id = create_object(
+        runner.state_mut(),
+        card_id,
+        P0,
+        "Sorcery Filler".to_string(),
+        Zone::Library,
+    );
+    let obj = runner.state_mut().objects.get_mut(&id).unwrap();
+    obj.card_types.core_types = vec![CoreType::Sorcery];
+    id
+}
+
+/// Shared paused-entry setup: P0 casts printed Wakanda Forever!, keeps the
+/// Pacifism Aura to the battlefield, pauses on the CR 303.4f attachment
+/// choice, and answers it — returning with the second `DigChoice` raised.
+struct PausedAuraSetup {
+    runner: GameRunner,
+    aura: ObjectId,
+    creatures: Vec<ObjectId>,
+    sorcery: ObjectId,
+    sentinel: ObjectId,
+    host_a: ObjectId,
+    host_b: ObjectId,
+}
+
+fn setup_paused_aura_keep() -> PausedAuraSetup {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Two hosts P0 controls — both legal for the kept Aura, so CR 303.4f
+    // forces a genuine attachment choice (a single host would auto-attach
+    // past the seam; zero hosts would strand the Aura per CR 303.4g).
+    let host_a = scenario.add_creature(P0, "Host A", 2, 2).id();
+    let host_b = scenario.add_creature(P0, "Host B", 2, 2).id();
+    let mut builder =
+        scenario.add_spell_to_hand_from_oracle(P0, "Wakanda Forever!", false, WAKANDA_ORACLE);
+    builder.with_mana_cost(wakanda_cost());
+    let spell_id = builder.id();
+    let mut runner = scenario.build();
+
+    // `create_object` appends to the library's back, so the first-added card
+    // is the top: the window is [Pacifism, 4 creatures, sorcery].
+    let aura = add_library_aura(&mut runner, "Pacifism");
+    let mut creatures = Vec::new();
+    for index in 0..4 {
+        creatures.push(add_library_creature(&mut runner, &format!("Look{index}")));
+    }
+    let sorcery = add_library_sorcery(&mut runner);
+    let sentinel = add_library_creature(&mut runner, "Deep Sentinel");
+    add_mana(&mut runner, ManaType::Green, 6);
+
+    let outcome = runner.cast(spell_id).resolve();
+
+    // Stage 1: the first keep prompt over all six window cards.
+    match outcome.final_waiting_for() {
+        WaitingFor::DigChoice {
+            cards,
+            keep_count,
+            kept_destination,
+            up_to,
+            selectable_cards,
+            ..
+        } => {
+            assert_eq!(cards.len(), 6, "reveal the top six cards");
+            assert_eq!(*keep_count, 1);
+            assert!(up_to, "the battlefield keep is optional");
+            assert_eq!(
+                *kept_destination,
+                Some(Zone::Battlefield),
+                "first keep routes to the battlefield"
+            );
+            assert!(
+                !cards.contains(&sentinel),
+                "the sentinel sits below the looked-at window"
+            );
+            assert!(
+                selectable_cards.contains(&aura),
+                "the Aura is selectable for the permanent keep"
+            );
+            assert!(
+                creatures.iter().all(|id| selectable_cards.contains(id)),
+                "every creature is selectable for the permanent keep"
+            );
+            assert!(
+                !selectable_cards.contains(&sorcery),
+                "the sorcery fails the permanent filter on the first prompt"
+            );
+        }
+        other => panic!("expected DigChoice, got {other:?}"),
+    }
+
+    // Hostile: submitting the nonpermanent through the first prompt is
+    // rejected, and the rejection is atomic — the prompt is unchanged.
+    assert!(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![sorcery],
+            })
+            .is_err(),
+        "a sorcery submit through the permanent-filtered prompt must be rejected"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::DigChoice { cards, .. } => {
+            assert_eq!(
+                cards.len(),
+                6,
+                "the rejected submit leaves the first prompt unchanged"
+            );
+        }
+        other => panic!("expected the first DigChoice to survive rejection, got {other:?}"),
+    }
+
+    runner
+        .act(GameAction::SelectCards { cards: vec![aura] })
+        .expect("keeping the Aura must be accepted");
+
+    // Stage 2: CR 303.4f — the kept Aura's entry pauses for an attachment
+    // choice over exactly the two staged hosts.
+    match &runner.state().waiting_for {
+        WaitingFor::ReturnAsAuraTarget { legal_targets, .. } => {
+            assert_eq!(
+                legal_targets.len(),
+                2,
+                "exactly the two staged hosts are legal, got {legal_targets:?}"
+            );
+            assert!(
+                legal_targets.contains(&TargetRef::Object(host_a))
+                    && legal_targets.contains(&TargetRef::Object(host_b)),
+                "both hosts are offered, got {legal_targets:?}"
+            );
+        }
+        other => panic!("expected a CR 303.4f attachment pause, got {other:?}"),
+    }
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(host_a)),
+        })
+        .expect("answering the attachment choice must be accepted");
+
+    PausedAuraSetup {
+        runner,
+        aura,
+        creatures,
+        sorcery,
+        sentinel,
+        host_a,
+        host_b,
+    }
 }
 
 /// CR 701.20a + CR 608.2c + CR 122.6: the full double-keep flow — first keep
@@ -437,5 +622,233 @@ fn wakanda_and_elspeth_report_no_coverage_gaps() {
         card_face_gaps(&elspeth).is_empty(),
         "elspeth gaps: {:?}",
         card_face_gaps(&elspeth)
+    );
+}
+
+/// CR 701.20a + CR 608.2c + CR 303.4f + CR 122.6: the paused-entry
+/// composition — printed Wakanda Forever! cast, Pacifism Aura first keep,
+/// answered CR 303.4f attachment choice, then the parked second keep raised
+/// as a `DigChoice` through the public submit path. THE REGRESSION
+/// ASSERTION is the second prompt: a parked-delivery drop of `second_keep`
+/// (invisible to every prior test, which never pause with a keep pending)
+/// surfaces here as a missing prompt.
+///
+/// CR 303.4a is the N/A contrast: this Aura is PUT onto the battlefield, not
+/// cast, so no spell-target choice exists — only the entering-Aura host
+/// choice (CR 303.4f, a choice, not a target per CR 115.1).
+#[test]
+fn wakanda_forever_paused_aura_keep_preserves_second_keep_and_counter() {
+    let PausedAuraSetup {
+        mut runner,
+        aura,
+        creatures,
+        sorcery,
+        sentinel,
+        host_a,
+        host_b,
+    } = setup_paused_aura_keep();
+    let _ = host_b;
+
+    // Stage 3: the parked second keep is raised as a Hand `DigChoice` over
+    // the five-card remainder, stamped with the first keep (RR3).
+    let remainder = match &runner.state().waiting_for {
+        WaitingFor::DigChoice {
+            cards,
+            keep_count,
+            kept_destination,
+            up_to,
+            selectable_cards,
+            prior_kept,
+            ..
+        } => {
+            assert_eq!(*keep_count, 1);
+            assert!(up_to, "the hand keep is optional");
+            assert_eq!(
+                *kept_destination,
+                Some(Zone::Hand),
+                "second keep routes to hand"
+            );
+            assert_eq!(cards.len(), 5, "the remainder is the five unkept cards");
+            assert!(!cards.contains(&aura), "the first keep left the remainder");
+            assert_eq!(
+                *prior_kept,
+                vec![aura],
+                "the raised prompt carries the kept Aura stamp"
+            );
+            assert!(
+                creatures.iter().all(|id| selectable_cards.contains(id)),
+                "every remainder creature is selectable for the hand keep"
+            );
+            assert!(
+                !selectable_cards.contains(&sorcery),
+                "the sorcery fails the permanent filter on the second prompt"
+            );
+            cards.clone()
+        }
+        other => panic!("expected second DigChoice, got {other:?}"),
+    };
+
+    // Hostile: submitting the nonpermanent through the SECOND prompt is
+    // rejected, and the rejection is atomic.
+    assert!(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![sorcery],
+            })
+            .is_err(),
+        "a sorcery submit through the second prompt must be rejected"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::DigChoice { cards, .. } => {
+            assert_eq!(
+                cards.len(),
+                5,
+                "the rejected submit leaves the second prompt unchanged"
+            );
+        }
+        _other => panic!("expected the second DigChoice to survive rejection"),
+    }
+
+    let to_hand = creatures[0];
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![to_hand],
+        })
+        .expect("keeping one of five must be accepted");
+    runner.advance_until_stack_empty();
+
+    // Final zones (CR 608.2c: instructions in written order — both keeps
+    // settle, then the rest routes to the graveyard).
+    let st = runner.state();
+    assert_eq!(
+        st.objects[&aura].zone,
+        Zone::Battlefield,
+        "the Aura keep is on the battlefield"
+    );
+    assert_eq!(
+        st.objects[&aura].attached_to,
+        Some(AttachTarget::Object(host_a)),
+        "the Aura attached to the chosen host"
+    );
+    assert!(
+        !st.objects[&aura].tapped,
+        "CR 110.5b: the Aura enters untapped (no enter_tapped leakage)"
+    );
+    assert_eq!(
+        st.objects[&to_hand].zone,
+        Zone::Hand,
+        "hand keep is in hand"
+    );
+    for id in remainder.iter().filter(|id| **id != to_hand) {
+        assert_eq!(
+            st.objects[id].zone,
+            Zone::Graveyard,
+            "every other revealed card is in the graveyard"
+        );
+    }
+    assert_eq!(
+        st.objects[&sentinel].zone,
+        Zone::Library,
+        "the card below the window is untouched"
+    );
+    assert!(
+        matches!(st.waiting_for, WaitingFor::Priority { .. }),
+        "the spell completes to Priority, got {:?}",
+        st.waiting_for
+    );
+
+    // CR 122.6 + CR 614.1c: the indestructible counter survived the park
+    // and grants the keyword through layers.
+    let counters = counters_of(&runner, aura);
+    assert_eq!(
+        counters.get(&CounterType::Keyword(KeywordKind::Indestructible)),
+        Some(&1),
+        "one indestructible counter, got {counters:?}"
+    );
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert!(
+        runner.state().objects[&aura].has_keyword(&Keyword::Indestructible),
+        "the counter grants indestructible"
+    );
+}
+
+/// CR 608.2d: the second "you may" is still OFFERED after a paused first
+/// keep — the prompt must APPEAR independently of its answer — and declining
+/// it mills the remainder.
+#[test]
+fn wakanda_forever_declining_second_keep_after_paused_first_keep_mills_remainder() {
+    let PausedAuraSetup {
+        mut runner,
+        aura,
+        creatures: _creatures,
+        sorcery,
+        sentinel,
+        host_a,
+        host_b,
+    } = setup_paused_aura_keep();
+    let _ = (host_a, host_b);
+
+    // The second prompt is raised even though the first keep paused: Hand,
+    // up-to, five remainder cards.
+    let remainder = match &runner.state().waiting_for {
+        WaitingFor::DigChoice {
+            cards,
+            keep_count,
+            kept_destination,
+            up_to,
+            ..
+        } => {
+            assert_eq!(*keep_count, 1);
+            assert!(up_to, "the hand keep is optional");
+            assert_eq!(
+                *kept_destination,
+                Some(Zone::Hand),
+                "second keep routes to hand"
+            );
+            assert_eq!(cards.len(), 5, "the remainder is the five unkept cards");
+            assert!(
+                cards.contains(&sorcery),
+                "the sorcery stays in the remainder pile"
+            );
+            cards.clone()
+        }
+        other => panic!("expected second DigChoice, got {other:?}"),
+    };
+
+    // CR 608.2d: decline the optional second keep — the empty submit is
+    // accepted on the post-pause prompt.
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("declining the second keep must be accepted");
+    runner.advance_until_stack_empty();
+
+    // All five remainder cards (including the sorcery) mill; nothing strands.
+    for id in &remainder {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            Zone::Graveyard,
+            "a declined second keep mills the whole remainder"
+        );
+    }
+    assert_eq!(
+        runner.state().objects[&aura].zone,
+        Zone::Battlefield,
+        "the Aura keep is on the battlefield"
+    );
+    let counters = counters_of(&runner, aura);
+    assert_eq!(
+        counters.get(&CounterType::Keyword(KeywordKind::Indestructible)),
+        Some(&1),
+        "one indestructible counter, got {counters:?}"
+    );
+    assert_eq!(
+        runner.state().objects[&sentinel].zone,
+        Zone::Library,
+        "the card below the window is untouched"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the spell completes to Priority, got {:?}",
+        runner.state().waiting_for
     );
 }
