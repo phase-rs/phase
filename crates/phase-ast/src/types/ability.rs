@@ -5233,6 +5233,9 @@ pub enum PlayFromExileProvenance {
     /// Land/look companion of an alternative-cost grant — never elected as a
     /// cast authority.
     LandLookCompanion,
+    /// CR 601.3 + CR 715.3a: Standing permission to cast the Adventure face
+    /// of this specific card from the grantee's graveyard.
+    GraveyardAdventure,
 }
 
 impl PlayFromExileProvenance {
@@ -5689,8 +5692,8 @@ pub enum CastingPermission {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalidation: Option<PlayPermissionInvalidation>,
         /// CR 305.1 + CR 406.3b + CR 118.9a: what kind of grant this is — a
-        /// self-standing impulse-class permission or the land-play/look
-        /// companion of an alternative-cost grant. See
+        /// self-standing impulse-class permission, a land-play/look companion
+        /// for an alternative-cost grant, or an Adventure-only graveyard grant. See
         /// [`PlayFromExileProvenance`]. The default (`Impulse`, and the value
         /// every pre-existing serialized grant deserializes to) is full cast
         /// authority; the companion is skipped by cast elections and lends
@@ -5857,10 +5860,10 @@ impl CastingPermission {
         }
     }
 
-    /// CR 514.2: mutable access to the same lifetime, for the untap-step
-    /// *arming* of `UntilEndOfNextTurnOf` (converted to `UntilEndOfTurn` so the
-    /// cleanup pass ends it at the end of that turn). Same variant knowledge as
-    /// [`Self::lifetime`], same wildcard-free match.
+    /// CR 514.2 + CR 614.10a: mutable access to the same lifetime. When the
+    /// grantee's next turn begins, the arming pass converts
+    /// `UntilEndOfNextTurnOf` to `UntilEndOfTurn` so cleanup ends it on that
+    /// turn. Same variant knowledge as [`Self::lifetime`], same wildcard-free match.
     ///
     /// The player it returns is the GRANTEE (`granted_to`), which is
     /// deliberately NOT [`PermissionLifetime::keyed_player`]: arming and expiry
@@ -5876,8 +5879,8 @@ impl CastingPermission {
     ///   cards they exiled this way." That is `exiled_by_ability_controller`
     ///   before `granted_to`, and it is what `lifetime()` returns.
     ///
-    /// Collapsing the two lets a Suspend Aggression grant arm on the activator's
-    /// untap step instead of the owner's, which extends it by a full turn cycle.
+    /// A Suspend Aggression grant must arm when the owner's next turn begins.
+    /// Using the activator's turn would give it the wrong cleanup deadline.
     pub fn lifetime_mut(&mut self) -> (Option<&mut Duration>, Option<PlayerId>) {
         match self {
             Self::PlayFromExile {
@@ -10572,7 +10575,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -11442,7 +11445,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -13904,7 +13907,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::PlayerCounter { .. }
         | QuantityRef::NameStickerLetterCount { .. }
         | QuantityRef::SelfManaValue
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
@@ -15095,11 +15098,19 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restrict: Option<SubtypeSet>,
     },
-    /// CR 406.6 + CR 607.1: Count of cards currently in exile that are linked to the source
-    /// via its exile-linked ability. Used by "as long as there are N or more cards exiled
-    /// with ~" conditional statics (Veteran Survivor, etc.) — composes with
+    /// CR 406.6 + CR 607.1 + CR 205.2a: Count of cards currently in exile that are linked
+    /// to the source via its exile-linked ability. Used by "as long as there are N or more
+    /// cards exiled with ~" conditional statics (Veteran Survivor, etc.) — composes with
     /// `StaticCondition::QuantityComparison` rather than requiring a dedicated variant.
-    CardsExiledBySource,
+    /// `card_types` narrows the count to matching card types ("four or more creature cards
+    /// exiled with ~" — Negative Zone Portal); empty counts every linked card, mirroring
+    /// `ZoneCardCount`'s `card_types` axis (OR semantics). The field is serde-defaulted and
+    /// skipped when empty, so pre-parameterization payloads (`{"type":"CardsExiledBySource"}`)
+    /// still load and re-serialize byte-identically.
+    CardsExiledBySource {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        card_types: Vec<TypeFilter>,
+    },
     /// Turtle Team-Up: the number of Bosses currently deployed (face-up Boss
     /// cards in the command zone). Chrome Dome's "+1/+0 for each boss in play"
     /// reads this live so the bonus tracks stage transitions without
@@ -15881,7 +15892,7 @@ impl QuantityRef {
             | QuantityRef::DistinctCardTypes { .. }
             | QuantityRef::SharedCardTypes { .. }
             | QuantityRef::DistinctSubtypes { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::ZoneCardCount { .. }
@@ -16040,7 +16051,7 @@ impl QuantityRef {
             | QuantityRef::SelfManaValue
             | QuantityRef::TargetZoneCardCount { .. }
             | QuantityRef::Devotion { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::BasicLandTypeCount { .. }
@@ -16157,7 +16168,7 @@ impl QuantityRef {
             | QuantityRef::DistinctCardTypes { .. }
             | QuantityRef::SharedCardTypes { .. }
             | QuantityRef::DistinctSubtypes { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::ZoneCardCount { .. }
@@ -17083,7 +17094,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::CardsCycled { .. }
         | QuantityRef::SpellsCastThisGame { .. } | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::TargetZoneCardCount { .. } | QuantityRef::Devotion { .. }
-        | QuantityRef::BasicLandTypeCount { .. } | QuantityRef::CardsExiledBySource | QuantityRef::DeployedBossCount
+        | QuantityRef::BasicLandTypeCount { .. } | QuantityRef::CardsExiledBySource { .. } | QuantityRef::DeployedBossCount
         // Numbers, counters on players, and resolution/turn records.
         | QuantityRef::LifeAboveStarting | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount | QuantityRef::TriggeringScryBottomCount
@@ -22875,6 +22886,12 @@ pub enum DamageSource {
     /// CR 120.3 + CR 603.7c: The triggering event's source object is the
     /// damage source.
     TriggeringSource,
+    /// CR 120.1 + CR 608.2h: An earlier instruction's object refers to the
+    /// same incarnation at resolution. The parsed clause receives its pin
+    /// when the instruction's reflexive trigger is created.
+    Referent {
+        object: Option<ObjectIncarnationRef>,
+    },
     /// CR 120.1 + CR 601.2c: Every leading object target is an independent
     /// damage source; each deals damage to the shared recipient (the final
     /// object target). The amount (`QuantityExpr::Power { scope: Target }`) is
@@ -30545,7 +30562,7 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -30860,6 +30877,261 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::IsCommander
         | FilterProp::SharesCreatureTypeWithCommander
         | FilterProp::Other { .. } => RecipientRead::Unread,
+    }
+}
+
+/// CR 702.16a: whether a typed protection quality can be decided from the
+/// protection source alone (its characteristics and controller), the only
+/// reading `game::keywords::matching_protection_quality` performs for
+/// `ProtectionTarget::Filter`. Two-state on purpose: no consumer needs a third
+/// grade yet (contrast [`RecipientRead`], which has several readers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectionSourceRead {
+    /// Every part of the quality reads the source's own characteristics or its
+    /// controller relative to the protected side.
+    SourceIntrinsic,
+    /// Some part reads state the protection check does not have (counters,
+    /// the granting object's choices, other objects, the zone, ...).
+    Unsupported,
+}
+
+impl ProtectionSourceRead {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::SourceIntrinsic, Self::SourceIntrinsic) => Self::SourceIntrinsic,
+            (Self::SourceIntrinsic, Self::Unsupported)
+            | (Self::Unsupported, Self::SourceIntrinsic)
+            | (Self::Unsupported, Self::Unsupported) => Self::Unsupported,
+        }
+    }
+
+    fn all(reads: impl IntoIterator<Item = Self>) -> Self {
+        reads.into_iter().fold(Self::SourceIntrinsic, Self::and)
+    }
+}
+
+impl TypedFilter {
+    /// CR 702.16a: the single authority for which typed filters a
+    /// protection quality may carry. The parser's lowering declines a filter
+    /// this does not grade `SourceIntrinsic`, and the coverage fence flags a
+    /// `ProtectionTarget::Filter` it does not grade `SourceIntrinsic`, so the
+    /// two cannot drift from the matcher in `game::keywords`.
+    pub fn protection_source_read(&self) -> ProtectionSourceRead {
+        let controller = match &self.controller {
+            None | Some(ControllerRef::You) => ProtectionSourceRead::SourceIntrinsic,
+            // CR 810 + CR 102.3: "your opponents" is team-aware (a Two-Headed
+            // Giant teammate is no opponent) and the stateless protection check
+            // holds no team topology, so this axis is graded unreadable rather
+            // than answered with a naive controller inequality.
+            Some(
+                ControllerRef::Opponent
+                | ControllerRef::ScopedPlayer
+                | ControllerRef::TargetPlayer
+                | ControllerRef::TargetOpponent
+                | ControllerRef::ParentTargetController
+                | ControllerRef::EventTargetController
+                | ControllerRef::ParentTargetOwner
+                | ControllerRef::DefendingPlayer { .. }
+                | ControllerRef::ChosenPlayer { .. }
+                | ControllerRef::DeclaredPlayer { .. }
+                | ControllerRef::SourceChosenPlayer
+                | ControllerRef::TriggeringPlayer
+                | ControllerRef::EnchantedPlayer
+                | ControllerRef::ActivePlayer
+                | ControllerRef::SpecificPlayer { .. },
+            ) => ProtectionSourceRead::Unsupported,
+        };
+        controller
+            .and(ProtectionSourceRead::all(
+                self.type_filters.iter().map(type_filter_protection_read),
+            ))
+            .and(ProtectionSourceRead::all(
+                self.properties.iter().map(filter_prop_protection_read),
+            ))
+    }
+}
+
+fn type_filter_protection_read(filter: &TypeFilter) -> ProtectionSourceRead {
+    match filter {
+        TypeFilter::Creature
+        | TypeFilter::Land
+        | TypeFilter::Artifact
+        | TypeFilter::Enchantment
+        | TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Planeswalker
+        | TypeFilter::Battle
+        | TypeFilter::Kindred
+        | TypeFilter::Permanent => ProtectionSourceRead::SourceIntrinsic,
+        // A `Card` head names a non-token card and `Any` names no type at all;
+        // neither is a characteristic a protection source can be tested for.
+        TypeFilter::Card | TypeFilter::Any => ProtectionSourceRead::Unsupported,
+        // CR 314.1: no printed protection names Schemes; the matcher does not read them.
+        TypeFilter::Scheme => ProtectionSourceRead::Unsupported,
+        TypeFilter::Non(inner) => type_filter_protection_read(inner),
+        // The matcher reads a subtype by its canonical name; a spelling the
+        // vocabulary does not know (a plural kept by the grammar, a word that is
+        // no subtype) can never be matched.
+        TypeFilter::Subtype(name) => {
+            if super::text_grammar::is_canonical_subtype(name) {
+                ProtectionSourceRead::SourceIntrinsic
+            } else {
+                ProtectionSourceRead::Unsupported
+            }
+        }
+        TypeFilter::AnyOf(filters) => {
+            ProtectionSourceRead::all(filters.iter().map(type_filter_protection_read))
+        }
+    }
+}
+
+/// A prop under `AnyOf` / `Not`: the matcher evaluates a mana-value comparison
+/// only as a top-level part of the filter (it feeds the fingerprint), so one
+/// nested here is not decidable.
+fn nested_filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
+    if let FilterProp::Cmc { .. } = prop {
+        return ProtectionSourceRead::Unsupported;
+    }
+    filter_prop_protection_read(prop)
+}
+
+fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
+    match prop {
+        // CR 205.4a: supertypes and CR 105: colors are the source's own.
+        FilterProp::HasSupertype { value: _ }
+        | FilterProp::NotSupertype { value: _ }
+        | FilterProp::HasColor { color: _ }
+        | FilterProp::NotColor { color: _ }
+        | FilterProp::ColorCount {
+            comparator: _,
+            count: _,
+        } => ProtectionSourceRead::SourceIntrinsic,
+        // CR 202.3: only a fixed threshold; a dynamic quantity reads state.
+        FilterProp::Cmc {
+            comparator: _,
+            value: QuantityExpr::Fixed { value: _ },
+        } => ProtectionSourceRead::SourceIntrinsic,
+        FilterProp::Cmc {
+            comparator: _,
+            value:
+                QuantityExpr::Ref { .. }
+                | QuantityExpr::DivideRounded { .. }
+                | QuantityExpr::Offset { .. }
+                | QuantityExpr::ClampMin { .. }
+                | QuantityExpr::Multiply { .. }
+                | QuantityExpr::Sum { .. }
+                | QuantityExpr::UpTo { .. }
+                | QuantityExpr::Power { .. }
+                | QuantityExpr::Difference { .. }
+                | QuantityExpr::Max { .. },
+        } => ProtectionSourceRead::Unsupported,
+        FilterProp::AnyOf { props } => {
+            ProtectionSourceRead::all(props.iter().map(nested_filter_prop_protection_read))
+        }
+        FilterProp::Not { prop } => nested_filter_prop_protection_read(prop),
+        // Everything below reads state the protection check does not hold
+        // (counters and keywords need last-known information, CR 608.2h; the
+        // rest read the zone, combat, attachments, the granting object or
+        // other objects). Listed, never wildcarded, so a new `FilterProp` must
+        // be classified here.
+        FilterProp::Token
+        | FilterProp::NonToken
+        | FilterProp::RepresentedByCard
+        | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::ControllerMatches { .. }
+        | FilterProp::WasPlayed
+        | FilterProp::CastThisTurn { .. }
+        | FilterProp::Attacking { .. }
+        | FilterProp::Blocking
+        | FilterProp::BlockingSource
+        | FilterProp::CombatRelation { .. }
+        | FilterProp::BlockStatus { .. }
+        | FilterProp::AttackingAlone
+        | FilterProp::BlockingAlone
+        | FilterProp::Tapped
+        | FilterProp::Untapped
+        | FilterProp::IsSaddled
+        | FilterProp::SaddledSource
+        | FilterProp::CrewedThisTurn { .. }
+        | FilterProp::ConvokedSource
+        | FilterProp::ProtectorMatches { .. }
+        | FilterProp::HasHasteOrControlledSinceTurnBegan
+        | FilterProp::WithKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::CanEnchant { .. }
+        | FilterProp::Counters { .. }
+        | FilterProp::ManaValueParity { .. }
+        | FilterProp::ManaCostIn { .. }
+        | FilterProp::InZone { .. }
+        | FilterProp::Owned { .. }
+        | FilterProp::Foretold
+        | FilterProp::HasAdventure
+        | FilterProp::EnchantedBy
+        | FilterProp::EquippedBy
+        | FilterProp::AttachedTo { .. }
+        | FilterProp::HasAttachment { .. }
+        | FilterProp::HasAnyAttachmentOf { .. }
+        | FilterProp::Another
+        // CR 115.3: prior-target exclusion needs target-slot context, not source traits.
+        | FilterProp::OtherThanEarlierTargets
+        | FilterProp::Unpaired
+        | FilterProp::OtherThanTriggerObject
+        | FilterProp::PtComparison { .. }
+        | FilterProp::PowerGTSource
+        | FilterProp::ManaSymbolCount { .. }
+        | FilterProp::IsChosenCreatureType
+        | FilterProp::MostPrevalentCreatureTypeIn { .. }
+        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCardType
+        | FilterProp::MatchesLastChosenCardPredicate
+        | FilterProp::HasSingleTarget
+        | FilterProp::Modal
+        | FilterProp::PrepareSpell
+        | FilterProp::Suspected
+        | FilterProp::Renowned
+        | FilterProp::Goaded
+        | FilterProp::Prepared
+        | FilterProp::ToughnessGTPower
+        | FilterProp::PowerExceedsBase
+        | FilterProp::InTrackedSet { .. }
+        | FilterProp::Modified
+        | FilterProp::Historic
+        | FilterProp::NotHistoric
+        | FilterProp::DifferentNameFrom { .. }
+        | FilterProp::DistinctFrom { .. }
+        | FilterProp::InAnyZone { .. }
+        | FilterProp::SharesQuality { .. }
+        | FilterProp::WasDealtDamageThisTurn
+        | FilterProp::DealtDamageThisTurn { .. }
+        | FilterProp::EnteredThisTurn
+        | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::ZoneChangedThisTurn { .. }
+        | FilterProp::AttackedThisTurn { .. }
+        | FilterProp::BlockedThisTurn
+        | FilterProp::FoughtThisTurn
+        | FilterProp::AttackedOrBlockedThisTurn
+        | FilterProp::CountersPutOnThisTurn { .. }
+        | FilterProp::FaceDown
+        | FilterProp::Transformed
+        | FilterProp::TargetsOnly { .. }
+        | FilterProp::Targets { .. }
+        | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::HasXInManaCost
+        | FilterProp::HasXInActivationCost
+        | FilterProp::WasKicked
+        | FilterProp::HasManaAbility
+        | FilterProp::HasNoAbilities
+        | FilterProp::Named { .. }
+        | FilterProp::SameName
+        | FilterProp::SameNameAsParentTarget
+        | FilterProp::SameNameAsExiledBySource
+        | FilterProp::NameMatchesAnyPermanent { .. }
+        | FilterProp::IsCommander
+        | FilterProp::SharesCreatureTypeWithCommander
+        | FilterProp::CardTypeCount { .. }
+        | FilterProp::Other { .. } => ProtectionSourceRead::Unsupported,
     }
 }
 
@@ -41012,6 +41284,9 @@ pub enum AbilityCondition {
         filter: TargetFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<crate::types::zones::Zone>,
+        /// CR 110.2: when present, test a directly forwarded entry's recorded controller.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arrival_controller: Option<ControllerRef>,
     },
     /// CR 117.1 + CR 400.7j + CR 608.2k: "if you sacrificed/exiled/discarded a
     /// [filter] this way" checks the object paid as a cost for this resolving
@@ -50952,6 +51227,44 @@ mod tests {
         );
         let back: QuantityRef = serde_json::from_value(value).expect("round-trip");
         assert_eq!(back, explicit);
+    }
+
+    #[test]
+    fn cards_exiled_by_source_card_types_serde_defaults_to_empty() {
+        // Pre-parameterization payloads (saved games, stale card-data) carry
+        // no card_types key; they must load as the unfiltered count,
+        // preserving observed behavior on every printed card.
+        let old: QuantityRef = serde_json::from_value(serde_json::json!({
+            "type": "CardsExiledBySource",
+        }))
+        .expect("old payload loads");
+        assert_eq!(
+            old,
+            QuantityRef::CardsExiledBySource {
+                card_types: Vec::new()
+            }
+        );
+        // Empty is the default: skipped on serialize, so existing entries
+        // re-serialize byte-identically.
+        let value = serde_json::to_value(&old).expect("serialize");
+        assert!(
+            value.get("card_types").is_none(),
+            "default card_types must be skipped, got {value}"
+        );
+        // A filtered count round-trips.
+        let filtered = QuantityRef::CardsExiledBySource {
+            card_types: vec![TypeFilter::Creature],
+        };
+        let value = serde_json::to_value(&filtered).expect("serialize");
+        assert_eq!(
+            value
+                .get("card_types")
+                .and_then(|t| t.as_array())
+                .map(|t| t.len()),
+            Some(1)
+        );
+        let back: QuantityRef = serde_json::from_value(value).expect("round-trip");
+        assert_eq!(back, filtered);
     }
 
     #[test]

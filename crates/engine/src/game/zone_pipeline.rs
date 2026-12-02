@@ -6835,10 +6835,6 @@ fn settle_batch_owner(
     // CR 608.2c: the typed completion IS the family authority — a
     // `ChangeZonePopulationSettled` tail is carried only by the ChangeZone
     // family, and every such batch carries one.
-    let change_zone_family = matches!(
-        completion.as_ref(),
-        Some(crate::types::game_state::BatchCompletion::ChangeZonePopulationSettled { .. })
-    );
     if let Some(mut completion) = completion {
         if let BatchCompletion::DestroyPopulationSettled {
             pending_return_result_producer: Some((occurrence_id, result_id)),
@@ -6882,18 +6878,18 @@ fn settle_batch_owner(
             &pending.logical_zone_change_group,
             &staged_members,
         );
+        if let BatchCompletion::ChangeZonePopulationSettled { settled, .. } = &completion {
+            // CR 608.2c + CR 400.7j: settle the parked rider from this batch's
+            // exact member terminals before its continuation can resume.
+            let group = &pending.logical_zone_change_group;
+            let _ = state.take_change_zone_batch_marker(group.logical_group_id);
+            crate::game::effects::settle_forwarded_zone_result(
+                state,
+                group,
+                settled.as_ref().map(|facts| facts.records.as_slice()),
+            );
+        }
         let _ = run_batch_completion(state, completion, events);
-    }
-    if change_zone_family {
-        // CR 608.2c + CR 400.7j: the ChangeZone completion retires the parent
-        // marker once, then binds the forwarded result against this exact
-        // logical group's arrivals.
-        let group_id = pending.logical_zone_change_group.logical_group_id;
-        let _ = state.take_change_zone_batch_marker(group_id);
-        crate::game::effects::settle_forwarded_zone_result(
-            state,
-            &pending.logical_zone_change_group,
-        );
     }
     // CR 730.3 + CR 608.2c: the announcing owner resumes its own tail in this
     // same drain — a batch's remaining members, or a ChangeZone iteration and

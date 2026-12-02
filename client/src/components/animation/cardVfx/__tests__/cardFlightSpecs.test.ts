@@ -4,7 +4,7 @@ import type { GameEvent, GameObject, GameState, ManaColor, TargetRef, Zone } fro
 import { normalizeEvents } from "../../../../animation/eventNormalizer.ts";
 import type { AnimationEvent } from "../../../../animation/types.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPlayers, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
 import {
   cardFlightSpecFor,
   type CardFlightSpecContext,
@@ -49,6 +49,48 @@ function zoneChanged(from: Zone, to: Zone): AnimationEvent {
 }
 
 describe("cardFlightSpecFor", () => {
+  it("takes each endpoint back from its snapshot and uses the hidden library's pile presentation", () => {
+    const slate = { seat: 1, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } as const;
+    const coral = { seat: 0, sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } } as const;
+    const pre = buildGameState({
+      objects: buildObjectMap(hidden(card.inLibrary().build())),
+      players: buildPlayers([{ id: 0, sleeve: coral.sleeve }, { id: 1, sleeve: slate.sleeve }]),
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(hidden(card.inHand().build())),
+      players: buildPlayers([{ id: 0, sleeve: coral.sleeve }, 1]),
+      card_back_seats: { [X]: 0 },
+    });
+
+    const draw = {
+      type: "ZoneChanged",
+      data: { object_id: X, from: "Library", to: "Hand", record: { library_pile_seat: 1 } },
+    } as const;
+    const tuck = {
+      type: "ZoneChanged",
+      data: { object_id: X, from: "Hand", to: "Library", record: { library_pile_seat: 1 } },
+    } as const;
+    expect(cardFlightSpecFor(tuck, context(post, pre))).toMatchObject({ startBack: coral, endBack: slate });
+    expect(cardFlightSpecFor(draw, context(pre, post))).toMatchObject({ startBack: slate, endBack: coral });
+    const shared = { ...pre, derived: { shared_piles: { library: 0 } } };
+    const fromShared = cardFlightSpecFor(zoneChanged("Library", "Hand"), context(shared, post));
+    expect(fromShared?.endBack).toEqual(coral);
+    expect(fromShared?.startBack).toBeUndefined();
+  });
+
+  it("uses the engine's stack announcement pile key for a cast from a library", () => {
+    const back = { seat: 1, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } as const;
+    const pre = buildGameState({
+      objects: buildObjectMap(hidden(card.inLibrary().build())),
+      players: buildPlayers([0, { id: 1, sleeve: back.sleeve }]),
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(visible(card.params({ zone: "Stack" }).build())),
+      derived: { stack_library_pile_seats: { [X]: 1 } },
+    });
+    expect(cardFlightSpecFor(spellCast, context(pre, post))?.startBack).toEqual(back);
+  });
+
   it("V3-4a: a cast flies to the stack with the pre face at the start and the post face at the end", () => {
     const pre = stateWith(visible(card.inHand().build()));
     const post = stateWith(visible(card.params({ zone: "Stack" }).build()));

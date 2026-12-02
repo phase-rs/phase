@@ -262,6 +262,13 @@ function buildManifest(buildHash: string): Plugin {
 
 export default defineConfig(({ mode }) => {
   const buildHash = gitHash();
+  const define = dataFileDefines(mode, buildHash);
+  const singletonUrl = JSON.parse(define.__SCRYFALL_PRINTINGS_SINGLETONS_URL__) as string;
+  const dataJsonPattern =
+    /(?:^https:\/\/data\.phase-rs\.dev\/(?:staging\/)?|\/)(scryfall-data|scryfall-printings(?:-singletons)?|scryfall-token-images|scryfall-sets|card-names|card-data-meta|set-list|decks|draft-pools|coverage-data|coverage-summary)\.json$/;
+  const singletonRoute = /^https?:\/\//i.test(singletonUrl)
+    ? `^${new URL(singletonUrl).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$|`
+    : "";
   const offlineShellMarkerFilename = `offline-shell-${buildHash}.json`;
 
   return {
@@ -459,8 +466,8 @@ export default defineConfig(({ mode }) => {
             // not a re-download — the cached copy serves instantly and
             // offline, mirroring the card-locale-sidecars reasoning. This keeps
             // the image-URL lookup layer (scryfall-data.json) available offline.
-            urlPattern:
-              /\/(scryfall-data|scryfall-printings|scryfall-token-images|scryfall-sets|card-names|card-data-meta|set-list|decks|draft-pools|coverage-data|coverage-summary)\.json$/,
+            // Workbox requires a match at index zero for cross-origin requests.
+            urlPattern: new RegExp(singletonRoute + dataJsonPattern.source),
             handler: "StaleWhileRevalidate",
             options: {
               cacheName: "data-json",
@@ -524,7 +531,7 @@ export default defineConfig(({ mode }) => {
     }),
     compression({ algorithms: ["brotliCompress"] }),
   ],
-  define: dataFileDefines(mode, buildHash),
+  define,
   worker: {
     plugins: () => [wasmEnvShim(), externalEngineWasm()],
   },

@@ -2122,6 +2122,7 @@ fn spelunking_etb_put_cave_gains_life_conditionally() {
     let Some(AbilityCondition::ZoneChangedThisWay {
         filter,
         destination: Some(Zone::Battlefield),
+        ..
     }) = &gain.condition
     else {
         panic!(
@@ -5379,6 +5380,7 @@ fn generic_cant_rider_after_zone_ledger_invisible_antecedents_is_a_strict_failur
         condition: Box::new(AbilityCondition::ZoneChangedThisWay {
             filter: TargetFilter::Any,
             destination: None,
+            arrival_controller: None,
         }),
     };
     /// The execute chain, head first, following `sub_ability`.
@@ -13488,7 +13490,7 @@ fn parses_ugin_labyrinth_exiled_card_mana_as_swap() {
         AbilityCondition::QuantityCheck {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
@@ -40650,4 +40652,406 @@ fn mr_house_rolls_per_treasure_mana_and_trades_up_on_a_six() {
     assert!(
         matches!(additional_members[0].effect(), Effect::Token { name, .. } if name == "Treasure")
     );
+}
+
+#[test]
+fn phelia_entry_controller_rider_stays_in_the_delayed_payload() {
+    let parsed = parse_oracle_text(
+        "Flash\nWhenever Phelia attacks, exile up to one other target nonland permanent. At the beginning of the next end step, return that card to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on Phelia.",
+        "Phelia, Exuberant Shepherd",
+        &[],
+        &["Legendary".into(), "Creature".into()],
+        &["Dog".into()],
+    );
+    let exile = parsed.triggers[0].execute.as_ref().unwrap();
+    let installer = exile
+        .sub_ability
+        .as_ref()
+        .expect("delayed return installer");
+    let Effect::CreateDelayedTrigger {
+        effect: returned, ..
+    } = installer.effect.as_ref()
+    else {
+        panic!("expected delayed return, got {installer:?}");
+    };
+    assert!(installer.sub_ability.is_none(), "{installer:?}");
+    assert!(matches!(
+        returned.effect.as_ref(),
+        Effect::ChangeZone {
+            origin: Some(Zone::Exile),
+            destination: Zone::Battlefield,
+            ..
+        }
+    ));
+    assert!(returned.forward_result, "{returned:?}");
+    let rider = returned
+        .sub_ability
+        .as_ref()
+        .expect("entry controller rider");
+    assert!(matches!(
+        rider.effect.as_ref(),
+        Effect::PutCounter {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+    assert!(matches!(
+        rider.condition,
+        Some(AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Any,
+            destination: Some(Zone::Battlefield),
+            arrival_controller: Some(crate::types::ability::ControllerRef::You),
+        })
+    ));
+}
+
+#[test]
+fn hallowed_respite_owns_both_entry_controller_branches() {
+    let parsed = parse_oracle_text(
+        "Exile target nonlegendary creature, then return it to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on it. Otherwise, tap it.\nFlashback {1}{W}{U}",
+        "Hallowed Respite",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    let returned = parsed.abilities[0].sub_ability.as_ref().expect("return");
+    assert!(matches!(
+        returned.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            ..
+        }
+    ));
+    assert!(returned.forward_result, "{returned:?}");
+    let rider = returned.sub_ability.as_ref().expect("positive branch");
+    assert!(matches!(
+        rider.effect.as_ref(),
+        Effect::PutCounter {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+    assert!(matches!(
+        rider.condition,
+        Some(AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Any,
+            destination: Some(Zone::Battlefield),
+            arrival_controller: Some(crate::types::ability::ControllerRef::You),
+        })
+    ));
+    let other = rider.else_ability.as_ref().expect("otherwise branch");
+    assert!(matches!(
+        other.effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            state: crate::types::ability::TapStateChange::Tap,
+            ..
+        }
+    ));
+    assert!(rider.sub_ability.is_none());
+    assert!(other.sub_ability.is_none());
+}
+
+/// CR 608.2c + CR 615.12 + CR 611.2a: Flames of the Blood Hand is one spell
+/// ability. The source-scoped "The damage can't be prevented." rider is ordered
+/// ahead of the damage it modifies, and the turn-scoped life-gain replacement
+/// rider stays in the chain as a gap that names exactly its printed clause.
+#[test]
+fn flames_of_the_blood_hand_parses_as_spell_ability_with_damage() {
+    use crate::parser::oracle_ir::diagnostic::ClauseGapKind;
+    use crate::parser::parse_oracle_text;
+    use crate::types::ability::{GameRestriction, RestrictionExpiry, RestrictionScope};
+
+    let text = "Flames of the Blood Hand deals 4 damage to target player or planeswalker. The damage can't be prevented. If that player or that planeswalker's controller would gain life this turn, that player gains no life instead.";
+    let parsed = parse_oracle_text(
+        text,
+        "Flames of the Blood Hand",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+
+    assert_eq!(parsed.abilities.len(), 1, "one spell ability");
+    assert!(
+        parsed.replacements.is_empty(),
+        "the life-gain rider is created by the spell's resolution, not hosted by the card"
+    );
+    let ability = &parsed.abilities[0];
+
+    // Root: the rider, scoped to the resolving source and installed first.
+    let Effect::AddRestriction {
+        restriction:
+            GameRestriction::DamagePreventionDisabled {
+                expiry,
+                scope: Some(RestrictionScope::SpecificSource(_)),
+                ..
+            },
+    } = ability.effect.as_ref()
+    else {
+        panic!(
+            "root must be the source-scoped prevention-disabled rider, got {:?}",
+            ability.effect
+        );
+    };
+    assert_eq!(*expiry, RestrictionExpiry::EndOfTurn);
+
+    // Then the damage it modifies.
+    let damage = ability.sub_ability.as_deref().expect("damage instruction");
+    assert_eq!(damage.sub_link, SubAbilityLink::SequentialSibling);
+    let Effect::DealDamage {
+        amount: QuantityExpr::Fixed { value: 4 },
+        target: TargetFilter::Or { filters },
+        damage_source: None,
+        ..
+    } = damage.effect.as_ref()
+    else {
+        panic!(
+            "expected 4 damage from Flames itself, got {:?}",
+            damage.effect
+        );
+    };
+    let [TargetFilter::Player, TargetFilter::Typed(planeswalker)] = filters.as_slice() else {
+        panic!("expected target player or planeswalker, got {filters:?}");
+    };
+    assert_eq!(planeswalker.type_filters, [TypeFilter::Planeswalker]);
+
+    // Then the life-gain rider: recorded as the replacement-clause gap over its
+    // exact printed clause, so the card reports it as unsupported.
+    let rider = damage.sub_ability.as_deref().expect("life-gain rider");
+    let Effect::Unimplemented { name, description } = rider.effect.as_ref() else {
+        panic!("expected the life-gain rider gap, got {:?}", rider.effect);
+    };
+    assert_eq!(name, ClauseGapKind::Replacement.unimplemented_name());
+    assert_eq!(
+        description.as_deref(),
+        Some(
+            "If that player or that planeswalker's controller would gain life this turn, \
+             that player gains no life instead"
+        )
+    );
+    assert!(rider.sub_ability.is_none());
+}
+
+/// CR 608.2c + CR 113.6b + CR 611.2a: only a spell line that LEADS with an
+/// instruction and carries a later replacement rider leaves the replacement
+/// routes; every line whose head sentence is the replacement keeps its route.
+#[test]
+fn spell_replacement_lines_keep_their_routes_and_riders_join_the_spell() {
+    use crate::parser::oracle_classifier::is_instruction_led_replacement_rider;
+    use crate::parser::parse_oracle_text;
+    use crate::types::ability::RestrictionExpiry;
+    use crate::types::replacements::ReplacementEvent;
+
+    // Classifier, sentence by sentence.
+    for rider in [
+        "~ deals 4 damage to target player or planeswalker. the damage can't be prevented. \
+         if that player or that planeswalker's controller would gain life this turn, that \
+         player gains no life instead.",
+        "all creatures lose trample until end of turn. if a creature would deal combat damage \
+         to a creature this turn, it deals double that damage to that creature instead.",
+    ] {
+        assert!(is_instruction_led_replacement_rider(rider), "{rider}");
+    }
+    for own_route in [
+        "if ~ would be put into a graveyard from anywhere, reveal ~ and shuffle it into its \
+         owner's library instead.",
+        "if a card would be put into your graveyard from anywhere this turn, exile that card \
+         instead.",
+        "until end of turn, if target player would draw a card, instead that player skips \
+         that draw and you draw a card.",
+        "take an extra turn after this one.",
+    ] {
+        assert!(
+            !is_instruction_led_replacement_rider(own_route),
+            "{own_route}"
+        );
+    }
+
+    let instant = ["Instant".to_string()];
+    let sorcery = ["Sorcery".to_string()];
+
+    // Standalone replacement line (Nexus of Fate): the card-hosted Moved
+    // replacement, beside the extra-turn spell ability.
+    let nexus = parse_oracle_text(
+        "Take an extra turn after this one.\nIf Nexus of Fate would be put into a graveyard from anywhere, reveal Nexus of Fate and shuffle it into its owner's library instead.",
+        "Nexus of Fate",
+        &[],
+        &instant,
+        &[],
+    );
+    assert!(
+        nexus
+            .replacements
+            .iter()
+            .any(|r| r.event == ReplacementEvent::Moved),
+        "Nexus keeps its self-scoped Moved replacement: {:?}",
+        nexus.replacements
+    );
+    assert_eq!(nexus.abilities.len(), 1);
+    assert!(matches!(
+        nexus.abilities[0].effect.as_ref(),
+        Effect::ExtraTurn { .. }
+    ));
+
+    // Windowed installer (Yawgmoth's Will): the redirect is installed by the
+    // resolution, with its stated turn window.
+    let will = parse_oracle_text(
+        "Until end of turn, you may play lands and cast spells from your graveyard.\nIf a card would be put into your graveyard from anywhere this turn, exile that card instead.",
+        "Yawgmoth's Will",
+        &[],
+        &sorcery,
+        &[],
+    );
+    assert!(will.replacements.is_empty(), "{:?}", will.replacements);
+    let installed = will
+        .abilities
+        .iter()
+        .flat_map(|a| std::iter::successors(Some(a), |d| d.sub_ability.as_deref()))
+        .find_map(|d| match d.effect.as_ref() {
+            Effect::AddTargetReplacement { replacement, .. } => Some(replacement),
+            _ => None,
+        })
+        .expect("the Will installs its graveyard redirect at resolution");
+    assert_eq!(installed.event, ReplacementEvent::Moved);
+    assert_eq!(installed.expiry, Some(RestrictionExpiry::EndOfTurn));
+
+    // Durational lead (Plagiarize): the draw replacement route.
+    let plagiarize = parse_oracle_text(
+        "Until end of turn, if target player would draw a card, instead that player skips that draw and you draw a card.",
+        "Plagiarize",
+        &[],
+        &instant,
+        &[],
+    );
+    assert!(
+        plagiarize
+            .replacements
+            .iter()
+            .any(|r| r.event == ReplacementEvent::Draw),
+        "Plagiarize keeps its draw replacement route: {:?}",
+        plagiarize.replacements
+    );
+
+    // Instruction + rider (Blind Fury): both halves on the spell, the doubler
+    // installed by the resolution for the stated turn.
+    let blind_fury = parse_oracle_text(
+        "All creatures lose trample until end of turn. If a creature would deal combat damage to a creature this turn, it deals double that damage to that creature instead.",
+        "Blind Fury",
+        &[],
+        &instant,
+        &[],
+    );
+    assert!(blind_fury.replacements.is_empty());
+    assert_eq!(blind_fury.abilities.len(), 1);
+    let lose_trample = &blind_fury.abilities[0];
+    assert!(matches!(
+        lose_trample.effect.as_ref(),
+        Effect::GenericEffect { .. }
+    ));
+    let doubler = lose_trample
+        .sub_ability
+        .as_deref()
+        .expect("the doubler rider follows");
+    let Effect::AddTargetReplacement { replacement, .. } = doubler.effect.as_ref() else {
+        panic!("expected the turn-scoped doubler, got {:?}", doubler.effect);
+    };
+    assert_eq!(replacement.event, ReplacementEvent::DamageDone);
+    assert_eq!(replacement.expiry, Some(RestrictionExpiry::EndOfTurn));
+}
+
+/// CR 608.2c + CR 615.12: the anaphoric "The damage can't be prevented." rider
+/// is scoped to the resolving source and ordered ahead of the damage it
+/// modifies; the unscoped "Damage can't be prevented this turn." keeps its
+/// global scope and printed position.
+#[test]
+fn damage_cant_be_prevented_rider_is_source_scoped_and_precedes_its_damage() {
+    use crate::parser::parse_oracle_text;
+    use crate::types::ability::{GameRestriction, RestrictionScope};
+
+    let instant = ["Instant".to_string()];
+    for (name, text, amount) in [
+        (
+            "Combust",
+            "This spell can't be countered.\nCombust deals 5 damage to target white or blue creature. The damage can't be prevented.",
+            5,
+        ),
+        (
+            "Pinpoint Avalanche",
+            "Pinpoint Avalanche deals 4 damage to target creature. The damage can't be prevented.",
+            4,
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &instant, &[]);
+        assert_eq!(parsed.abilities.len(), 1, "{name}");
+        let rider = &parsed.abilities[0];
+        assert!(
+            matches!(
+                rider.effect.as_ref(),
+                Effect::AddRestriction {
+                    restriction: GameRestriction::DamagePreventionDisabled {
+                        scope: Some(RestrictionScope::SpecificSource(_)),
+                        ..
+                    },
+                }
+            ),
+            "{name}: root must be the source-scoped rider, got {:?}",
+            rider.effect
+        );
+        let damage = rider.sub_ability.as_deref().expect("damage follows");
+        assert!(
+            matches!(
+                damage.effect.as_ref(),
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value },
+                    damage_source: None,
+                    ..
+                } if *value == amount
+            ),
+            "{name}: got {:?}",
+            damage.effect
+        );
+        assert!(damage.sub_ability.is_none(), "{name}");
+    }
+
+    // SYNTHETIC: two consecutive damage instructions before one rider. The rider
+    // moves ahead of the whole run. No printed card has this shape; the nearest is
+    // Volcano Hellion, whose single instruction has two recipients.
+    let run = parse_effect_chain(
+        "~ deals 2 damage to target creature. ~ deals 2 damage to you. The damage can't be prevented.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(
+        run.effect.as_ref(),
+        Effect::AddRestriction {
+            restriction: GameRestriction::DamagePreventionDisabled {
+                scope: Some(RestrictionScope::SpecificSource(_)),
+                ..
+            },
+        }
+    ));
+    let first = run.sub_ability.as_deref().expect("first damage");
+    assert!(matches!(first.effect.as_ref(), Effect::DealDamage { .. }));
+    let second = first.sub_ability.as_deref().expect("second damage");
+    assert!(matches!(second.effect.as_ref(), Effect::DealDamage { .. }));
+    assert!(second.sub_ability.is_none());
+
+    // The unscoped turn-wide form is a different restriction: global, printed order.
+    let stomp = parse_oracle_text(
+        "Damage can't be prevented this turn. Stomp deals 2 damage to any target.",
+        "Stomp",
+        &[],
+        &instant,
+        &[],
+    );
+    let root = &stomp.abilities[0];
+    assert!(matches!(
+        root.effect.as_ref(),
+        Effect::AddRestriction {
+            restriction: GameRestriction::DamagePreventionDisabled { scope: None, .. },
+        }
+    ));
+    assert!(matches!(
+        root.sub_ability.as_deref().map(|d| d.effect.as_ref()),
+        Some(Effect::DealDamage { .. })
+    ));
 }

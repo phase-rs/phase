@@ -787,10 +787,16 @@ export type DeckSection =
   | "main_deck" | "sideboard" | "commander" | "companion" | "attraction_deck"
   | "planar_deck" | "scheme_deck" | "contraption_deck" | "signature_spell" | "unknown";
 
+export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
+
 /** Mirrors the engine's `CardPrinting`. */
 export interface CardPrinting {
   set_code: string;
   collector_number: string;
+  /** Opaque metadata retained for round trips. */
+  finish?: unknown;
+  /** Engine-resolved finish for gameplay display. */
+  resolved_finish?: CardFinish;
   automatic_art_catalog_version?: number;
 }
 
@@ -799,7 +805,7 @@ export interface DeckPrinting {
   section: DeckSection;
   name: string;
   count: number;
-  printing: Pick<CardPrinting, "set_code" | "collector_number">;
+  printing: Pick<CardPrinting, "set_code" | "collector_number" | "finish">;
 }
 
 /** Name-only per-player deck list, mirroring the engine's `PlayerDeckList`. */
@@ -817,6 +823,7 @@ export interface ReplayPlayerDeckList {
   combo_declaration?: import("../types/bracketEstimate").ComboDeclaration;
   /** The owner's explicit printing choices; display-only. Absent when empty. */
   printings?: DeckPrinting[];
+  sleeve?: import("../services/sleeves.ts").SleeveRef;
 }
 
 /** Mirrors the engine's `DeckList` — the name-only deck payload `initializeGame` accepts. */
@@ -946,6 +953,7 @@ export interface BlockRequirementInfo {
 
 // CR 702.19: Which trample variant applies to combat damage assignment.
 export type TrampleKind = "Standard" | "OverPlaneswalkers";
+export type CombatDamageAssignmentMode = "Normal" | "AsThoughUnblocked";
 
 // ── Commander Damage ────────────────────────────────────────────────────
 
@@ -1809,7 +1817,8 @@ export type CastingPermission =
     }
   | {
       type: "PlayFromExile";
-      duration: string;
+      duration: string | Record<string, unknown>;
+      provenance?: "Impulse" | "LandLookCompanion" | "GraveyardAdventure";
       /** CR 601.2f: see `ExileWithAltCost.cast_cost_modifier`. CR 305.1: a
        *  land played under this same grant is never a spell and is
        *  unaffected by it. */
@@ -2361,6 +2370,7 @@ export type PlayerStatus =
   | { type: "PhasedOut" };
 
 export interface Player {
+  sleeve?: import("../services/sleeves.ts").SleeveRef;
   id: PlayerId;
   life: number;
   /**
@@ -3324,7 +3334,7 @@ export type WaitingFor =
   | { type: "ExertChoice"; data: { player: PlayerId; attacker: ObjectId; permission: TriggerDefinitionRef; remaining?: { attacker: ObjectId; permission: TriggerDefinitionRef }[] } }
   | { type: "EnlistChoice"; data: { player: PlayerId; attacker: ObjectId; eligible: ObjectId[]; remaining?: ObjectId[] } }
   | { type: "PhyrexianPayment"; data: { player: PlayerId; spell_object: ObjectId; shards: PhyrexianShard[] } }
-  | { type: "AssignCombatDamage"; data: { player: PlayerId; attacker_id: ObjectId; total_damage: number; blockers: { blocker_id: ObjectId; lethal_minimum: number }[]; trample: TrampleKind | null; defending_player: PlayerId; attack_target: AttackTarget; pw_loyalty?: number; pw_controller?: PlayerId } }
+  | { type: "AssignCombatDamage"; data: { player: PlayerId; attacker_id: ObjectId; total_damage: number; blockers: { blocker_id: ObjectId; lethal_minimum: number }[]; assignment_modes?: CombatDamageAssignmentMode[]; trample: TrampleKind | null; defending_player: PlayerId; attack_target: AttackTarget; pw_loyalty?: number; pw_controller?: PlayerId } }
   // CR 510.1d + CR 702.22k: a blocking creature blocking a banded attacker —
   // the active player divides that blocker's combat damage among the attackers
   // it's blocking (free division, no lethal ordering).
@@ -3934,7 +3944,7 @@ export type GameAction =
   | { type: "UnAction"; data: { action: UnAction } }
   // CR 603.3b: mirror engine GameAction::SetTriggerOrderTemplate (PR-7 phase-2 boundary sync).
   | { type: "SetTriggerOrderTemplate"; data: { op: TriggerOrderTemplateOp } }
-  | { type: "AssignCombatDamage"; data: { assignments: [ObjectId, number][]; trample_damage: number; controller_damage: number } }
+  | { type: "AssignCombatDamage"; data: { mode: CombatDamageAssignmentMode; assignments: [ObjectId, number][]; trample_damage: number; controller_damage: number } }
   // CR 510.1d + CR 702.22k: blocker's combat-damage division among the attackers it blocks.
   | { type: "AssignBlockerDamage"; data: { assignments: [ObjectId, number][] } }
   | { type: "DistributeAmong"; data: { distribution: [TargetRef, number][] } }
@@ -4072,7 +4082,7 @@ export type GameEvent =
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
-  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone } }
+  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
   // `new_total` is the player's life total once this change is applied, supplied
   // by the engine (`LifeTotalReading`, serialized transparently) so a mid-animation
   // display can show intermediate totals. Absent on an event from a peer older than
@@ -4733,6 +4743,7 @@ export interface DecisionBinding {
 }
 
 export interface DerivedViews {
+  stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
   unique_authorized_submitter?: PlayerId;
@@ -5039,6 +5050,16 @@ export interface DerivedViews {
    * Mirrors `engine::game::derived_views::DerivedViews::combat_damage_suggestion`.
    */
   combat_damage_suggestion?: CombatDamageSplit;
+  /** Engine-projected total for normal assignment on the open AssignCombatDamage prompt, including zero. */
+  combat_damage_normal_total?: number;
+
+  /**
+   * CR 102.3 + CR 805.1: teammate membership per seat — the other seats on the
+   * seat's side of the engine's team grouping, in side order. Absent entirely
+   * when no seat has mates; an absent map or entry means no teammates, never a
+   * crash. Mirrors `engine::game::derived_views::DerivedViews::teammates`.
+   */
+  teammates?: Record<number, PlayerId[]>;
 }
 
 /** Mirrors `engine::types::game_state::CombatDamageSplit`. */
@@ -5119,6 +5140,7 @@ export interface GameState {
   active_player: PlayerId;
   phase: Phase;
   players: Player[];
+  card_back_seats?: Record<ObjectId, PlayerId>;
   priority_player: PlayerId;
   turn_decision_controller?: PlayerId | null;
   active_library_searches?: ActiveLibrarySearches;
@@ -6231,7 +6253,8 @@ export interface EngineAdapter {
   ): Promise<AiLlmProposalResult | null>;
   /** The engine-owned LLM provider/model catalog for the settings UI. */
   llmProviderCatalog?(): Promise<unknown>;
-  restoreState(state: PersistedGameState): void | Promise<void>;
+  /** Use the external source for user-imported files or text, including trusted-format envelopes. */
+  restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

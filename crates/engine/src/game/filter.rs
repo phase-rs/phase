@@ -3663,7 +3663,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -4228,6 +4228,12 @@ pub(crate) fn rebind_declared_groups_in_condition(
         AbilityCondition::WasStartingPlayer { controller } => {
             rebind_declared_groups_in_controller(controller, resolve);
         }
+        AbilityCondition::ZoneChangedThisWay { filter, arrival_controller, .. } => {
+            rebind_declared_groups(filter, resolve);
+            if let Some(controller) = arrival_controller {
+                rebind_declared_groups_in_controller(controller, resolve);
+            }
+        }
         AbilityCondition::ObjectsShareQuality {
             subject, reference, ..
         } => {
@@ -4255,7 +4261,6 @@ pub(crate) fn rebind_declared_groups_in_condition(
         | AbilityCondition::ZoneChangeObjectMatchesFilter { filter, .. }
         | AbilityCondition::ControllerControlsMatching { filter }
         | AbilityCondition::ControllerControlledMatchingAsCast { filter }
-        | AbilityCondition::ZoneChangedThisWay { filter, .. }
         | AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
             rebind_declared_groups(filter, resolve);
         }
@@ -7331,6 +7336,24 @@ pub(crate) fn exit_lki_for_incarnation(
         .and_then(|history| history.get(&incarnation))
 }
 
+/// CR 400.7 + CR 608.2h: A pinned permanent reads its own battlefield
+/// characteristics or the exit snapshot of that exact incarnation.
+pub(crate) fn read_pinned_permanent<T>(
+    state: &GameState,
+    pin: crate::types::identifiers::ObjectIncarnationRef,
+    live: impl FnOnce(&GameObject) -> Option<T>,
+    departed: impl FnOnce(&LKISnapshot) -> Option<T>,
+) -> Option<T> {
+    if let Some(object) = state
+        .objects
+        .get(&pin.object_id)
+        .filter(|object| object.zone == Zone::Battlefield && object.incarnation == pin.incarnation)
+    {
+        return live(object);
+    }
+    exit_lki_for_incarnation(state, pin.object_id, pin.incarnation).and_then(departed)
+}
+
 /// CR 113.7a + CR 608.2h + CR 400.7: The activation-epoch sibling of
 /// [`source_subject_matches_filter`] — the live-or-exit read for a resolving
 /// stack ability that carries no trigger projection, only the source
@@ -7406,6 +7429,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         mana_value: lki.mana_value,
         controller: lki.controller,
         owner: lki.owner,
+        library_pile_seat: Default::default(),
         arrival: crate::types::game_state::ArrivalIdentity {
             owner: lki.owner,
             controller: lki.controller,
@@ -10879,7 +10903,7 @@ fn source_context_from_filter<'a>(
             read.convoked_creatures(),
         )
     } else {
-        let source_obj = state.objects.get(&source_id);
+        let source_obj = state.targeting_source_object(source_id);
         let lki = source_obj
             .map(GameObject::snapshot_public_characteristics)
             .or_else(|| state.lki_cache.get(&source_id).cloned())
@@ -11761,9 +11785,11 @@ pub(crate) fn owned_axis_admits(
 ) -> bool {
     match controller {
         ControllerRef::You => source.controller == Some(owner),
+        // CR 102.2 + CR 102.3: Opponents are on the other side of the game.
         ControllerRef::Opponent => {
-            source.controller.is_some()
-                && source.controller != Some(owner)
+            source
+                .controller
+                .is_some_and(|controller| super::topology::is_opponent(state, controller, owner))
                 && super::players::is_alive(state, owner)
         }
         ControllerRef::ScopedPlayer => {
@@ -28451,6 +28477,7 @@ mod tests {
             mana_value: 5,
             controller: PlayerId(0),
             owner: PlayerId(0),
+            library_pile_seat: Default::default(),
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: PlayerId(0),
                 controller: PlayerId(0),
@@ -33042,6 +33069,44 @@ mod parser_oracle_trigger_tests {
 #[cfg(test)]
 mod cast_this_turn_face_tests {
     use super::*;
+
+    #[test]
+    fn pr_a_cast_this_turn_opponent_excludes_teammate() {
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::CastingVariant;
+        use crate::types::identifiers::CardId;
+
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let opponent_cast = TargetFilter::Typed(TypedFilter {
+            properties: vec![FilterProp::CastThisTurn {
+                caster: ControllerRef::Opponent,
+            }],
+            ..Default::default()
+        });
+        let ctx = FilterContext::from_source_with_controller(ObjectId(0), PlayerId(0));
+        for (caster, expected) in [(PlayerId(2), true), (PlayerId(1), false)] {
+            let id = crate::game::zones::create_object(
+                &mut state,
+                CardId(1),
+                caster,
+                "Recorded spell".to_owned(),
+                Zone::Stack,
+            );
+            let record = crate::game::restrictions::spell_cast_record_for(
+                &state.objects[&id],
+                Zone::Hand,
+                CastingVariant::Normal,
+                false,
+            );
+            let occurrence =
+                crate::game::ledger::record_spell_cast(&mut state, caster, record).unwrap();
+            state.objects.get_mut(&id).unwrap().cast_occurrence = Some(occurrence);
+            assert_eq!(
+                matches_target_filter(&state, id, &opponent_cast, &ctx),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn cast_provenance_is_unknown_for_bare_faces_even_under_negation() {

@@ -44,6 +44,7 @@ import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
+import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
@@ -911,6 +912,7 @@ export function GamePage() {
       draftId={draftIdParam}
       serverUrl={serverParam}
       pile={pileParam}
+      launchDeck={location.state?.launchDeck}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
       onReady={
@@ -1351,6 +1353,17 @@ function GamePageContent({
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
+  useEffect(() => {
+    const style = document.documentElement.style;
+    const stop = observeViewportSize(() => {
+      style.setProperty("--screen-scale", String(screenScale()));
+    });
+    return () => {
+      stop();
+      style.removeProperty("--screen-scale");
+    };
+  }, []);
+
   // Sync card size preference to CSS custom properties
   const cardSize = usePreferencesStore((s) => s.cardSize);
   // Keys BattlefieldBackground so a mode/seat change remounts it with a fresh
@@ -1734,7 +1747,7 @@ function GamePageContent({
         </div>
 
         {/* Row 2: Battlefield — takes remaining space; HUDs passed inline to PlayerAreas */}
-        <div className="relative z-30 flex min-h-0 min-w-0 flex-col">
+        <div className="relative z-30 flex min-h-0 min-w-0 flex-col" data-flex-zone="battlefield">
           <GameBoard
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             oppHud={oppHud}

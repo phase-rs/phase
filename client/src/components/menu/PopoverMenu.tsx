@@ -34,6 +34,8 @@ interface PopoverMenuProps {
   ariaLabel: string;
   /** The default menu preserves existing action-menu semantics. */
   variant?: "menu" | "dialog";
+  /** Keep focused board-menu options' activation out of global game shortcuts. */
+  ownsActivationKeys?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
   /** Extra classes on the default kebab trigger button (ignored when
@@ -61,6 +63,7 @@ interface PopoverMenuProps {
 export function PopoverMenu({
   ariaLabel,
   variant = "menu",
+  ownsActivationKeys = false,
   menuWidthPx = 224,
   triggerClassName,
   renderTrigger,
@@ -215,6 +218,10 @@ export function PopoverMenu({
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
               if (event.key === "Escape") close();
+            } : ownsActivationKeys ? (event) => {
+              if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+                event.stopPropagation();
+              }
             } : undefined}
             style={{
               top: style.top,

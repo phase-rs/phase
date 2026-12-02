@@ -80,8 +80,8 @@ use crate::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use crate::types::zones::Zone;
 
 use super::super::oracle_target::{
-    fold_article_led_type_union, linked_exile_return_mark, match_mass_union_separator,
-    parse_anaphoric_target_ref, parse_declared_damage_source_target,
+    fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
+    match_mass_union_separator, parse_anaphoric_target_ref, parse_declared_damage_source_target,
     parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
     parse_fight_target, parse_mass_type_union, parse_target, parse_target_with_ctx,
     parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
@@ -930,14 +930,46 @@ fn parse_life_verb_remainder<'a>(
 
     let subject_predicate = format!(" {third_person} ");
     nom_on_lower(text, lower, |input| {
-        let (rest, _) = (
+        let (rest, (skipped, _)) = (
             take_until::<_, _, OracleError<'_>>(subject_predicate.as_str()),
             tag(subject_predicate.as_str()),
         )
             .parse(input)?;
+        // CR 608.2c fail-closed: a subject span containing its own complete
+        // life instruction ("you lose 1 life and that opponent gains 1 life" —
+        // Game of Chaos's loss body) is a swallowed sibling leg, not a
+        // subject. Yielding here would resolve the survivor against a
+        // defaulted subject while silently dropping the other half, so
+        // decline and let the clause report unsupported instead.
+        // `skipped` borrows the already-lowercase `nom_on_lower` input.
+        if life_verb_in_subject_span(skipped) {
+            return Err(oracle_err(input));
+        }
         Ok((rest, ()))
     })
     .map(|(_, rest)| rest)
+}
+
+/// True when a would-be life-clause subject span contains a fixed-amount life
+/// instruction of its own. Legitimate
+/// subjects ("you", "each opponent", "that opponent", "target player") never
+/// carry verbs. Composes the shared life-verb grammar
+/// ([`parse_anchored_life_verb`]) with the shared life-amount grammar
+/// ([`parse_fixed_life_amount`]), scanned at word boundaries, so only a
+/// genuine verb-plus-amount instruction fences — never a bare verb word in
+/// another sense ("loses all abilities"). `skipped_lower` is already
+/// lowercase (it borrows the `nom_on_lower` input).
+fn life_verb_in_subject_span(skipped_lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(skipped_lower, |input| {
+        let (rest, _) = alt((
+            |input| parse_anchored_life_verb(input, "lose", "loses"),
+            |input| parse_anchored_life_verb(input, "gain", "gains"),
+        ))
+        .parse(input)?;
+        let (rest, _) = parse_fixed_life_amount(rest)?;
+        Ok((rest, ()))
+    })
+    .is_some()
 }
 
 /// CR 119.3 + CR 102.1: "gain 1 life for each player" (a/an/1) → the count of
@@ -8751,6 +8783,7 @@ pub(super) fn parse_utility_imperative_ast(
                     };
                     return Some(UtilityImperativeAst::Copy {
                         target: TargetFilter::TriggeringSource,
+                        multi_target: None,
                         retarget,
                         additional_modifications,
                     });
@@ -8792,11 +8825,14 @@ pub(super) fn parse_utility_imperative_ast(
                                 ctx.chain_prior_publishers,
                                 TargetFilter::ExiledBySource,
                             ),
+                            multi_target: None,
                             retarget,
                             additional_modifications,
                         });
                     }
                 }
+                let (rest, multi_target) = super::strip_optional_target_prefix(rest);
+                let rest_lower = &rest_lower[rest_lower.len() - rest.len()..];
                 let (target, _rem) = if let Some((target, rem_lower)) =
                     parse_copy_stack_ability_target(rest_lower)
                 {
@@ -8843,6 +8879,7 @@ pub(super) fn parse_utility_imperative_ast(
                 };
                 Some(UtilityImperativeAst::Copy {
                     target,
+                    multi_target,
                     retarget,
                     additional_modifications,
                 })
@@ -9696,6 +9733,7 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
         }
         UtilityImperativeAst::Copy {
             target,
+            multi_target: _,
             retarget,
             additional_modifications,
         } => Effect::CopySpell {
@@ -11337,7 +11375,9 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
         },
         PutImperativeAst::PutTopCardsIntoHandMatchingExileCount => Effect::Mill {
             count: QuantityExpr::Ref {
-                qty: QuantityRef::CardsExiledBySource,
+                qty: QuantityRef::CardsExiledBySource {
+                    card_types: Vec::new(),
+                },
             },
             target: TargetFilter::Controller,
             destination: Zone::Hand,
@@ -16017,117 +16057,6 @@ fn parse_context_set_referent<'a>(
     }
 }
 
-/// CR 115.1 + CR 701.3a + CR 303.4b: is this parsed referent phrase a real
-/// OBJECT host filter? `TargetFilter::Any` is the target grammar's fallback for
-/// an unrecognized phrase and an all-empty `Typed` carries no information — either
-/// would widen the clause to "attached to anything", so both fail closed.
-///
-/// The player axis is object-incompatible by construction: `game::filter`'s
-/// `attached_to_host_filter` resolves `Host` against battlefield HOSTS, so a
-/// player filter (`Player`, a controller/owner projection, `PlayerMatching`, …)
-/// can never match there and would make the whole clause inert while coverage
-/// reports it supported. Every player read therefore declines, including a
-/// mixed `Or`/`And` leg (`Or[Typed(Creature), Player]`).
-fn is_object_host_filter(filter: &TargetFilter) -> bool {
-    if super::player_filter_as_controller_ref(filter).is_some() || is_player_axis_filter(filter) {
-        return false;
-    }
-    match filter {
-        TargetFilter::Any => false,
-        TargetFilter::Typed(tf) => {
-            !(tf.type_filters.is_empty() && tf.properties.is_empty() && tf.controller.is_none())
-        }
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            !filters.is_empty() && filters.iter().all(is_object_host_filter)
-        }
-        _ => true,
-    }
-}
-
-/// CR 303.4b + CR 701.3a + CR 109.5: the player-axis reads of [`TargetFilter`] —
-/// every variant that resolves to a player (or a player-and-permanents set)
-/// rather than to a battlefield object, plus [`TargetFilter::Not`] and the
-/// boolean combinators that can hide one. `Player`-typed `Typed` filters and the
-/// controller references already caught by
-/// `super::player_filter_as_controller_ref` are checked there; this match names
-/// the remaining player projections explicitly so a new player variant cannot be
-/// admitted silently by `is_object_host_filter`'s `_ => true` object fallback.
-fn is_player_axis_filter(filter: &TargetFilter) -> bool {
-    match filter {
-        TargetFilter::Player
-        | TargetFilter::Controller
-        | TargetFilter::SourceController
-        | TargetFilter::ControllerAndControlledPermanents { .. }
-        | TargetFilter::Opponent
-        | TargetFilter::SpecificPlayer { .. }
-        | TargetFilter::PlayerWhoChoseLabel { .. }
-        | TargetFilter::PlayerMatching { .. }
-        | TargetFilter::Neighbor { .. }
-        | TargetFilter::ScopedPlayer
-        | TargetFilter::TriggeringSpellController
-        | TargetFilter::TriggeringSpellOwner
-        | TargetFilter::TriggeringPlayer
-        | TargetFilter::TriggeringSourceController
-        | TargetFilter::EventTargetController
-        | TargetFilter::DeclaredPlayer { .. }
-        | TargetFilter::ParentTargetController
-        | TargetFilter::ParentTargetOwner
-        | TargetFilter::SourceChosenPlayer
-        | TargetFilter::OriginalController
-        | TargetFilter::PostReplacementSourceController
-        | TargetFilter::PostReplacementDamageTarget
-        | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer { .. }
-        // CR 508.1b + CR 601.2c: "the attacked player or planeswalker" can name
-        // a player, so it is not a plain object host filter — fail closed here
-        // rather than admitting it through the object default.
-        | TargetFilter::AttackedPlayerOrPlaneswalker
-        | TargetFilter::Owner
-        | TargetFilter::AffectedObjectOwner
-        | TargetFilter::AllPlayers => true,
-        TargetFilter::Not { filter } => is_player_axis_filter(filter),
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(is_player_axis_filter)
-        }
-        // Every remaining variant denotes an OBJECT (or a resolution-local
-        // object reference), never a player. Listed exhaustively: a new
-        // player-axis variant must fail to compile here instead of falling to
-        // `is_object_host_filter`'s object default and being admitted as a Host
-        // (the inert-green failure this gate exists to prevent).
-        TargetFilter::None
-        | TargetFilter::Any
-        | TargetFilter::SelfRef
-        | TargetFilter::GrantingObject { .. }
-        | TargetFilter::SourceOrPaired
-        | TargetFilter::Typed(_)
-        | TargetFilter::StackAbility { .. }
-        | TargetFilter::StackSpell
-        | TargetFilter::SpecificObject { .. }
-        | TargetFilter::AttachedTo
-        | TargetFilter::LastCreated
-        | TargetFilter::LastRevealed
-        | TargetFilter::LastZoneChanged
-        | TargetFilter::CostPaidObject
-        | TargetFilter::AmassedArmy
-        | TargetFilter::ChosenCard
-        | TargetFilter::TrackedSet { .. }
-        | TargetFilter::TrackedSetFiltered { .. }
-        | TargetFilter::ChoiceAssignment { .. }
-        | TargetFilter::ExiledBySource
-        | TargetFilter::ExiledCardByIndex { .. }
-        | TargetFilter::TriggeringSource
-        | TargetFilter::CastingSpell
-        | TargetFilter::EventTarget
-        | TargetFilter::ParentTarget
-        | TargetFilter::ParentTargetSlot { .. }
-        | TargetFilter::OriginalSource
-        | TargetFilter::PostReplacementDamageSource
-        | TargetFilter::HasChosenName
-        | TargetFilter::ChosenDamageSource { .. }
-        | TargetFilter::Named { .. } => false,
-    }
-}
-
 /// CR 701.3a: the clause-tail authority — what may follow the host referent.
 ///
 /// * `Return` requires the Owners'-hand destination ("to their owners' hands" /
@@ -17437,7 +17366,8 @@ pub(super) fn parse_imperative_family_ast(
         // plain attack recognizer since both share the "attacks" first word.
         // CR 508.1d: "attacks/attack this turn/combat if able" — forced attack requirement.
         "attacks" | "attack" => {
-            try_parse_attack_or_block_if_able(lower).or_else(|| try_parse_attack_if_able(lower))
+            try_parse_attack_or_block_if_able(lower)
+                .or_else(|| try_parse_attack_if_able(lower, ctx.relative_player_scope.as_ref()))
         }
         // CR 509.1b / CR 508.1d: "can't be blocked [this turn]", "can't attack", etc.
         // These appear as subjectless clauses in compound effects (e.g., "gets +2/+0 and can't be blocked this turn").
@@ -19019,6 +18949,33 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
 
 fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClause {
     match ast {
+        // CR 601.2c + CR 608.2b + CR 707.10: announce the targets in one slot,
+        // then copy each remaining legal target. The child binds to that slot.
+        ImperativeFamilyAst::Structured(ImperativeAst::Utility(UtilityImperativeAst::Copy {
+            target,
+            multi_target: Some(spec),
+            retarget,
+            additional_modifications,
+        })) => {
+            let mut child = AbilityDefinition::new(
+                AbilityKind::Spell,
+                lower_utility_imperative_ast(UtilityImperativeAst::Copy {
+                    target: TargetFilter::ParentTarget,
+                    multi_target: None,
+                    retarget,
+                    additional_modifications,
+                }),
+            );
+            child.repeat_for = Some(QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::ParentTarget,
+                },
+            });
+            let mut clause = parsed_clause(Effect::TargetOnly { target });
+            clause.multi_target = Some(spec);
+            clause.sub_ability = Some(Box::new(child));
+            clause
+        }
         // CR 701.9a + CR 701.70a + CR 608.2c: Recruit's contingent token sees exactly the
         // immediately preceding discard result. The typed condition is carried
         // by the direct child, so no later chain step can consume stale discard
@@ -21191,7 +21148,16 @@ fn try_parse_adapt(lower: &str) -> Option<Effect> {
 /// CR 506.3 makes the defender axis one category — "a player, a planeswalker, or
 /// a battle" — so the player arms and the source-permanent arm are alternatives
 /// on a single `alt()`, not separate parsers.
-pub(super) fn try_parse_attack_if_able(lower: &str) -> Option<ImperativeFamilyAst> {
+///
+/// `scope` is the caller chain's `relative_player_scope`: it disambiguates the
+/// "that player" anaphor. Under a damage-trigger scope the anaphor names the
+/// player the trigger condition named (Silver Surfer, Galactus's Herald);
+/// every other scope — including the Ruhan-class choice scope and no scope —
+/// keeps the chosen-player binding.
+pub(super) fn try_parse_attack_if_able(
+    lower: &str,
+    scope: Option<&ControllerRef>,
+) -> Option<ImperativeFamilyAst> {
     let trimmed = lower.trim_end_matches('.');
 
     // First try: bare forms without a player reference.
@@ -21235,19 +21201,66 @@ pub(super) fn try_parse_attack_if_able(lower: &str) -> Option<ImperativeFamilyAs
         }));
     }
 
+    // CR 508.1d + CR 510.2 + CR 608.2c: the "that player" anaphor reads the
+    // caller chain's relative-player scope. Under a damage-trigger scope it
+    // names the player the trigger condition named — the damaged player
+    // (Silver Surfer, Galactus's Herald: "whenever ~ deals combat damage to a
+    // player, ... target creature attacks that player each combat if able").
+    // Every other scope keeps the Ruhan-class reading: the opponent chosen
+    // earlier in the same resolution (Ruhan of the Fomori, Raving Dead, Knight
+    // Rampager — "choose an opponent at random. This creature attacks that
+    // player this combat if able."). CR 608.2c: the choose+attack resolve
+    // together, so the resolution-scoped ChosenPlayer { index } (read from
+    // chosen_players) is the correct reference, not the durable
+    // SourceChosenPlayer. The opponent choice is the single preceding choice
+    // in every card of this class, so index 0.
+    let that_player_defender = match scope {
+        Some(ControllerRef::TriggeringPlayer) => TargetFilter::TriggeringPlayer,
+        // An explicit chosen-player scope rides the shared anaphor
+        // constructor, which preserves the scope's carried index (CR 608.2c:
+        // the choose+attack resolve together, so the choice is read from
+        // chosen_players at its own position).
+        scope @ Some(ControllerRef::ChosenPlayer { .. }) => {
+            super::subject::chosen_player_anaphor_filter(scope)
+                .expect("a ChosenPlayer scope always builds the shared anaphor filter")
+        }
+        // Legacy unscoped default: with no relative-player scope the anaphor
+        // keeps the historical ChosenPlayer { index: 0 } binding. The printed
+        // Ruhan sequence ("choose an opponent at random. Ruhan attacks that
+        // player this combat if able") does not reach this arm: the choice
+        // parser sets a ChosenPlayer scope that the clause loop carries into
+        // the next sentence, so it takes the explicit-scope arm above. The
+        // remaining scopes are enumerated explicitly (no wildcard) so a
+        // future ControllerRef variant forces a binding decision here; each
+        // takes the same legacy binding today — no card of this shape
+        // carries one, and the parse must not fail for it.
+        None
+        | Some(
+            ControllerRef::You
+            | ControllerRef::Opponent
+            | ControllerRef::ScopedPlayer
+            | ControllerRef::TargetPlayer
+            | ControllerRef::TargetOpponent
+            | ControllerRef::ParentTargetController
+            | ControllerRef::EventTargetController
+            | ControllerRef::ParentTargetOwner
+            | ControllerRef::DefendingPlayer { .. }
+            | ControllerRef::DeclaredPlayer { .. }
+            | ControllerRef::SourceChosenPlayer
+            | ControllerRef::EnchantedPlayer
+            | ControllerRef::ActivePlayer
+            | ControllerRef::SpecificPlayer { .. },
+        ) => TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
+        ),
+    };
     let targeted: DefenderBoundAttackParse<'_> = (
         alt((tag("attacks"), tag("attack"))),
         preceded(
             tag(" "),
             // CR 508.1d: the required player. "you" binds the resolving ability
-            // controller; "that player" references the opponent chosen earlier
-            // in the same resolution — Ruhan of the Fomori, Raving Dead, Knight
-            // Rampager ("choose an opponent at random. This creature attacks
-            // that player this combat if able."). CR 608.2c: the choose+attack
-            // resolve together, so the resolution-scoped ChosenPlayer { index }
-            // (read from chosen_players) is the correct reference, not the
-            // durable SourceChosenPlayer. The opponent choice is the single
-            // preceding choice in every card of this class, so index 0.
+            // controller; "that player" is the scope-relative anaphor computed
+            // above.
             // CR 506.3: one defender axis covering both permitted referent
             // kinds. The player arms bind a player; the `~` arm binds the
             // ability's own source permanent (Gideon Jura: "creatures that
@@ -21256,12 +21269,7 @@ pub(super) fn try_parse_attack_if_able(lower: &str) -> Option<ImperativeFamilyAs
             // is the single place that classifies which kind a filter denotes.
             alt((
                 value(TargetFilter::Controller, tag("you")),
-                value(
-                    TargetFilter::Typed(
-                        TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
-                    ),
-                    tag("that player"),
-                ),
+                value(that_player_defender, tag("that player")),
                 // CR 108.3 + CR 508.1d: "its owner" names the owner of each
                 // affected object, resolved per member at install — "Each of
                 // them attacks its owner" (My Crushing Masterstroke), "Each
@@ -21496,7 +21504,7 @@ pub(crate) fn is_standalone_combat_requirement(lower: &str) -> bool {
     if try_parse_attack_or_block_if_able(trimmed).is_some() {
         return true;
     }
-    if try_parse_attack_if_able(trimmed).is_some() {
+    if try_parse_attack_if_able(trimmed, None).is_some() {
         return true;
     }
     // CR 509.1c: "must be blocked [this turn] [if able]" — mirrors the
@@ -29625,7 +29633,7 @@ mod tests {
 
     #[test]
     fn parse_attack_this_turn_if_able() {
-        let result = try_parse_attack_if_able("attacks this turn if able");
+        let result = try_parse_attack_if_able("attacks this turn if able", None);
         assert!(result.is_some(), "Should parse 'attacks this turn if able'");
         match result.unwrap() {
             ImperativeFamilyAst::GainKeyword(Effect::GenericEffect {
@@ -29645,7 +29653,7 @@ mod tests {
 
     #[test]
     fn parse_attack_this_combat_if_able() {
-        let result = try_parse_attack_if_able("attack this combat if able");
+        let result = try_parse_attack_if_able("attack this combat if able", None);
         assert!(
             result.is_some(),
             "Should parse 'attack this combat if able'"
@@ -29660,7 +29668,7 @@ mod tests {
 
     #[test]
     fn parse_attack_you_this_combat_if_able() {
-        let result = try_parse_attack_if_able("attacks you this combat if able");
+        let result = try_parse_attack_if_able("attacks you this combat if able", None);
         assert!(
             result.is_some(),
             "Should parse 'attacks you this combat if able'"
@@ -29681,8 +29689,11 @@ mod tests {
     fn parse_attack_that_player_this_combat_if_able() {
         // CR 508.1d: Ruhan of the Fomori / Raving Dead / Knight Rampager —
         // "attacks that player" references the opponent chosen earlier in the
-        // same resolution, lowered to ControllerRef::ChosenPlayer { index: 0 }.
-        let result = try_parse_attack_if_able("attacks that player this combat if able")
+        // same resolution. Parsed alone with no scope, it takes the legacy
+        // ControllerRef::ChosenPlayer { index: 0 } default; an explicit
+        // ChosenPlayer scope preserves its carried index, and a
+        // TriggeringPlayer scope rebinds it (see below).
+        let result = try_parse_attack_if_able("attacks that player this combat if able", None)
             .expect("should parse 'attacks that player this combat if able'");
         match result {
             ImperativeFamilyAst::ForceAttack {
@@ -29701,11 +29712,172 @@ mod tests {
     }
 
     #[test]
+    fn attack_that_player_under_triggering_player_scope_binds_damaged_player() {
+        // CR 510.2 + CR 608.2c: under a damage-trigger scope, "that player" is
+        // the player the trigger condition named (the damaged player) —
+        // Silver Surfer, Galactus's Herald — not a chosen player.
+        let result = try_parse_attack_if_able(
+            "attacks that player each combat if able",
+            Some(&ControllerRef::TriggeringPlayer),
+        )
+        .expect("should parse 'attacks that player each combat if able'");
+        match result {
+            ImperativeFamilyAst::ForceAttack {
+                duration,
+                required_defender,
+            } => {
+                assert_eq!(duration, Some(Duration::Permanent));
+                assert_eq!(
+                    required_defender,
+                    TargetFilter::TriggeringPlayer,
+                    "under a damage-trigger scope that player must bind the damaged player, got {required_defender:?}"
+                );
+            }
+            other => panic!("Expected ForceAttack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attack_that_player_under_chosen_player_scope_keeps_chosen_binding() {
+        // The Ruhan-class choice path seeds a ChosenPlayer scope before the
+        // attack clause parses; that scope must keep the ChosenPlayer { 0 }
+        // binding rather than rebinding to the trigger player.
+        let result = try_parse_attack_if_able(
+            "attacks that player this combat if able",
+            Some(&ControllerRef::ChosenPlayer { index: 0 }),
+        )
+        .expect("should parse 'attacks that player this combat if able'");
+        match result {
+            ImperativeFamilyAst::ForceAttack {
+                required_defender, ..
+            } => {
+                assert_eq!(
+                    required_defender.chosen_player_index(),
+                    Some(0),
+                    "under a choice scope that player must keep the chosen binding, got {required_defender:?}"
+                );
+            }
+            other => panic!("Expected ForceAttack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attack_that_player_carries_explicit_chosen_player_index() {
+        // An explicit chosen-player scope rides the shared anaphor
+        // constructor, which preserves the scope's carried index — a nonzero
+        // index must survive rather than collapsing to the scope-free legacy
+        // ChosenPlayer { 0 } fallback. REVERT-FAIL: the old wildcard arm
+        // rebuilds index 0 unconditionally, so this returns Some(0).
+        let result = try_parse_attack_if_able(
+            "attacks that player this combat if able",
+            Some(&ControllerRef::ChosenPlayer { index: 2 }),
+        )
+        .expect("should parse 'attacks that player this combat if able'");
+        match result {
+            ImperativeFamilyAst::ForceAttack {
+                required_defender, ..
+            } => {
+                assert_eq!(
+                    required_defender.chosen_player_index(),
+                    Some(2),
+                    "an explicit choice scope must carry its index, got {required_defender:?}"
+                );
+            }
+            other => panic!("Expected ForceAttack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn silver_surfer_verbatim_binds_damaged_player() {
+        // Silver Surfer, Galactus's Herald — verbatim Oracle text (Scryfall).
+        // End-to-end: the DamageDone trigger seeds a TriggeringPlayer scope,
+        // so "attacks that player each combat if able" must bind the damaged
+        // player (CR 510.2 + CR 608.2c), not a chosen player.
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Flying\nWhen Silver Surfer enters, you may search your library for a card named Galactus, Devourer of Worlds, reveal it, put it into your hand, then shuffle.\nWhenever Silver Surfer deals combat damage to a player, until the end of your next turn, target creature attacks that player each combat if able.",
+            "Silver Surfer, Galactus's Herald",
+            &["Flying".to_string()],
+            &["Legendary".to_string(), "Creature".to_string()],
+            &["Alien".to_string(), "Hero".to_string()],
+        );
+        assert_eq!(parsed.triggers.len(), 2, "both triggers must parse");
+        assert!(
+            parsed.abilities.is_empty(),
+            "no spell abilities expected, got {:?}",
+            parsed.abilities
+        );
+        let mut saw_force_attack = false;
+        for trigger in &parsed.triggers {
+            let mut node = trigger.execute.as_deref();
+            while let Some(def) = node {
+                assert!(
+                    !matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+                    "reach-guard: no Unimplemented allowed, got {:?}",
+                    def.effect
+                );
+                if let Effect::ForceAttack {
+                    required_defender, ..
+                } = def.effect.as_ref()
+                {
+                    saw_force_attack = true;
+                    assert_eq!(
+                        *required_defender,
+                        TargetFilter::TriggeringPlayer,
+                        "Silver Surfer's required defender must be the damaged player"
+                    );
+                }
+                node = def.sub_ability.as_deref();
+            }
+        }
+        assert!(
+            saw_force_attack,
+            "the damage trigger must carry a ForceAttack"
+        );
+    }
+
+    #[test]
+    fn ruhan_verbatim_keeps_chosen_player_binding() {
+        // Ruhan of the Fomori — verbatim Oracle text (fixture). Regression
+        // guard: the choose-at-random class keeps ChosenPlayer { 0 } through
+        // the full Phase-trigger path.
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "At the beginning of combat on your turn, choose an opponent at random. Ruhan attacks that player this combat if able.",
+            "Ruhan of the Fomori",
+            &[],
+            &["Legendary".to_string(), "Creature".to_string()],
+            &["Giant".to_string(), "Warrior".to_string()],
+        );
+        assert_eq!(parsed.triggers.len(), 1, "the combat trigger must parse");
+        let mut saw_force_attack = false;
+        let mut node = parsed.triggers[0].execute.as_deref();
+        while let Some(def) = node {
+            assert!(
+                !matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+                "reach-guard: no Unimplemented allowed, got {:?}",
+                def.effect
+            );
+            if let Effect::ForceAttack {
+                required_defender, ..
+            } = def.effect.as_ref()
+            {
+                saw_force_attack = true;
+                assert_eq!(
+                    required_defender.chosen_player_index(),
+                    Some(0),
+                    "Ruhan's required defender must stay the chosen player, got {required_defender:?}"
+                );
+            }
+            node = def.sub_ability.as_deref();
+        }
+        assert!(saw_force_attack, "the trigger must carry a ForceAttack");
+    }
+
+    #[test]
     fn parse_attack_its_owner_this_turn_if_able() {
         // CR 108.3 + CR 508.1d: "its owner" names the owner of each affected
         // object, resolved per member at install — "Each of them attacks its
         // owner this turn if able" (My Crushing Masterstroke).
-        let result = try_parse_attack_if_able("attack its owner this turn if able")
+        let result = try_parse_attack_if_able("attack its owner this turn if able", None)
             .expect("should parse 'attack its owner this turn if able'");
         match result {
             ImperativeFamilyAst::ForceAttack {
@@ -29728,7 +29900,7 @@ mod tests {
         // CR 108.3 + CR 508.1d + CR 611.2a: unbounded "each combat" persists
         // every future combat ("Each of those creatures attacks its owner
         // each combat if able", The Dead Shall Serve) — not UntilEndOfCombat.
-        let result = try_parse_attack_if_able("attack its owner each combat if able")
+        let result = try_parse_attack_if_able("attack its owner each combat if able", None)
             .expect("should parse 'attack its owner each combat if able'");
         match result {
             ImperativeFamilyAst::ForceAttack {
@@ -35979,7 +36151,7 @@ mod loyalty_symbol_effect_tests {
             !is_object_host_filter(&mixed),
             "Or[Typed(Creature), Player] must be rejected"
         );
-        assert!(is_player_axis_filter(&mixed));
+        assert!(crate::parser::oracle_target::is_player_axis_filter(&mixed));
         assert!(!is_object_host_filter(&TargetFilter::And {
             filters: vec![creature.clone(), TargetFilter::Opponent],
         }));
@@ -36016,7 +36188,10 @@ mod loyalty_symbol_effect_tests {
                 filter: Box::new(TargetFilter::Player),
             },
         ] {
-            assert!(is_player_axis_filter(&filter), "{filter:?}");
+            assert!(
+                crate::parser::oracle_target::is_player_axis_filter(&filter),
+                "{filter:?}"
+            );
             assert!(!is_object_host_filter(&filter), "{filter:?}");
         }
 

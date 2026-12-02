@@ -1498,7 +1498,7 @@ fn finish_replacement_execute_epilogue(
             // CR 603.2 + CR 603.3b: the action ends on this prompt, so the
             // damage events dealt so far must be collected for the next
             // priority window.
-            super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+            super::triggers::defer_observer_triggers_for_paused_choice(
                 state,
                 events,
                 replacement_action_event_start,
@@ -1551,7 +1551,7 @@ fn finish_replacement_execute_epilogue(
             effects::PendingDiscardBatchOutcome::Idle => {}
             effects::PendingDiscardBatchOutcome::PausedForReplacement => {
                 waiting_for = state.waiting_for.clone();
-                super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                super::triggers::defer_observer_triggers_for_paused_choice(
                     state,
                     events,
                     replacement_action_event_start,
@@ -1561,7 +1561,7 @@ fn finish_replacement_execute_epilogue(
                 effects::drain_pending_continuation(state, events);
                 if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
                     waiting_for = state.waiting_for.clone();
-                    super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                    super::triggers::defer_observer_triggers_for_paused_choice(
                         state,
                         events,
                         replacement_action_event_start,
@@ -1579,7 +1579,7 @@ fn finish_replacement_execute_epilogue(
             super::boss::HeroEventDrainOutcome::Idle => {}
             super::boss::HeroEventDrainOutcome::PausedForReplacement => {
                 waiting_for = state.waiting_for.clone();
-                super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                super::triggers::defer_observer_triggers_for_paused_choice(
                     state,
                     events,
                     replacement_action_event_start,
@@ -1589,7 +1589,7 @@ fn finish_replacement_execute_epilogue(
                 effects::drain_pending_continuation(state, events);
                 if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
                     waiting_for = state.waiting_for.clone();
-                    super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                    super::triggers::defer_observer_triggers_for_paused_choice(
                         state,
                         events,
                         replacement_action_event_start,
@@ -2379,7 +2379,7 @@ fn handle_replacement_choice_inner(
                             {
                                 let settle_start = events.len();
                                 effects::settle_paused_single_discard(state, events);
-                                super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                                super::triggers::defer_observer_triggers_for_paused_choice(
                                     state,
                                     events,
                                     settle_start,
@@ -2539,7 +2539,7 @@ fn handle_replacement_choice_inner(
                             // CR 603.2 + CR 603.3b + CR 120.4b: this action ends on
                             // a prompt, so the post-action scan never sees the
                             // damage events dealt so far; defer their observers.
-                            super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                            super::triggers::defer_observer_triggers_for_paused_choice(
                                 state,
                                 events,
                                 replacement_action_event_start,
@@ -2656,21 +2656,13 @@ fn handle_replacement_choice_inner(
                 // does not prevent the turn-up), so there is nothing to apply on
                 // the post-replacement Execute path here.
                 ProposedEvent::TurnFaceUp { .. } => {}
-                // CR 701.3a + CR 616.1: Attach accepted after a replacement
-                // ordering choice (2+ "as it becomes attached, choose …"
-                // definitions on the same attachment). Unreachable today — the
-                // parser pool has exactly one `ReplacementEvent::Attached`
-                // producer (Psychic Paper) — but wired for correctness if a
-                // future card shares the class. `source_id` for the
-                // `EffectResolved` push is approximated as `attachment_id`:
-                // `ProposedEvent::Attach` doesn't carry the original ability's
-                // source, which only differs from the attachment for a
-                // non-Equip "attach ~ to" effect (e.g. a triggered ability on
-                // another permanent) — no such card has BOTH that shape AND a
-                // second Attached-event replacement to order against today.
+                // CR 701.3a + CR 616.1: the replay delivers the original
+                // member. Its operation owns the verdict even though the
+                // EffectResolved event uses the attachment as its source.
                 ProposedEvent::Attach {
                     attachment_id,
                     target_id,
+                    operation,
                     ..
                 } => {
                     if let Some(waiting_for) = crate::game::effects::attach::deliver_attach(
@@ -2678,6 +2670,8 @@ fn handle_replacement_choice_inner(
                         attachment_id,
                         target_id,
                         attachment_id,
+                        operation,
+                        None,
                         events,
                     ) {
                         state.waiting_for = waiting_for;
@@ -3779,7 +3773,7 @@ fn handle_replacement_choice_inner(
                 match super::boss::drain_pending_hero_event(state, events) {
                     super::boss::HeroEventDrainOutcome::Idle => {}
                     super::boss::HeroEventDrainOutcome::PausedForReplacement => {
-                        super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                        super::triggers::defer_observer_triggers_for_paused_choice(
                             state,
                             events,
                             replacement_action_event_start,
@@ -3789,7 +3783,7 @@ fn handle_replacement_choice_inner(
                     super::boss::HeroEventDrainOutcome::Completed => {
                         effects::drain_pending_continuation(state, events);
                         if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                            super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                            super::triggers::defer_observer_triggers_for_paused_choice(
                                 state,
                                 events,
                                 replacement_action_event_start,
@@ -3846,7 +3840,7 @@ fn defer_damage_chain_observers_at_pause(
     action_event_start: usize,
 ) {
     if damage_chain {
-        super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+        super::triggers::defer_observer_triggers_for_paused_choice(
             state,
             events,
             action_event_start,
@@ -3894,7 +3888,7 @@ fn drain_settled_non_combat_damage_stash(
     });
     match outcome {
         effects::deal_damage::DamagePostLossDrainOutcome::PausedForReplacement => {
-            super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+            super::triggers::defer_observer_triggers_for_paused_choice(
                 state,
                 events,
                 action_event_start,

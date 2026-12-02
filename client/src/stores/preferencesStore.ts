@@ -1,3 +1,4 @@
+import { readProfileSleeve, type ProfileSleeve } from "../services/sleeves.ts";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
@@ -152,9 +153,9 @@ export const DEFAULT_MIDDLE_ROW_ORDER: readonly MiddleCell[] = ["lands", "suppor
 /** Table sizes the opponent HUD position is keyed by: 1v1 renders a single pill,
  *  multiplayer a tab strip, so a shared offset wouldn't fit both. */
 export type FlexTableSize = "oneVsOne" | "multiplayer";
-/** A board grid row capped at `min(pct%, pxCap px)` — mirrors today's
- *  `minmax(0,min(12%,100px))` track. The middle (battlefield) row is always
- *  `1fr` and absorbs the remainder, so only the top/bottom bands are stored. */
+/** Pixel caps are reference-viewport lengths: desktop rows paint
+ * `min(pct%, pxCap × screenScale px)`. Percentages remain viewport-relative;
+ * the battlefield's middle `1fr` absorbs the remainder. */
 export interface CappedTrack {
   pct: number;
   pxCap: number;
@@ -343,6 +344,8 @@ function buildDefaultPreferences(): PreferencesState {
     cardPreviewHoverDelayMs: 0,
     showCardPreviewFooter: true,
     showOwnerPrintings: true,
+    showOpponentsSleeves: true,
+    defaultSleeve: null,
     stackDockSide: "right",
     logDockSide: "right",
     opponentHudDensity: "comfortable",
@@ -465,6 +468,8 @@ interface PreferencesState {
   showCardPreviewFooter: boolean;
   /** The viewer's display choice, not an owner's submitted printing. */
   showOwnerPrintings: boolean;
+  showOpponentsSleeves: boolean;
+  defaultSleeve: ProfileSleeve;
   /** Screen edge the stack panel docks to and collapses toward. */
   stackDockSide: StackDockSide;
   /** Screen edge the game-log panel docks to. */
@@ -577,6 +582,8 @@ interface PreferencesActions {
   setCardPreviewHoverDelayMs: (ms: number) => void;
   setShowCardPreviewFooter: (show: boolean) => void;
   setShowOwnerPrintings: (show: boolean) => void;
+  setShowOpponentsSleeves: (show: boolean) => void;
+  setDefaultSleeve: (design: ProfileSleeve) => void;
   setAiSeatDifficulty: (index: number, difficulty: AIDifficulty) => void;
   setAiSeatDeckId: (index: number, id: AiDeckSelection) => void;
   /** Grow or shrink `aiSeats` to `count` slots. New slots inherit defaults;
@@ -761,6 +768,8 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           ),
         }),
       setShowCardPreviewFooter: (show) => set({ showCardPreviewFooter: show }),
+      setShowOpponentsSleeves: (show) => set({ showOpponentsSleeves: show }),
+      setDefaultSleeve: (design) => set({ defaultSleeve: design }),
       setShowOwnerPrintings: (show) => set({ showOwnerPrintings: show }),
       setAiSeatDifficulty: (index, difficulty) =>
         set((state) => {
@@ -916,7 +925,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
     }),
     {
       name: "phase-preferences",
-      version: 41,
+      version: 42,
       // v0 → v1: flat aiDifficulty + aiDeckName become aiSeats[0].
       // v1 → v2: discrete animationSpeed/combatPacing enums become numeric
       //          animationSpeedMultiplier/combatPacingMultiplier.
@@ -1018,6 +1027,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       //          picking New again afterwards sticks.
       // v40 → v41: Add showOwnerPrintings; absent fields default to true via
       //          the shallow merge, while a saved false remains authoritative.
+      // v41 → v42: Convert gallery IDs and local images to public patterns with optional overlays.
       migrate: (persisted: unknown, version: number) => {
         if (!persisted || typeof persisted !== "object") return persisted;
         let migrated = persisted as Record<string, unknown>;
@@ -1254,6 +1264,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
 
         return {
           ...migrated,
+          defaultSleeve: readProfileSleeve(migrated.defaultSleeve),
           language: normalizeSupportedLng(migrated.language, detectInitialLanguage()),
         };
       },
@@ -1284,6 +1295,10 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
             },
           },
           language: normalizeSupportedLng(saved.language, current.language),
+          defaultSleeve: readProfileSleeve(saved.defaultSleeve),
+          showOpponentsSleeves: typeof saved.showOpponentsSleeves === "boolean"
+            ? saved.showOpponentsSleeves
+            : current.showOpponentsSleeves,
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",

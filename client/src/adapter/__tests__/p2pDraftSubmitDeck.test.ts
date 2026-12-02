@@ -108,7 +108,13 @@ describe("P2P deck-submission channel", () => {
     privateHost.adapter = stubAdapter({
       exportSession: vi.fn(async () => JSON.stringify({
         pools: [[], []],
-        submitted_decks: { 0: { seat: 0, main_deck: humanDeck, commanders: [] } },
+        submitted_decks: { 0: {
+          seat: 0, main_deck: humanDeck, commanders: [],
+          printings: [{
+            section: "main_deck", name: "Forest", count: 1,
+            printing: { set_code: "m21", collector_number: "272", finish: { foil: "future-treatment" } },
+          }],
+        } },
       })),
       getBotDeck,
       boosterPackPoolForGame: vi.fn(async () => null),
@@ -141,6 +147,11 @@ describe("P2P deck-submission channel", () => {
         booster_pack_pool: null,
       },
     });
+    const launch = launches[0];
+    expect(launch.type).toBe("Bot");
+    if (launch.type !== "Bot") throw new Error("Expected the bot launch");
+    expect(launch.deckPayload.player).not.toHaveProperty("printings");
+    expect(launch.deckPayload.opponent).not.toHaveProperty("printings");
     expect(privateHost.matchLaunches.get("set-bot-match")?.get(0)).toEqual(launches[0]);
   });
 
@@ -217,6 +228,8 @@ describe("P2P deck-submission channel", () => {
       // must be free of every source entry.
       const participantFrames = JSON.stringify(seatSends.map((send) => send.mock.calls));
       const guestRecord = JSON.stringify([...privateHost.matchLaunches.get("guest-match")!.values()]);
+      expect(participantFrames).not.toContain('"printings"');
+      expect(guestRecord).not.toContain('"printings"');
       for (const entry of source) {
         expect(participantFrames).not.toContain(entry);
         expect(guestRecord).not.toContain(entry);

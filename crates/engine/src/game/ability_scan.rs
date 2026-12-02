@@ -3631,7 +3631,10 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             exclude: _,
             restrict: _,
         } => Axes::CONSERVATIVE.or(scan_property_aggregate_source(source, mode)),
-        QuantityRef::CardsExiledBySource => Axes::NONE,
+        // CR 406.6 + CR 607.2a: a per-source linked-exile pile read, not a
+        // live-board census — the `card_types` narrowing reads the same pile,
+        // so the verdict is unchanged from the unfiltered count.
+        QuantityRef::CardsExiledBySource { card_types: _ } => Axes::NONE,
         // Turtle Team-Up: a live command-zone pile census (sibling read like
         // ObjectCount, but filterless — no filter to scan, no history/event).
         QuantityRef::DeployedBossCount => Axes {
@@ -4621,6 +4624,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: _,
+            arrival_controller,
         } => {
             let mut acc = Axes {
                 event: true,
@@ -4635,6 +4639,9 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
                 FilterReadContext::SnapshotOrEvent,
                 mode,
             ));
+            if let Some(controller) = arrival_controller {
+                acc = acc.or(scan_controller_ref(controller));
+            }
             acc
         }
         AbilityCondition::CostPaidObjectMatchesFilter { filter } => {

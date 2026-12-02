@@ -9277,6 +9277,7 @@ fn project_out_player_consumables(p: &mut Player) {
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     // CR 119: life is monotone in a drain/lifegain loop.
     *life = 0;
@@ -9895,6 +9896,7 @@ fn projected_player_axes(p: &Player) -> Vec<i64> {
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     vec![
         *poison_counters as i64,
@@ -9960,6 +9962,7 @@ fn projected_player_maps(
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     vec![player_counters]
 }

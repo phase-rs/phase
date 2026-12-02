@@ -2307,12 +2307,31 @@ pub(crate) fn move_to_zone_with_entry_flags(
     if from == Zone::Battlefield {
         stamp_departure_instruction_lead(state, &mut zone_change_record, events.len());
     }
+    stamp_library_pile_seat(state, &mut zone_change_record);
     events.push(GameEvent::ZoneChanged {
         object_id,
         from: Some(from),
         to,
         record: Box::new(zone_change_record),
     });
+}
+
+/// Attach the display pile key to the delivered move. Only the event carries it,
+/// so a snapshot of a hidden library never assigns a back to its individual slots.
+fn stamp_library_pile_seat(state: &GameState, record: &mut ZoneChangeRecord) {
+    if state.shared_zone_holder(Zone::Library).is_some() {
+        return;
+    }
+    let seat = if record.from_zone == Some(Zone::Library) {
+        Some(record.owner)
+    } else if record.to_zone == Zone::Library {
+        Some(record.arrival.owner)
+    } else {
+        None
+    };
+    record.library_pile_seat = crate::types::display_only::DisplayOnly::new(
+        seat.map(|seat| state.zone_storage_seat(Zone::Library, seat)),
+    );
 }
 
 /// CR 400.7 + CR 608.2i + CR 603.6a: record AND emit the battlefield entry of an object that came
@@ -3918,6 +3937,7 @@ pub fn move_to_library_at_index(
     if from == Zone::Battlefield {
         stamp_departure_instruction_lead(state, &mut zone_change_record, events.len());
     }
+    stamp_library_pile_seat(state, &mut zone_change_record);
     events.push(GameEvent::ZoneChanged {
         object_id,
         from: Some(from),
