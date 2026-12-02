@@ -7,7 +7,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, TargetSelectionSlot, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::{Phase, TurnDirection};
@@ -490,6 +490,130 @@ fn stolen_vronos_activation_reverses_when_its_owner_concedes() {
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land,
+            card_id: runner.state().objects[&land].card_id,
+        })
+        .expect("P0 can play a land after the reversal");
+    assert_eq!(runner.state().objects[&land].zone, Zone::Battlefield);
+}
+
+#[test]
+fn stolen_vronos_activation_reverses_with_an_unanswered_surviving_target() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let vronos = printed(&mut scenario, P1, VRONOS, Zone::Battlefield);
+    let orchard = printed(&mut scenario, P0, "Forbidden Orchard", Zone::Battlefield);
+    let confiscate = printed(&mut scenario, P0, "Confiscate", Zone::Hand);
+    let land = printed(&mut scenario, P0, "Island", Zone::Hand);
+    for _ in 0..6 {
+        printed(&mut scenario, P0, "Island", Zone::Battlefield);
+    }
+    for seat in [P0, P1, P2] {
+        printed(&mut scenario, seat, "Island", Zone::Library);
+    }
+    let mut runner = scenario.build();
+
+    let make_spirit = |runner: &mut GameRunner, opponent| {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: orchard,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Forbidden Orchard");
+        runner
+            .act(GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Blue),
+                count: 1,
+            })
+            .expect("choose blue mana");
+        choose(runner, Some(TargetRef::Player(opponent)));
+        complete(runner);
+        runner
+            .state()
+            .objects
+            .values()
+            .find(|object| {
+                object.zone == Zone::Battlefield && object.is_token && object.controller == opponent
+            })
+            .expect("Forbidden Orchard gave the opponent a Spirit")
+            .id
+    };
+
+    let departing_spirit = make_spirit(&mut runner, P1);
+    let first_turn = runner.state().turn_number;
+    for _ in 0..150 {
+        let state = runner.state();
+        if state.turn_number != first_turn
+            && state.active_player == P0
+            && state.phase == Phase::PreCombatMain
+        {
+            break;
+        }
+        let action = match state.waiting_for {
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("advance to P0's next main phase");
+    }
+    assert_ne!(runner.state().turn_number, first_turn);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    let surviving_spirit = make_spirit(&mut runner, P2);
+
+    runner.cast(confiscate).target_object(vronos).commit();
+    complete(&mut runner);
+    assert_eq!(runner.state().objects[&vronos].controller, P0);
+
+    let announcement = runner
+        .act(GameAction::ActivateAbility {
+            source_id: vronos,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Vronos's minus-two ability");
+    assert_slots(
+        &runner,
+        &[(P1, &[departing_spirit]), (P2, &[surviving_spirit])],
+    );
+    let WaitingFor::TargetSelection { selection, .. } = &runner.state().waiting_for else {
+        panic!("expected Vronos's target prompt");
+    };
+    assert_eq!(selection.current_slot, 1, "P0 is choosing for P1");
+
+    let departure = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes during target announcement");
+    // CR 800.4a: the departure removes P1's objects and leaves P2's Spirit.
+    assert!(runner.state().players[1].is_eliminated);
+    for object in [vronos, departing_spirit] {
+        assert_eq!(runner.state().objects[&object].zone, Zone::Exile);
+    }
+    assert_eq!(
+        runner.state().objects[&surviving_spirit].zone,
+        Zone::Battlefield
+    );
+    // CR 606.4 + CR 733.1: reverse the activation without paying loyalty.
+    assert!(!announcement.events.iter().chain(&departure.events).any(|event| {
+        matches!(
+            event,
+            GameEvent::CounterAdded { object_id, counter_type: CounterType::Loyalty, .. }
+                | GameEvent::CounterRemoved { object_id, counter_type: CounterType::Loyalty, .. }
+                if *object_id == vronos
+        )
+    }));
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "P0 must regain priority even with P2's unanswered target"
+    );
     runner
         .act(GameAction::PlayLand {
             object_id: land,

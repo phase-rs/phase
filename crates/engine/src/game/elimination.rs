@@ -57,7 +57,7 @@ fn reconcile_fanout_announcement_after_departure(
             mode_labels,
             selection,
         } => {
-            let rebuilt = rebuild_fanout_announcement(
+            let announcement = rebuild_fanout_announcement(
                 state,
                 &pending_cast.ability,
                 old_seats,
@@ -65,8 +65,14 @@ fn reconcile_fanout_announcement_after_departure(
                 mode_labels,
                 selection,
                 &pending_cast.target_constraints,
-            );
-            if let Err(super::engine::EngineError::ActionNotAllowed(_)) = rebuilt {
+            )
+            .and_then(|()| {
+                super::casting_costs::validate_pending_activation_cost_prerequisites(
+                    state,
+                    pending_cast,
+                )
+            });
+            if let Err(super::engine::EngineError::ActionNotAllowed(_)) = announcement {
                 // CR 733.1: an announcement with no legal completion is reversed.
                 state.waiting_for = super::engine_casting::cancel_pending_cast(
                     state,
@@ -76,7 +82,7 @@ fn reconcile_fanout_announcement_after_departure(
                 )?;
                 return Ok(());
             }
-            rebuilt?;
+            announcement?;
             *player = target_slots
                 .get(selection.current_slot)
                 .and_then(|slot| slot.chooser)
