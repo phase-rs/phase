@@ -11759,6 +11759,7 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         | StaticMode::CantAttackOrBlock
         | StaticMode::AttackOnlyNeighbor
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }

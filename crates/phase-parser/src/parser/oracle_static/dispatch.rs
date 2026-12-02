@@ -29,6 +29,43 @@ fn parse_self_reference_subject(input: &str) -> OracleResult<'_, ()> {
     Err(oracle_err(input))
 }
 
+/// CR 508.1b/c + CR 613.1f: Keep the destination restriction and the quoted
+/// ability together when a leading condition gates both.
+fn parse_cant_be_attacked_with_grant(
+    split: &InvertedSplit,
+    description: &str,
+) -> Option<StaticDefinition> {
+    let (_, (_, _, _, ability, _, _)) = all_consuming((
+        parse_self_reference_subject,
+        tag_no_case(" can't be attacked"),
+        tag_no_case(" and has \""),
+        take_until("\""),
+        tag("\""),
+        opt(tag(".")),
+    ))
+    .parse(&split.effect_text)
+    .ok()?;
+    let grants = classify_quoted_inner(ability);
+    if grants.is_empty() {
+        return None;
+    }
+    let mut modifications = vec![ContinuousModification::AddStaticMode {
+        mode: StaticMode::CantBeAttacked,
+    }];
+    modifications.extend(grants);
+    let mut def = StaticDefinition::continuous()
+        .affected(TargetFilter::SelfRef)
+        .modifications(modifications)
+        .description(description.to_string());
+    let condition = parse_static_condition(&split.condition_text).unwrap_or_else(|| {
+        StaticCondition::Unrecognized {
+            text: split.condition_text.clone(),
+        }
+    });
+    attach_leading_condition(&mut def, condition);
+    Some(def)
+}
+
 /// CR 613.1f + CR 611.3a: a self-referential keyword grant with a trailing
 /// "as long as" gate — `"<self-ref> has <keyword> as long as <condition>"`.
 /// Returns `(keyword_text, condition_text)`, both slices of `input`.
@@ -1201,6 +1238,9 @@ pub(crate) fn parse_static_line_inner(
     // impossible: the rewrite target cannot begin with "as long as ".
     if matches!(inverted, InvertedAsLongAs::Allow) {
         if let Some(split) = try_split_inverted_as_long_as(&tp) {
+            if let Some(def) = parse_cant_be_attacked_with_grant(&split, &text) {
+                return Some(def);
+            }
             if let Some(def) = try_parse_inverted_attached_subject_grant(&split, &text) {
                 return Some(def);
             }

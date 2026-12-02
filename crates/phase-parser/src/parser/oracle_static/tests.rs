@@ -28,6 +28,65 @@ use crate::types::statics::{
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
+const AETHERSPARK_STATIC_ORACLE: &str = r#"As long as The Aetherspark is attached to a creature, The Aetherspark can't be attacked and has "Whenever equipped creature deals combat damage during your turn, put that many loyalty counters on The Aetherspark.""#;
+
+#[test]
+fn aetherspark_static_keeps_attack_restriction_and_trigger_under_attachment_condition() {
+    use crate::types::ability::TriggerCondition;
+
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(
+        AETHERSPARK_STATIC_ORACLE,
+        "The Aetherspark",
+    );
+    let def = parse_static_line(&oracle).expect("conditional static");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::SourceAttachedToCreature)
+    );
+    let [ContinuousModification::AddStaticMode {
+        mode: StaticMode::CantBeAttacked,
+    }, ContinuousModification::GrantTrigger { trigger }] = def.modifications.as_slice()
+    else {
+        panic!(
+            "expected the restriction and trigger, got {:?}",
+            def.modifications
+        );
+    };
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(trigger.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(trigger.valid_source, Some(TargetFilter::AttachedTo));
+    assert_eq!(
+        trigger.condition,
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::DuringPlayersTurn {
+                player: PlayerFilter::Controller,
+            }),
+        })
+    );
+}
+
+#[test]
+fn conditional_cant_be_attacked_with_exception_does_not_grant_unqualified_restriction() {
+    let oracle = AETHERSPARK_STATIC_ORACLE.replace(
+        "can't be attacked",
+        "can't be attacked except by creatures with flying",
+    );
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(&oracle, "The Aetherspark");
+    assert!(parse_static_line(&oracle).is_none_or(|def| {
+        def.mode != StaticMode::CantBeAttacked
+            && !def.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::AddStaticMode {
+                        mode: StaticMode::CantBeAttacked,
+                    }
+                )
+            })
+    }));
+}
+
 fn dynamic_power_value(modification: &ContinuousModification) -> Option<&QuantityExpr> {
     match modification {
         ContinuousModification::AddDynamicPower { value } => Some(value),
