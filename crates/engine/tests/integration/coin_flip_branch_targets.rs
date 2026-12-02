@@ -9266,6 +9266,10 @@ fn game_of_chaos_lost_flip_moves_no_life() {
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Game of Chaos", false, GAME_OF_CHAOS)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::Red, ManaCostShard::Red],
+            generic: 0,
+        })
         .id();
     scenario.with_mana_pool(
         P0,
@@ -9278,11 +9282,22 @@ fn game_of_chaos_lost_flip_moves_no_life() {
     let p1_before = runner.state().players[P1.0 as usize].life;
 
     pin_outcomes(&mut runner, &[false]);
-    let outcome = runner.cast(spell).resolve();
+    let outcome = runner.cast(spell).target_player(P1).resolve();
     assert_eq!(
         flips(outcome.events()),
         vec![false],
         "the pinned flip must resolve as a loss"
+    );
+    assert_eq!(
+        pool(&runner),
+        0,
+        "the printed {{R}}{{R}}{{R}} cost must be paid from the funded pool"
+    );
+    assert!(
+        outcome.events().iter().any(|event| matches!(event,
+            GameEvent::BecomesTarget { source_id, target, .. }
+                if *source_id == spell && *target == TargetRef::Player(P1))),
+        "CR 601.2c: the win branch's target opponent is announced at cast, before the flip"
     );
     assert_eq!(
         runner.state().players[P0.0 as usize].life,
@@ -9305,6 +9320,10 @@ fn game_of_chaos_won_flip_keeps_working_life_exchange() {
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Game of Chaos", false, GAME_OF_CHAOS)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::Red, ManaCostShard::Red],
+            generic: 0,
+        })
         .id();
     scenario.with_mana_pool(
         P0,
@@ -9317,11 +9336,22 @@ fn game_of_chaos_won_flip_keeps_working_life_exchange() {
     let p1_before = runner.state().players[P1.0 as usize].life;
 
     pin_outcomes(&mut runner, &[true]);
-    let outcome = runner.cast(spell).resolve();
+    let outcome = runner.cast(spell).target_player(P1).resolve();
     assert_eq!(
         flips(outcome.events()),
         vec![true],
         "the pinned flip must resolve as a win"
+    );
+    assert_eq!(
+        pool(&runner),
+        0,
+        "the printed {{R}}{{R}}{{R}} cost must be paid from the funded pool"
+    );
+    assert!(
+        outcome.events().iter().any(|event| matches!(event,
+            GameEvent::BecomesTarget { source_id, target, .. }
+                if *source_id == spell && *target == TargetRef::Player(P1))),
+        "CR 601.2c: the drained opponent is the announced win-branch target, not a default"
     );
     assert_eq!(
         runner.state().players[P0.0 as usize].life,
