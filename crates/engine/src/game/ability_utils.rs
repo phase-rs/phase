@@ -2862,6 +2862,9 @@ fn answer_player_is_live(state: &GameState, target: Option<&TargetRef>) -> bool 
 
 /// CR 601.2c + CR 115.3: a hole reopens its own declaration, not a later,
 /// complete declaration. Prove each later run together with the ones already kept.
+///
+/// CR 601.2c + CR 800.4a: if a departure makes more slots available in an
+/// existing declaration, reopen it from its first slot, even for legal answers.
 fn rebuild_checked_progress(
     view: AbilityTargetingView<'_>,
     receipt: Option<&KeyedAnnouncingTargetReceipt>,
@@ -2886,10 +2889,12 @@ fn rebuild_checked_progress(
         .collect();
     let mut old_answers = receipt.answers.iter().peekable();
     let mut mapped = Vec::with_capacity(view.specs.len());
+    let mut reopened = None;
     for (address, spec) in target_declaration_addresses(view.specs) {
         let answer = match spec.instance {
             TargetInstanceId::Ordinary(declaration) => {
-                let ordinal = (declaration, address.instance_position.1);
+                let instance_position = address.instance_position.1;
+                let ordinal = (declaration, instance_position);
                 while old
                     .next_if(|(_, (key, _))| {
                         (
@@ -2899,6 +2904,19 @@ fn rebuild_checked_progress(
                     })
                     .is_some()
                 {}
+                if instance_position > 0
+                    && old.peek().is_none_or(|(_, (key, _))| {
+                        key.instance_position.0.declaration() > declaration
+                    })
+                {
+                    if reopened != Some(declaration) {
+                        let start = mapped.len() - instance_position;
+                        mapped[start..].fill(None);
+                        reopened = Some(declaration);
+                    }
+                    mapped.push(None);
+                    continue;
+                }
                 let Some((position, (old_address, old_spec))) = old.next() else {
                     return Ok(None);
                 };
@@ -33671,6 +33689,84 @@ mod tests {
             rebuild_target_selection_progress(&state, &ability, None, &[], &old, Some(&answers)),
             Ok(None)
         ));
+    }
+
+    #[test]
+    fn rebuild_checked_progress_reopens_a_declaration_that_gains_two_tail_slots() {
+        let mut state = GameState::new_two_player(601);
+        let first = create_creature(&mut state, P0, CardId(2), "Original Bear");
+        let mut ability = up_to_two_self_creature_target_slots(ObjectId(100), P0);
+        ability.multi_target = Some(MultiTargetSpec::fixed(0, 3));
+        let old = checked_departure_target_slots(&state, &ability, None)
+            .ok()
+            .flatten()
+            .expect("checked target slots");
+        assert_eq!(old.specs.len(), 1);
+        let receipt =
+            park_announcing_receipt(old.specs, vec![Some(TargetRef::Object(first))], None);
+
+        create_creature(&mut state, P0, CardId(3), "New Bear");
+        create_creature(&mut state, P0, CardId(4), "Another Bear");
+        let live = checked_departure_target_slots(&state, &ability, None)
+            .ok()
+            .flatten()
+            .expect("checked target slots");
+        assert_eq!(live.specs.len(), 3);
+        let selection = rebuild_checked_progress(
+            AbilityTargetingView {
+                state: &state,
+                ability: &ability,
+                specs: &live.specs,
+                target_slots: &live.slots,
+                constraints: &[],
+            },
+            Some(&receipt),
+        )
+        .unwrap()
+        .expect("the existing declaration can be reopened");
+        assert_eq!(selection.current_slot, 0);
+        assert!(selection.selected_slots.is_empty());
+        assert_eq!(selection.current_legal_targets.len(), 3);
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(first)));
+    }
+
+    #[test]
+    fn rebuild_checked_progress_refuses_a_changed_spec_at_the_same_address() {
+        let state = GameState::new_two_player(601);
+        let ability = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Player,
+            },
+            Vec::new(),
+            ObjectId(100),
+            P0,
+        );
+        let CheckedTargetSlots { slots, specs } =
+            checked_departure_target_slots(&state, &ability, None)
+                .ok()
+                .flatten()
+                .expect("checked target slots");
+        let target = Some(TargetRef::Player(P1));
+        let mut receipt = park_announcing_receipt(specs.clone(), vec![target.clone()], None);
+        let view = AbilityTargetingView {
+            state: &state,
+            ability: &ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints: &[],
+        };
+
+        let matching = rebuild_checked_progress(view, Some(&receipt))
+            .unwrap()
+            .expect("the identical spec replays the answer");
+        assert_eq!(matching.selected_slots, [target]);
+
+        receipt.specs[0].optional = !specs[0].optional;
+        assert!(rebuild_checked_progress(view, Some(&receipt))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

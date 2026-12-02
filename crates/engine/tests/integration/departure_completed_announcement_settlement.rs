@@ -4583,6 +4583,125 @@ fn n1_donatello_departure_keeps_an_announced_player() {
     assert_donatello_draws_only_for_p2(&mut runner, spell);
 }
 
+fn donatello_regrowth_prompt() -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]) {
+    let db = shared_card_db().expect("printed Donatello test card database");
+    let mut scenario = three_player_game();
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let spell = scenario.add_real_card(P0, "Donatello's Science Lesson", Zone::Hand, db);
+    let p1_creature = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let p2_bears: [ObjectId; 2] =
+        std::array::from_fn(|_| scenario.add_real_card(P2, VICTIM, Zone::Battlefield, db));
+    let moons: [ObjectId; 2] = std::array::from_fn(|_| {
+        scenario.add_real_card(P1, "Imprisoned in the Moon", Zone::Hand, db)
+    });
+    let mut runner = scenario.build();
+    {
+        // Printed Auras put onto the battlefield attached to legal hosts, as
+        // their resolution would leave them.
+        let state = runner.state_mut();
+        let mut events = Vec::new();
+        for (moon, host) in moons.iter().zip(p2_bears) {
+            engine::game::zones::move_to_zone(state, *moon, Zone::Battlefield, &mut events);
+            engine::game::effects::attach::attach_to(state, *moon, host);
+        }
+        state.layers_dirty.mark_full();
+    }
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    let (slots, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(slots.len(), 3, "one creature slot, two player slots");
+    assert_live_choices(selection, &[TargetRef::Object(p1_creature)]);
+    (runner, spell, p1_creature, p2_bears)
+}
+
+fn finish_regrown_donatello_announcement(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    p2_bears: [ObjectId; 2],
+) {
+    let (slots, selection) = announcing_targets(runner, spell, None);
+    assert_eq!(slots.len(), 4, "two creature slots, two player slots");
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection.selected_slots.is_empty());
+    assert_live_choices(selection, &p2_bears.map(TargetRef::Object));
+
+    answer_target_slot(runner, Some(TargetRef::Object(p2_bears[0])));
+    answer_target_slot(runner, None);
+    let (_, selection) = announcing_targets(runner, spell, None);
+    assert_eq!(
+        selection.current_slot, 2,
+        "P0 still owes the player choices"
+    );
+    assert_live_choices(selection, &[P0, P2].map(TargetRef::Player));
+    answer_target_slot(runner, Some(TargetRef::Player(P2)));
+    answer_target_slot(runner, None);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "the original cast completed");
+    assert_eq!(stack[0].source_id, spell);
+    assert_priority(runner, P0);
+    let p2_hand_count = runner.state().players[P2.0 as usize].hand.len();
+    resolve_stack(runner);
+    assert!(runner.state().objects[&p2_bears[0]].tapped);
+    assert!(!runner.state().objects[&p2_bears[1]].tapped);
+    assert_eq!(
+        runner.state().players[P2.0 as usize].hand.len(),
+        p2_hand_count + 1
+    );
+    assert_priority(runner, P0);
+}
+
+/// CR 115.3 + CR 800.4a + CR 601.2c: P1's Imprisoned in the Moon Auras make
+/// P2's two Grizzly Bears noncreature lands, so only P1's creature is legal.
+/// P0 chooses it, then P1's departure makes the Bears creatures again.
+/// The creature declaration reopens and P0 can finish the original cast.
+#[test]
+fn n1_donatello_departure_that_regrows_the_creature_declaration_stays_answerable() {
+    let (mut runner, spell, p1_creature, p2_bears) = donatello_regrowth_prompt();
+    answer_target_slot(&mut runner, Some(TargetRef::Object(p1_creature)));
+    let (_, selection) = announcing_targets(&runner, spell, None);
+    assert_live_choices(selection, &[P0, P1, P2].map(TargetRef::Player));
+
+    concede_p1(&mut runner);
+    assert!(!runner.state().battlefield.contains(&p1_creature));
+    finish_regrown_donatello_announcement(&mut runner, spell, p2_bears);
+}
+
+/// CR 601.2c + CR 800.4a: a decline cannot precede a new answer within the
+/// same declaration. Reopen at the first slot, not at the gained slot.
+#[test]
+fn n1_donatello_departure_reopens_a_declined_creature_declaration_that_regrows() {
+    let (mut runner, spell, _, p2_bears) = donatello_regrowth_prompt();
+    answer_target_slot(&mut runner, None);
+    let (_, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(selection.selected_slots, [None]);
+    assert_live_choices(selection, &[P0, P1, P2].map(TargetRef::Player));
+
+    concede_p1(&mut runner);
+    finish_regrown_donatello_announcement(&mut runner, spell, p2_bears);
+}
+
+/// CR 601.2c + CR 800.4a: reopening the creature declaration also drops answers
+/// from any later declaration that was only partially answered.
+#[test]
+fn n1_donatello_departure_that_regrows_creature_slots_reasks_a_partial_player_declaration() {
+    let (mut runner, spell, p1_creature, p2_bears) = donatello_regrowth_prompt();
+    let creature = TargetRef::Object(p1_creature);
+    answer_target_slot(&mut runner, Some(creature.clone()));
+    answer_target_slot(&mut runner, Some(TargetRef::Player(P2)));
+    let (slots, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(slots.len(), 3);
+    assert_eq!(selection.current_slot, 2);
+    assert_eq!(
+        selection.selected_slots,
+        [Some(creature), Some(TargetRef::Player(P2))]
+    );
+
+    concede_p1(&mut runner);
+    finish_regrown_donatello_announcement(&mut runner, spell, p2_bears);
+}
+
 #[test]
 fn n1_mu_departure_without_capture_keeps_the_live_prefix() {
     let db = shared_card_db().expect("printed Grizzly Bears test card database");
