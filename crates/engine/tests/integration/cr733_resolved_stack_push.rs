@@ -435,6 +435,20 @@ fn twincast_copy_journals_a_copy_origin_push() {
     }
     let copy = copy.expect("CR 707.10: Twincast's resolution must journal a Copy-origin push");
 
+    // CR 707.10: the copy object's birth is journaled once.
+    let births: Vec<ObjectId> = runner
+        .state()
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .skip(journal_start)
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::CopyCreation(command)) => Some(command.body.id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(births, [copy.entry.id]);
+
     assert_ne!(
         copy.entry.id, sorcery,
         "the copy is a new stack object, not the original"
