@@ -1355,6 +1355,8 @@ fn festival_is_not_cast_in_an_upkeep_without_an_active_player() {
 /// fires — the turn is no one's turn — while `AllTurns` still does. P1's `OpponentsTurns` stop
 /// and P0's (eliminated) `OwnTurn` stop both fire on the live control and go quiet once P0
 /// leaves (the bool API fired both departed: raw `active_player` still names P0).
+/// The discriminating path is the public block below: stops delivered through `SetPhaseStops`,
+/// read through the viewer recommendation; the direct block above stays as secondary pins.
 #[test]
 fn departed_active_player_upkeep_quiets_directional_phase_stops() {
     let db = shared_card_db().expect("card db");
@@ -1427,6 +1429,66 @@ fn departed_active_player_upkeep_quiets_directional_phase_stops() {
         )
         .is_ok();
         assert_eq!((castable, applies), (!leaves, !leaves), "leaves={leaves}");
+
+        // Discriminating path: the same verdicts through the PUBLIC seams — stops
+        // delivered through `SetPhaseStops`, read through the viewer recommendation
+        // — on a Festival-free board (P1 empty-handed, so the stop is the only hold
+        // source). Separate fresh runners per scope: no cross-scope bleed by
+        // construction.
+        for scope in [PhaseStopScope::OpponentsTurns, PhaseStopScope::AllTurns] {
+            let mut scenario = free_for_all();
+            scenario.at_phase(Phase::Upkeep);
+            let mut runner = scenario.build();
+            if leaves {
+                concede(&mut runner, P0);
+            } else {
+                pass(&mut runner);
+            }
+            assert_eq!(priority_seat(&runner), Some(P1), "leaves={leaves}");
+            assert_eq!(runner.state().phase, Phase::Upkeep, "leaves={leaves}");
+            assert!(
+                runner.state().stack.is_empty(),
+                "leaves={leaves}: the stop rung needs an empty stack"
+            );
+            assert!(
+                engine::game::turn_control::is_authorized_submitter(runner.state(), P1),
+                "leaves={leaves}: P1 must pass the viewer gate"
+            );
+            engine::game::engine::apply(
+                runner.state_mut(),
+                P1,
+                GameAction::SetPhaseStops {
+                    stops: vec![PhaseStop {
+                        phase: Phase::Upkeep,
+                        scope,
+                    }],
+                },
+            )
+            .expect("public stop set is accepted");
+            let (actions, _, _) = engine::ai_support::legal_actions_for_viewer(runner.state(), P1);
+            let recommended =
+                engine::ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions);
+            // Opp holds on the live opponent's upkeep and releases after departure
+            // (CR 800.4j: the turn is no one's turn); All holds on both.
+            assert_eq!(
+                !recommended,
+                scope == PhaseStopScope::AllTurns || !leaves,
+                "leaves={leaves}, scope={scope:?}"
+            );
+            // Reach-guard: the public clear restores the otherwise-auto-passable
+            // upkeep, so every hold above is attributable to the stop.
+            engine::game::engine::apply(
+                runner.state_mut(),
+                P1,
+                GameAction::SetPhaseStops { stops: vec![] },
+            )
+            .expect("public stop clear is accepted");
+            let (actions, _, _) = engine::ai_support::legal_actions_for_viewer(runner.state(), P1);
+            assert!(
+                engine::ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+                "leaves={leaves}: with no stop the empty upkeep must recommend auto-pass"
+            );
+        }
     }
 }
 

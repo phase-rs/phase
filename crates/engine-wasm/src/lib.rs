@@ -7595,11 +7595,23 @@ mod production_restore_owner_regression_tests {
         set_multiplayer_mode(false);
     }
 
-    /// CR 805.5b + CR 810.4: an old-writer stuck-team snapshot — `Priority { P0 }`
-    /// with `{P0, P2, P3}` recorded and P1 owing — restores through the
-    /// production loader; P0's re-pass exposes P1 with the spell pending, and
-    /// P1's pass completes the round so the pending printed Bolt resolves
-    /// for 3 (CR 120.3a: damage ⇒ life loss, shared per CR 810.4).
+    /// CR 805.5b + CR 810.4: a genuine pre-fix-writer export of the stuck team
+    /// window — `Priority { P0 }` with `{P0, P2, P3}` recorded and P1 owing —
+    /// loads through the production loader; P0's re-pass exposes P1 with the
+    /// spell pending, and P1's pass completes the round so the pending printed
+    /// Bolt resolves for 3 (CR 120.3a: damage ⇒ life loss, shared per CR 810.4).
+    ///
+    /// Fixture provenance: captured at writer commit
+    /// `29f1e649934af1ec943d923b4a6ae04d560006a9` (parent of the `09978cc7b`
+    /// rotation fix) by driving the same witness (2HG seed 42, P2 Bolts P0,
+    /// P2/P3/P0 pass) and exporting via `export_game_state_json`:
+    /// `cargo test -p engine-wasm --lib capture_stuck_window_prefixed_bolt_for_fixture`
+    /// with `PHASE_CAPTURE_OUT` naming the output file (temporary driver, never
+    /// committed). Committed UNCHANGED as
+    /// `crates/engine-wasm/tests/fixtures/stuck_window_prefixed_bolt_29f1e64.json`
+    /// (SHA-256 `E1E62DCC30FECD7D1F70F53BF02316E52FAF0187C0668BBE413157C8B8D38EC0`,
+    /// re-checkable with `Get-FileHash`); the test feeds `include_str!` output
+    /// directly to `restore_game_state_inner` with no splice or edit.
     #[test]
     fn old_writer_stuck_window_restores_and_teammate_pass_resolves_bolt() {
         use engine::game::players::team_life_total;
@@ -7704,7 +7716,7 @@ mod production_restore_owner_regression_tests {
 
         // Rotation proof: post-rotation the live window names P1 — the
         // teammate who still owes — with P2/P3/P0 recorded. The P0-parked
-        // shape spliced below is unproducible by this code.
+        // shape loaded from the pre-fix fixture below is unproducible by this code.
         assert!(
             matches!(
                 runner.state().waiting_for,
@@ -7725,39 +7737,49 @@ mod production_restore_owner_regression_tests {
         );
         let life_before = team_life_total(runner.state(), P0);
 
-        install_game_state(Some(runner.state().clone()));
-        let json = export_game_state_json().expect("production export serializes");
-
-        // The old-writer artifact, spliced AT THE SERIALIZED BOUNDARY: the
-        // pre-rotation writer parked the window — both the prompt and the
-        // cursor — on the already-passed P0 while P1 still owed.
-        let mut value: serde_json::Value = serde_json::from_str(&json).expect("parse the envelope");
-        let saved = value
-            .get_mut("state")
-            .expect("the envelope carries the state");
+        // The old-writer artifact: a genuine pre-fix-writer export, fed UNCHANGED
+        // into the production loader — no splice, no edit.
+        let stuck = include_str!("../tests/fixtures/stuck_window_prefixed_bolt_29f1e64.json");
+        let value: serde_json::Value =
+            serde_json::from_str(stuck).expect("parse the fixture envelope");
+        let saved = value.get("state").expect("the envelope carries the state");
+        // Provenance: the live drive above names P1 (its rotation assert is the
+        // unproducibility witness), so these parked-shape asserts reject a
+        // current-writer substitution — a live export would fail every one.
         assert_eq!(
             saved["waiting_for"]["data"]["player"],
-            json!(1),
-            "precondition: the live export names P1"
+            json!(0),
+            "fixture provenance: the pre-fix export parks the window on P0"
         );
         assert_eq!(
             saved["priority_player"],
-            json!(1),
-            "precondition: the live cursor is P1"
+            json!(0),
+            "fixture provenance: the pre-fix export parks the cursor on P0"
         );
-        saved["waiting_for"]["data"]["player"] = json!(0);
-        saved["priority_player"] = json!(0);
         assert_eq!(
             saved["priority_passes"],
             json!([0, 2, 3]),
-            "precondition: the splice keeps the old writer's stuck pass records"
+            "fixture provenance: the pre-fix export records P2/P3/P0 with P1 owing"
         );
-        let stuck = serde_json::to_string(&value).expect("re-serialize the old save");
+        let back = saved["stack"]
+            .as_array()
+            .and_then(|stack| stack.last())
+            .expect("the Bolt is pending in the fixture");
+        assert_eq!(
+            back["kind"]["type"],
+            json!("Spell"),
+            "fixture provenance: the pending entry is a spell"
+        );
+        assert_eq!(
+            back["kind"]["data"]["ability"]["targets"],
+            json!([{"Player": 0}]),
+            "fixture provenance: the pending Bolt targets P0"
+        );
 
         // Through THE ACTUAL OWNER: the solo restore caller with its own
         // rehydrate wiring, not a test-supplied closure.
         assert!(!is_multiplayer_mode(), "restore runs as the solo owner");
-        restore_game_state_inner(&stuck).expect("the production owner restores the old save");
+        restore_game_state_inner(stuck).expect("the production owner restores the old save");
 
         // The stuck shape survives the restore: parked P0 window, stuck
         // records, pending Bolt.
@@ -7784,6 +7806,11 @@ mod production_restore_owner_regression_tests {
             let entry = state.stack.back().expect("the Bolt must still be pending");
             assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
             assert_eq!(state.objects[&entry.id].name, "Lightning Bolt");
+            assert_eq!(
+                team_life_total(state, P0),
+                life_before,
+                "witness equivalence: the restored game is the same legal game as the live drive"
+            );
         })
         .expect("a game is installed");
 

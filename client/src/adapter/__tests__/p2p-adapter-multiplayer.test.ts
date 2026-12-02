@@ -7983,6 +7983,7 @@ describe("P2P teammates projection retention", () => {
     await conn.simulateData({
       type: "game_setup",
       wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+      revision: 1,
       assignedPlayerId: 1,
       playerToken: "seat-token",
       state: teamState("setup"),
@@ -8004,10 +8005,12 @@ describe("P2P teammates projection retention", () => {
     const setupState = await adapter.getState();
     expect(setupState.derived?.teammates).toEqual(teammates);
     expect(isTeammateSeat(setupState, 0, 1)).toBe(true);
+    expect((setupState as unknown as { label: string }).label).toBe("setup");
 
     // The follow-up arm shares the same wholesale `cacheSnapshot`.
     await conn.simulateData({
       type: "state_update",
+      revision: 2,
       state: teamState("update"),
       events: [],
       logEntries: [],
@@ -8016,9 +8019,21 @@ describe("P2P teammates projection retention", () => {
       manaPaymentShortcutActions: [],
     });
 
-    const updatedState = await adapter.getState();
-    expect(updatedState.derived?.teammates).toEqual(teammates);
-    expect(isTeammateSeat(updatedState, 0, 1)).toBe(true);
+    // The update arm must EMIT the update snapshot: the `game_setup` arm emits
+    // no `stateChanged`, so this single emission is attributable to the update
+    // frame — an early-return there yields zero and fails the count.
+    const stateChanged = emitted.mock.calls.filter(
+      ([event]) => event.type === "stateChanged",
+    );
+    expect(stateChanged).toHaveLength(1);
+    const updateSnapshot = stateChanged[0][0].snapshot;
+    // A cache read would show the setup frame's label — this proves the assert
+    // reads the EMITTED update snapshot, not the cached setup projection.
+    expect((updateSnapshot.state as unknown as { label: string }).label).toBe(
+      "update",
+    );
+    expect(updateSnapshot.state.derived?.teammates).toEqual(teammates);
+    expect(isTeammateSeat(updateSnapshot.state, 0, 1)).toBe(true);
     adapter.dispose();
   });
 });
