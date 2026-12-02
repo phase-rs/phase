@@ -3170,6 +3170,7 @@ pub(super) fn entry_rider_folds_into(prior: &Effect, cond: &AbilityCondition) ->
             cond,
             AbilityCondition::ZoneChangedThisWay {
                 destination: None | Some(Zone::Battlefield),
+                arrival_controller: None,
                 ..
             }
         )

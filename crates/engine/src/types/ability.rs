@@ -1852,12 +1852,22 @@ pub struct DiscardedCardResult {
     pub final_zone: Zone,
 }
 
+/// CR 110.2: One object a forwarded instruction put onto the battlefield, with
+/// the controller it entered under (the move's recorded arrival controller).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattlefieldArrival {
+    pub object: ObjectIncarnationRef,
+    pub controller: PlayerId,
+}
+
 /// CR 608.2c: Objects produced by a `forward_result` instruction, retained for
 /// the remainder of that resolution chain. This is distinct from declared
 /// targets: a producer may move zero objects (`Some(vec![])`), and that result
 /// must not fall back to an earlier target selection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardedResultContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battlefield_arrivals: Option<Vec<BattlefieldArrival>>,
     pub targets: Vec<TargetRef>,
     /// CR 400.7: Exact identities of object results at the moment the producer
     /// completed. A later continuation must not bind a new incarnation that
@@ -1886,6 +1896,7 @@ impl ForwardedResultContext {
                 .iter()
                 .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
                 .collect(),
+            battlefield_arrivals: None,
             phase_population: false,
         }
     }
@@ -7485,6 +7496,7 @@ mod tests {
             Some(Box::new(ForwardedResultContext {
                 targets: vec![],
                 object_incarnations: vec![],
+                battlefield_arrivals: None,
                 phase_population: false,
             }))
         );
