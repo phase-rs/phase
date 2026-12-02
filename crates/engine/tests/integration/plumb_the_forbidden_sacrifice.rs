@@ -6,12 +6,13 @@ use engine::types::ability::{
     QuantityExpr, QuantityRef, TargetRef,
 };
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastPaymentMode, PayCostKind, PersistedGameState, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -366,6 +367,9 @@ fn eliminate_the_competition_preserves_announced_x() {
 
 const SILVERQUILL: &str = "Flying, vigilance
 Each instant and sorcery spell you cast has casualty 1. (As you cast that spell, you may sacrifice a creature with power 1 or greater. When you do, copy the spell and you may choose new targets for the copy.)";
+const ZUR: &str = "Flying
+Enchantment creatures you control have deathtouch, lifelink, and hexproof.
+{1}{W}: Target non-Aura enchantment you control becomes a creature in addition to its other types and has base power and base toughness each equal to its mana value.";
 const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.
 If a card or token would be put into a graveyard from anywhere, exile it instead.";
 const LEYLINE_OF_THE_VOID: &str =
@@ -463,6 +467,36 @@ fn plumb_and_granted_casualty_record_separate_payments() {
     for id in [silverquill, fodder[0], fodder[1]] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
     }
+}
+
+/// CR 601.2h: Silverquill is the only creature, and its Casualty reservation
+/// leaves Plumb's printed cost unpayable.
+#[test]
+fn plumb_skips_printed_sacrifice_when_casualty_reserves_the_only_creature() {
+    let mut scenario = GameScenario::new();
+    let spell = plumb_with_mana(&mut scenario);
+    let silverquill = scenario
+        .add_creature_from_oracle(P0, "Silverquill, the Disputant", 4, 4, SILVERQUILL)
+        .id();
+    let mut runner = scenario.build();
+
+    cast(&mut runner, spell);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice {
+            origin: AdditionalCostOrigin::Casualty,
+            ..
+        }
+    ));
+    elect_optional_cost(&mut runner);
+    pay_sacrifice(&mut runner, &[silverquill], 1, 1, &[silverquill]);
+
+    // CR 601.2h + CR 601.2i: the printed sacrifice is never offered once Casualty reserves the
+    // only creature. Sacrificing Silverquill also removes the casualty grant before the spell
+    // becomes cast, so no casualty copy triggers either.
+    assert_cast(&runner, spell);
+    assert_paid(&runner, spell, AdditionalCostOrigin::Casualty, 1);
+    assert_eq!(runner.state().objects[&silverquill].zone, Zone::Graveyard);
 }
 
 /// CR 601.2i + CR 702.153a: Casualty triggers when the spell is cast after its own cost was paid.
@@ -683,6 +717,153 @@ fn plumb_triggers_magecraft_for_the_cast_and_each_copy_only_for_survivors() {
     assert_eq!(runner.state().players[0].library.len(), 2);
 }
 
+fn add_zur_and_rest_in_peace(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::White, ManaType::Colorless]
+            .into_iter()
+            .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let zur = scenario
+        .add_creature_from_oracle(P0, "Zur, Eternal Schemer", 1, 4, ZUR)
+        .id();
+    let rest = scenario
+        .add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id();
+    (zur, rest)
+}
+
+fn animate_rest_in_peace(runner: &mut GameRunner, zur: ObjectId, rest: ObjectId) {
+    let outcome = runner.activate(zur, 0).target_object(rest).resolve();
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().objects[&rest]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+}
+
+/// CR 400.6 + CR 614.1: Rest in Peace still affects both moves in the
+/// sacrifice payment, even when selected first.
+#[test]
+fn plumb_consults_rest_in_peace_for_both_sacrifices_in_either_order() {
+    for rest_first in [true, false] {
+        let mut scenario = GameScenario::new();
+        let spell = plumb_with_mana(&mut scenario);
+        let (zur, rest) = add_zur_and_rest_in_peace(&mut scenario);
+        let mut runner = scenario.build();
+        animate_rest_in_peace(&mut runner, zur, rest);
+
+        cast(&mut runner, spell);
+        elect_optional_cost(&mut runner);
+        let chosen = if rest_first { [rest, zur] } else { [zur, rest] };
+        pay_sacrifice(&mut runner, &[rest, zur], 1, 2, &chosen);
+
+        assert_cast_with_triggers(&runner, spell, 1);
+        assert_paid(&runner, spell, AdditionalCostOrigin::Printed, 2);
+        for id in chosen {
+            assert_eq!(
+                runner.state().objects[&id].zone,
+                Zone::Exile,
+                "selection order: {chosen:?}"
+            );
+        }
+        // CR 707.10: the trigger puts exactly two spell copies above Plumb.
+        resolve_one(&mut runner);
+        let stack = &runner.state().stack;
+        assert_eq!(stack.len(), 3);
+        assert_eq!(stack.front().unwrap().id, spell);
+        assert!(stack.iter().skip(1).all(|entry| matches!(
+            entry.kind,
+            StackEntryKind::Spell { .. }
+        ) && runner.state().objects[&entry.id]
+            .copied_from_zone
+            .is_some()));
+    }
+}
+
+/// CR 601.2h + CR 614.1: The earlier Casualty payment removes Rest in
+/// Peace before the printed sacrifice is checked for replacements.
+#[test]
+fn plumb_rechecks_replacements_between_casualty_and_printed_sacrifice() {
+    let mut scenario = GameScenario::new();
+    let spell = plumb_with_mana(&mut scenario);
+    let (zur, rest) = add_zur_and_rest_in_peace(&mut scenario);
+    let silverquill = scenario
+        .add_creature_from_oracle(P0, "Silverquill, the Disputant", 4, 4, SILVERQUILL)
+        .id();
+    fill_library(&mut scenario, 4);
+    let mut runner = scenario.build();
+    animate_rest_in_peace(&mut runner, zur, rest);
+
+    cast(&mut runner, spell);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice {
+            origin: AdditionalCostOrigin::Casualty,
+            ..
+        }
+    ));
+    elect_optional_cost(&mut runner);
+    pay_sacrifice(&mut runner, &[zur, rest, silverquill], 1, 1, &[rest]);
+
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice {
+            origin: AdditionalCostOrigin::Printed,
+            ..
+        }
+    ));
+    elect_optional_cost(&mut runner);
+    pay_sacrifice(&mut runner, &[zur, silverquill], 1, 2, &[zur]);
+    order_triggers(&mut runner, 2);
+
+    assert_cast_with_triggers(&runner, spell, 2);
+    assert_paid(&runner, spell, AdditionalCostOrigin::Casualty, 1);
+    assert_paid(&runner, spell, AdditionalCostOrigin::Printed, 1);
+    for (id, zone) in [
+        (rest, Zone::Exile),
+        (zur, Zone::Graveyard),
+        (silverquill, Zone::Battlefield),
+    ] {
+        assert_eq!(runner.state().objects[&id].zone, zone);
+    }
+
+    let mut trigger_descriptions = Vec::new();
+    for _ in 0..2 {
+        let stack = &runner.state().stack;
+        let StackEntryKind::TriggeredAbility { description, .. } = &stack.back().unwrap().kind
+        else {
+            panic!("expected a copy trigger");
+        };
+        trigger_descriptions.push(description.clone());
+        let before = stack.len();
+        resolve_one(&mut runner);
+        let stack = &runner.state().stack;
+        assert_eq!(stack.len(), before);
+        let copy = stack.back().unwrap();
+        assert!(matches!(copy.kind, StackEntryKind::Spell { .. }));
+        assert!(runner.state().objects[&copy.id].copied_from_zone.is_some());
+        resolve_one(&mut runner);
+    }
+    assert_eq!(
+        trigger_descriptions
+            .iter()
+            .filter(|description| description.as_deref() == Some("Casualty"))
+            .count(),
+        1,
+    );
+    assert_cast(&runner, spell);
+}
+
 #[test]
 fn plumb_payment_count_survives_replacement_pause_and_restore() {
     let mut scenario = GameScenario::new();
@@ -704,13 +885,19 @@ fn plumb_payment_count_survives_replacement_pause_and_restore() {
         WaitingFor::ReplacementChoice { player: P0, .. }
     ));
 
-    let saved = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
-    let restored = serde_json::from_value::<PersistedGameState>(saved)
-        .unwrap()
-        .into_game_state()
-        .unwrap();
-    runner = GameRunner::from_state(restored);
-    for replacement in [rest, leyline] {
+    for (index, replacement) in [rest, leyline].into_iter().enumerate() {
+        for id in fodder {
+            assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        }
+        if index == 1 {
+            let saved =
+                serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+            let restored = serde_json::from_value::<PersistedGameState>(saved)
+                .unwrap()
+                .into_game_state()
+                .unwrap();
+            runner = GameRunner::from_state(restored);
+        }
         let WaitingFor::ReplacementChoice {
             player: P0,
             candidates,
@@ -736,10 +923,13 @@ fn plumb_payment_count_survives_replacement_pause_and_restore() {
 
 #[test]
 fn linked_sacrifice_is_offered_once_when_a_spell_has_targets() {
-    // Give the spell a target to exercise the pre-target declaration route.
+    // Plumb is the printed ranged reflexive cost and has no target. Cut Your
+    // Losses is the nearest targeted analogue and uses a Casualty keyword.
+    // Combine their printed clauses to exercise the linked printed-cost
+    // declaration before target selection and check that it is offered once.
     let text = PLUMB.replace(
         "You draw a card and lose 1 life.",
-        "Target player draws a card.",
+        "Target player mills half their library, rounded down.",
     );
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);

@@ -11622,6 +11622,7 @@ mod tests {
             .deferred_sacrificed_permanents
             .push(DeferredSpellSacrifice::Selected {
                 instance: None,
+                payment_start: None,
                 object_id: reserved,
                 filter: TargetFilter::Typed(TypedFilter::permanent()),
             });

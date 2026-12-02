@@ -7297,14 +7297,16 @@ mod ranged_spell_sacrifice_tests {
                     bounds: CostObjectCount::at_least(1),
                 },
             ),
+            // Plumb the Forbidden uses "one or more". The alternate wording
+            // is synthetic and checks that the synonym retains the same bounds.
             (
                 "at least one",
                 SacrificeRequirement::ObjectCount {
                     bounds: CostObjectCount::at_least(1),
                 },
             ),
-            ("any number of", SacrificeRequirement::Variable),
-            ("x", SacrificeRequirement::Variable),
+            ("any number of", SacrificeRequirement::Variable), // Torgaar, Famine Incarnate
+            ("x", SacrificeRequirement::Variable),             // Eliminate the Competition
         ] {
             let input = format!("sacrifice {quantifier} creatures");
             let AbilityCost::Sacrifice(cost) =
@@ -7320,6 +7322,10 @@ mod ranged_spell_sacrifice_tests {
 
     #[test]
     fn ranged_spell_sacrifice_refuses_unread_filters_and_full_sentence_tails() {
+        // Plumb the Forbidden supplies the complete printed operand, and its
+        // follow-up is parsed at the declaration layer. These malformed inputs
+        // isolate rejection of missing or partially read filters and ensure
+        // the cost operand parser never consumes a separate sentence.
         for phrase in [
             "sacrifice one or more",
             "sacrifice one or more unknownings",

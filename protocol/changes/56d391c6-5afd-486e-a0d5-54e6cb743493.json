@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Spell additional sacrifice costs can carry a typed minimum object count in card data and pending payment state. A bound printed additional-cost ordinal is serialized on the optional declaration rather than the sacrifice operand. The cast snapshot records object counts separately from elections. Legacy exact and variable sacrifice counts and election counts retain their existing encoding."
+  "reason": "Spell additional sacrifice costs can carry a typed minimum object count in card data and pending payment state. A bound printed additional-cost ordinal is serialized on the optional declaration rather than the sacrifice operand. The cast snapshot records object counts separately from elections. Legacy exact and variable sacrifice counts and election counts retain their existing encoding. A paused spell sacrifice retains its individual payment boundaries and approved replacement deliveries. Older peers would discard the continuation and could lose approved moves."
 }

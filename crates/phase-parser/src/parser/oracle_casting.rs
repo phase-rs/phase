@@ -3856,6 +3856,9 @@ mod ranged_additional_cost_tests {
 
     #[test]
     fn spell_ranged_sacrifice_keeps_an_unrecognized_follow_up_unsupported() {
+        // Plumb the Forbidden supplies the printed ranged sacrifice. Its own
+        // follow-up binds, so an invented follow-up tests that an unrecognized
+        // action stays visible as a diagnostic.
         let follow_up = "When you do, reveal the top card of your library.";
         let raw = format!(
             "As an additional cost to cast this spell, you may sacrifice one or more creatures. {follow_up}"
@@ -3894,6 +3897,9 @@ mod ranged_additional_cost_tests {
 
     #[test]
     fn spell_ranged_sacrifice_copy_follow_up_requires_the_same_filter_and_full_sentence() {
+        // Plumb the Forbidden has a matching creature filter and ends the
+        // copy instruction at the sentence boundary. These altered tails
+        // isolate rejection of a mismatched filter and unconsumed text.
         for tail in [
             "When you do, copy this spell for each artifact sacrificed this way.",
             "When you do, copy this spell for each creature sacrificed this way. Draw a card.",
@@ -3921,8 +3927,9 @@ mod ranged_additional_cost_tests {
 
     #[test]
     fn spell_ranged_sacrifice_links_only_a_bound_follow_up() {
-        // Plumb the Forbidden supplies the positive. The synthetic tail keeps the
-        // same operand and quantity to isolate rejection of an unsupported action.
+        // Plumb the Forbidden is the printed analogue and binds its copy
+        // action. An altered tail keeps the operand and quantity to test that
+        // changing only the action prevents creation of a linked cost key.
         let cost =
             "As an additional cost to cast this spell, you may sacrifice one or more creatures.";
         let printed = "When you do, copy this spell for each creature sacrificed this way.";

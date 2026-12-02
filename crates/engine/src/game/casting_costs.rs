@@ -46,6 +46,7 @@ use super::mana_payment;
 use super::mana_sources::{self, ManaSourceOption, SourceColorCapability};
 use super::priority;
 use super::restrictions;
+use super::sacrifice::{self, SacrificeConsult, SacrificeDelivery};
 use super::stack;
 use super::triggers::trigger_matcher;
 use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
@@ -6364,17 +6365,41 @@ fn pay_deferred_spell_sacrifices_at_commit(
     state: &mut GameState,
     player: PlayerId,
     mut pending: PendingCast,
-    completion: PendingSacrificeCostCompletion,
+    mut completion: PendingSacrificeCostCompletion,
     arrangement: Option<&[ObjectId]>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let mut chosen: Vec<ObjectId> = Vec::new();
-    let mut determined: Vec<ObjectId> = Vec::new();
+    let reserved: HashSet<_> = pending
+        .deferred_sacrificed_permanents
+        .iter()
+        .filter_map(DeferredSpellSacrifice::selected_object)
+        .collect();
+    let mut payments: Vec<Vec<ObjectId>> = Vec::new();
+    let mut determined = Vec::new();
+    let mut determined_payments = Vec::new();
+    let mut previous_selection = None;
     for entry in &pending.deferred_sacrificed_permanents {
         match entry {
-            DeferredSpellSacrifice::Selected { object_id, .. } => chosen.push(*object_id),
+            DeferredSpellSacrifice::Selected {
+                object_id,
+                filter,
+                instance,
+                payment_start,
+            } => {
+                // Older announcements may have neither key. Their adjacent
+                // unkeyed selections can only be distinguished by filter.
+                let legacy_filter =
+                    (instance.is_none() && payment_start.is_none()).then_some(filter);
+                let payment = (instance, payment_start, legacy_filter);
+                if previous_selection == Some(payment) {
+                    payments.last_mut().unwrap().push(*object_id);
+                } else {
+                    payments.push(vec![*object_id]);
+                }
+                previous_selection = Some(payment);
+            }
             DeferredSpellSacrifice::All { filter } => {
-                let set = super::casting::find_determined_sacrifice_set(
+                let mut set = super::casting::find_determined_sacrifice_set(
                     state,
                     player,
                     pending.object_id,
@@ -6387,15 +6412,14 @@ fn pay_deferred_spell_sacrifices_at_commit(
                             .to_string(),
                     )
                 })?;
-                for id in set {
-                    if !determined.contains(&id) {
-                        determined.push(id);
-                    }
-                }
+                set.retain(|id| !reserved.contains(id) && !determined.contains(id));
+                determined.extend(&set);
+                determined_payments.push(payments.len());
+                payments.push(set);
+                previous_selection = None;
             }
         }
     }
-    determined.retain(|id| !chosen.contains(id));
     // CR 404.3: the payer arranges its own sacrificed cards; the prompt resumes this commit.
     let determined = match arrangement {
         Some(order) => {
@@ -6408,6 +6432,7 @@ fn pay_deferred_spell_sacrifices_at_commit(
                 let PendingSacrificeCostCompletion::FinalizeSpell {
                     phyrexian_choices,
                     pre_payment_checks,
+                    ..
                 } = completion
                 else {
                     return Err(EngineError::InvalidAction(
@@ -6435,36 +6460,110 @@ fn pay_deferred_spell_sacrifices_at_commit(
     // CR 601.2h + CR 118.3: the determined set is paid whole or not at all.
     // Selected entries published their records when they were chosen.
     publish_sacrifice_cost_paid_objects(state, &mut pending, &determined);
-    chosen.extend(determined);
+    for index in determined_payments {
+        let payment = &mut payments[index];
+        *payment = determined
+            .iter()
+            .copied()
+            .filter(|id| payment.contains(id))
+            .collect();
+    }
+    let PendingSacrificeCostCompletion::FinalizeSpell {
+        batch: Some(batch), ..
+    } = &mut completion
+    else {
+        unreachable!("a spell sacrifice commit requires a payment batch");
+    };
+    let mut chosen = Vec::new();
+    for payment in payments.into_iter().filter(|payment| !payment.is_empty()) {
+        let start = chosen.len();
+        chosen.extend(payment);
+        batch.payments.push(start..chosen.len());
+    }
     let cost_event_start = events.len();
-    for (index, &id) in chosen.iter().enumerate() {
-        match super::sacrifice::sacrifice_permanent(state, id, player, events)
-            .map_err(|e| EngineError::InvalidAction(format!("{e}")))?
-        {
-            super::sacrifice::SacrificeOutcome::Complete => {}
-            // CR 601.2h: a mid-cast bar on the chosen victim fails the
-            // payment instead of recording an unsacrificed cost as paid.
-            super::sacrifice::SacrificeOutcome::Prohibited => {
-                return Err(EngineError::ActionNotAllowed(
-                    "Cannot sacrifice this permanent as a cost".to_string(),
-                ));
+    continue_deferred_spell_sacrifice_batch(
+        state,
+        player,
+        pending,
+        chosen,
+        0,
+        completion,
+        Vec::new(),
+        Vec::new(),
+        events,
+        cost_event_start,
+    )
+}
+
+/// CR 400.6 + CR 614.1 + CR 601.2h: Consult all sacrifices in one payment
+/// before delivering its moves. Consult the next payment against the board
+/// the preceding payments produced.
+#[allow(clippy::too_many_arguments)]
+fn continue_deferred_spell_sacrifice_batch(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: PendingCast,
+    chosen: Vec<ObjectId>,
+    mut next_consult: usize,
+    mut completion: PendingSacrificeCostCompletion,
+    deferred_cost_events: Vec<GameEvent>,
+    departure_record_indices: Vec<usize>,
+    events: &mut Vec<GameEvent>,
+    cost_event_start: usize,
+) -> Result<WaitingFor, EngineError> {
+    let PendingSacrificeCostCompletion::FinalizeSpell {
+        batch: Some(batch), ..
+    } = &mut completion
+    else {
+        unreachable!("a spell sacrifice batch requires a delivery queue")
+    };
+    // Keep the announcement and its cost-instance keys parked across either
+    // kind of prompt. The terminal epilogue credits them once.
+    let pause = 'batch: {
+        while let Some(payment) = batch.payments.get(batch.payment_index) {
+            if batch.delivery_resume_at_depth.take().is_some() {
+                next_consult = payment.end;
             }
-            super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
-                return Ok(pause_sacrifice_for_cost(
-                    state,
-                    player,
-                    Some(pending),
-                    chosen,
-                    index,
-                    completion,
-                    Vec::new(),
-                    Vec::new(),
-                    events,
-                    cost_event_start,
-                    choice_player,
-                ));
+            for (offset, &id) in chosen[next_consult..payment.end].iter().enumerate() {
+                let index = next_consult + offset;
+                match sacrifice::consult_sacrifice(state, id, player, events) {
+                    SacrificeConsult::Ready(delivery) => batch.deliveries.push_back(*delivery),
+                    SacrificeConsult::NoMove => {}
+                    SacrificeConsult::Prohibited => return Err(prohibited_sacrifice_cost()),
+                    SacrificeConsult::NeedsChoice(choice_player) => {
+                        break 'batch Some((index, choice_player));
+                    }
+                }
             }
+            while let Some(delivery) = batch.deliveries.pop_front() {
+                let depth = state.resolution_stack.len();
+                match sacrifice::deliver_consulted_sacrifice(state, delivery, events) {
+                    SacrificeDelivery::Delivered | SacrificeDelivery::Skipped => {}
+                    SacrificeDelivery::NeedsChoice(choice_player) => {
+                        batch.delivery_resume_at_depth = Some(depth);
+                        break 'batch Some((chosen.len(), choice_player));
+                    }
+                }
+            }
+            next_consult = payment.end;
+            batch.payment_index += 1;
         }
+        None
+    };
+    if let Some((index, choice_player)) = pause {
+        return Ok(pause_sacrifice_for_cost(
+            state,
+            player,
+            Some(pending),
+            chosen,
+            index,
+            completion,
+            deferred_cost_events,
+            departure_record_indices,
+            events,
+            cost_event_start,
+            choice_player,
+        ));
     }
     finish_sacrifice_for_cost(
         state,
@@ -6472,11 +6571,96 @@ fn pay_deferred_spell_sacrifices_at_commit(
         Some(pending),
         &chosen,
         completion,
-        Vec::new(),
-        Vec::new(),
+        deferred_cost_events,
+        departure_record_indices,
         events,
         cost_event_start,
     )
+}
+
+fn prohibited_sacrifice_cost() -> EngineError {
+    EngineError::ActionNotAllowed("Cannot sacrifice this permanent as a cost".into())
+}
+
+pub(super) fn spell_sacrifice_delivery_resume_depth(state: &GameState) -> Option<usize> {
+    let Some(PendingCostMoveResume::SacrificeForCost {
+        completion:
+            PendingSacrificeCostCompletion::FinalizeSpell {
+                batch: Some(batch), ..
+            },
+        ..
+    }) = state.pending_cost_move_resume.as_ref()
+    else {
+        return None;
+    };
+    batch.delivery_resume_at_depth
+}
+
+pub(super) fn spell_sacrifice_consult_awaits_replacement_choice(state: &GameState) -> bool {
+    let Some(PendingCostMoveResume::SacrificeForCost {
+        chosen,
+        paused_at_index,
+        completion: PendingSacrificeCostCompletion::FinalizeSpell { batch: Some(_), .. },
+        ..
+    }) = state.pending_cost_move_resume.as_ref()
+    else {
+        return false;
+    };
+    let Some(chosen) = chosen.get(*paused_at_index) else {
+        return false;
+    };
+    state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(|replacement| {
+            replacement
+                .sacrifice_provenance
+                .map(|provenance| provenance.object_id)
+                .or_else(|| replacement.proposed.affected_object_id())
+                == Some(*chosen)
+        })
+}
+
+/// CR 616.1: An answer during consultation approves a move for the queue.
+/// The choice's normal delivery path would move it before the other consults.
+pub(super) fn answer_spell_sacrifice_consult(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    operation: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> super::replacement::ReplacementResult,
+) -> Result<WaitingFor, EngineError> {
+    let cost_event_start = events.len();
+    match sacrifice::consult_answered_sacrifice(state, events, operation) {
+        SacrificeConsult::Ready(delivery) => {
+            let Some(PendingCostMoveResume::SacrificeForCost {
+                completion:
+                    PendingSacrificeCostCompletion::FinalizeSpell {
+                        batch: Some(batch), ..
+                    },
+                ..
+            }) = state.pending_cost_move_resume.as_mut()
+            else {
+                unreachable!("a spell sacrifice consult requires a parked batch");
+            };
+            batch.deliveries.push_back(*delivery);
+        }
+        SacrificeConsult::NoMove => {}
+        SacrificeConsult::Prohibited => return Err(prohibited_sacrifice_cost()),
+        SacrificeConsult::NeedsChoice(choice_player) => {
+            super::costs::pause_cost_payment_for_replacement_choice(state, choice_player);
+            if let Some(PendingCostMoveResume::SacrificeForCost {
+                deferred_cost_events,
+                ..
+            }) = state.pending_cost_move_resume.as_mut()
+            {
+                deferred_cost_events.extend_from_slice(&events[cost_event_start..]);
+            }
+            return Ok(state.waiting_for.clone());
+        }
+    }
+    state.waiting_for = WaitingFor::Priority {
+        player: state.active_player,
+    };
+    resume_sacrifice_for_cost(state, events, cost_event_start)
 }
 
 /// CR 601.2h: a delve selection is payable only while each card is still in its
@@ -6739,9 +6923,9 @@ pub(crate) fn take_and_settle_parked_resolution_optional_sacrifice(
 }
 
 /// CR 601.2h + CR 602.2b + CR 616.1: Park one selected sacrifice component
-/// without exposing a partial event group to trigger collection. The currently
-/// paused object is delivered or prevented by the replacement action; the
-/// typed root resumes at the following program-counter index.
+/// without exposing a partial event group to trigger collection. The typed
+/// root retains the selection and the point at which consultation or delivery
+/// paused.
 #[allow(clippy::too_many_arguments)]
 fn pause_sacrifice_for_cost(
     state: &mut GameState,
@@ -6890,14 +7074,39 @@ fn finish_sacrifice_for_cost(
         &events[current_start..],
         chosen,
     );
-    let departed = crate::game::zones::departed_subset(state, chosen);
-    crate::game::zones::mark_simultaneous_departures(&mut deferred_cost_events, &departed);
-    crate::game::zones::mark_simultaneous_departures(&mut events[current_start..], &departed);
-    crate::game::zones::mark_simultaneous_departure_records(
-        state,
-        &departure_record_indices,
-        &departed,
-    );
+    let stamp_payment = |state: &mut GameState,
+                         deferred: &mut [GameEvent],
+                         current: &mut [GameEvent],
+                         members: &[ObjectId]| {
+        let departed = crate::game::zones::departed_subset(state, members);
+        crate::game::zones::mark_simultaneous_departures(deferred, &departed);
+        crate::game::zones::mark_simultaneous_departures(current, &departed);
+        crate::game::zones::mark_simultaneous_departure_records(
+            state,
+            &departure_record_indices,
+            &departed,
+        );
+    };
+    if let PendingSacrificeCostCompletion::FinalizeSpell {
+        batch: Some(batch), ..
+    } = &completion
+    {
+        for payment in &batch.payments {
+            stamp_payment(
+                state,
+                &mut deferred_cost_events,
+                &mut events[current_start..],
+                &chosen[payment.clone()],
+            );
+        }
+    } else {
+        stamp_payment(
+            state,
+            &mut deferred_cost_events,
+            &mut events[current_start..],
+            chosen,
+        );
+    }
     let current_end = events.len();
 
     // Cost-trigger collection must see the fully stamped, cross-action group
@@ -6984,6 +7193,7 @@ fn finish_sacrifice_for_cost(
             PendingSacrificeCostCompletion::FinalizeSpell {
                 phyrexian_choices,
                 pre_payment_checks,
+                ..
             },
         ) => {
             pending.ability.settle_cost_paid_provenance_recursive(
@@ -7046,7 +7256,7 @@ fn finish_sacrifice_for_cost(
 
 /// CR 601.2h + CR 602.2b + CR 616.1: Continue the exact unpaid suffix of a
 /// replacement-paused sacrifice cost. The replacement action has settled the
-/// `paused_at_index` object, so this resumes only later selections.
+/// consult or delivery that paused, so this resumes the remaining work.
 pub(crate) fn resume_sacrifice_for_cost(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -7064,6 +7274,24 @@ pub(crate) fn resume_sacrifice_for_cost(
     else {
         unreachable!("sacrifice cost-move resume requires its typed continuation")
     };
+
+    if matches!(
+        completion,
+        PendingSacrificeCostCompletion::FinalizeSpell { batch: Some(_), .. }
+    ) {
+        return continue_deferred_spell_sacrifice_batch(
+            state,
+            player,
+            *pending.expect("a spell sacrifice batch retains its pending cast"),
+            chosen,
+            paused_at_index + 1,
+            completion,
+            deferred_cost_events,
+            departure_record_indices,
+            events,
+            replacement_action_cost_event_start,
+        );
+    }
 
     for index in paused_at_index + 1..chosen.len() {
         if !sacrifice_selection_member_is_current(state, &completion, index, chosen[index]) {
@@ -7211,6 +7439,7 @@ pub(crate) fn handle_sacrifice_for_cost(
             PendingSacrificeCostCompletion::FinalizeSpell {
                 phyrexian_choices: finalization.phyrexian_choices,
                 pre_payment_checks,
+                batch: Some(Box::default()),
             },
             Some(chosen),
             events,
@@ -7416,6 +7645,9 @@ pub(crate) fn handle_sacrifice_for_cost(
     if let Some(filter) = deferred_sacrifice_filter {
         if can_defer_spell_sacrifice_until_mana_payment(&pending, chosen) {
             let instance = pending.paying_additional_cost.take();
+            let payment_start = instance
+                .is_none()
+                .then_some(pending.deferred_sacrificed_permanents.len());
             pending
                 .deferred_sacrificed_permanents
                 .extend(
@@ -7426,6 +7658,7 @@ pub(crate) fn handle_sacrifice_for_cost(
                             object_id,
                             filter: filter.clone(),
                             instance,
+                            payment_start,
                         }),
                 );
             return finish_pending_cost_or_cast(state, player, pending, events);
@@ -17217,6 +17450,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
                     cast_this_way_etb_counter,
                     cast_this_way_enters_mods,
                 }),
+                batch: Some(Box::default()),
             },
             None,
             events,
@@ -40028,6 +40262,7 @@ its replicate cost was paid.)\nDraw a card.";
             pending.cost = ManaCost::generic(2);
             pending.deferred_sacrificed_permanents = vec![DeferredSpellSacrifice::Selected {
                 instance: None,
+                payment_start: None,
                 object_id: victim,
                 filter: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
             }];

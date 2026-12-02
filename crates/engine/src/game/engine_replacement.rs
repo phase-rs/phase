@@ -707,6 +707,19 @@ fn resolve_pending_replacement(
             waiting_for,
         ));
     }
+    // CR 400.6 + CR 616.1: A spell sacrifice consult also queues the
+    // approved move until the rest of its payment has been consulted.
+    if super::casting_costs::spell_sacrifice_consult_awaits_replacement_choice(state) {
+        let action_event_start = events.len();
+        let waiting_for =
+            super::casting_costs::answer_spell_sacrifice_consult(state, events, operation)?;
+        return Ok(settle_replacement_choice_wait(
+            state,
+            events,
+            action_event_start,
+            waiting_for,
+        ));
+    }
     // CR 616.1: retire the answered prompt once, before any nested consultation.
     let placeholder = WaitingFor::Priority {
         player: state.active_player,

@@ -12647,6 +12647,9 @@ pub enum DeferredSpellSacrifice {
         filter: TargetFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<AdditionalCostInstanceKey>,
+        /// First deferred entry of a payment with no additional-cost instance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payment_start: Option<usize>,
     },
     /// CR 701.21a: "sacrifice all <filter>"; membership is read at the commit.
     All { filter: TargetFilter },
@@ -13503,6 +13506,20 @@ pub struct ManaAbilityCostCursor {
     pub parent: Option<Box<ManaAbilityCostParent>>,
 }
 
+/// Replacement approvals retained across a spell sacrifice payment's pauses.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PendingSpellSacrificeBatch {
+    /// Ordered payments as ranges into the continuation's chosen objects.
+    pub payments: Vec<std::ops::Range<usize>>,
+    /// The payment currently being consulted or delivered.
+    pub payment_index: usize,
+    pub deliveries: VecDeque<PendingSacrificeDelivery>,
+    /// A delivery can pause inside its post-replacement work. Resume only
+    /// after the child frames above this depth have retired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_resume_at_depth: Option<usize>,
+}
+
 /// CR 601.2h + CR 602.2b + CR 616.1: The typed terminal path for a
 /// replacement-paused sacrifice cost. Selected sacrifices remove their
 /// activation-cost component; a SelfRef sacrifice resumes the automatic
@@ -13515,6 +13532,10 @@ pub enum PendingSacrificeCostCompletion {
     FinalizeSpell {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         pre_payment_checks: Box<FinalizePrePaymentChecks>,
+        /// Approved moves await the rest of the replacement consultations.
+        /// Absent on legacy cursors that were already delivering sequentially.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch: Option<Box<PendingSpellSacrificeBatch>>,
     },
     SelectedNonSelf,
     SelfRef,
@@ -13603,8 +13624,9 @@ pub enum PendingCostMoveResume {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending: Option<Box<PendingCast>>,
         chosen: Vec<ObjectId>,
-        /// Index into `chosen` whose sacrifice completes or is prevented by
-        /// the replacement action. Resumption continues at the next index.
+        /// Index into `chosen` whose sacrifice or consult the replacement
+        /// action settles. For a batch paused during delivery this is
+        /// `chosen.len()`, since every consult is already complete.
         paused_at_index: usize,
         completion: PendingSacrificeCostCompletion,
         /// CR 603.2 + CR 603.10a: Cost events emitted in earlier actions of
@@ -77304,6 +77326,7 @@ mod restored_exact_attack_authority_tests {
                             completion: PendingSacrificeCostCompletion::FinalizeSpell {
                                 phyrexian_choices: None,
                                 pre_payment_checks: Box::new(pre_payment_checks()),
+                                batch: None,
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
