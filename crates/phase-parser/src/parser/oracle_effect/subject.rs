@@ -5429,20 +5429,13 @@ pub(super) fn trigger_subject_is_player(ctx: &ParseContext) -> bool {
 /// Archnemesis). The relative-player scope binding comes first; otherwise a
 /// player trigger subject names the triggering player.
 ///
-/// Returns only the player-context referents the attach resolver can read
-/// from the resolving trigger (`TriggeringPlayer`, `DefendingPlayer`,
-/// `ScopedPlayer`); every other binding yields `None` so the caller keeps its
-/// established recipient parse.
+/// Returns only `TriggeringPlayer`, the one player host the attach resolver
+/// reads from the resolving trigger; every other binding yields `None` so the
+/// caller keeps its established recipient parse.
 pub(super) fn attach_player_anaphor(ctx: &ParseContext) -> Option<TargetFilter> {
     let anaphor = relative_player_scope_anaphor_filter(ctx)
         .or_else(|| trigger_subject_is_player(ctx).then_some(TargetFilter::TriggeringPlayer))?;
-    matches!(
-        anaphor,
-        TargetFilter::TriggeringPlayer
-            | TargetFilter::DefendingPlayer { .. }
-            | TargetFilter::ScopedPlayer
-    )
-    .then_some(anaphor)
+    matches!(anaphor, TargetFilter::TriggeringPlayer).then_some(anaphor)
 }
 
 fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> TargetFilter {

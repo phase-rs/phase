@@ -431,7 +431,8 @@ fn resolve_attachment_members(
     // CR 702.5d + CR 303.4b: a player host ("attach this Aura to that player")
     // is read from the resolving trigger's context, never from the object-host
     // tiers below.
-    if let Some(host) = resolve_player_attach_host(state, ability, target_filter) {
+    if matches!(target_filter, TargetFilter::TriggeringPlayer) {
+        let host = resolve_triggering_player_attach_host(state, ability);
         deliver_player_host_attach(
             state,
             ability,
@@ -724,33 +725,28 @@ fn record_attach_delivery(
     });
 }
 
-/// CR 608.2c + CR 702.5d: The player an Attach's host filter names from the
-/// resolving trigger's context ("attach this Aura to that player"), or `None`
-/// when the host filter names an object.
+/// CR 608.2c + CR 702.5d + CR 508.3e: The player a `TriggeringPlayer` Attach
+/// host names — the player the resolving trigger's event carries ("Whenever a
+/// player attacks you, you may attach this Aura to that player": the attacking
+/// player).
 ///
-/// `Some(None)` means the host is a player referent the context cannot supply;
-/// the instruction then does nothing. Deliberately NOT
-/// `resolve_player_for_context_ref`, which falls back to the ability's
-/// controller — attaching to the controller is never what "that player" says.
-fn resolve_player_attach_host(
+/// `None` means the trigger context supplies no player; the instruction then
+/// does nothing. Deliberately NOT `resolve_player_for_context_ref`, which falls
+/// back to the ability's controller — attaching to the controller is never what
+/// "that player" says.
+fn resolve_triggering_player_attach_host(
     state: &GameState,
     ability: &ResolvedAbility,
-    host_filter: &TargetFilter,
-) -> Option<Option<PlayerId>> {
-    match host_filter {
-        // CR 508.3e + CR 508.7a: the attacking player / the attacked player the
-        // trigger event carries.
-        TargetFilter::TriggeringPlayer | TargetFilter::DefendingPlayer { .. } => Some(
-            crate::game::targeting::affected_event_context_target(state, ability, host_filter)
-                .and_then(|target| match target {
-                    TargetRef::Player(player) => Some(player),
-                    TargetRef::Object(_) => None,
-                }),
-        ),
-        // CR 608.2c: the iterating player of an each-player frame.
-        TargetFilter::ScopedPlayer => Some(ability.scoped_player),
-        _ => None,
-    }
+) -> Option<PlayerId> {
+    crate::game::targeting::affected_event_context_target(
+        state,
+        ability,
+        &TargetFilter::TriggeringPlayer,
+    )
+    .and_then(|target| match target {
+        TargetRef::Player(player) => Some(player),
+        TargetRef::Object(_) => None,
+    })
 }
 
 /// CR 701.3a + CR 701.3b + CR 303.4j + CR 702.5d: Attach each attachment to a
