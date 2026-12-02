@@ -160,7 +160,7 @@ fn extract_power_exiles_top_card_of_each_player() {
 ///
 /// DISCRIMINATING ASSERTS: all three exiled face down (fan-out); all three
 /// offered to P0; every cast succeeds with pool total 0 and lands on the
-/// battlefield under P0 (a paid cast could not even be proposed); seven
+/// battlefield under P0 (a paid cast could not even be proposed); six
 /// tapped Islands (the printed {5}{U} was really paid). Reach-guards: P0's
 /// own cast-list contains each card (the same query that excludes P1/P2, so
 /// those negatives are not vacuous).
