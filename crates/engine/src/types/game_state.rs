@@ -37481,24 +37481,22 @@ impl GameStateDecode {
         value: serde_json::Value,
         mode: GameStateDecodeMode,
     ) -> Result<GameState, String> {
-        Self::decode_at_boundary(value, mode, None, None)
+        Self::decode_at_boundary(value, mode, None)
     }
 
     /// CR 608.2g + CR 733.1: only the owning cast inverse admits the gap
     /// inside resolution before PendingCast is installed.
     pub(crate) fn decode_cast_inverse(
-        mut value: serde_json::Value,
+        value: serde_json::Value,
         parent: Option<ObjectId>,
     ) -> Result<GameState, String> {
-        let report = super::resolution::take_legacy_stack_report(&mut value)?;
-        Self::decode_at_boundary(value, GameStateDecodeMode::DirectCurrentRaw, parent, report)
+        Self::decode_at_boundary(value, GameStateDecodeMode::DirectCurrentRaw, parent)
     }
 
     fn decode_at_boundary(
         mut value: serde_json::Value,
         mode: GameStateDecodeMode,
         casting_parent: Option<ObjectId>,
-        legacy_report: Option<super::events::StackResolutionOutcome>,
     ) -> Result<GameState, String> {
         // Like the CR 732.2a bound check below, hosted on both entry points.
         let state_handles = collect_serialized_state_handles(&value);
@@ -37525,7 +37523,6 @@ impl GameStateDecode {
         migrate_legacy_replacement_library_placement(&mut value, &[])?;
         migrate_legacy_shortcut_repetition_bound(&mut value)?;
         let mut state = Self::materialize_prepared(value)?;
-        super::resolution::restore_legacy_stack_report(&mut state, legacy_report)?;
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
@@ -77454,9 +77451,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             GameStateDecode::decode(legacy.clone(), GameStateDecodeMode::DirectCurrentRaw).is_err()
         );
-        let decoded = GameStateDecode::decode_cast_inverse(legacy.clone(), Some(clone)).unwrap();
-        assert_eq!(decoded.resolving_stack_outcome, gap.resolving_stack_outcome);
-        legacy["resolving_stack_outcome"] = serde_json::json!("AllTargetsIllegal");
         assert!(GameStateDecode::decode_cast_inverse(legacy, Some(clone)).is_err());
     }
 }

@@ -7563,63 +7563,6 @@ fn migrate_legacy_merge_reports(value: &mut Value) {
     }
 }
 
-pub(super) fn take_legacy_stack_report(
-    value: &mut Value,
-) -> Result<Option<crate::types::events::StackResolutionOutcome>, String> {
-    value
-        .get_mut("resolving_stack_outcome")
-        .filter(|slot| slot.is_string())
-        .map(|slot| serde_json::from_value(slot.take()))
-        .transpose()
-        .map_err(|error| error.to_string())
-}
-
-pub(super) fn restore_legacy_stack_report(
-    state: &mut GameState,
-    outcome: Option<crate::types::events::StackResolutionOutcome>,
-) -> Result<(), String> {
-    use crate::types::events::StackResolutionOutcome;
-    use crate::types::game_state::{StackEntryKind, StackReportDebt};
-    use crate::types::zones::Zone;
-    let Some(outcome) = outcome else {
-        return Ok(());
-    };
-    let entry = state
-        .resolving_stack_entry
-        .as_ref()
-        .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))
-        .ok_or("legacy stack report has no resolving spell")?
-        .id;
-    if let Some(pending) = state.pending_replacement.as_mut() {
-        if let ProposedEvent::ZoneChange {
-            object_id,
-            from: Zone::Stack,
-            to: destination @ (Zone::Graveyard | Zone::Exile),
-            ..
-        } = pending.delivery_boundary_event()
-        {
-            if *object_id == entry {
-                let destination = *destination;
-                let spell = state
-                    .resolving_stack_object
-                    .ok_or("legacy final move has no pinned spell")?;
-                pending.bind_terminal_spell_report(outcome);
-                state.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
-                    spell,
-                    destination,
-                    outcome,
-                });
-                return Ok(());
-            }
-        }
-    }
-    if outcome != StackResolutionOutcome::Resolved {
-        return Err("legacy fizzle has no pending final move".into());
-    }
-    state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry });
-    Ok(())
-}
-
 impl ResolutionStateWire {
     pub fn from_game_state(state: GameState) -> Self {
         Self { state }
@@ -7731,12 +7674,9 @@ impl ResolutionStateWire {
         };
 
         let decode_mode = Self::decode_mode_for_version(version, RESOLUTION_STATE_WIRE_VERSION)?;
-        let legacy_report = if version <= 18 {
+        if version <= 18 {
             migrate_legacy_merge_reports(&mut value);
-            take_legacy_stack_report(&mut value)?
-        } else {
-            None
-        };
+        }
         migrate_legacy_prospective_entrants(&mut value, version);
         if version != LEGACY_RESOLUTION_STATE_WIRE_VERSION {
             validate_draw_sequence_delivery_owner_fields(&value, version, None)?;
@@ -7945,7 +7885,6 @@ impl ResolutionStateWire {
                 legacy_object.remove("post_replacement_event_source");
                 legacy_object.remove("post_replacement_event_target");
                 let mut legacy = GameStateDecode::materialize_prepared(legacy_value)?;
-                restore_legacy_stack_report(&mut legacy, legacy_report)?;
                 if let Some(frame) = legacy_ability.into_frame()? {
                     legacy.push_ability_continuation(frame);
                 }
@@ -8086,7 +8025,6 @@ impl ResolutionStateWire {
                     );
                 }
                 let mut state = GameStateDecode::materialize_prepared(state_value)?;
-                restore_legacy_stack_report(&mut state, legacy_report)?;
                 frames.upgrade_pre_scheduler_staged_owners(
                     state.pending_replacement.is_some()
                         || !matches!(state.waiting_for, WaitingFor::Priority { .. }),
@@ -9483,7 +9421,7 @@ mod tests {
             v1["state"]["resolving_stack_outcome"]["Instructions"]["entry"],
             81
         );
-        let restored = serde_json::from_value::<PersistedGameState>(v1)
+        let restored = serde_json::from_value::<PersistedGameState>(v1.clone())
             .unwrap()
             .into_game_state()
             .unwrap();
@@ -9494,6 +9432,12 @@ mod tests {
         assert!(restored.resolving_stack_object.is_none());
         assert!(restored.resolution_source_relatch.is_none());
         assert_eq!(restored.stack.back(), Some(&next));
+
+        v1["state"]["resolving_stack_outcome"] = Value::from("Resolved");
+        assert!(serde_json::from_value::<PersistedGameState>(v1)
+            .map_err(|error| error.to_string())
+            .and_then(|saved| saved.into_game_state().map_err(|error| error.to_string()))
+            .is_err());
     }
 
     fn resolved_draw(source_id: u64) -> ResolvedAbility {

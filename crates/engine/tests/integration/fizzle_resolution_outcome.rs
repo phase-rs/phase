@@ -541,14 +541,14 @@ fn clone_is_reported_only_after_its_last_entry_choice() {
     corrupt["state"]["resolving_stack_outcome"] =
         serde_json::json!({"Instructions": {"entry": u64::MAX}});
     assert!(restore(corrupt).is_err());
-    // Synthetic scalar compatibility case; never attributed to the v17 writer.
     let mut scalar = archive.clone();
-    scalar["state"]["resolution_state_version"] = 17.into();
-    scalar["state"]["resolving_stack_outcome"] = "AllTargetsIllegal".into();
-    assert!(restore(scalar.clone()).is_err());
-    scalar["state"]["resolving_stack_outcome"] = "Resolved".into();
-    assert!(restore(scalar).is_ok());
     *r.state_mut() = restore_checkpoint(archive, checkpoint_revision);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    scalar["state"]["resolving_stack_outcome"] = "Resolved".into();
+    assert!(restore(scalar).is_err());
     let copy = r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
     assert!(
         matches!(copy.waiting_for, WaitingFor::CopyTargetChoice { ref valid_targets, .. } if valid_targets.contains(&host))
@@ -565,12 +565,62 @@ fn clone_is_reported_only_after_its_last_entry_choice() {
     assert!(matches!(entered.waiting_for, WaitingFor::Priority { .. }));
 }
 
+fn check_historical_gemrazer_prefix(case: &serde_json::Value, version: u64) {
+    use engine::game::merge::MergeSide;
+    let wire = &case["state"];
+    assert_eq!(case["original_wire_version"], version);
+    assert_eq!(wire["resolution_state_version"], version);
+    assert!(wire.get("resolving_stack_outcome").is_none());
+    let frame = &wire["resolution_frames"]["frames"][0];
+    assert_eq!(frame["type"], "MutateMerge");
+    assert!(frame["data"].get("report").is_none());
+    let entry: engine::types::game_state::StackEntry =
+        serde_json::from_value(case["entry"].clone()).unwrap();
+    let prefix: Vec<GameEvent> = serde_json::from_value(case["prefix"].clone()).unwrap();
+    assert_eq!(reports(&prefix, entry.id), [Resolved]);
+    let saved = serde_json::from_value::<ResolutionStateWire>(wire.clone())
+        .unwrap()
+        .into_game_state();
+    let WaitingFor::MutateMergeChoice {
+        merging_id,
+        target_id,
+        ..
+    } = saved.waiting_for
+    else {
+        panic!("v{version} Gemrazer did not restore to its merge choice");
+    };
+    assert_eq!(merging_id, entry.id);
+    let mut scalar = wire.clone();
+    scalar["resolving_stack_outcome"] = "Resolved".into();
+    assert!(serde_json::from_value::<ResolutionStateWire>(scalar).is_err());
+    for (side, expected) in [
+        (MergeSide::Top, [merging_id, target_id]),
+        (MergeSide::Bottom, [target_id, merging_id]),
+    ] {
+        let mut state = saved.clone();
+        let answer =
+            engine::game::engine::apply(&mut state, P0, GameAction::ChooseMutateMergeSide { side })
+                .unwrap();
+        assert!(answer.events.iter().any(|event| matches!(event, GameEvent::Mutated { merging_id, .. } if *merging_id == entry.id)));
+        assert_eq!(state.objects[&target_id].merged_components, expected);
+        assert!(matches!(answer.waiting_for, WaitingFor::Priority { .. }));
+        assert!(reports(&answer.events, entry.id).is_empty());
+    }
+}
+
+#[test]
+fn authentic_v18_gemrazer_prefix_is_not_reported_again() {
+    let archive: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/terminal_stack_v18.json")).unwrap();
+    check_historical_gemrazer_prefix(&archive["gemrazer"], 18);
+}
+
 #[test]
 fn authentic_v17_prefixes_are_not_reported_again() {
-    use engine::game::merge::MergeSide;
     let archive: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/terminal_stack_v17.json")).unwrap();
-    for name in ["gemrazer", "bolt_final_move", "cipher", "station"] {
+    check_historical_gemrazer_prefix(&archive["gemrazer"], 17);
+    for name in ["bolt_final_move", "cipher", "station"] {
         let case = &archive[name];
         assert_eq!(case["original_wire_version"], 17);
         assert_eq!(case["state"]["resolution_state_version"], 17);
@@ -583,16 +633,6 @@ fn authentic_v17_prefixes_are_not_reported_again() {
                 .unwrap()
                 .into_game_state();
             let action = match (&state.waiting_for, name) {
-                (WaitingFor::MutateMergeChoice { merging_id, .. }, "gemrazer") => {
-                    assert_eq!(*merging_id, entry.id);
-                    GameAction::ChooseMutateMergeSide {
-                        side: if choice == 0 {
-                            MergeSide::Top
-                        } else {
-                            MergeSide::Bottom
-                        },
-                    }
-                }
                 (
                     WaitingFor::CipherEncodeChoice {
                         card_id, creatures, ..
@@ -617,10 +657,19 @@ fn authentic_v17_prefixes_are_not_reported_again() {
             assert!(reports(&answer.events, entry.id).is_empty(), "{name}");
             assert!(matches!(answer.waiting_for, WaitingFor::Priority { .. }));
             match name {
-                "gemrazer" => assert!(answer.events.iter().any(|event| matches!(event, GameEvent::Mutated { merging_id, .. } if *merging_id == entry.id))),
                 "bolt_final_move" => assert_eq!(state.objects[&entry.id].zone, Zone::Exile),
-                "cipher" => assert_eq!(state.objects[&entry.id].zone, if choice == 0 { Zone::Exile } else { Zone::Graveyard }),
-                "station" => assert!(answer.events.iter().any(|event| matches!(event, GameEvent::Stationed { .. }))),
+                "cipher" => assert_eq!(
+                    state.objects[&entry.id].zone,
+                    if choice == 0 {
+                        Zone::Exile
+                    } else {
+                        Zone::Graveyard
+                    }
+                ),
+                "station" => assert!(answer
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, GameEvent::Stationed { .. }))),
                 _ => unreachable!(),
             }
         }
