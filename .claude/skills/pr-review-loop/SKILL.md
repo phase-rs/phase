@@ -85,7 +85,17 @@ At sweep start, read `.agents/pr-review/campaign-hotspots.toml` if present (lead
 
 **Model declarations route review depth; they do not authorize an automatic close.** Frontier remains the requested contribution floor in `docs/AI-CONTRIBUTOR.md`, but a non-Frontier declaration or trailer is an elevated-scrutiny signal, never a `decline` by itself. Do not close a PR merely because its stated model falls below that floor.
 
-For a non-Frontier PR, require the full evidence bar: accurate model declaration, concrete `/engine-implementer` (or a specific `not-applicable`) method record, current-head Gate A and final `review-engine-impl` evidence when applicable, relevant anchors, required verification, and a manual implementation review. A PR with that evidence must be reviewed on its merits. If the evidence is incomplete, request the missing proof or hold it; do not replace the review with a model-policy closure. An explicit maintainer message inviting continued review or asking the contributor to proceed also routes the current head to review, even if older prose describes a model-tier close.
+For a non-Frontier PR, require the full evidence bar: accurate model declaration, a truthful implementation method record (including the existing-work alternatives in `AI-CONTRIBUTOR.md` §4.1), current-head Gate A and final `review-engine-impl` evidence when applicable, relevant anchors, required verification, and a manual implementation review. A PR with that evidence must be reviewed on its merits. If the evidence is incomplete, request the missing proof or hold it; do not replace the review with a model-policy closure. An explicit maintainer message inviting continued review or asking the contributor to proceed also routes the current head to review, even if older prose describes a model-tier close.
+
+**Existing-work records are reviewable.** Follow `AI-CONTRIBUTOR.md` §4.1 for
+`contributor-takeover` and `retrospective-wip` records. Parsing checks syntax
+only. Before approval, verify the takeover's link, attribution and inherited
+commit, or the grant's genuine maintainer authorship and coverage of this PR
+and work. Confirmed exceptions resolve workflow-chronology holds. Reuse relevant
+history and obtain the independent full combined current-head review and
+remaining evidence without demanding reconstructed transcripts or an author's
+return. The existing approved-for-review routing label wakes the sweep and
+preserves the unrelated gates and approval bar.
 
 A `Co-authored-by: Cursor <cursoragent@cursor.com>` trailer remains a scrutiny signal, not a closure reason. The behavioural CI-farming pattern — pushing unverified diagnostic commits or deleting passing assertions to obtain green CI — is review evidence on the current diff, not account-level or batch-close evidence. This maintainer-review rule intentionally overrides older automatic-close wording in `docs/AI-CONTRIBUTOR.md` for this workflow.
 

@@ -1405,7 +1405,6 @@ pub(crate) fn pay_ability_cost_for_turn_face_up(
             // CR 603.2 + CR 603.3b: Retain ordinary cost observers across the
             // interactive pause until priority can drain them.
             crate::game::triggers::park_observer_triggers_if_paused(state, events, 0);
-            crate::game::triggers::park_delayed_observer_triggers_if_paused(state, events, 0);
             Ok(state.waiting_for.clone())
         }
         PaymentOutcome::Failed { reason } => Err(EngineError::ActionNotAllowed(reason.reason)),
@@ -2718,14 +2717,13 @@ fn pay_ability_cost_inner(
                 return Ok(payment_failed("Not enough energy"));
             }
             if amount > 0 {
-                state
-                    .resolve_and_apply_player_edit(
-                        player,
-                        crate::types::resolved_commands::ResolvedPlayerEdit::Energy {
-                            delta: -(amount as i32),
-                        },
-                    )
-                    .expect("preflighted energy payment must apply");
+                super::effects::life::apply_final_player_resource_edit(
+                    state,
+                    player,
+                    crate::types::resolved_commands::ResolvedPlayerEdit::Energy {
+                        delta: -(amount as i32),
+                    },
+                )?;
             }
             events.push(GameEvent::EnergyChanged {
                 player,

@@ -265,6 +265,12 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
                 cmp_val(a0, b0)
             }
         }
+        GameAction::ArrangeLibraryTop { arrangements: a0 } => {
+            let GameAction::ArrangeLibraryTop { arrangements: b0 } = b else {
+                unreachable!()
+            };
+            a0.cmp(b0)
+        }
         GameAction::SelectCards { cards: a0 } => {
             let GameAction::SelectCards { cards: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");
@@ -478,6 +484,12 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
         }
         GameAction::ChooseStartingPlayer { player: a0 } => {
             let GameAction::ChooseStartingPlayer { player: b0 } = b else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_val(a0, b0)
+        }
+        GameAction::ChooseDrawStepPlayer { player: a0 } => {
+            let GameAction::ChooseDrawStepPlayer { player: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
             cmp_val(a0, b0)

@@ -28,7 +28,7 @@ use engine::types::zones::Zone;
 const GISELA: &str = "Flying, first strike\nIf a source would deal damage to an opponent or a permanent an opponent controls, that source deals double that damage to that player or permanent instead.\nIf a source would deal damage to you or a permanent you control, prevent half that damage, rounded up.";
 const BATTLETIDE: &str =
     "If a source would deal damage to a player, you may prevent X of that damage, where X is the number of Clerics you control.";
-const REM: &str = "Flying, haste\nIf a spell would deal damage to you or another permanent you control, prevent that damage.\nIf a spell would deal damage to an opponent or another permanent an opponent controls, it deals that much damage plus 1 instead.";
+const REM: &str = "Flying, haste\nIf a spell would deal damage to you or another permanent you control, prevent that damage.\nIf a spell would deal damage to an opponent or a permanent an opponent controls, it deals that much damage plus 1 instead.";
 const PLATED_PEGASUS: &str =
     "If a spell would deal damage to a permanent or player, prevent 1 damage that spell would deal to that permanent or player.";
 const SHIELD_OF_THE_AVATAR: &str = "If a source would deal damage to equipped creature, prevent X of that damage, where X is the number of creatures you control.\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
@@ -454,7 +454,12 @@ fn rem_and_plated_apply_only_to_spells_and_keep_their_recipient_scopes() {
         .add_creature(P0, "Rem Karolus, Stalwart Slayer", 2, 3)
         .from_oracle_text_with_keywords(&["Flying", "Haste"], REM);
     let spell_to_opponent = scenario
-        .add_spell_to_hand_from_oracle(P0, "Spell to Opponent", true, DAMAGE_SPELL)
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
         .with_mana_cost(ManaCost::generic(0))
         .id();
     let mut runner = scenario.build();
@@ -472,7 +477,12 @@ fn rem_and_plated_apply_only_to_spells_and_keep_their_recipient_scopes() {
         .from_oracle_text_with_keywords(&["Flying", "Haste"], REM)
         .id();
     let spell_to_rem = scenario
-        .add_spell_to_hand_from_oracle(P1, "Spell to Rem", true, DAMAGE_SPELL)
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
         .with_mana_cost(ManaCost::generic(0))
         .id();
     let mut runner = scenario.build();

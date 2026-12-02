@@ -705,16 +705,18 @@ function remoteImageSource(src: string, size: ImageSize): { source: CardImageSou
 
 /** Whether face `faceIndex` of a card is printed landscape, so its image must
  * be turned to read. The generator decides this per face: Scryfall `split`
- * layouts (split cards, Rooms) are rotated as a whole image, and a battle's
- * front face is landscape while its back face is an ordinary portrait card.
- * The face lookup mirrors `resolveImageUrl` so orientation always describes the
- * image actually shown. Data generated before `orientation` existed (served
- * until the next regenerate) falls back to the layout, which covers only split
- * layouts and leaves every other face upright. */
+ * layouts (split cards, Rooms) are rotated as a whole image, except Aftermath
+ * cards, which share that layout but are printed portrait with only the
+ * Aftermath half sideways; and a battle's front face is landscape while its
+ * back face is an ordinary portrait card. The face lookup mirrors
+ * `resolveImageUrl` so orientation always describes the image actually shown.
+ * Data generated before `orientation` existed (served until the next
+ * regenerate) falls back to the layout and keywords, which covers only split
+ * layouts without Aftermath and leaves every other face upright. */
 function isSidewaysFace(entry: ScryfallDataEntry, faceIndex: number): boolean {
   const orientation = (entry.faces[faceIndex] ?? entry.faces[0])?.orientation;
   if (orientation) return orientation === "landscape";
-  return entry.layout === "split";
+  return entry.layout === "split" && !entry.keywords.includes("Aftermath");
 }
 
 function isFlipLayout(layout: string | undefined): boolean {

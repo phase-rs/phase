@@ -20,6 +20,7 @@ import { P2PGuestAdapter, P2PHostAdapter, playerSlotsFromSeatView, type P2PAdapt
 import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type PersistedGameState, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
 import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
 import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../generated/interaction";
+import { isTeammateSeat } from "../../viewmodel/gameStateView";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { PEER_CONNECT_OPTIONS } from "../../network/connection";
 import { WIRE_PROTOCOL_VERSION, encodeWireMessage, type P2PMessage } from "../../network/protocol";
@@ -6044,7 +6045,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   // because those dispatch as plain GameActions, which is why the original
   // bug evaded detection for so long. This test locks in the fix at every
   // wire site so a future refactor cannot silently regress.
-  it("wire protocol round-trips legal projections on every send site", async () => {
+  it.each([0, 2])("wire protocol round-trips legal projections on every send site (normal total=%d)", async (normalTotal) => {
     // Seed the mocked engine's legal-actions response with non-empty
     // per-object grouping and spell costs. The host adapter is expected to
     // forward these verbatim to every guest via game_setup, state_update,
@@ -6078,6 +6079,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         filteredFor: pid,
         players: [],
         derived: {
+          combat_damage_normal_total: normalTotal,
           copied_permanents: copiedPermanents,
           legend_candidate_identities: legendCandidateIdentities,
         },
@@ -6112,6 +6114,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         manaPaymentShortcutActions?: GameAction[];
         state: {
           derived?: {
+            combat_damage_normal_total?: number;
             copied_permanents?: number[];
             legend_candidate_identities?: Record<string, string>;
           };
@@ -6123,6 +6126,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(setup!.legalActionsByObject).toEqual(legalActionsByObject);
     expect(setup!.spellCosts).toEqual(spellCosts);
     expect(setup!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
+    expect(setup!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
     expect(setup!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(setup!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
     const playerToken = setup!.playerToken;
@@ -6139,6 +6143,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         manaPaymentShortcutActions?: GameAction[];
         state: {
           derived?: {
+            combat_damage_normal_total?: number;
             copied_permanents?: number[];
             legend_candidate_identities?: Record<string, string>;
           };
@@ -6150,6 +6155,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(stateUpdate!.legalActionsByObject).toEqual(legalActionsByObject);
     expect(stateUpdate!.spellCosts).toEqual(spellCosts);
     expect(stateUpdate!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
+    expect(stateUpdate!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
     expect(stateUpdate!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(stateUpdate!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
 
@@ -6172,6 +6178,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         manaPaymentShortcutActions?: GameAction[];
         state: {
           derived?: {
+            combat_damage_normal_total?: number;
             copied_permanents?: number[];
             legend_candidate_identities?: Record<string, string>;
           };
@@ -6183,6 +6190,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(ack!.legalActionsByObject).toEqual(legalActionsByObject);
     expect(ack!.spellCosts).toEqual(spellCosts);
     expect(ack!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
+    expect(ack!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
     expect(ack!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(ack!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
   });
@@ -8322,6 +8330,96 @@ describe("P2P wire-protocol version gate", () => {
     const reconnect = await sentOfType(rejoinConn, "reconnect");
     expect(reconnect).toBeDefined();
     expect(reconnect!.wireProtocolVersion).toBe(WIRE_PROTOCOL_VERSION);
+    adapter.dispose();
+  });
+});
+
+describe("P2P teammates projection retention", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Engine-authored 2HG membership map, verbatim from the
+  // `teammates_survive_the_client_envelope` wire reading.
+  const teammates = { 0: [1], 1: [0], 2: [3], 3: [2] };
+  function teamState(label: string): GameState {
+    return {
+      ...remoteState(label),
+      format_config: { team_based: true },
+      derived: { teammates },
+    } as unknown as GameState;
+  }
+
+  it("retains the engine teammates map across game_setup and state_update", async () => {
+    const { peer } = createFakePeer();
+    const conn = new FakeDataConnection();
+    const adapter = new P2PGuestAdapter(
+      { player: { main_deck: [], sideboard: [] } },
+      peer as unknown as Peer,
+      "host-peer",
+      conn as unknown as DataConnection,
+    );
+    const emitted = vi.fn();
+    adapter.onEvent(emitted);
+    await adapter.initialize();
+
+    await conn.simulateData({
+      type: "game_setup",
+      wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+      revision: 1,
+      assignedPlayerId: 1,
+      playerToken: "seat-token",
+      state: teamState("setup"),
+      events: [],
+      legalActions: [],
+      autoPassRecommended: false,
+      manaPaymentShortcutActions: [],
+    });
+    // Setup accepted: the setup promise settles, the seat is adopted, and no
+    // refusal is emitted.
+    await expect(adapter.initializeGame()).resolves.toBeDefined();
+    expect(emitted).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "playerIdentity", playerId: 1 }),
+    );
+    expect(emitted).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "reconnectFailed" }),
+    );
+
+    const setupState = await adapter.getState();
+    expect(setupState.derived?.teammates).toEqual(teammates);
+    expect(isTeammateSeat(setupState, 0, 1)).toBe(true);
+    expect((setupState as unknown as { label: string }).label).toBe("setup");
+
+    // The follow-up arm shares the same wholesale `cacheSnapshot`.
+    await conn.simulateData({
+      type: "state_update",
+      revision: 2,
+      state: teamState("update"),
+      events: [],
+      logEntries: [],
+      legalActions: [],
+      autoPassRecommended: false,
+      manaPaymentShortcutActions: [],
+    });
+
+    // The update arm must EMIT the update snapshot: the `game_setup` arm emits
+    // no `stateChanged`, so this single emission is attributable to the update
+    // frame — an early-return there yields zero and fails the count.
+    const stateChanged = emitted.mock.calls.filter(
+      ([event]) => event.type === "stateChanged",
+    );
+    expect(stateChanged).toHaveLength(1);
+    const updateSnapshot = stateChanged[0][0].snapshot;
+    // A cache read would show the setup frame's label — this proves the assert
+    // reads the EMITTED update snapshot, not the cached setup projection.
+    expect((updateSnapshot.state as unknown as { label: string }).label).toBe(
+      "update",
+    );
+    expect(updateSnapshot.state.derived?.teammates).toEqual(teammates);
+    expect(isTeammateSeat(updateSnapshot.state, 0, 1)).toBe(true);
     adapter.dispose();
   });
 });

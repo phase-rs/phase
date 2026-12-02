@@ -453,3 +453,84 @@ fn a4_sacrifice_prompt_still_rechecks_its_frozen_zone() {
         "must fail the ZONE RECHECK, not the membership check; got {message:?}",
     );
 }
+
+/// CR 405.2 + CR 603.3 + CR 104.1: `codie_turn14.json.gz` is a legacy
+/// two-player save paused mid-resolution of Codie's delayed trigger
+/// (`ObjectId(220)`, triggered by casting Approach of the Second Sun
+/// `ObjectId(53)`) after the legacy engine free-cast Magic Damper
+/// (`ObjectId(76)`) onto the stack during resolution. That cast timing was a
+/// bug in the engine that wrote the save (Codie's ruling: "The last card
+/// exiled is not cast immediately"); this test preserves the order the save
+/// recorded for save compatibility. Checked restore recovers `stack_index = 1`, so
+/// conceding immediately places Codie's trigger between Approach of the Second
+/// Sun (below) and Magic Damper (above) in both engine state and board
+/// projection.
+#[test]
+fn a5_codie_turn14_concession_preserves_exact_terminal_stack_order() {
+    let state = load_codie_turn14();
+    let mut runner = engine::game::scenario::GameRunner::from_state(state);
+    runner
+        .act(GameAction::Concede {
+            player_id: engine::types::player::PlayerId(1),
+        })
+        .expect("P1 concedes on restored codie_turn14 state");
+
+    let state = runner.state();
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::GameOver {
+            winner: Some(engine::types::player::PlayerId(0)),
+        }
+    );
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(
+        state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![ObjectId(53), ObjectId(220), ObjectId(76)],
+        "CR 405.2 + CR 603.3: the recorded legacy order puts Codie trigger above Approach (53) and below Magic Damper (76)"
+    );
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(
+        views
+            .stack_display_groups
+            .iter()
+            .map(|g| g.representative)
+            .collect::<Vec<_>>(),
+        vec![ObjectId(53), ObjectId(220), ObjectId(76)]
+    );
+
+    let encoded = serde_json::to_string(&PersistedGameState::capture(state.clone()))
+        .expect("terminal codie_turn14 state encodes");
+    let decoded = serde_json::from_str::<PersistedGameState>(&encoded)
+        .expect("terminal codie_turn14 state decodes")
+        .into_game_state()
+        .expect("terminal codie_turn14 state passes checked restore");
+    assert_eq!(
+        decoded.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![ObjectId(53), ObjectId(220), ObjectId(76)]
+    );
+}
+
+/// Fail-closed companion to A5: when `codie_turn14.json.gz` loses its
+/// resolution-local `last_zone_changed_ids` proof for Magic Damper (`ObjectId(76)`),
+/// checked restore cannot prove whether Magic Damper sat below or above Codie's
+/// trigger and refuses with `MissingResolutionMetadata`.
+#[test]
+fn a6_codie_turn14_without_resolution_zone_ledger_refuses_restore() {
+    let json = gunzip(include_bytes!("../fixtures/codie_turn14.json.gz"));
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&json).expect("dump envelope parses as JSON");
+    envelope["gameState"]["last_zone_changed_ids"] = serde_json::json!([]);
+    let err = serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
+        .expect("mutated gameState decodes")
+        .into_game_state()
+        .expect_err("legacy ability save without proof for stacked spell must be refused");
+    assert!(
+        matches!(
+            err,
+            engine::types::game_state::PersistedRestoreError::MissingResolutionMetadata
+        ),
+        "expected MissingResolutionMetadata, got {err:?}"
+    );
+}

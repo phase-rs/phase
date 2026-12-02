@@ -31,7 +31,7 @@ use engine::ai_support::legal_actions;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{Effect, PlayerFilter, TargetFilter};
+use engine::types::ability::{Effect, PermissionGrantee, PlayerFilter, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::CastPaymentMode;
 use engine::types::identifiers::ObjectId;
@@ -312,15 +312,33 @@ fn extract_power_ability_carries_all_player_scope() {
         }
         other => panic!("expected ExileTop, got {other:?}"),
     }
-    // The "you may play them ..." permission must survive as the sub-ability.
+    // CR 406.3: the look-then-exile fold chains a conceal on the just-published
+    // exiled set (rebinding the erased Dig look) ahead of the "you may play
+    // them ..." permission, so the cast tail can choose among the face-down
+    // cards. The permission survives nested under the conceal.
     let sub = ability
         .sub_ability
         .as_deref()
-        .expect("the play permission must attach as a sub-ability");
+        .expect("the conceal must attach as a sub-ability");
     assert!(
-        matches!(&*sub.effect, Effect::CastFromZone { .. }),
-        "the sub-ability must be the CastFromZone play permission; got {:?}",
+        matches!(
+            &*sub.effect,
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { .. },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            }
+        ),
+        "the immediate sub-ability must be the HideawayConceal look grant; got {:?}",
         sub.effect
+    );
+    let play = sub
+        .sub_ability
+        .as_deref()
+        .expect("the play permission must attach under the conceal");
+    assert!(
+        matches!(&*play.effect, Effect::CastFromZone { .. }),
+        "the nested sub-ability must be the CastFromZone play permission; got {:?}",
+        play.effect
     );
 
     // Sibling non-regression: the untouched direct-exile path is unchanged.

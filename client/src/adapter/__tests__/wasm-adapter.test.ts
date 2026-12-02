@@ -1490,10 +1490,11 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     vi.clearAllMocks();
   });
 
-  it("forwards the engine-owned snapshot through the worker boundary", async () => {
+  it.each([undefined, 0, 2])("forwards the engine-owned snapshot through the worker boundary (normal total=%s)", async (normalTotal) => {
     const rawState = buildGameState({ turn_number: 4, phase: "PreCombatMain" });
+    const derived = normalTotal === undefined ? {} : { combat_damage_normal_total: normalTotal };
     const snapshot = {
-      state: { state: rawState, derived: {} },
+      state: { state: rawState, derived: { ...derived } },
       actions: [],
       autoPassRecommended: false,
       events: viewerTransitionEvents,
@@ -1510,7 +1511,27 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     );
     expect(result.events).toEqual(viewerTransitionEvents);
     expect(result.state).toMatchObject(rawState);
-    expect(result.state.derived).toEqual({});
+    expect(result.state.derived).toEqual(derived);
+  });
+
+  it("carries a populated teammates map through the worker boundary", async () => {
+    const rawState = buildGameState({ turn_number: 6, phase: "PreCombatMain" });
+    const teammates = { 0: [1], 1: [0], 2: [3], 3: [2] };
+    const snapshot = {
+      state: { state: rawState, derived: { teammates } },
+      actions: [],
+      autoPassRecommended: false,
+      events: viewerTransitionEvents,
+    };
+    mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValue(snapshot);
+    const adapter = new WasmAdapter();
+    await adapter.initialize();
+
+    const result = await adapter.getViewerTransitionSnapshot(1, viewerTransitionEvents);
+
+    // Characterization: the merge passes whole-object derived payloads, so a
+    // populated map survives; the projection itself is proven engine-side.
+    expect(result.state.derived?.teammates).toEqual(teammates);
   });
 
   it("uses the same typed boundary on the main-thread fallback", async () => {

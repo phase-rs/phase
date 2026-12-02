@@ -61,6 +61,12 @@ fn new_state() -> GameState {
     GameState::new_two_player(42)
 }
 
+/// CR 800.1: a game that begins with more than two players — the only kind of
+/// game in which a player's leaving runs the CR 800.4a departure.
+fn new_multiplayer_state() -> GameState {
+    GameState::new(engine::types::format::FormatConfig::free_for_all(), 3, 42)
+}
+
 /// A spell object sitting directly in `zone`, owned by `owner`, with base
 /// characteristics initialized (so the layers reset loop's
 /// `sync_missing_base_characteristics` guard is satisfied per P1.12's setup
@@ -1528,7 +1534,7 @@ fn triggering_spell_controller_and_owner_diverge_for_a_gonti_class_cast() {
 
 #[test]
 fn cr800_4a_thief_leaving_reverts_the_stolen_spell_and_leaves_it_on_the_stack() {
-    let mut state = new_state();
+    let mut state = new_multiplayer_state();
     let caster = P1; // owner + caster
     let thief = P0;
     let spell = spell_object(&mut state, caster, "Stolen Spell CR800.4a", 1, Zone::Stack);
@@ -1574,7 +1580,7 @@ fn cr800_4a_thief_leaving_reverts_the_stolen_spell_and_leaves_it_on_the_stack() 
 /// row asserts the CORRECT disposition rather than pinning the prior gap.
 #[test]
 fn cr800_4a_caster_leaving_removes_the_stolen_spell() {
-    let mut state = new_state();
+    let mut state = new_multiplayer_state();
     let caster = P1; // owner + caster
     let thief = P0;
     let spell = spell_object(
@@ -1626,7 +1632,7 @@ fn cr800_4a_caster_leaving_removes_the_stolen_spell() {
 /// behavior.
 #[test]
 fn cr800_4a_thief_leaving_reverts_a_stolen_permanent_to_its_by_default_controller() {
-    let mut state = new_state();
+    let mut state = new_multiplayer_state();
     let caster = P1;
     let thief = P0;
     let permanent = creature_on_battlefield(&mut state, caster, "Stolen Permanent", 1);
@@ -1779,7 +1785,7 @@ fn cr800_4a_a_leavers_spell_on_a_survivors_card_is_exiled() {
 /// carry the SAME `cause`.
 #[test]
 fn cr800_4a_simultaneous_leavers_journal_their_own_stack_removals() {
-    let mut state = new_state();
+    let mut state = new_multiplayer_state();
     let p0_spell = spell_object(&mut state, P0, "P0 Stack Object", 1, Zone::Stack);
     push_spell_entry(&mut state, p0_spell, P0, None, CastingVariant::Normal);
     let p1_spell = spell_object(&mut state, P1, "P1 Stack Object", 2, Zone::Stack);

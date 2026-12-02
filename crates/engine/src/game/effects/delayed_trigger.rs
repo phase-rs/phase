@@ -2875,6 +2875,65 @@ mod tests {
         );
     }
 
+    /// CR 603.7 + CR 608.2c: the install boundary drops any "this way" player-action
+    /// snapshot a caller cloned from the creating resolution, so a parent's search cannot
+    /// satisfy a guard in the delayed body.
+    #[test]
+    fn install_clears_the_creating_resolutions_search_record() {
+        use crate::types::events::PlayerActionKind;
+        let mut state = GameState::new_two_player(42);
+        let source = crate::game::zones::create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Creator".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&source).unwrap().base_printed_ref =
+            Some(crate::types::card::PrintedCardRef {
+                oracle_id: "creator".to_string(),
+                face_name: "Creator".to_string(),
+            });
+        let mut ability = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        ability.record_performed_actions_this_way_recursive(&[(
+            PlayerId(0),
+            PlayerActionKind::SearchedLibrary,
+        )]);
+        assert!(
+            !ability.context.performed_actions_this_way.is_empty(),
+            "reach: the seeded creating-resolution record must be present before install"
+        );
+
+        crate::game::triggers::install_delayed_trigger(
+            &mut state,
+            DelayedTrigger::new(
+                DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                Box::new(ability),
+                PlayerId(0),
+                source,
+                true,
+            ),
+            &mut Vec::new(),
+        );
+
+        assert!(
+            state.delayed_triggers[0]
+                .ability
+                .context
+                .performed_actions_this_way
+                .is_empty(),
+            "a delayed ability must not inherit the creating resolution's search record"
+        );
+    }
+
     /// CR 400.7: the successor verdict is about `ability.source_id`, so it may
     /// not move a capture of a different object. A forwarded `CreateBoon` child
     /// can carry a rebound `source_id` (here `moved`) while its delayed source
