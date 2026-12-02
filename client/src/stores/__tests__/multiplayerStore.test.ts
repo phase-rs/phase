@@ -2097,6 +2097,39 @@ describe("multiplayerStore", () => {
       expect(gameBindings()).toEqual({ 1: [unaffected] });
     });
 
+    it("drops AI images on reload when another tab changed the lobby and this tab's removals were refused", async () => {
+      await createServerRoom(hostingSettings({
+        formatConfig: { ...FORMAT_DEFAULTS.Commander, max_players: 5 },
+      }));
+      const before = [host, ai(1), ai(2), waiting(3), waiting(4)];
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      await selectAi(1, [custom]);
+      await selectAi(2, [latest]);
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      await useMultiplayerStore.getState().startLobbyWithCurrentPlayers();
+      expect(loadWsSession()?.hostSession?.sleeveRemovals).toEqual([4, 3]);
+      // The other tab holds the room, so this tab's two removals and its start are refused.
+      for (let refusal = 0; refusal < 3; refusal += 1) {
+        emitServerMessage("Error", { message: "This socket's game session identity is no longer current" });
+      }
+      const savedRoom = loadWsSession();
+
+      vi.useFakeTimers();
+      try {
+        socketMocks.currentWs!.onclose!();
+        useMultiplayerStore.setState({ hostSession: savedRoom!.hostSession!, playerSlots: [] });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(JSON.parse(socketMocks.send.mock.lastCall![0] as string)).toMatchObject({ type: "Reconnect" });
+        emitServerMessage("GameCreated", created);
+        // The other tab removed the first AI, so its identical neighbor moved into seat 1.
+        emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), waiting(2), waiting(3)] });
+        emitServerMessage("GameStarted", {});
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(gameBindings()).toBeUndefined();
+    });
+
     it.each([false, true])("preserves an unaffected AI binding after a waiting seat removal (ambiguous=%s)", async (ambiguous) => {
       await createServerRoom();
       const before = ambiguous ? [host, waiting(1), waiting(2)] : [host, waiting(1)];

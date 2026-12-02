@@ -3033,10 +3033,15 @@ function handleServerHostMessage(
     const data = msg.data as { message: string; code?: string };
     // These reducer errors are specific to Remove. A refused removal has
     // no slot publication, so retire its index without shifting bindings.
-    if (data.message === "Seat mutation failed: SeatClaimed"
-      || data.message === "Seat mutation failed: BelowFormatMin") {
+    const removalRefused = data.message === "Seat mutation failed: SeatClaimed"
+      || data.message === "Seat mutation failed: BelowFormatMin";
+    // Another connection has taken over this room, so the server refuses every
+    // mutation sent here. None of these removals may explain a later snapshot.
+    const socketSuperseded = data.message === "This socket's game session identity is no longer current";
+    if (removalRefused || socketSuperseded) {
       const room = get().hostSession;
-      if (room?.sleeveRemovals?.shift() !== undefined) {
+      const refused = room?.sleeveRemovals?.splice(0, socketSuperseded ? Infinity : 1);
+      if (room?.sleeveRemovals && refused?.length) {
         if (!room.sleeveRemovals.length) stopSeatRemovalRecovery(held);
         if (held.session) saveWsSession({ ...held.session, hostSession: room }, held.session);
         set({ hostSession: room });
