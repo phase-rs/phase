@@ -96,6 +96,7 @@ export function DeckBuilder({
     canIncrement,
     handleMoveCard,
     handleChangePrinting,
+    handleResetPrinting,
     handleImport,
     handleDeckNameChange,
     handleFormatChange,
@@ -537,6 +538,7 @@ export function DeckBuilder({
                       onCardHover={onCardHover}
                       format={format}
                       onChangePrinting={handleChangePrinting}
+                      onResetPrinting={handleResetPrinting}
                       pickerReturnFocusRef={deckPanelRef}
                     />
                   )}
@@ -621,6 +623,9 @@ export function DeckBuilder({
           entry={listPickerCard.target?.entry}
           onApplyPrinting={listPickerCard.target && ((finish, source) => {
             if (listPickerCard.target) handleChangePrinting(listPickerCard.target, finish, source);
+          })}
+          onResetPrinting={listPickerCard.target && (() => {
+            if (listPickerCard.target) handleResetPrinting(listPickerCard.target);
           })}
           onCardHover={onCardHover}
           onClose={() => setListPickerCard(null)}

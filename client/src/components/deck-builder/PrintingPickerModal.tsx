@@ -24,6 +24,7 @@ interface PrintingPickerModalProps {
   oracleId: string;
   entry?: DeckEntry;
   onApplyPrinting?: (finish: FinishIntent | undefined, source?: DeckEntry["sourcePrinting"]) => void;
+  onResetPrinting?: () => void;
   onCardHover?: CardHoverHandler;
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | SVGElement | null>;
@@ -108,6 +109,7 @@ export function PrintingPickerModal({
   oracleId,
   entry,
   onApplyPrinting,
+  onResetPrinting,
   onCardHover,
   onClose,
   returnFocusRef,
@@ -154,9 +156,13 @@ export function PrintingPickerModal({
   );
 
   const handleUseDefault = useCallback(() => {
-    clearArtOverride(oracleId);
+    if (onApplyPrinting) {
+      onResetPrinting?.();
+    } else {
+      clearArtOverride(oracleId);
+    }
     onClose();
-  }, [oracleId, clearArtOverride, onClose]);
+  }, [oracleId, clearArtOverride, onApplyPrinting, onResetPrinting, onClose]);
 
   // Filter by set name, set code, or collector number. Reset pagination when
   // the query changes so results aren't hidden behind a stale visibleCount.
@@ -247,13 +253,15 @@ export function PrintingPickerModal({
                 ? t("printingPicker.countMatching", { count: filteredPrintings.length, query: query.trim() })
                 : t("printingPicker.count", { count: filteredPrintings.length })}
             </span>
-            <button
-              type="button"
-              onClick={handleUseDefault}
-              className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-white/10"
-            >
-              {t("printingPicker.useDefault")}
-            </button>
+            {(!onApplyPrinting || onResetPrinting) && (
+              <button
+                type="button"
+                onClick={handleUseDefault}
+                className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-white/10"
+              >
+                {t("printingPicker.useDefault")}
+              </button>
+            )}
           </div>
 
           {filteredPrintings.length === 0 && (

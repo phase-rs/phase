@@ -119,6 +119,25 @@ describe("Choose Art finish choices", () => {
     usePreferencesStore.getState().clearArtOverride(SHELOB_ORACLE);
   });
 
+  it("sets and clears the card-wide pin in the card-wide picker", async () => {
+    vi.mocked(getCardPrintings)
+      .mockResolvedValueOnce([SHELOB_DUAL, SHELOB_SURGE])
+      .mockResolvedValueOnce([SHELOB_DUAL, SHELOB_SURGE]);
+    const onClose = vi.fn();
+    const picker = () => <PrintingPickerModal cardName={SHELOB} oracleId={SHELOB_ORACLE} onClose={onClose} />;
+    const first = render(picker());
+    fireEvent.click(await screen.findByRole("button", { name: /#785/ }));
+    expect(usePreferencesStore.getState().artOverrides[SHELOB_ORACLE]).toEqual({
+      scryfallId: SHELOB_SURGE.id, setCode: "ltr", collectorNumber: "785",
+    });
+    first.unmount();
+
+    render(picker());
+    fireEvent.click(await screen.findByRole("button", { name: "Use Default" }));
+    expect(usePreferencesStore.getState().artOverrides[SHELOB_ORACLE]).toBeUndefined();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
   it("labels Shelob LTR 785 as Surge foil without offering it as a choice", async () => {
     vi.mocked(getCardPrintings).mockResolvedValueOnce([SHELOB_SURGE]);
     render(<PrintingPickerModal cardName={SHELOB} oracleId={SHELOB_ORACLE}

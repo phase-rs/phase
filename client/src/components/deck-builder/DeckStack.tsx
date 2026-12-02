@@ -32,6 +32,7 @@ interface DeckStackProps {
   /** Whether the main deck is sub-grouped by card type or by color. */
   groupMode: GroupMode;
   onChangePrinting?: ChangeDeckCardPrinting;
+  onResetPrinting?: (target: DeckCardTarget) => void;
   /** Stable deck surface restored after the nested printing picker closes. */
   pickerReturnFocusRef?: RefObject<HTMLElement | SVGElement | null>;
 }
@@ -454,6 +455,7 @@ export function DeckStack({
   format,
   groupMode,
   onChangePrinting,
+  onResetPrinting,
   pickerReturnFocusRef,
 }: DeckStackProps) {
   const { t } = useTranslation("deck-builder");
@@ -615,6 +617,9 @@ export function DeckStack({
           entry={pickerCard.target?.entry}
           onApplyPrinting={onChangePrinting && pickerCard.target && ((finish, source) => {
             if (pickerCard.target) onChangePrinting(pickerCard.target, finish, source);
+          })}
+          onResetPrinting={onResetPrinting && pickerCard.target && (() => {
+            if (pickerCard.target) onResetPrinting(pickerCard.target);
           })}
           onCardHover={onCardHover}
           onClose={() => setPickerCard(null)}

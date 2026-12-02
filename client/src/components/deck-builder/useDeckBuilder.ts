@@ -522,15 +522,8 @@ export function useDeckBuilder({
     [canIncrement, deck, markDirty],
   );
 
-  const handleChangePrinting = useCallback(
-    ({ entry, section }: DeckCardTarget, finishIntent: FinishIntent | undefined, chosenSource?: DeckEntry["sourcePrinting"]) => {
-      const sourcePrinting = chosenSource
-        ? { ...chosenSource, selection: "explicit" as const }
-        : entry.sourcePrinting;
-      const replacement = {
-        name: entry.name, count: 1, finishIntent,
-        ...(sourcePrinting !== undefined || "sourcePrinting" in entry ? { sourcePrinting } : {}),
-      };
+  const replaceOnePrinting = useCallback(
+    ({ entry, section }: DeckCardTarget, replacement: DeckEntry) => {
       const key = deckEntryKey(entry);
       if (key === deckEntryKey(replacement) || !deck[section].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
       const samePrinting = deckEntryPrintingKey(entry) === deckEntryPrintingKey(replacement);
@@ -549,6 +542,25 @@ export function useDeckBuilder({
       });
     },
     [deck, markDirty],
+  );
+
+  const handleChangePrinting = useCallback(
+    (target: DeckCardTarget, finishIntent: FinishIntent | undefined, chosenSource?: DeckEntry["sourcePrinting"]) => {
+      const { entry } = target;
+      const sourcePrinting = chosenSource
+        ? { ...chosenSource, selection: "explicit" as const }
+        : entry.sourcePrinting;
+      replaceOnePrinting(target, {
+        name: entry.name, count: 1, finishIntent,
+        ...(sourcePrinting !== undefined || "sourcePrinting" in entry ? { sourcePrinting } : {}),
+      });
+    },
+    [replaceOnePrinting],
+  );
+
+  const handleResetPrinting = useCallback(
+    (target: DeckCardTarget) => replaceOnePrinting(target, { name: target.entry.name, count: 1 }),
+    [replaceOnePrinting],
   );
 
   const handleMoveCard = useCallback(
@@ -1057,6 +1069,7 @@ export function useDeckBuilder({
     canIncrement,
     handleMoveCard,
     handleChangePrinting,
+    handleResetPrinting,
     handleImport,
     handleDeckNameChange,
     handleFormatChange,

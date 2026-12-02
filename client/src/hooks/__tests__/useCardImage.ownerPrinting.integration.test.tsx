@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { useState } from "react";
+import { MemoryRouter } from "react-router";
 import { act, cleanup, fireEvent, render, renderHook, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import init, {
@@ -11,6 +12,7 @@ import init, {
 } from "@wasm/engine";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
 import type { CardPrinting, GameAction, GameObject, GameState } from "../../adapter/types";
+import { DeckBuilder } from "../../components/deck-builder/DeckBuilder";
 import { DeckList } from "../../components/deck-builder/DeckList";
 import { DeckStack } from "../../components/deck-builder/DeckStack";
 import { useDeckBuilder } from "../../components/deck-builder/useDeckBuilder";
@@ -760,6 +762,89 @@ it("previews both saved Pearl Medallion printings in stack and list view and sta
     const stamps = state.players[0].hand.map((id) => state.objects[id]).filter((card) => card.name === name)
       .map((card) => card.printing).sort((a, b) => a!.collector_number.localeCompare(b!.collector_number));
     expect(stamps).toEqual([standard, { ...etched, resolved_finish: "etched" }]);
+  } finally {
+    uninstallWebLocks();
+    await resetSavedDeckLibraryForTests();
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it.each(["list", "stack"] as const)("resets only the copy selected in the %s art picker", async (view) => {
+  const name = "Pearl Medallion";
+  const deckName = "Medallion copy reset";
+  const pin = { scryfallId: medallionPrinting.id, setCode: "cmm", collectorNumber: "612" };
+  const standard = { set_code: "cmm", collector_number: "401" };
+  const etched = { set_code: "cmm", collector_number: "612", finish: "etched" };
+  const row = (count: number, printing: typeof standard) =>
+    ({ section: "main_deck", name, count, printing });
+  usePreferencesStore.setState({ artOverrides: { [medallionOracle]: pin } });
+  install(normalMedallionPrinting.id, "/medallion-401.jpg");
+  install(medallionPrinting.id, "/medallion-612.jpg");
+
+  await resetSavedDeckLibraryForTests();
+  installFifoWebLocks();
+  await getSharedAdapter().warmCardDatabase();
+  const cards = await realFinishCards(name, "Plains");
+  expect(load_card_database(JSON.stringify(cards))).toBe(4);
+  try {
+    const seed = renderHook(() => useDeckBuilder({
+      format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    act(() => {
+      seed.result.current.handleImport(parseMtgaDeck(`Deck\n2 ${name} (CMM) 401\n58 Plains`));
+      seed.result.current.handleDeckNameChange(deckName);
+    });
+    await act(async () => expect(await seed.result.current.handleSave()).toBe("saved"));
+    seed.unmount();
+
+    const openEditor = () => render(<MemoryRouter>
+      <DeckBuilder format="Freeform" onFormatChange={vi.fn()} initialDeckName={deckName}
+        searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()} />
+    </MemoryRouter>);
+    const openPicker = async (label: RegExp, copies: number) => {
+      await waitFor(() => {
+        const buttons = screen.getAllByRole("button", { name: label });
+        expect(buttons).toHaveLength(copies);
+        // Rows preserve copy order within this printing; the edited copy was appended.
+        fireEvent.contextMenu(buttons[copies - 1]);
+        expect(screen.getByRole("menuitem", { name: "Choose Art…" })).toBeEnabled();
+      });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Choose Art…" }));
+    };
+    const save = () => {
+      fireEvent.click(screen.getByRole("button", { name: /^(Save|Saved ✓)$/ }));
+    };
+    const submittedRows = async () => {
+      const saved = loadSavedDeck(deckName);
+      expect(saved).toBeDefined();
+      return (await submitParsedDeck(saved!)).printings;
+    };
+    const editor = openEditor();
+    if (view === "stack") fireEvent.click(screen.getByRole("button", { name: "Stack view" }));
+    await openPicker(/^Remove one Pearl Medallion$/, 1);
+    fireEvent.click(await screen.findByRole("button", { name: /#401/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Normal" }));
+    save();
+    await waitFor(async () => expect(await submittedRows()).toEqual([row(1, etched), row(1, standard)]));
+
+    await openPicker(/^Remove one Pearl Medallion \(CMM 401/, 2);
+    fireEvent.click(await screen.findByRole("button", { name: "Use Default" }));
+    expect(usePreferencesStore.getState().artOverrides).toEqual({ [medallionOracle]: pin });
+    // The imported sibling keeps its source. The reset copy has neither a source nor a finish intent.
+    save();
+    const resetEntries = [
+      { name, count: 1, sourcePrinting: { setCode: "cmm", collectorNumber: "401" } },
+      { name, count: 1 },
+    ];
+    const savedCopies = () => loadSavedDeck(deckName)?.main.filter((entry) => entry.name === name);
+    await waitFor(() => expect(savedCopies()).toEqual(resetEntries));
+    editor.unmount();
+    openEditor();
+    expect(await screen.findAllByRole("button", { name: /^Remove one Pearl Medallion/ })).toHaveLength(2);
+    expect(savedCopies()).toEqual(resetEntries);
+    expect(await submittedRows()).toEqual([row(2, etched)]);
+    expect(usePreferencesStore.getState().artOverrides).toEqual({ [medallionOracle]: pin });
   } finally {
     uninstallWebLocks();
     await resetSavedDeckLibraryForTests();
