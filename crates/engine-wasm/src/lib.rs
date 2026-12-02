@@ -1883,6 +1883,16 @@ pub fn evaluate_deck_format_gate_js(request: JsValue) -> Result<JsValue, JsValue
     })
 }
 
+/// Decode a guest seat's pattern and color using the shared deck codec.
+/// Unsupported or malformed cosmetic payloads decode to null.
+#[wasm_bindgen(js_name = decodeDeckSleeve)]
+pub fn decode_deck_sleeve_js(sleeve: JsValue) -> Result<JsValue, JsValue> {
+    let sleeve = engine::types::sleeve::deserialize_optional(
+        serde_wasm_bindgen::Deserializer::from(sleeve),
+    )?;
+    Ok(to_js(&sleeve))
+}
+
 /// Resource bounds on one deck list's printings sidecar, for the P2P host's guest
 /// admission (`handleNewGuest` in `client/src/adapter/p2p-adapter.ts`). Takes the
 /// guest deck's `printings` value as received. Decodes it with the one sidecar decoder
@@ -6011,6 +6021,111 @@ mod restored_card_db_requirements_tests {
         }
     }
 
+    #[test]
+    fn multiplayer_host_sleeve_projection_keeps_human_and_explicit_ai_sleeves() {
+        use serde_json::json;
+
+        for (sleeve, expected) in [
+            (
+                Some(json!({"type": "Pattern", "pattern": "Slash", "color": "#763137"})),
+                Some("Slash"),
+            ),
+            (None, None),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Future", "color": "#171e2a"})),
+                None,
+            ),
+            (
+                Some(json!({"type": "Pattern", "pattern": 7, "color": "#171e2a"})),
+                None,
+            ),
+        ] {
+            clear_game_state();
+            set_multiplayer_mode(false);
+            install_forest_database();
+            let mut decks = serde_json::to_value(forest_decks()).unwrap();
+            if let Some(sleeve) = sleeve {
+                decks["opponent"]["sleeve"] = sleeve;
+            }
+            let mut bot = decks["player"].clone();
+            bot["sleeve"] = json!({"type": "Pattern", "pattern": "Panel", "color": "#171e2a"});
+            decks["ai_decks"] = json!([bot]);
+            decks["ai_difficulties"] = json!(["", "Easy"]);
+            let started = initialize_game_inner(
+                Some(serde_json::from_value(decks).map_err(|error| error.to_string())),
+                42,
+                Some(Ok(
+                    serde_json::to_value(FormatConfig::free_for_all()).unwrap()
+                )),
+                MatchConfig::default(),
+                3,
+                Some(0),
+                None,
+                InitSessionKind::MultiplayerHost,
+            );
+            started.expect("multiplayer host admits the deck");
+
+            for viewer in [PlayerId(0), PlayerId(1)] {
+                with_installed_state(|state| {
+                    let filtered = engine::game::visibility::filter_state_for_viewer(state, viewer);
+                    let wire =
+                        serde_json::to_value(viewer_snapshot(state, &filtered, viewer)).unwrap();
+                    let state = &wire["state"]["state"];
+                    assert_eq!(state["players"][1]["sleeve"]["pattern"].as_str(), expected);
+                    assert_eq!(
+                        state["players"][2]["sleeve"]["pattern"].as_str(),
+                        Some("Panel")
+                    );
+                    let card = filtered.players[1].hand.front().expect("opening hand");
+                    assert_eq!(
+                        state["card_back_seats"][card.0.to_string()].as_u64(),
+                        expected.map(|_| 1)
+                    );
+                })
+                .expect("the game is installed");
+            }
+        }
+        clear_game_state();
+    }
+
+    #[test]
+    fn local_ai_sleeve_projection_keeps_only_the_submitted_sleeves() {
+        use serde_json::json;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        install_forest_database();
+        let mut decks = serde_json::to_value(forest_decks()).unwrap();
+        decks["ai_decks"] = json!([decks["opponent"].clone()]);
+        decks["opponent"]["sleeve"] =
+            json!({"type": "Pattern", "pattern": "Slash", "color": "#763137"});
+        decks["ai_difficulties"] = json!(["Easy", "Easy"]);
+        initialize_game_inner(
+            Some(serde_json::from_value(decks).map_err(|error| error.to_string())),
+            42,
+            Some(Ok(
+                serde_json::to_value(FormatConfig::free_for_all()).unwrap()
+            )),
+            MatchConfig::default(),
+            3,
+            Some(0),
+            None,
+            InitSessionKind::Local,
+        )
+        .expect("local setup admits the AI decks");
+
+        let wire = with_installed_state(|state| {
+            serde_json::to_value(local_seat_client_state(state)).unwrap()
+        })
+        .unwrap();
+        assert_eq!(
+            wire["state"]["players"][1]["sleeve"]["pattern"].as_str(),
+            Some("Slash")
+        );
+        assert!(wire["state"]["players"][2]["sleeve"].is_null());
+        clear_game_state();
+    }
+
     /// Start game 1 of a legal two-player best-of-three through the public
     /// initializer: 60 Forests and a 15-card sideboard a seat. `first_player`
     /// is the initializer's own argument: `Some(0)` puts P0 on the play at both
@@ -7269,6 +7384,36 @@ mod production_restore_owner_regression_tests {
             }
         }
         clear_game_state();
+    }
+
+    #[test]
+    fn local_deck_sleeve_reaches_the_projected_seat() {
+        use serde_json::json;
+
+        for (design, expected) in [
+            (Some("Panel"), Some("Panel")),
+            (None, None),
+            (Some("Future"), None),
+        ] {
+            let mut submitted = json!({
+                "main_deck": vec!["Forest"; 12]
+            });
+            if let Some(design) = design {
+                submitted["sleeve"] =
+                    json!({"type": "Pattern", "pattern": design, "color": "#171e2a"});
+            }
+            start_basic_art_restore_fixture(Some(serde_json::from_value(submitted).unwrap()));
+            let wire = with_installed_state(|state| {
+                serde_json::to_value(local_seat_client_state(state)).unwrap()
+            })
+            .unwrap();
+            assert_eq!(
+                wire["state"]["players"][0]["sleeve"]["pattern"].as_str(),
+                expected
+            );
+            assert!(wire["state"]["players"][1]["sleeve"].is_null());
+            clear_game_state();
+        }
     }
 
     #[test]

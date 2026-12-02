@@ -137,6 +137,7 @@ const mocks = vi.hoisted(() => {
   // admission check is fail-closed, so a mock that did not resolve would kick
   // every guest in this suite.
   const checkDeckPrintingsBounds = vi.fn(async (_printings: unknown) => undefined);
+  const decodeDeckSleeve = vi.fn(async (sleeve: unknown) => sleeve);
   const getViewerSnapshot = vi.fn(async (pid: number) => ({
     state: { filteredFor: pid, players: [] },
     actions: [],
@@ -161,6 +162,7 @@ const mocks = vi.hoisted(() => {
     checkDeckCompatibility,
     evaluateDeckFormatGate,
     checkDeckPrintingsBounds,
+    decodeDeckSleeve,
     getState,
     getLegalActions,
     /**
@@ -492,6 +494,7 @@ vi.mock("../wasm-adapter", () => {
     checkDeckCompatibility: mocks.checkDeckCompatibility,
     evaluateDeckFormatGate: mocks.evaluateDeckFormatGate,
     checkDeckPrintingsBounds: mocks.checkDeckPrintingsBounds,
+    decodeDeckSleeve: mocks.decodeDeckSleeve,
     getCardFaceData: ownerArt.face,
     getState: mocks.getState,
     getLegalActions: mocks.getLegalActions,
@@ -543,6 +546,7 @@ beforeEach(() => {
   // never leak into the next test's admission.
   mocks.checkDeckPrintingsBounds.mockReset();
   mocks.checkDeckPrintingsBounds.mockResolvedValue(undefined);
+  mocks.decodeDeckSleeve.mockReset();
   mockGetViewerSnapshot.mockReset();
   mockGetViewerSnapshot.mockImplementation(async (pid: number) => ({
     state: { filteredFor: pid, players: [] },
@@ -2830,6 +2834,65 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(payload.booster_pack_pool).toEqual(pool);
   });
 
+  it("binds Commander draft sleeves by assigned game seat when guests connect out of pod order", async () => {
+    const { peer, onGuestConnected, emitConnection } = createFakePeer();
+    const player = {
+      main_deck: ["Mountain"], sideboard: [], commander: ["Host Commander"],
+      sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" },
+    } as const;
+    const adapter = new P2PHostAdapter(
+      { player, opponent: { main_deck: [], sideboard: [] }, ai_decks: [], draft_set_codes: ["CMM"] },
+      peer as unknown as Peer, onGuestConnected, 4, commanderDraftConfig(),
+    );
+    await adapter.initialize();
+    mocks.applySeatMutation.mockImplementationOnce(async (stateJson: string, mutationJson: string) => {
+      const state = JSON.parse(stateJson) as { seats: unknown[] };
+      const { data } = JSON.parse(mutationJson) as { data: { seatIndex: number; kind: unknown } };
+      state.seats[data.seatIndex] = data.kind;
+      return {
+        state,
+        delta: {
+          mutatedSeats: [data.seatIndex], invalidatedTokens: [], removedAi: [],
+          newAi: [[data.seatIndex, "Medium", { main_deck: ["Swamp"], sideboard: [], commander: [] }]],
+          renumbering: null, nowStarted: false,
+        },
+      } as unknown as Awaited<ReturnType<typeof mocks.applySeatMutation>>;
+    });
+    await adapter.applySeatMutation({
+      type: "SetKind",
+      data: {
+        seatIndex: 2,
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      },
+    });
+    mocks.decodeDeckSleeve.mockImplementation(async (sleeve: unknown) => sleeve);
+    const podSeat3 = {
+      main_deck: ["Island"], sideboard: [], commander: ["Third Commander"],
+      sleeve: { type: "Pattern", pattern: "Waves", color: "#082d39" },
+    };
+    const podSeat1 = {
+      main_deck: ["Forest"], sideboard: [], commander: ["First Commander"],
+      sleeve: { type: "Pattern", pattern: "Panel", color: "#213626" },
+    };
+    const third = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: podSeat3 } });
+    const first = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: podSeat1 } });
+
+    await adapter.startPregameGame();
+
+    const [payload] = mockInitializeHostGame.mock.calls[0] as unknown as [
+      { player: SubmissionDeck; opponent: SubmissionDeck; ai_decks: SubmissionDeck[] },
+    ];
+    const bySeat = [payload.player, payload.opponent, ...payload.ai_decks];
+    expect(bySeat.map((deck) => deck.sleeve)).toEqual([
+      player.sleeve, podSeat3.sleeve, undefined, podSeat1.sleeve,
+    ]);
+    await vi.waitFor(async () => {
+      expect(await third.getSentMessages()).toContainEqual(expect.objectContaining({ type: "game_setup", assignedPlayerId: 1 }));
+      expect(await first.getSentMessages()).toContainEqual(expect.objectContaining({ type: "game_setup", assignedPlayerId: 3 }));
+    });
+    adapter.dispose();
+  });
+
   it("does not reinitialize the host during the lobby-to-game handoff", async () => {
     const { adapter } = makeHost(2);
 
@@ -3534,7 +3597,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     adapter.dispose();
   });
 
-  it.each(["WASM", "native"] as const)("V11 %s host preserves service-selected guest C and an ownerless guest beside host A", async (transport) => {
+  it.each([
+    ["WASM", undefined], ["WASM", "Future"], ["native", undefined], ["native", "Future"],
+  ] as const)("V11 %s host preserves owner choices beside guest sleeve %s", async (transport, otherDesign) => {
     const catalog: PrintingEntry[] = ["aaa", "ccc"].map((set, index) => ({
       id: set, set, set_name: set, collector_number: index === 0 ? "001" : "003",
       released_at: "2000-01-01", border_color: "black", frame_effects: [], full_art: false, faces: [],
@@ -3545,7 +3610,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     usePreferencesStore.setState({ artChain: [], artOverrides: {
       "island-oracle": { scryfallId: "ccc", setCode: "ccc", collectorNumber: "003" },
     } });
-    const guest = await submitDeckList({ main_deck: ["Island"], sideboard: [] });
+    const sleeve = { type: "Pattern", pattern: "Slash", color: "#763137" } as const;
+    const guest = await submitDeckList({ main_deck: ["Island"], sideboard: [], sleeve });
     expect(guest.printings).toEqual([{ section: "main_deck", name: "Island", count: 1,
       printing: { set_code: "ccc", collector_number: "003" } }]);
     usePreferencesStore.setState({ artOverrides: {} });
@@ -3580,10 +3646,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const init = adapter.initialize();
       if (transport === "native") await attach(0);
       await init;
+      mocks.decodeDeckSleeve.mockResolvedValueOnce(sleeve);
+      mocks.decodeDeckSleeve.mockResolvedValueOnce(undefined);
       const first = joinGuest(emitConnection, { type: "guest_deck", deckData: { player: guest } });
       if (transport === "native") await attach(1);
       await first;
-      const second = joinGuest(emitConnection, { type: "guest_deck", deckData: { player: ownerless } });
+      const second = joinGuest(emitConnection, { type: "guest_deck", deckData: {
+        player: otherDesign ? { ...ownerless, sleeve: { type: "Pattern", pattern: otherDesign, color: "#171e2a" } } : ownerless,
+      } });
       if (transport === "native") await attach(2);
       await second;
       await flushPromises(30);
@@ -3608,12 +3678,32 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         }));
       }
       expect(mocks.checkDeckPrintingsBounds.mock.calls).toEqual([[guest.printings], [undefined]]);
+      expect(mocks.decodeDeckSleeve.mock.calls).toEqual(otherDesign
+        ? [[sleeve], [{ type: "Pattern", pattern: otherDesign, color: "#171e2a" }]]
+        : [[sleeve]]);
       expect(ownerArt.face).not.toHaveBeenCalled();
       expect(ownerArt.printings).not.toHaveBeenCalled();
     } finally {
       adapter.dispose();
       usePreferencesStore.setState({ artChain: original.artChain, artOverrides: original.artOverrides });
     }
+  });
+
+  it("kicks a guest when the engine decoder is unavailable", async () => {
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    mocks.decodeDeckSleeve.mockRejectedValueOnce(new Error("decoder unavailable"));
+    const sleeve = { type: "Pattern", pattern: "Panel", color: "#171e2a" };
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck",
+      deckData: { player: { main_deck: ["Plains"], sideboard: [], sleeve } },
+    });
+    await vi.waitFor(async () => {
+      expect(await guest.getSentMessages()).toContainEqual(expect.objectContaining({ type: "kick" }));
+    });
+    expect(mocks.decodeDeckSleeve).toHaveBeenCalledWith(sleeve);
+    expect(mockInitializeHostGame).not.toHaveBeenCalled();
+    adapter.dispose();
   });
 
   it("fails closed: a failing sidecar check kicks the guest instead of admitting it unchecked", async () => {

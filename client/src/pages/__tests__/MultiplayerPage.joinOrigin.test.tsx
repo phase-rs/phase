@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LobbyGame } from "../../adapter/types";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { refuseRealWebSockets } from "../../test/helpers/refusingWebSocket";
 
 /**
@@ -17,6 +18,7 @@ import { refuseRealWebSockets } from "../../test/helpers/refusingWebSocket";
 const harness = vi.hoisted(() => ({
   navigate: vi.fn(),
   lobbyAction: null as null | ((props: Record<string, unknown>) => void),
+  savedCard: "Island",
 }));
 
 /**
@@ -92,6 +94,10 @@ vi.mock("../../stores/gameStore", () => ({
 vi.mock("../../constants/storage", () => ({
   ACTIVE_DECK_KEY: "active-deck",
   loadActiveDeck: () => ({ main: ["Island"], sideboard: [] }),
+  loadSavedDeck: () => ({ main: [{ name: harness.savedCard, count: 1 }], sideboard: [] }),
+  loadSavedDeckBracket: () => null,
+  loadSavedDeckComboDeclaration: () => ({ kind: "undeclared" }),
+  getDeckMeta: () => undefined,
   touchDeckPlayed: vi.fn(),
 }));
 
@@ -160,6 +166,8 @@ describe("MultiplayerPage join origin", () => {
     // `clearAllMocks` drops calls but keeps queued implementations.
     storeMocks.findLobbyGameByCode.mockReset();
     harness.lobbyAction = null;
+    harness.savedCard = "Island";
+    usePreferencesStore.setState({ defaultSleeve: null });
     localStorage.setItem("active-deck", "Test Deck");
     socketUrls = refuseRealWebSockets();
     lookupJoinTarget.mockResolvedValue({
@@ -206,6 +214,37 @@ describe("MultiplayerPage join origin", () => {
     expect(params.get("server")).toBe(ORIGIN_URL);
     // The lookup went to the same authority, not to the hosting server.
     expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", origin, undefined);
+  });
+
+  it("carries the confirmed guest snapshot across broker resolution", async () => {
+    usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a" } });
+    lookupJoinTarget.mockResolvedValue({ ok: true, info: { is_p2p: true, format_config: null } });
+    type ResolveGuest = ReturnType<typeof useMultiplayerStore.getState>["resolveGuest"];
+    let release!: (reply: Awaited<ReturnType<ResolveGuest>>) => void;
+    const resolveGuest = vi.fn<ResolveGuest>(() => new Promise((resolve) => { release = resolve; }));
+    useMultiplayerStore.setState({ resolveGuest });
+    harness.lobbyAction = (props) => {
+      (props.onJoinGame as (code: string, origin: LobbySource) => void)("ABC123", origin);
+    };
+    renderPage();
+    await waitFor(() => expect(resolveGuest).toHaveBeenCalledOnce());
+
+    localStorage.setItem("active-deck", "Other Deck");
+    harness.savedCard = "Mountain";
+    usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
+    release({ ok: true, peerInfo: {
+      game_code: "ABC123", host_peer_id: "ABCDE", match_config: { match_type: "Bo1" },
+      player_count: 2, filled_seats: 1,
+    } });
+
+    await waitFor(() => expect(harness.navigate).toHaveBeenCalledWith(
+      expect.stringContaining("mode=p2p-join"),
+      { state: { launchDeck: expect.objectContaining({
+        name: "Test Deck",
+        parsedDeck: { main: [{ name: "Island", count: 1 }], sideboard: [] },
+        presentation: { sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } },
+      }) } },
+    ));
   });
 
   it("carries the spectate origin on the /game route", async () => {

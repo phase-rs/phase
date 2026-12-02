@@ -132,6 +132,8 @@
     "waiting": "Esperando…",
     "seatLabel": "Asiento {{id}}",
     "addAi": "Añadir IA",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Quitar",
     "human": "Humano",
     "kick": "Expulsar",
@@ -455,5 +457,66 @@
   },
   "savedDeckChanged": {
     "description": "Este mazo cambió antes de que se ejecutara tu acción, así que no se cambió nada. Revisa el mazo e inténtalo de nuevo."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "Cambiar el nombre de {{name}}",
+    "custom": "Imagen personalizada {{number}}",
+    "library": "Fundas personalizadas",
+    "uploadImages": "Subir imágenes personalizadas en Ajustes → Datos",
+    "manageImages": "Gestionar imágenes personalizadas en Ajustes → Datos",
+    "delete": "Eliminar",
+    "deleteNamed": "Eliminar {{name}}",
+    "deleteTitle": "¿Eliminar la funda personalizada?",
+    "deleteMessage": "¿Eliminar esta imagen de este dispositivo?",
+    "deleteUsed": "Esta imagen se usa en {{uses}}. Las selecciones afectadas usarán otro reverso de carta.",
+    "upload": "Subir una imagen para la funda",
+    "saving": "Guardando funda…",
+    "errors": {
+      "secureContext": "Las fundas personalizadas requieren una conexión segura (HTTPS o localhost).",
+      "limit": "Puedes guardar hasta 3 imágenes personalizadas. Elimina una antes de añadir otra.",
+      "type": "Elige una imagen PNG, JPEG o WebP.",
+      "size": "Elige una imagen de 5 MB como máximo.",
+      "dimensions": "Elige una imagen de hasta 4096 píxeles por lado.",
+      "decode": "No se pudo leer la imagen o convertirla a WebP.",
+      "storage": "No se pudo guardar la funda en este dispositivo."
+    },
+    "title": "Fundas de cartas",
+    "deck": "Funda del mazo",
+    "profile": "Funda del perfil",
+    "inherit": "Usar la del perfil",
+    "default": "Reverso predeterminado",
+    "showOpponents": "Mostrar las fundas de los oponentes",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Pizarra",
+      "coral": "Coral",
+      "lagoon": "Laguna",
+      "moss": "Musgo",
+      "dune": "Duna",
+      "frost": "Escarcha",
+      "orbit": "Órbita",
+      "lattice": "Enrejado"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }
