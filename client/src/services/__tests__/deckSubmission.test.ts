@@ -82,6 +82,47 @@ describe("finish submission", () => {
 
   beforeEach(() => { io.printings.mockResolvedValue([witness]); });
 
+  it("publishes explicit and canonical Pioneer foil rows together before expiry", async () => {
+    vi.useFakeTimers();
+    const opt: PrintingEntry = {
+      ...A, id: "66c3aa9f-5cb0-4c8d-a050-42938398071b",
+      set: "xln", set_name: "Ixalan", collector_number: "65", released_at: "2017-09-29",
+      games: ["arena", "paper", "mtgo"], finishes: ["nonfoil", "foil"],
+    };
+    const consider: PrintingEntry = {
+      ...A, id: "4f28e706-c488-4525-ad8a-977a5fa77f80",
+      set: "tle", set_name: "Avatar: The Last Airbender Eternal", collector_number: "157", released_at: "2025-11-21",
+      games: ["paper", "arena", "mtgo"], finishes: ["nonfoil", "foil"],
+    };
+    const optCatalog = held<PrintingEntry[]>();
+    const canonical = held<PrintingEntry>();
+    io.printings.mockImplementation((name: string) => name === "Opt" ? optCatalog.promise
+      : Promise.resolve(name === "Consider" ? [consider] : []));
+    io.canonical.mockImplementation((name: string) => name === "Consider" ? canonical.promise : Promise.resolve(undefined));
+    io.resolveFinishes.mockImplementation((inputs: { intent?: string }[]) =>
+      new Promise((resolve) => window.setTimeout(() => resolve(inputs.map(({ intent }) =>
+        intent === "foil" ? { foil: "standard" } : "nonfoil")), 40)));
+    io.bounds.mockImplementation(() => new Promise<void>((resolve) => window.setTimeout(resolve, 30)));
+
+    const deck = detectAndParseDeck("Deck\n4 Opt (XLN) 65 *F*\n4 Consider *F*\n52 Island");
+    const pending = submitParsedDeck(deck, snapshot);
+    await vi.advanceTimersByTimeAsync(4870);
+    optCatalog.resolve([opt]);
+    await vi.advanceTimersByTimeAsync(30);
+    canonical.resolve(consider);
+    await vi.advanceTimersByTimeAsync(100);
+
+    const expectedRows = [
+      { section: "main_deck", name: "Opt", count: 4,
+        printing: { set_code: "xln", collector_number: "65", finish: { foil: "standard" } } },
+      { section: "main_deck", name: "Consider", count: 4,
+        printing: { set_code: "tle", collector_number: "157", finish: { foil: "standard" } } },
+    ];
+    expect((await pending).printings).toEqual(expectedRows);
+    expect(io.resolveFinishes).toHaveBeenCalledOnce();
+    expect(io.bounds.mock.calls).toEqual([[[row("main_deck", "Opt", 4, opt)]], [expectedRows]]);
+  });
+
   it.each([[{ foil: 7 }, "nonfoil"], [], ["etched"], Array(2)].map((reply) => ({ reply })))(
     "preserves the exact validated base when the finish reply is invalid %j",
     async ({ reply }) => {

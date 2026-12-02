@@ -482,16 +482,15 @@ async function annotate<T extends SubmissionDeck>(
       await publishOrdinary();
       if (printingPolicy === "art-only" || expired()) return;
 
-      const selected = ordinaryChoices.flatMap((choice) => choice.art ? [{ choice, printing: choice.art }] : []);
-      const canonical = [...canonicalLookups].map(([choice, lookup]) => [choice, lookupPrinting(lookup)] as const);
-      await resolveFinishes(selected);
+      // Resolve ordinary finishes in one batch after publishing the art-only snapshot.
+      const matches = await Promise.all(ordinaryChoices.map(async (choice) => {
+        if (choice.art) return { choice, printing: choice.art };
+        const lookup = canonicalLookups.get(choice);
+        const printing = lookup && await lookupPrinting(lookup);
+        return printing ? { choice, printing, canonical: true as const } : undefined;
+      }));
+      await resolveFinishes(matches.filter((match) => match !== undefined));
       await publishOrdinary();
-
-      let publication = Promise.resolve();
-      await Promise.all(canonical.map(([choice, printing]) => resolveCanonical(choice, printing, () => {
-        publication = publication.then(publishOrdinary);
-        return publication;
-      })));
     }
 
     const ordinaryWork = prepareOrdinary().catch(() => {});
