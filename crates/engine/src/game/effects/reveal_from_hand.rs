@@ -163,12 +163,7 @@ fn run_on_decline_now(
     if resolved.targets.is_empty() {
         resolved.push_target(TargetRef::Object(source_id));
     }
-    // CR 608.2c: Run inline at nested depth 1 inside a fresh return-result
-    // occurrence so the decline branch inherits any enclosing chain tracked set
-    // without depth-0 wiping it.
-    let _ = super::with_iteration_return_result_occurrence(state, &resolved, |state| {
-        super::resolve_ability_chain(state, &resolved, events, 1)
-    });
+    let _ = super::resolve_ability_chain(state, &resolved, events, 0);
 }
 
 #[cfg(test)]
@@ -524,90 +519,5 @@ mod tests {
             }
             other => panic!("expected optional RevealChoice, got {:?}", other),
         }
-    }
-
-    /// CR 608.2c: When no eligible card exists in hand, `run_on_decline_now`
-    /// executes inline at depth 1 and preserves any enclosing
-    /// `state.chain_tracked_set_id` so the decline branch can read it and outer
-    /// siblings keep seeing it.
-    #[test]
-    fn zero_eligible_run_on_decline_preserves_enclosing_chain_tracked_set_id() {
-        use crate::types::ability::{LibraryInstructionActor, LibraryShuffleMode};
-        use crate::types::identifiers::TrackedSetId;
-        use crate::types::zones::EtbTapState;
-
-        let mut state = GameState::new_two_player(42);
-        let source = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Reveal Source".to_string(),
-            Zone::Battlefield,
-        );
-        let obj1 = create_object(
-            &mut state,
-            CardId(2),
-            PlayerId(0),
-            "Tracked 1".to_string(),
-            Zone::Library,
-        );
-        let obj2 = create_object(
-            &mut state,
-            CardId(3),
-            PlayerId(0),
-            "Tracked 2".to_string(),
-            Zone::Library,
-        );
-        let entry_set = TrackedSetId(state.next_tracked_set_id);
-        state.next_tracked_set_id += 1;
-        state
-            .tracked_object_sets
-            .insert(entry_set, vec![obj1, obj2]);
-        state.chain_tracked_set_id = Some(entry_set);
-
-        let decline_def = AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::ChangeZoneAll {
-                actor: LibraryInstructionActor::default(),
-                origin: Some(Zone::Library),
-                destination: Zone::Hand,
-                target: TargetFilter::TrackedSet {
-                    id: TrackedSetId(0),
-                },
-                enters_under: None,
-                enter_tapped: EtbTapState::Unspecified,
-                enters_attacking: false,
-                enter_with_counters: vec![],
-                conditional_enter_with_counters: vec![],
-                face_down_profile: None,
-                library_position: None,
-                library_shuffle: LibraryShuffleMode::default(),
-                random_order: false,
-            },
-        );
-        let ability = ResolvedAbility::new(
-            Effect::RevealFromHand {
-                filter: elf_filter(),
-                on_decline: Some(Box::new(decline_def)),
-            },
-            vec![],
-            source,
-            PlayerId(0),
-        );
-
-        let mut events = Vec::new();
-        resolve(&mut state, &ability, &mut events).expect("reveal_from_hand resolves");
-
-        assert_eq!(
-            state.objects[&obj1].zone,
-            Zone::Hand,
-            "decline branch at depth 1 must resolve TrackedSet(0) against enclosing chain_tracked_set_id"
-        );
-        assert_eq!(state.objects[&obj2].zone, Zone::Hand);
-        assert_eq!(
-            state.chain_tracked_set_id,
-            Some(entry_set),
-            "enclosing chain_tracked_set_id must survive zero-eligible run_on_decline_now"
-        );
     }
 }

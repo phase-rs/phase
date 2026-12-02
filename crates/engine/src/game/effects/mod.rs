@@ -18090,43 +18090,54 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
             return true;
         }
     }
-    // CR 608.2c + CR 706.3b: Effects that resolve nested `AbilityDefinition`
-    // branches inline during THIS resolution (die-result tables, coin-flip
-    // win/lose branches, modal choice branches, votes, pile partitions,
-    // top-card contests, reveal-from-hand declines) can consume the enclosing
-    // chain's tracked set. Deferred edges (`CreateDelayedTriggerEffect`,
-    // `CreateDrawReplacementEffect`, `CreateBoonTrigger`) run in a separate
-    // resolution and are skipped here (`CreateDelayedTrigger { uses_tracked_set:
-    // true }` is already handled at the node level).
-    let mut has_nested_hit = false;
-    effect.for_each_nested_definition(&mut |edge, definition| {
-        if has_nested_hit {
-            return;
-        }
-        match edge {
-            crate::types::ability::NestedDefinitionEdge::RollDieResult
-            | crate::types::ability::NestedDefinitionEdge::FlipCoinsWin
-            | crate::types::ability::NestedDefinitionEdge::FlipCoinsLose
-            | crate::types::ability::NestedDefinitionEdge::ChooseOneOfBranch
-            | crate::types::ability::NestedDefinitionEdge::VotePerChoice
-            | crate::types::ability::NestedDefinitionEdge::VoteObjectOutcome
-            | crate::types::ability::NestedDefinitionEdge::SeparateIntoPilesChosen
-            | crate::types::ability::NestedDefinitionEdge::SeparateIntoPilesUnchosen
-            | crate::types::ability::NestedDefinitionEdge::ExileTopCardContestWinner
-            | crate::types::ability::NestedDefinitionEdge::RevealFromHandOnDecline => {
-                has_nested_hit |= definition_references_tracked_set(definition);
-            }
-            crate::types::ability::NestedDefinitionEdge::CreateDelayedTriggerEffect
-            | crate::types::ability::NestedDefinitionEdge::CreateDrawReplacementEffect
-            | crate::types::ability::NestedDefinitionEdge::CreateBoonTrigger => {}
-        }
-    });
-    has_nested_hit
+    false
 }
 
-/// CR 608.2c: Returns true when an inline nested `AbilityDefinition` (such as a
-/// die-result branch or `ChooseOneOf` branch) consumes the enclosing chain's
-/// tracked set through its own effect, modifiers, condition, or sub/else chain.
+/// CR 701.23a + CR 706.3b: Does a search's parked continuation read the found
+/// cards — directly through its own chain, or through a results-table row of a
+/// die roll later in the same ability?
+///
+/// A search that states no destination ("search your library for up to two
+/// basic land cards and reveal them, then roll a d20", Druid of the Emerald
+/// Grove) leaves the found cards in the library; the rows' "those cards" are
+/// their only consumer. CR 706.3b makes the results table part of the same
+/// ability, so the rows read the search's population as surely as a sibling
+/// instruction would.
+///
+/// Deliberately scoped to the SEARCH-choice publish site rather than folded
+/// into [`effect_references_tracked_set`]: that predicate gates every producer
+/// (mass exiles, top-of-library exiles, …), and widening it there made rows
+/// whose own lowering is not yet rules-correct start acting on sets they never
+/// saw before (Lae'zel's Acrobatics' singular "return those cards", Journey to
+/// the Lost City's "a land card from among those cards"). Only the die-result
+/// edge is walked: it is the one inline-branch edge whose rows have a search
+/// antecedent in the corpus.
+pub(crate) fn search_continuation_reads_found_set(continuation: &ResolvedAbility) -> bool {
+    chain_references_tracked_set(continuation) || chain_die_table_reads_tracked_set(continuation)
+}
+
+/// CR 706.3b + CR 700.2: does this node, or any later node of its chain before
+/// a mode boundary, roll a die whose results table reads the tracked set?
+fn chain_die_table_reads_tracked_set(node: &ResolvedAbility) -> bool {
+    if crosses_modal_boundary(node) {
+        return false;
+    }
+    let rows_read_set = matches!(
+        &node.effect,
+        Effect::RollDie { results, .. }
+            if results
+                .iter()
+                .any(|row| definition_references_tracked_set(&row.effect))
+    );
+    rows_read_set
+        || node
+            .child_links()
+            .any(|(_, child)| chain_die_table_reads_tracked_set(child))
+}
+
+/// CR 608.2c: Returns true when an inline nested `AbilityDefinition` (a
+/// die-result row) consumes the enclosing chain's tracked set through its own
+/// effect, modifiers, condition, or sub/else chain.
 fn definition_references_tracked_set(def: &AbilityDefinition) -> bool {
     matches!(
         def.effect.as_ref(),
@@ -82684,12 +82695,15 @@ mod cycling_candidate_scalar_tests {
         }
     }
 
-    /// CR 608.2c + CR 706.3b: `effect_references_tracked_set` descends into
-    /// inline nested-definition edges (RollDie, ChooseOneOf, RevealFromHand)
-    /// while skipping deferred edges (`CreateDelayedTriggerEffect` when
-    /// `uses_tracked_set: false`).
+    /// CR 701.23a + CR 706.3b: a search's selection publishes for a later die
+    /// roll whose results-table rows read "those cards", while the generic
+    /// producer predicate (`effect_references_tracked_set`, which gates every
+    /// mass exile and top-of-library exile) still does NOT look inside inline
+    /// branches. Pins the narrowed reach: Lae'zel's Acrobatics and Journey to
+    /// the Lost City keep their pre-existing behaviour because their exile
+    /// producers never see their rows.
     #[test]
-    fn effect_references_tracked_set_descends_inline_nested_definitions() {
+    fn only_search_continuations_read_tracked_set_through_die_result_rows() {
         use crate::types::ability::{
             ChooseOneOfKind, DelayedTriggerCondition, DieResultBranch, Effect,
             LibraryInstructionActor, LibraryShuffleMode, PlayerFilter, TargetFilter,
@@ -82725,107 +82739,73 @@ mod cycling_candidate_scalar_tests {
                 target: TargetFilter::Controller,
             },
         );
-
-        // 1. RollDie direct TrackedSet branch
-        let roll_direct = Effect::RollDie {
-            count: QuantityExpr::Fixed { value: 1 },
-            sides: 20,
-            results: vec![DieResultBranch {
-                min: 0,
-                max: 9,
-                effect: Box::new(tracked_move.clone()),
-            }],
-            modifier: None,
-        };
-        assert!(
-            effect_references_tracked_set(&roll_direct),
-            "RollDie branch referencing TrackedSet must return true"
-        );
-
-        // 2. RollDie nested CreateDelayedTrigger { uses_tracked_set: true }
-        let roll_delayed_true = Effect::RollDie {
+        let roll = |row: AbilityDefinition| Effect::RollDie {
             count: QuantityExpr::Fixed { value: 1 },
             sides: 20,
             results: vec![DieResultBranch {
                 min: 1,
                 max: 20,
-                effect: Box::new(AbilityDefinition::new(
-                    AbilityKind::Spell,
-                    Effect::CreateDelayedTrigger {
-                        condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-                        effect: Box::new(draw_one.clone()),
-                        uses_tracked_set: true,
-                    },
-                )),
+                effect: Box::new(row),
             }],
             modifier: None,
         };
-        assert!(
-            effect_references_tracked_set(&roll_delayed_true),
-            "RollDie branch with CreateDelayedTrigger(uses_tracked_set: true) must return true"
-        );
+        let node = |effect: Effect| ResolvedAbility::new(effect, vec![], ObjectId(1), PlayerId(0));
 
-        // 3. ChooseOneOf inline branch referencing TrackedSet
-        let choose_one = Effect::ChooseOneOf {
-            chooser: PlayerFilter::Controller,
-            branches: vec![draw_one.clone(), tracked_move.clone()],
-            kind: ChooseOneOfKind::Ordinary,
-        };
-        assert!(
-            effect_references_tracked_set(&choose_one),
-            "ChooseOneOf branch referencing TrackedSet must return true"
-        );
-
-        // 4. RevealFromHand on_decline branch referencing TrackedSet
-        let reveal_decline = Effect::RevealFromHand {
-            filter: TargetFilter::Any,
-            on_decline: Some(Box::new(tracked_move.clone())),
-        };
-        assert!(
-            effect_references_tracked_set(&reveal_decline),
-            "RevealFromHand on_decline referencing TrackedSet must return true"
-        );
-
-        // 5. Negative: RollDie without any tracked-set consumer
-        let roll_plain = Effect::RollDie {
-            count: QuantityExpr::Fixed { value: 1 },
-            sides: 20,
-            results: vec![DieResultBranch {
-                min: 1,
-                max: 20,
-                effect: Box::new(draw_one.clone()),
-            }],
-            modifier: None,
-        };
-        assert!(
-            !effect_references_tracked_set(&roll_plain),
-            "RollDie with only Draw branch must return false"
-        );
-
-        // 6. Negative + positive reach guard: deferred CreateDelayedTriggerEffect
-        // edge does NOT descend when `uses_tracked_set: false`, even if the inner
-        // delayed body mentions TrackedSet; flipping `uses_tracked_set: true`
-        // flips the verdict to true (positive reach guard).
-        let delayed_false = Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-            effect: Box::new(tracked_move.clone()),
-            uses_tracked_set: false,
-        };
-        assert!(
-            !effect_references_tracked_set(&delayed_false),
-            "CreateDelayedTrigger(uses_tracked_set: false) must not descend deferred edge"
-        );
-        let delayed_true_def = AbilityDefinition::new(
+        // A row that moves the tracked set, and a row whose delayed trigger
+        // carries it: both read the search's selection.
+        let delayed_row = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-                effect: Box::new(tracked_move),
+                effect: Box::new(draw_one.clone()),
                 uses_tracked_set: true,
             },
         );
-        assert!(
-            definition_references_tracked_set(&delayed_true_def),
-            "positive reach guard: uses_tracked_set: true returns true"
-        );
+        for row in [tracked_move.clone(), delayed_row] {
+            let effect = roll(row);
+            assert!(
+                search_continuation_reads_found_set(&node(effect.clone())),
+                "a search continuation must see die rows that read the set"
+            );
+            // Reach guard: the generic producer gate stays blind to rows, so
+            // a mass exile before the same roll does not start publishing.
+            assert!(
+                !effect_references_tracked_set(&effect),
+                "the generic producer predicate must not descend into die rows"
+            );
+        }
+
+        // The die roll later in the chain (after a non-consuming sibling) is
+        // still part of the search's ability.
+        let later = node(Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        })
+        .sub_ability(node(roll(tracked_move.clone())));
+        assert!(search_continuation_reads_found_set(&later));
+
+        // CR 700.2: a later mode's roll is a different instruction.
+        let mut next_mode = node(roll(tracked_move.clone()));
+        next_mode.modal_instruction_ordinal = Some(1);
+        let across_mode = node(Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        })
+        .sub_ability(next_mode);
+        assert!(!search_continuation_reads_found_set(&across_mode));
+
+        // Negative: rows that never read the set.
+        assert!(!search_continuation_reads_found_set(&node(roll(
+            draw_one.clone()
+        ))));
+
+        // Only the die-result edge is walked: a modal-choice branch reading the
+        // set is not a search consumer through this predicate.
+        let choose_one = Effect::ChooseOneOf {
+            chooser: PlayerFilter::Controller,
+            branches: vec![draw_one, tracked_move],
+            kind: ChooseOneOfKind::Ordinary,
+        };
+        assert!(!search_continuation_reads_found_set(&node(choose_one)));
     }
 }
