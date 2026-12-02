@@ -2106,16 +2106,16 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         && super::casting_costs::next_announcing_opponent_choice(&pending_cast.ability).is_some()
     {
         pending_cast.deferred_target_selection = true;
-        let resume_target_prefix = checked_specs
-            .filter(|_| !selection.selected_slots.is_empty())
-            .map(|specs| ability_utils::park_announcing_prefix(specs, selection.selected_slots));
+        let target_prefix = checked_specs.map_or_else(Box::default, |specs| {
+            ability_utils::park_announcing_prefix(specs, selection.selected_slots)
+        });
         // The candidate and unassigned-group guards guarantee the election
         // return, before this routine can build slots or enter payment.
         state.waiting_for = super::casting_costs::continue_deferred_target_selection(
             state,
             controller,
             *pending_cast,
-            resume_target_prefix,
+            Some(target_prefix),
             events,
         )
         .expect("a cast with multiple candidates and an unassigned group reopens the election");

@@ -4071,8 +4071,7 @@ pub(super) fn continue_deferred_target_selection(
             let (slots, labels) = build_deferred_target_slots(state, &pending)?;
             break (slots, labels, None);
         };
-        // A recovery reminted with no retained answers still checks chooser
-        // liveness, but uses the same fresh selection tail as an initial cast.
+        // Some(empty) is a fresh walk with the departure-recovery liveness check.
         let replay = if prefix.is_empty() {
             None
         } else {
@@ -4138,6 +4137,7 @@ pub(super) fn continue_deferred_target_selection(
                 Some((selection, Some(specs))) => {
                     park_announcing_prefix(specs, selection.selected_slots)
                 }
+                // Keep recovery active even when there are no proven answers to park.
                 _ => Box::default(),
             });
             pending.deferred_target_selection = true;

@@ -25640,6 +25640,7 @@ pub enum WaitingFor {
         target_type: Option<crate::types::card_type::CoreType>,
         pending_cast: Box<PendingCast>,
         /// Checked declarations already answered before a departure reopened the election.
+        /// `Some([])` still requires the departure-recovery chooser check; `None` is an ordinary election.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume_target_prefix: Option<Box<[crate::game::ability_utils::AnnouncingTargetAnswer]>>,
     },

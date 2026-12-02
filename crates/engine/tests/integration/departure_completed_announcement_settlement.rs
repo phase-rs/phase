@@ -811,6 +811,23 @@ impl OfferingAnnouncement {
         target_owners: [PlayerId; 2],
         [land_announcer, creature_announcer]: [PlayerId; 2],
     ) -> Self {
+        let mut cast = Self::at_first_target(
+            opponents,
+            first_land_owner,
+            target_owners,
+            [land_announcer, creature_announcer],
+        );
+        cast.choose(0, P0, cast.first_land);
+        cast.assert_target_prefix(land_announcer, cast.lands[0], &[cast.first_land]);
+        cast
+    }
+
+    fn at_first_target(
+        opponents: &[PlayerId],
+        first_land_owner: PlayerId,
+        target_owners: [PlayerId; 2],
+        [land_announcer, creature_announcer]: [PlayerId; 2],
+    ) -> Self {
         let db = shared_card_db().expect("printed Volcanic Offering test card database");
         let player_count = u8::try_from(opponents.len() + 1).unwrap();
         let mut scenario = GameScenario::new_n_player(player_count, 7);
@@ -837,8 +854,6 @@ impl OfferingAnnouncement {
         };
         cast.elect(opponents, 1, CoreType::Land, land_announcer);
         cast.elect(opponents, 2, CoreType::Creature, creature_announcer);
-        cast.choose(0, P0, first_land);
-        cast.assert_target_prefix(land_announcer, lands[0], &[first_land]);
         cast
     }
 
@@ -1054,8 +1069,8 @@ fn r29_offering_reopens_the_first_answer_if_its_owner_leaves_after_elections() {
     cast.finish(0, [P3, P4], [land_p4, land_p3, bear_p3, bear_p4]);
 }
 
-/// CR 800.4a + CR 800.4g: a vote can name a departed published nominee.
-/// Before any target is re-asked, replace only that nominee's owed choice.
+/// CR 800.4a + CR 800.4g: a vote for a stale election candidate must
+/// reopen only that candidate's still-owed choice before targets resume.
 #[test]
 fn r29_offering_reasks_a_stale_published_land_nomination() {
     let mut cast = OfferingAnnouncement::five_player([P1, P1]);
@@ -1109,6 +1124,32 @@ fn r29_offering_replaces_an_announcer_who_leaves_between_votes() {
     cast.elect(&[P2, P4], 1, CoreType::Land, P2);
     cast.assert_target_prefix(P2, land_p4, &[first_land]);
     cast.finish(1, [P2, P4], [first_land, land_p4, bear_p4, bear_p4]);
+}
+
+/// CR 800.4g: an election reopened before any targets were announced must
+/// still replace a chooser who subsequently leaves between votes.
+#[test]
+fn r29_offering_replaces_a_departed_replacement_with_no_answers_parked() {
+    let mut cast = OfferingAnnouncement::at_first_target(&[P1, P2, P3, P4], P2, [P3, P4], [P1, P1]);
+    let first_land = cast.first_land;
+    let [_, land_p4] = cast.lands;
+    let [_, bear_p4] = cast.bears;
+    let slots = cast.assert_target_prefix(P0, first_land, &[]);
+    assert_eq!(slots[1].chooser, Some(P1));
+    assert_eq!(slots[3].chooser, Some(P1));
+
+    cast.concede(P1);
+    cast.elect(&[P2, P3, P4], 1, CoreType::Land, P3);
+    cast.assert_election(&[P2, P3, P4], 2, CoreType::Creature);
+    cast.concede(P3);
+    cast.elect(&[P2, P3, P4], 2, CoreType::Creature, P4);
+
+    // The repair must precede even slot 0's prompt, though P0 is still alive.
+    cast.elect(&[P2, P4], 1, CoreType::Land, P2);
+    let slots = cast.assert_target_prefix(P0, first_land, &[]);
+    assert_eq!(slots[1].chooser, Some(P2));
+    assert_eq!(slots[3].chooser, Some(P4));
+    cast.finish(0, [P2, P4], [first_land, land_p4, bear_p4, bear_p4]);
 }
 
 /// CR 800.4a: the controller's departure retires the open announcement.
