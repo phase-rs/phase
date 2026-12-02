@@ -386,7 +386,7 @@ impl ConfirmedPeriod {
         self.items.is_empty() && self.performance.is_none()
     }
 
-    pub(crate) fn growth(&self) -> CoveredGrowth {
+    pub fn growth(&self) -> CoveredGrowth {
         self.growth
     }
 
@@ -2961,7 +2961,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     } else {
         (&s_n, &s_n1)
     };
-    let (verdict, growth) = certify_object_growth_frames(
+    let (verdict, mut growth) = certify_object_growth_frames(
         [&s_n, &s_n1, current],
         |state| normalize_period_frame(state, &items, &Written::NONE),
         holder,
@@ -3076,6 +3076,8 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     .is_some_and(|second| crossing_explains(first, second))
             }) =>
         {
+            // The cover refused this pair, so only performing the period makes its growth.
+            growth = CoveredGrowth::PerformedOnly;
             period_sign_check(prior, current, holder, library_cost)
         }
         (sign, _) => sign,
@@ -3428,29 +3430,7 @@ fn in_class_reads<'a>(
     let mut reads = Vec::new();
     for frame in frames {
         let stacked = frame.stack.iter().flat_map(|entry| {
-            let (ability, condition) = match &entry.kind {
-                StackEntryKind::Spell { ability, .. } => (ability.as_deref(), None),
-                StackEntryKind::ActivatedAbility { ability, .. } => (Some(ability.as_ref()), None),
-                StackEntryKind::TriggeredAbility {
-                    ability, condition, ..
-                } => (Some(ability.as_ref()), condition.as_ref()),
-                StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => {
-                    (None, None)
-                }
-            };
-            ability.into_iter().flat_map(move |ability| {
-                let mut found = Vec::new();
-                if let Some(condition) = condition {
-                    crate::game::ability_scan::trigger_condition_comparators(condition, &mut found);
-                }
-                crate::game::ability_scan::resolved_ability_comparators(ability, &mut found);
-                crate::analysis::resource::bound_comparators(
-                    frame,
-                    ability.source_id,
-                    ability.controller,
-                    found,
-                )
-            })
+            crate::analysis::repetition_delta::stack_entry_comparators(&entry.kind, frame)
         });
         for record in crate::analysis::resource::functioning_comparators(frame)
             .into_iter()
@@ -6319,5 +6299,41 @@ mod tests {
         let five = frame("Scute Swarm", SCUTE, 1, 1, &names[..5]);
         let six = frame("Scute Swarm", SCUTE, 1, 1, &names[..6]);
         assert!(crossing_explains(&[five], &[six]));
+    }
+
+    /// CR 608.2c: a spell waiting on the stack reads its own conditions — Dispatch's
+    /// "Metalcraft — If you control three or more artifacts" crosses between two Sol Rings and
+    /// three, though no permanent reads the count.
+    #[test]
+    fn crossing_explains_reads_a_spell_on_the_stack() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+        const DISPATCH: &str = "Tap target creature.\nMetalcraft — If you control three or more artifacts, exile that creature.";
+        let frame = |artifacts: usize| {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+            let bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            let mut builder =
+                scenario.add_spell_to_hand_from_oracle(P0, "Dispatch", true, DISPATCH);
+            builder.with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::White],
+            });
+            let dispatch = builder.id();
+            for _ in 0..artifacts {
+                scenario.add_artifact_from_oracle(P0, "Sol Ring", "{T}: Add {C}{C}.");
+            }
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::White, dispatch, false, vec![])],
+            );
+            let mut runner = scenario.build();
+            runner.cast(dispatch).target_object(bear).commit();
+            runner.state().clone()
+        };
+        let (two, three) = (frame(2), frame(3));
+        assert_eq!(three.stack.len(), 1, "reach: Dispatch waits on the stack");
+        assert!(crate::analysis::resource::functioning_comparators(&three).is_empty());
+        assert!(crossing_explains(&[two], &[three]));
     }
 }

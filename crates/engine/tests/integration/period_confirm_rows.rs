@@ -4,8 +4,8 @@ use engine::analysis::decision_template::{IterationCount, PinnedDecision, Replay
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
-    history_covers_for_tests, FodderCoverRefusal, ObjectGrowthVerdict, PeriodSignature,
-    RecurrenceCover, ResourceAxis,
+    history_covers_for_tests, CoveredGrowth, FodderCoverRefusal, ObjectGrowthVerdict,
+    PeriodSignature, RecurrenceCover, ResourceAxis,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -13705,6 +13705,47 @@ fn a_support_mission_crossing_its_fifth_counter_passes_the_cover() {
     assert!(!after.objects[&mission]
         .counters
         .contains_key(&CounterType::Plus1Plus1));
+}
+
+fn offered_growth(state: &GameState) -> CoveredGrowth {
+    let WaitingFor::LoopShortcut { period, .. } = &state.waiting_for else {
+        panic!("no offer");
+    };
+    period.growth()
+}
+
+/// CR 614.1a + CR 732.2a: the Support Mission board's first offer, at three quest counters, is
+/// one whose replayed repetitions cross the fifth counter, so only performing it makes its growth;
+/// the take costs P1 its 19 life to Zulaport and adds a quest counter a repetition. The third
+/// offer, past the crossing, keeps the cover's growth.
+#[test]
+fn a_support_mission_offer_the_crossing_re_signs_is_performed() {
+    let Some(db) = shared_card_db() else { return };
+    let mut board = AltarLoop::new(
+        db,
+        &["Zulaport Cutthroat"],
+        &[("Support Mission", SUPPORT_MISSION)],
+        &[],
+        &[20, 20],
+        &[],
+        None,
+    )
+    .with_quest_counters(2);
+    assert_eq!(board.offer_at(None), Some(19));
+    let mission = board.built[0];
+    assert_eq!(quest_counters(board.state(), mission), 3);
+    assert_eq!(offered_growth(board.state()), CoveredGrowth::PerformedOnly);
+    let after = taken(board.state(), 19);
+    assert_eq!(lives(&after)[1], 0);
+    assert_eq!(winner(&after), Some(P0));
+    assert_eq!(quest_counters(&after, mission), 3 + 19);
+    assert!(!after.objects[&mission]
+        .counters
+        .contains_key(&CounterType::Plus1Plus1));
+    board.decline();
+    board.offers(1);
+    assert_eq!(board.offer_at(None), Some(17));
+    assert_eq!(offered_growth(board.state()), CoveredGrowth::Mintable);
 }
 
 /// CR 608.2c + CR 614.15: the card-data Support Mission reads the quest counter its trigger just

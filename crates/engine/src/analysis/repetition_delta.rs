@@ -9953,42 +9953,41 @@ pub enum MeasuredRepetition {
     Second,
 }
 
-/// The abilities `slice` pushes, each beside the intervening-if its trigger carries.
-fn pushed_abilities(
-    slice: &RepetitionSlice,
-) -> impl Iterator<
-    Item = (
-        &ResolvedAbility,
-        Option<&crate::types::ability::TriggerCondition>,
-    ),
-> {
+/// CR 608.2c + CR 603.4: the comparisons a stack entry of `kind` reads — its ability's and its
+/// trigger's intervening-if — bound on `state`.
+pub(crate) fn stack_entry_comparators(
+    kind: &StackEntryKind,
+    state: &GameState,
+) -> Vec<FunctioningComparator> {
+    let (ability, condition) = match kind {
+        StackEntryKind::Spell { ability, .. } => (ability.as_deref(), None),
+        StackEntryKind::ActivatedAbility { ability, .. } => (Some(ability.as_ref()), None),
+        StackEntryKind::TriggeredAbility {
+            ability, condition, ..
+        } => (Some(ability.as_ref()), condition.as_ref()),
+        StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => (None, None),
+    };
+    let Some(ability) = ability else {
+        return Vec::new();
+    };
+    let mut reads = Vec::new();
+    if let Some(condition) = condition {
+        crate::game::ability_scan::trigger_condition_comparators(condition, &mut reads);
+    }
+    crate::game::ability_scan::resolved_ability_comparators(ability, &mut reads);
+    bound_comparators(state, ability.source_id, ability.controller, reads)
+}
+
+/// The comparisons the abilities `slice` pushes read, bound on `state`.
+fn pushed_comparators(slice: &RepetitionSlice, state: &GameState) -> Vec<FunctioningComparator> {
     slice
         .entries
         .iter()
         .filter_map(|entry| match &entry.command {
-            Some(ResolvedRulesCommand::StackPush(push)) => match &push.entry.kind {
-                StackEntryKind::Spell { ability, .. } => ability.as_deref().map(|a| (a, None)),
-                StackEntryKind::ActivatedAbility { ability, .. } => Some((ability.as_ref(), None)),
-                StackEntryKind::TriggeredAbility {
-                    ability, condition, ..
-                } => Some((ability.as_ref(), condition.as_ref())),
-                StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => None,
-            },
+            Some(ResolvedRulesCommand::StackPush(push)) => Some(&push.entry.kind),
             _ => None,
         })
-}
-
-/// CR 608.2c + CR 603.4: the comparisons the abilities `slice` pushes read, bound on `state`.
-fn pushed_comparators(slice: &RepetitionSlice, state: &GameState) -> Vec<FunctioningComparator> {
-    pushed_abilities(slice)
-        .flat_map(|(ability, condition)| {
-            let mut reads = Vec::new();
-            if let Some(condition) = condition {
-                crate::game::ability_scan::trigger_condition_comparators(condition, &mut reads);
-            }
-            crate::game::ability_scan::resolved_ability_comparators(ability, &mut reads);
-            bound_comparators(state, ability.source_id, ability.controller, reads)
-        })
+        .flat_map(|kind| stack_entry_comparators(kind, state))
         .collect()
 }
 
@@ -15128,6 +15127,56 @@ mod breakpoint_tests {
         assert_eq!(
             margin_crossing(margins, &after_gain, Comparator::GE, 2),
             None
+        );
+    }
+
+    /// CR 603.2 + CR 608.2c: a trigger a repetition puts on the stack reads its own conditions —
+    /// Scute Swarm's "If you control six or more lands, create a token that's a copy of this
+    /// creature instead." is gathered from the slice's push when a sixth land enters.
+    #[test]
+    fn a_pushed_trigger_s_condition_is_read_from_its_push() {
+        use crate::game::ability_scan::{ComparatorRead, ConditionComparator};
+        use crate::types::ability::{QuantityExpr, QuantityRef};
+        const SCUTE: &str = "Landfall — Whenever a land you control enters, create a 1/1 green Insect creature token. If you control six or more lands, create a token that's a copy of this creature instead.";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature_from_oracle(PlayerId(0), "Scute Swarm", 1, 1, SCUTE);
+        for _ in 0..5 {
+            scenario.add_land(PlayerId(0), "Forest");
+        }
+        let land = scenario.add_land_to_hand(PlayerId(0), "Forest").id();
+        let mut runner = scenario.build();
+        let before = runner.state().clone();
+        let card_id = before.objects[&land].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: land,
+                card_id,
+            })
+            .expect("the land play");
+        let after = runner.state().clone();
+        let slice = slice_between(&before, &after).expect("one turn");
+        assert!(
+            slice.entries.iter().any(|entry| matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::StackPush(push))
+                    if matches!(push.entry.kind, StackEntryKind::TriggeredAbility { .. })
+            )),
+            "reach: the landfall trigger is pushed"
+        );
+        let reads = pushed_comparators(&slice, &after);
+        assert!(
+            reads.iter().any(|record| matches!(
+                &record.read,
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCount { .. }
+                    },
+                    rhs: QuantityExpr::Fixed { value: 6 },
+                    ..
+                })
+            )),
+            "{reads:?}"
         );
     }
 }
