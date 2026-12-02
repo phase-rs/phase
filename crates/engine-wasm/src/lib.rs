@@ -28,8 +28,8 @@ use engine::game::preview::{
     preview_action_with_rejection, preview_auto_payment_sources_with_rejection,
 };
 use engine::game::takeback::{
-    RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome, TakebackResolution,
-    TakebackVote,
+    admit_rewind, RewindRefusal, RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome,
+    TakebackResolution, TakebackVote,
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
@@ -4837,9 +4837,11 @@ enum UndoOutcome {
 }
 
 /// Undo: put a checkpoint back over the installed game, unless that game has
-/// ended. The check reads the game this call would replace, in the same call,
-/// so an action that ends the game cannot land between the check and the
-/// restore, whatever board the client is still presenting.
+/// ended. Admission is the engine's `admit_rewind`, the rule
+/// `TakebackLedger::request` shares. It reads the game this call would
+/// replace, in the same call, so an action that ends the game cannot land
+/// between the check and the restore, whatever board the client is still
+/// presenting.
 ///
 /// Import, recovery and the debug panel's deliberate restore use
 /// [`restore_game_state`], which admits any game.
@@ -4853,17 +4855,16 @@ pub fn undo_to_checkpoint(json_str: &str) -> Result<JsValue, JsValue> {
 /// The natively-callable body of [`undo_to_checkpoint`], split for the reason
 /// given on `restore_game_state_inner`.
 fn undo_to_checkpoint_inner(json_str: &str) -> Result<UndoOutcome, String> {
-    // CR 104.1: A game ends immediately when a player wins, when the game is a
-    // draw, or when the game is restarted. An ended game is not rewound, as
-    // `TakebackManager::request` refuses a takeback once the game is over. A
-    // worker holding no game has no game that ended; the restore installs one.
-    if with_installed_state(|state| matches!(state.waiting_for, WaitingFor::GameOver { .. }))
-        .unwrap_or(false)
-    {
-        return Ok(UndoOutcome::GameEnded);
+    // The engine's rewind admission (`admit_rewind`, CR 104.1) reads the game
+    // this call would replace, in the same call as the restore. A worker
+    // holding no game has no game that ended; the restore installs one.
+    match with_installed_state(admit_rewind).unwrap_or(Ok(())) {
+        Ok(()) => {
+            restore_game_state_inner(json_str)?;
+            Ok(UndoOutcome::Restored)
+        }
+        Err(RewindRefusal::GameEnded) => Ok(UndoOutcome::GameEnded),
     }
-    restore_game_state_inner(json_str)?;
-    Ok(UndoOutcome::Restored)
 }
 
 /// Explicitly drive any persisted stack automation after a successful restore.
@@ -5275,6 +5276,23 @@ mod restored_card_db_requirements_tests {
             !has_replay_recording(),
             "the rewound game's replay no longer matches it"
         );
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_installs_its_checkpoint_when_no_game_is_installed() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(with_state(|state| state.turn_number).unwrap(), 3);
         clear_game_state();
     }
 
