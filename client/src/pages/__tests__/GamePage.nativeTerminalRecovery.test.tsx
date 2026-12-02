@@ -56,7 +56,15 @@ vi.mock("../../constants/storage", async (original) => ({
 vi.mock("../../adapter/wasm-adapter", () => ({
   WasmAdapter: class {},
   getSharedAdapter: vi.fn(),
-  getHostAdapter: () => ({ releaseHostSession: vi.fn(async () => {}) }),
+  getHostAdapter: () => ({
+    releaseHostSession: vi.fn(async () => {}),
+    // Disposal captures disconnected recipients too, before releasing WASM.
+    getViewerSnapshot: vi.fn(async () => ({
+      state: gameStateFactory.build({ waiting_for: { type: "GameOver", data: { winner: 0 } } }),
+      actions: [],
+      autoPassRecommended: false,
+    })),
+  }),
 }));
 vi.mock("../../game/dispatch", () => ({
   dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(), processRemoteUpdate: vi.fn(),
