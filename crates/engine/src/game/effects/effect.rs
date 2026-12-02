@@ -2727,6 +2727,9 @@ mod tests {
 
     // Resolver seam witnesses. These supply competing referents explicitly;
     // the public Kitesail tests exercise real announcement and validation.
+    // The ability is synthetic: no printed card is known to give a chosen-group
+    // rider these competing referents. The nearest is Kitesail Larcenist, whose
+    // rider lasts for as long as it remains on the battlefield.
     fn chosen_group_binding_witness(
         with_cost: bool,
         with_tracked_set: bool,
