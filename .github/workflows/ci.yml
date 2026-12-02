@@ -271,10 +271,33 @@ jobs:
         with:
           tool: cargo-nextest
 
+      - name: Add swap for parallel test-binary compilation
+        # The large test crates compile at the same time and can need more than
+        # the runner's 16 GB. GitHub places some jobs on AWS hosts, which reportedly
+        # have no swap on ubuntu-26.04 (Azure hosts have 3 GiB), and there the
+        # runner itself dies: "The hosted runner lost communication with the server".
+        # A job cannot choose its host, and the build can still fit without swap,
+        # so a failure here does not fail the job.
+        continue-on-error: true
+        run: |
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          swapon --show
+          free -h
+
       - name: Build test archive
         # This is the only Rust test compilation. The archive includes all
         # test binaries and their runtime dependencies for the shard jobs.
         run: cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
+
+      - name: Report memory pressure from the archive build
+        # Nonzero pswpout means the build needed swap to finish.
+        if: always()
+        run: |
+          free -h
+          grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat
 
       - name: Build binaries launched by integration tests
         # `CARGO_BIN_EXE_*` embeds target/debug paths. Nextest's archive does
