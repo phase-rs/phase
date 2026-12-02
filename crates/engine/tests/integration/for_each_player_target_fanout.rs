@@ -24,10 +24,15 @@ const FENRIC: &str = "The Curse of Fenric";
 const JUNKER: &str = "Demonic Junker";
 const ABSENCE: &str = "Unexplained Absence";
 const DESECRATE: &str = "Desecrate Reality";
+const VRONOS: &str = "Vronos, Masked Inquisitor";
 
 fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     let db = shared_card_db().expect("printed card fixture");
-    if ![NILS, HELVAULT, VAULT_13, FENRIC, JUNKER, ABSENCE, DESECRATE].contains(&name) {
+    if ![
+        NILS, HELVAULT, VAULT_13, FENRIC, JUNKER, ABSENCE, DESECRATE, VRONOS,
+    ]
+    .contains(&name)
+    {
         return scenario.add_real_card(player, name, zone, db);
     }
     // Keep costs, types, keywords, and physical characteristics from the
@@ -426,6 +431,72 @@ fn nils_keeps_announcing_after_the_middle_player_concedes() {
         [counters(&runner, ids[0]), counters(&runner, ids[2])],
         [1, 1]
     );
+}
+
+#[test]
+fn stolen_vronos_activation_reverses_when_its_owner_concedes() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let vronos = printed(&mut scenario, P1, VRONOS, Zone::Battlefield);
+    let bears = bear(&mut scenario, P1);
+    printed(&mut scenario, P2, "Island", Zone::Battlefield);
+    let confiscate = printed(&mut scenario, P0, "Confiscate", Zone::Hand);
+    let land = printed(&mut scenario, P0, "Island", Zone::Hand);
+    let mut runner = scenario.build();
+
+    runner.cast(confiscate).target_object(vronos).commit();
+    complete(&mut runner);
+    assert_eq!(runner.state().objects[&vronos].controller, P0);
+
+    let announcement = runner
+        .act(GameAction::ActivateAbility {
+            source_id: vronos,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Vronos's minus-two ability");
+    let WaitingFor::TargetSelection {
+        player: P0,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P0 to be choosing an optional target");
+    };
+    let slot = &target_slots[selection.current_slot];
+    assert!(slot.optional);
+    assert_eq!(slot.legal_targets, [TargetRef::Object(bears)]);
+
+    let departure = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes during target announcement");
+    // CR 800.4a: the departure and the removal of P1's objects are committed.
+    assert!(runner.state().players[1].is_eliminated);
+    for object in [vronos, bears] {
+        assert_eq!(runner.state().objects[&object].zone, Zone::Exile);
+    }
+    // CR 606.4 + CR 733.1: the incomplete activation pays no loyalty and
+    // leaves no ability on the stack.
+    assert!(!announcement.events.iter().chain(&departure.events).any(|event| {
+        matches!(
+            event,
+            GameEvent::CounterAdded { object_id, counter_type: CounterType::Loyalty, .. }
+                | GameEvent::CounterRemoved { object_id, counter_type: CounterType::Loyalty, .. }
+                if *object_id == vronos
+        )
+    }));
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land,
+            card_id: runner.state().objects[&land].card_id,
+        })
+        .expect("P0 can play a land after the reversal");
+    assert_eq!(runner.state().objects[&land].zone, Zone::Battlefield);
 }
 
 /// CR 800.4a + CR 603.3d: a departure can leave the trigger ready to place.

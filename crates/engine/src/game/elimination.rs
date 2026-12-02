@@ -81,13 +81,38 @@ fn reconcile_fanout_announcement_after_departure(
                 .get(selection.current_slot)
                 .and_then(|slot| slot.chooser)
                 .unwrap_or(pending_cast.ability.controller);
-            let completed = selection.current_slot == target_slots.len();
-            let player = *player;
+            if selection.current_slot != target_slots.len() {
+                state.waiting_for = waiting;
+                return Ok(());
+            }
+
+            let pending_cast = pending_cast.clone();
+            let controller = pending_cast.ability.controller;
+            // CR 733.1 + CR 800.4a: a failed completion reverses the
+            // announcement. The departure has already taken effect.
+            let after_departure = state.clone();
+            let event_start = events.len();
+            let lifecycle = super::lifecycle::enter_action_frame();
             state.waiting_for = waiting;
-            if completed {
-                state.waiting_for = super::engine_casting::handle_target_selection_choose_target(
-                    state, player, None, events,
-                )?;
+            match super::engine_casting::handle_target_selection_choose_target(
+                state, controller, None, events,
+            ) {
+                Ok(next) => {
+                    state.waiting_for = next;
+                    lifecycle.commit_into_parent();
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "reversing an announcement after player departure");
+                    lifecycle.discard();
+                    *state = after_departure;
+                    events.truncate(event_start);
+                    state.waiting_for = super::engine_casting::cancel_pending_cast(
+                        state,
+                        controller,
+                        &pending_cast,
+                        events,
+                    )?;
+                }
             }
         }
         WaitingFor::TriggerTargetSelection {
