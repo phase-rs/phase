@@ -652,6 +652,7 @@ fn drive_carried(
             | WaitingFor::RippleBottomOrder { .. }
             | WaitingFor::RevealUntilBottomOrder { .. }
             | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
@@ -679,6 +680,7 @@ fn drive_carried(
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
             | WaitingFor::DamageSourceChoice { .. }

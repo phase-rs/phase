@@ -94,6 +94,8 @@ pub(super) fn finish_resolving_stack_entry(
     state.resolving_spell_final_part = None;
     // CR 608.2n: the resolution's object pin ends with its carrier.
     state.resolving_stack_object = None;
+    // CR 405.2 + CR 107.3a: the pop position and paid snapshot end with the carrier.
+    state.resolving_stack_metadata = None;
     // CR 608.2c: the resolving stack entry owns every nested instruction-result
     // occurrence, including ones parked across replacement choices.
     state.return_result_frames.clear();
@@ -206,13 +208,15 @@ pub(super) fn abandon_active_resolution_carrier(
             state.resolving_stack_entry.take(),
             state.resolving_spell_final_part.take(),
             state.resolving_stack_object.take(),
+            state.resolving_stack_metadata.take(),
         )
     });
     finish_resolving_stack_entry(state, disposition);
-    if let Some((entry, owed, object)) = owed_spell {
+    if let Some((entry, owed, object, metadata)) = owed_spell {
         state.resolving_stack_entry = entry;
         state.resolving_spell_final_part = owed;
         state.resolving_stack_object = object;
+        state.resolving_stack_metadata = metadata;
     }
     state.resolution_source_relatch = None;
     // CR 603.2 + CR 800.4a: completed entries already happened and survive,
@@ -689,6 +693,7 @@ pub fn apply_resolved_stack_entry_finalize(
 /// the rest.
 pub(crate) struct PoppedStackEntry {
     pub entry: StackEntry,
+    pub stack_index: usize,
     pub paid_facts: Option<StackPaidSnapshot>,
     pub trigger_event_batch: Option<Vec<GameEvent>>,
     pub trigger_firing: Option<TriggerFiring>,
@@ -752,6 +757,11 @@ fn remove_stack_entry_at_unobserved(
         return None;
     }
     let entry = state.stack.remove(index);
+    if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+        if index < meta.stack_index {
+            meta.stack_index -= 1;
+        }
+    }
     let paid_facts = state.stack_paid_facts.remove(&entry.id);
     let trigger_event_batch = state.stack_trigger_event_batches.remove(&entry.id);
     let trigger_firing = take_stack_trigger_firing(state, &entry);
@@ -779,6 +789,7 @@ fn remove_stack_entry_at_unobserved(
 
     Some(PoppedStackEntry {
         entry,
+        stack_index: index,
         paid_facts,
         trigger_event_batch,
         trigger_firing,
@@ -942,6 +953,11 @@ pub fn apply_resolved_stack_removal(
 
     // In range: the `get` above returned `Some`, so this cannot panic.
     let entry = state.stack.remove(command.index);
+    if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+        if command.index < meta.stack_index {
+            meta.stack_index -= 1;
+        }
+    }
     state.stack_paid_facts.remove(&entry.id);
     state.stack_trigger_event_batches.remove(&entry.id);
     state.stack_trigger_firings.remove(&entry.id);
@@ -984,11 +1000,18 @@ pub(super) fn pop_uncommitted_pending_trigger_entry(
     let removed = (state.stack.back().map(|e| e.id) == Some(entry_id))
         .then(|| {
             let entry = state.stack.pop_back().expect("the entry was just observed");
+            let stack_index = state.stack.len();
+            if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+                if stack_index < meta.stack_index {
+                    meta.stack_index -= 1;
+                }
+            }
             state.stack_paid_facts.remove(&entry_id);
             state.stack_trigger_event_batches.remove(&entry_id);
             let firing = take_stack_trigger_firing(state, &entry);
             PoppedStackEntry {
                 entry,
+                stack_index,
                 paid_facts: None,
                 trigger_event_batch: None,
                 trigger_firing: firing,
@@ -1096,6 +1119,12 @@ pub fn apply_resolved_uncommitted_trigger_removal(
     state.pending_trigger_entry = None;
     if command.removed.is_some() {
         state.stack.pop_back();
+        let removed_index = state.stack.len();
+        if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+            if removed_index < meta.stack_index {
+                meta.stack_index -= 1;
+            }
+        }
         state.stack_paid_facts.remove(&command.consumed_entry_id);
         state
             .stack_trigger_event_batches
@@ -1521,6 +1550,31 @@ pub fn stack_object_controller(state: &GameState, entry: &StackEntry) -> PlayerI
     state
         .objects
         .get(&entry.id)
+        .map_or(entry.controller, |obj| obj.controller)
+}
+
+/// CR 112.2 + CR 109.4: the controller a stack row and its display group are
+/// drawn under.
+///
+/// The display variant of [`stack_object_controller`], and the single authority
+/// for the seat a stack entry shows. `derived_views::stack_entry_detail` renders
+/// it and [`group_key`] coalesces on it, so two entries are only "the same thing
+/// twice" when they would be drawn under the same player.
+///
+/// CR 601.2a: the player proposing a spell becomes its controller. Between
+/// `announce_spell_on_stack` and cast finalization, the engine has a stack
+/// entry but the card is still in its origin zone. The display uses the
+/// entry's controller until the object reaches the stack.
+///
+/// CR 113.8: an ability has no `state.objects` row keyed by `entry.id`, so the
+/// `map_or` fallback is the CR 113.8 answer (the controller fixed at trigger or
+/// activation). Two players' identically worded triggers are therefore told
+/// apart here, which is the whole point for display grouping.
+pub(crate) fn stack_display_controller(state: &GameState, entry: &StackEntry) -> PlayerId {
+    state
+        .objects
+        .get(&entry.id)
+        .filter(|obj| obj.zone == Zone::Stack)
         .map_or(entry.controller, |obj| obj.controller)
 }
 
@@ -2555,6 +2609,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // CR 405.5: When all players pass in succession, the top object on the stack resolves.
     let Some(PoppedStackEntry {
         entry,
+        stack_index,
         paid_facts: paid_snapshot,
         trigger_event_batch,
         trigger_firing,
@@ -2566,6 +2621,15 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // abort, resolve, or park this popped triggered ability.
     begin_resolving_stack_entry(state, entry.clone(), trigger_firing)
         .expect("the carrier slot was checked empty before popping");
+    // CR 405.2 + CR 107.3a: preserve the popped entry's stack position, paid
+    // facts, and trigger event batch on the resolution carrier so a duel-ending
+    // interruption can restore it below any CR 608.2g spells cast during its
+    // resolution.
+    state.resolving_stack_metadata = Some(crate::types::game_state::ResolvingStackMetadata {
+        stack_index,
+        paid_facts: paid_snapshot.clone(),
+        trigger_event_batch: trigger_event_batch.clone(),
+    });
 
     // CR 113.3b: Activated keyword abilities (Equip / Crew / Saddle / Station)
     // resolve via their typed payload — they have no ResolvedAbility and no
@@ -2575,6 +2639,12 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // fizzle / permanent-spell pipeline below.
     if let StackEntryKind::KeywordAction { action } = entry.kind {
         resolve_keyword_action(state, entry.controller, action, events);
+        // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: if the keyword action
+        // ended a duel via elimination, keep its carrier installed so
+        // `retire_finished_game_resolution` restores it onto the terminal stack.
+        if super::elimination::preserves_terminal_duel_board(state) {
+            return 1;
+        }
         events.push(GameEvent::StackResolved {
             object_id: entry.id,
         });
@@ -2993,6 +3063,24 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             clear_illegal_local_target_slots(ability);
             execute_effect(state, ability, events);
         }
+    }
+
+    // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: "A game ends immediately when
+    // a player wins, when the game is a draw, or when the game is restarted." In
+    // a two-player game, when a player's loss or win ends the duel, every object
+    // (including spells and abilities on the stack, CR 109.1) stays where it was
+    // when the game ended (CR 800.1 + CR 104.2a / CR 104.3a / CR 104.4a). The
+    // rest of the resolution never runs: a spell is not put into a graveyard and
+    // an ability is not removed from the stack (CR 608.2n), no permanent enters
+    // (CR 608.3), and no on-resolution hook arms. Both spells and abilities keep
+    // their carrier installed so `retire_finished_game_resolution` retires their
+    // execution state and restores their display row to the terminal stack view.
+    if super::elimination::preserves_terminal_duel_board(state) {
+        state.current_trigger_event = None;
+        state.current_trigger_events.clear();
+        state.current_trigger_match_count = None;
+        state.die_result_this_resolution = None;
+        return 1;
     }
 
     // CR 608.2c + CR 608.2n: the controller follows the spell's instructions in
@@ -4899,6 +4987,7 @@ pub(crate) fn priority_checkpoint_is_settled(state: &GameState) -> bool {
         && state.pending_liminal_entry_resume.is_none()
         && state.pending_token_battlefield_entry.is_none()
         && state.pending_team_draw_step.is_empty()
+        && state.pending_draw_step_teams.is_empty()
         && state.pending_untap_declines.is_empty()
 }
 
@@ -6409,6 +6498,9 @@ pub fn stack_display_groups_revealing(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StackGroupKey {
+    /// The seat returned by `stack_display_controller`. Entries drawn under
+    /// different seats must not coalesce.
+    controller: PlayerId,
     source_name: String,
     tag: &'static str,
     description: Option<String>,
@@ -6426,6 +6518,8 @@ struct StackGroupKey {
 /// visually-identical triggers that fire against different targets (e.g.
 /// N copies of "target player loses 1 life" picking different players)
 /// remain separate — coalescing them would misrepresent the resolution.
+/// A drawn row carries one seat marker: entries coalesce only when
+/// [`stack_display_controller`] gives their rows the same seat.
 fn group_key(
     state: &GameState,
     entry: &StackEntry,
@@ -6463,6 +6557,8 @@ fn group_key(
         | StackEntryKind::CombatDamage { .. } => None,
     };
     StackGroupKey {
+        // Use the row's seat for both spells and abilities.
+        controller: stack_display_controller(state, entry),
         source_name,
         tag,
         description: description.map(str::to_owned),
@@ -10103,6 +10199,67 @@ mod tests {
         assert_eq!(groups[1].count, 1);
     }
 
+    /// CR 603.3 + CR 603.3a: each player's trigger goes on the stack as an object
+    /// controlled by the player who controlled its source when it triggered, so
+    /// two players' text-identical triggers are separate stack objects.
+    /// Coalescing them draws one player's card with a ×N badge and the other
+    /// player's trigger has no card, name, or seat marker of its own — the
+    /// display would lose the controller, not just a duplicate.
+    #[test]
+    fn stack_display_groups_distinguish_different_controllers() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::identifiers::{CardId, ObjectId};
+
+        let mut state = GameState::new_two_player(42);
+        let mk_effect = || Effect::Unimplemented {
+            name: "test".to_string(),
+            description: None,
+        };
+        // Two Soul Wardens, one per player: same card name, same trigger text,
+        // no targets, no modes, no paid facts. Only the controller differs.
+        for (index, controller) in [PlayerId(0), PlayerId(1)].into_iter().enumerate() {
+            let source = crate::game::zones::create_object(
+                &mut state,
+                CardId(1),
+                controller,
+                "Soul Warden".to_string(),
+                Zone::Battlefield,
+            );
+            state.stack.push_back(StackEntry {
+                id: ObjectId(20_000 + index as u64),
+                source_id: source,
+                controller,
+                kind: StackEntryKind::TriggeredAbility {
+                    source_id: source,
+                    ability: Box::new(ResolvedAbility::new(
+                        mk_effect(),
+                        vec![],
+                        source,
+                        controller,
+                    )),
+                    condition: None,
+                    trigger_event: None,
+                    description: Some(
+                        "Whenever another creature enters, you gain 1 life".to_string(),
+                    ),
+                    source_name: String::new(),
+                    subject_match_count: None,
+                    die_result: None,
+                    provenance: None,
+                },
+            });
+        }
+
+        let groups = stack_display_groups(&state);
+        assert_eq!(
+            groups.len(),
+            2,
+            "two players' identical triggers must not coalesce into one card"
+        );
+        assert_eq!(groups[0].count, 1);
+        assert_eq!(groups[1].count, 1);
+    }
+
     /// Two visually-identical triggers that target different players must NOT
     /// coalesce — coalescing them would misrepresent the resolved targeting.
     /// Regression guard for the target-signature component of `group_key`.
@@ -11370,7 +11527,9 @@ mod tests {
             let mut steps = Vec::new();
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 let consumed = resolve_next_committed(state, &mut events);
                 steps.push(consumed);
@@ -11392,7 +11551,9 @@ mod tests {
         fn resolve_to_empty_sequential_with_events(state: &mut GameState) -> Vec<GameEvent> {
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 resolve_top(state, &mut events);
                 triggers::process_triggers(state, &events);

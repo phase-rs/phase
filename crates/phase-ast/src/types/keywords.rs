@@ -4038,6 +4038,41 @@ fn parse_hexproof_filter(s: &str) -> HexproofFilter {
     }
 }
 
+/// CR 702.16a + CR 205.2 + CR 205.3: whether the engine can match a
+/// `ProtectionTarget::CardType(quality)` string. The matcher
+/// (`game::keywords::matching_card_type_quality`) accepts a core-type word or a
+/// subtype that `parse_subtype` consumes fully, and nothing else; the parser's
+/// lowering (`lower_protection_card_type`) and the coverage fence
+/// (`keyword_is_inert_protection_grant`) read this one predicate so neither
+/// drifts from the matcher's two acceptance paths.
+pub fn protection_card_type_is_satisfiable(quality: &str) -> bool {
+    const CORE_TYPE_WORDS: [&str; 14] = [
+        "artifact",
+        "artifacts",
+        "creature",
+        "creatures",
+        "enchantment",
+        "enchantments",
+        "instant",
+        "instants",
+        "sorcery",
+        "sorceries",
+        "planeswalker",
+        "planeswalkers",
+        "land",
+        "lands",
+    ];
+    if CORE_TYPE_WORDS
+        .iter()
+        .any(|word| quality.eq_ignore_ascii_case(word))
+    {
+        return true;
+    }
+    let lowered = quality.to_ascii_lowercase();
+    super::text_grammar::parse_subtype(&lowered)
+        .is_some_and(|(_, consumed)| consumed == lowered.len())
+}
+
 pub fn parse_protection_target(s: &str) -> ProtectionTarget {
     // Lookup table on an atomic quality string (not Oracle-text dispatch) — the
     // caller has already isolated the quality token from "protection from X".

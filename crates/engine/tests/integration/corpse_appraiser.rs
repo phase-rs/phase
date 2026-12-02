@@ -82,6 +82,7 @@ fn corpse_appraiser_etb_parses_exile_then_conditional_dig() {
     let Some(AbilityCondition::ZoneChangedThisWay {
         filter,
         destination: this_way_dest,
+        ..
     }) = &dig.condition
     else {
         panic!(
@@ -256,6 +257,7 @@ fn mysterious_limousine_return_is_gated_by_creature_put_into_exile() {
     let Some(AbilityCondition::ZoneChangedThisWay {
         filter,
         destination,
+        ..
     }) = &ret.condition
     else {
         panic!(

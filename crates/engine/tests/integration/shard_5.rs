@@ -114,6 +114,7 @@ mod scry_surveil_empty_library;
 mod scythecat_cub_second_resolution;
 mod search_choice_duplicate_ids;
 mod search_delivery_observer_dedup;
+mod search_prohibition_subject;
 mod search_result_conditional_destination;
 mod search_result_missing_referent;
 mod search_shuffle_found_card_referent;

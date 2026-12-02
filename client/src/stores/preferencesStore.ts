@@ -152,9 +152,9 @@ export const DEFAULT_MIDDLE_ROW_ORDER: readonly MiddleCell[] = ["lands", "suppor
 /** Table sizes the opponent HUD position is keyed by: 1v1 renders a single pill,
  *  multiplayer a tab strip, so a shared offset wouldn't fit both. */
 export type FlexTableSize = "oneVsOne" | "multiplayer";
-/** A board grid row capped at `min(pct%, pxCap px)` — mirrors today's
- *  `minmax(0,min(12%,100px))` track. The middle (battlefield) row is always
- *  `1fr` and absorbs the remainder, so only the top/bottom bands are stored. */
+/** Pixel caps are reference-viewport lengths: desktop rows paint
+ * `min(pct%, pxCap × screenScale px)`. Percentages remain viewport-relative;
+ * the battlefield's middle `1fr` absorbs the remainder. */
 export interface CappedTrack {
   pct: number;
   pxCap: number;
@@ -227,6 +227,19 @@ export function defaultFlexLayout(): FlexLayoutConfig {
     opponentHudByTableSize: {},
     activePreset: "default",
   };
+}
+
+function readableTrack(saved: unknown, fallback: CappedTrack): CappedTrack {
+  if (
+    saved !== null && typeof saved === "object" && !Array.isArray(saved) &&
+    "pct" in saved && typeof saved.pct === "number" &&
+    Number.isFinite(saved.pct) && saved.pct >= 0 && saved.pct <= 100 &&
+    "pxCap" in saved && typeof saved.pxCap === "number" &&
+    Number.isFinite(saved.pxCap) && saved.pxCap >= 0
+  ) {
+    return saved as CappedTrack;
+  }
+  return fallback;
 }
 
 /** Deep-clone a layout config so applying a preset constant can never let a
@@ -1251,9 +1264,25 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
         const saved = persisted && typeof persisted === "object"
           ? persisted as Partial<PreferencesState>
           : {};
+        const defaults = defaultFlexLayout();
+        const layout: unknown = saved.flexLayout;
+        const flexLayout = layout !== null && typeof layout === "object" && !Array.isArray(layout)
+          ? { ...defaults, ...layout }
+          : defaults;
+        const bands: unknown = flexLayout.gridBands;
+        const gridBands = bands !== null && typeof bands === "object" && !Array.isArray(bands)
+          ? bands
+          : {};
         return {
           ...current,
           ...saved,
+          flexLayout: {
+            ...flexLayout,
+            gridBands: {
+              top: readableTrack("top" in gridBands ? gridBands.top : undefined, defaults.gridBands.top),
+              bottom: readableTrack("bottom" in gridBands ? gridBands.bottom : undefined, defaults.gridBands.bottom),
+            },
+          },
           language: normalizeSupportedLng(saved.language, current.language),
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide

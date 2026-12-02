@@ -4633,7 +4633,7 @@ function deltaFrame(envelope: string): string {
 }
 
 describe("WebSocketAdapter — negotiated StateCodecV1", () => {
-  it("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes", async () => {
+  it.each([undefined, 0, 2])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=%s)", async (normalTotal) => {
     const initial = createMockState();
     const changed = {
       ...initial,
@@ -4643,9 +4643,10 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
       derived: { marker: "old-derived" },
     };
     const removed = { ...initial, turn_number: 5 };
+    const derived = normalTotal === undefined ? undefined : { combat_damage_normal_total: normalTotal };
     const started = {
       type: "GameStarted",
-      data: { state: initial, your_player: 0, player_token: "codec-token",
+      data: { state: initial, derived, your_player: 0, player_token: "codec-token",
         full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 7 },
     };
     const enriched = {
@@ -4658,7 +4659,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
         spell_costs: { "12": { generic: 2 } },
         legal_actions_by_object: { "12": [{ marker: "object-action" }] },
         activation_block_reasons: { "12": [{ marker: "block" }] },
-        viewer_interaction: { marker: "viewer" }, derived: { marker: "envelope-derived" },
+        viewer_interaction: { marker: "viewer" }, derived: { marker: "envelope-derived", ...derived },
         events: [{ marker: "peer-event" }], log_entries: [{ marker: "peer-log" }],
         rewind_targets: [{ turn_number: 2, active_player: 1 }],
       },
@@ -4702,7 +4703,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
       try {
         deliver(started, true);
         await init;
-        expect((await adapter.getSnapshot()).state).toEqual({ ...initial, derived: undefined });
+        expect((await adapter.getSnapshot()).state).toEqual({ ...initial, derived });
         expect(states).toEqual([]); // Initial state is consumed through getSnapshot.
         deliver(enriched, true); // GameStarted is FullOnly; the first update is Full.
         await vi.waitFor(() => expect(states).toHaveLength(1));

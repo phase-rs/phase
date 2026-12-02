@@ -857,9 +857,18 @@ fn every_waiting_for_arm_declares_its_acting_authority() {
     // `UnlessBlightChoice` names the payer as `ActingAuthority::One(player)`.
     // That player selects one creature with `SelectCards` or declines with
     // `PayUnlessCost { pay: false }`.
-    if declared.len() != 150 {
+    // `LibraryTopArrangement` names its `chooser` as `ActingAuthority::One`: the
+    // looking player answers every library's top and bottom piles with
+    // `ArrangeLibraryTop`.
+    // 151 -> 152 is adjudicated: CR 121.2d + CR 805.6a shared-team draw-step
+    // ordering added `ChooseDrawStepOrder`. It names one acting `player` — the
+    // deciding team representative — and is classified by
+    // `WaitingFor::acting_authority` as `ActingAuthority::One(player)`. Not
+    // actorless: it cannot advance without that player's
+    // `GameAction::ChooseDrawStepPlayer`.
+    if declared.len() != 152 {
         failures.push(format!(
-            "PIN declared.len()={} != 150.\n\
+            "PIN declared.len()={} != 152.\n\
              \n\
              Adding a `WaitingFor` variant IS the counted event this gate exists to make loud. \
              Repair it by ADJUDICATING, not by bumping the number:\n\
