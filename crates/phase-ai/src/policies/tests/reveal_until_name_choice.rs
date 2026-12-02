@@ -20,7 +20,7 @@ use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::game_state::{GameState, PlayerDeckPool, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use rand::rngs::SmallRng;
@@ -82,11 +82,22 @@ enum Payoff {
 /// With `Payoff::OracleOnStack` the Oracle has been cast and P0 holds
 /// priority with it on the stack.
 fn consultation_board(payoff: Payoff) -> (GameRunner, ObjectId) {
+    let (runner, consult, _) = consultation_board_with(payoff, |_| None);
+    (runner, consult)
+}
+
+/// [`consultation_board`] plus one more card that `extra` adds to the scenario
+/// (a sibling of Consultation's effect class built from its Oracle text).
+fn consultation_board_with(
+    payoff: Payoff,
+    extra: impl FnOnce(&mut GameScenario) -> Option<ObjectId>,
+) -> (GameRunner, ObjectId, Option<ObjectId>) {
     let db = integration_card_db();
     let mut scenario = GameScenario::new_n_player(2, 0x0c0_5017);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &LIBRARY);
     let consult = scenario.add_real_card(P0, CONSULTATION, Zone::Hand, &db);
+    let extra = extra(&mut scenario);
     let oracle = matches!(payoff, Payoff::OracleOnStack | Payoff::OracleTriggerOnStack)
         .then(|| scenario.add_real_card(P0, ORACLE, Zone::Hand, &db));
     let fblthp = (payoff == Payoff::FblthpOnStack)
@@ -166,7 +177,7 @@ fn consultation_board(payoff: Payoff) -> (GameRunner, ObjectId) {
             "reach: Fblthp waits on the stack"
         );
     }
-    (runner, consult)
+    (runner, consult, extra)
 }
 
 /// [`consultation_board`], then Consultation is cast and resolves up to its
@@ -343,20 +354,18 @@ fn consultation_is_held_under_a_library_win_that_is_not_an_enters_trigger() {
     );
 }
 
-/// The policy's own verdict on casting Consultation from [`consultation_board`].
-fn commit_gate_verdict(payoff: Payoff) -> PolicyVerdict {
+/// The policy's own verdict on the first legal candidate `pick` selects.
+fn gate_verdict(state: &GameState, pick: impl Fn(&GameAction) -> bool) -> PolicyVerdict {
     use crate::context::AiContext;
     use crate::policies::context::{PolicyContext, SearchDepth};
     use crate::policies::reveal_until_name_choice::RevealUntilNameChoicePolicy;
     use crate::policies::TacticalPolicy;
     use engine::ai_support::AiDecisionContext;
 
-    let (runner, consult) = consultation_board(payoff);
-    let state = runner.state();
     let candidate = engine::ai_support::candidate_actions(state)
         .into_iter()
-        .find(|candidate| casts(&Some(candidate.action.clone()), consult))
-        .expect("reach: casting Demonic Consultation is a legal candidate");
+        .find(|candidate| pick(&candidate.action))
+        .expect("reach: the gated action is a legal candidate");
     let config = create_config(AiDifficulty::VeryHard, Platform::Native);
     let mut context = AiContext::empty(&config.weights);
     context.player = P0;
@@ -377,21 +386,100 @@ fn commit_gate_verdict(payoff: Payoff) -> PolicyVerdict {
     RevealUntilNameChoicePolicy.verdict(&ctx)
 }
 
+/// The policy's own verdict on casting Consultation from [`consultation_board`].
+fn commit_gate_verdict(payoff: Payoff) -> PolicyVerdict {
+    let (runner, consult) = consultation_board(payoff);
+    gate_verdict(runner.state(), |action| {
+        casts(&Some(action.clone()), consult)
+    })
+}
+
+fn is_reject(verdict: &PolicyVerdict) -> bool {
+    matches!(verdict, PolicyVerdict::Reject { .. })
+}
+
 #[test]
 fn commit_gate_allows_consultation_with_a_lab_maniac_in_play() {
     // Positive control: with no payoff the same helper sees a veto.
     assert!(
-        matches!(
-            commit_gate_verdict(Payoff::None),
-            PolicyVerdict::Reject { .. }
-        ),
+        is_reject(&commit_gate_verdict(Payoff::None)),
         "reach: without a payoff the gate rejects the cast"
     );
     assert!(
-        !matches!(
-            commit_gate_verdict(Payoff::LabManiacInPlay),
-            PolicyVerdict::Reject { .. }
-        ),
+        !is_reject(&commit_gate_verdict(Payoff::LabManiacInPlay)),
         "Laboratory Maniac in play turns an empty library into a win; the gate must allow the cast"
+    );
+}
+
+/// Divining Witch, verified against `data/card-data.json`.
+const DIVINING_WITCH_ORACLE: &str = "{1}{B}, {T}, Discard a card: Choose a card name. Exile the top six cards of your library, then reveal cards from the top of your library until you reveal a card with the chosen name. Put that card into your hand and exile all other cards revealed this way.";
+
+/// Spoils of the Vault, verified against `data/card-data.json`.
+const SPOILS_OF_THE_VAULT_ORACLE: &str = "Choose a card name. Reveal cards from the top of your library until you reveal a card with that name, then put that card into your hand. Exile all other cards revealed this way, and you lose 1 life for each of the exiled cards.";
+
+/// Divining Witch's activation on [`consultation_board_with`]: the gate's
+/// verdict on activating it.
+fn divining_witch_verdict(payoff: Payoff) -> PolicyVerdict {
+    let (runner, _, witch) = consultation_board_with(payoff, |scenario| {
+        Some(
+            scenario
+                .add_creature_from_oracle(P0, "Divining Witch", 1, 1, DIVINING_WITCH_ORACLE)
+                .id(),
+        )
+    });
+    let witch = witch.expect("reach: Divining Witch is on the battlefield");
+    gate_verdict(
+        runner.state(),
+        |action| matches!(action, GameAction::ActivateAbility { source_id, .. } if *source_id == witch),
+    )
+}
+
+#[test]
+fn commit_gate_holds_divining_witch_activation_until_it_wins() {
+    // Same effect as Consultation, on an activated ability: activating it with
+    // no payoff exiles seven or more cards for one, every turn.
+    assert!(
+        is_reject(&divining_witch_verdict(Payoff::None)),
+        "activating Divining Witch with no empty-library payoff must be held"
+    );
+    assert!(
+        !is_reject(&divining_witch_verdict(Payoff::LabManiacInPlay)),
+        "with Laboratory Maniac in play the activation wins; the gate must allow it"
+    );
+}
+
+#[test]
+fn commit_gate_leaves_spoils_of_the_vault_to_the_name_scorer() {
+    // Spoils exiles nothing before it reveals, so with a well-chosen name it is
+    // a working tutor: the gate must not veto it, while it still vetoes
+    // Consultation on the very same board (positive control).
+    let (runner, consult, spoils) = consultation_board_with(Payoff::None, |scenario| {
+        let mut builder = scenario.add_spell_to_hand_from_oracle(
+            P0,
+            "Spoils of the Vault",
+            true,
+            SPOILS_OF_THE_VAULT_ORACLE,
+        );
+        builder.with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Black],
+        });
+        Some(builder.id())
+    });
+    let spoils = spoils.expect("reach: Spoils of the Vault is in hand");
+    let state = runner.state();
+    assert!(
+        is_reject(&gate_verdict(state, |action| casts(
+            &Some(action.clone()),
+            consult
+        ))),
+        "reach: the gate is live on this board"
+    );
+    assert!(
+        !is_reject(&gate_verdict(state, |action| casts(
+            &Some(action.clone()),
+            spoils
+        ))),
+        "Spoils of the Vault exiles nothing first; it must reach the name scorer, not the veto"
     );
 }
