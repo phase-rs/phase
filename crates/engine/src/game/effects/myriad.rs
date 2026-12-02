@@ -77,6 +77,8 @@ pub fn resolve(
             },
             ability: Box::new(ResolvedAbility::new(
                 Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
                     origin: Some(Zone::Battlefield),
                     destination: Zone::Exile,
                     target: TargetFilter::Any,
@@ -117,20 +119,23 @@ pub fn resolve(
 }
 
 fn defending_player_for_myriad(state: &GameState, ability: &ResolvedAbility) -> Option<PlayerId> {
-    ability
-        .targets
-        .iter()
-        .find_map(|target| match target {
+    // CR 508.5: the attacker's current defending player (a reselected attack's
+    // new one, or the one recorded when it was removed from combat) answers
+    // before the player the trigger captured at declaration.
+    combat::ability_defending_player(
+        state,
+        ability,
+        crate::types::ability::AttackRelationReading::Current,
+    )
+    .or_else(|| {
+        ability.targets.iter().find_map(|target| match target {
             TargetRef::Player(player) => Some(*player),
             TargetRef::Object(_) => None,
         })
-        .or_else(|| {
-            defending_player_from_attack_event(
-                state.current_trigger_event.as_ref(),
-                ability.source_id,
-            )
-        })
-        .or_else(|| combat::defending_player_for_attacker(state, ability.source_id))
+    })
+    .or_else(|| {
+        defending_player_from_attack_event(state.current_trigger_event.as_ref(), ability.source_id)
+    })
 }
 
 pub(crate) fn defending_player_from_attack_event(

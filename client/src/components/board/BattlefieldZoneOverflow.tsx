@@ -1,4 +1,4 @@
-import type { CSSProperties, RefObject } from "react";
+import type { CSSProperties, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -36,6 +36,9 @@ interface BattlefieldZoneOverflowProps {
    *  width, so the summary tile wraps its mana pips into a squarish block
    *  instead of one long strip. Shape-only — collapse thresholds unchanged. */
   splitOverview?: boolean;
+  /** Only inline cards receive row clearance/fitting, not summary chrome or
+   * cards in the independently sized portaled drawer. */
+  renderInlineRow?: (row: ReactNode) => ReactNode;
 }
 
 const ZONE_COLLAPSE_MODES: ZoneCollapseMode[] = ["auto", "on", "off"];
@@ -78,6 +81,7 @@ export function BattlefieldZoneOverflow({
   dividerBeforeIndex,
   showCollapseControl = false,
   splitOverview = false,
+  renderInlineRow,
 }: BattlefieldZoneOverflowProps) {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -136,7 +140,7 @@ export function BattlefieldZoneOverflow({
   }, [open]);
 
   if (!collapsed) {
-    return (
+    const row = (
       <BattlefieldRow
         groups={groups}
         rowType={zone}
@@ -145,6 +149,7 @@ export function BattlefieldZoneOverflow({
         splitOverview={splitOverview}
       />
     );
+    return renderInlineRow ? renderInlineRow(row) : row;
   }
 
   return (
@@ -311,9 +316,12 @@ function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) 
           aria-hidden
           className={`pointer-events-none absolute inset-x-0 top-0 z-10 h-5 bg-gradient-to-b from-slate-950 to-transparent transition-opacity ${edges.top ? "opacity-100" : "opacity-0"}`}
         />
+        {/* Marked as a card-swing clip: a swinging card is lifted out of this
+            scroll box so the swing is not cut off at its edge. */}
         <div
           ref={scrollRef}
           onScroll={updateEdges}
+          data-card-swing-clip=""
           className="thin-scrollbar h-full overflow-y-auto overscroll-contain px-1 pb-1"
         >
           <BattlefieldRow groups={sortedGroups} rowType="creatures" fixedSize />
@@ -756,7 +764,7 @@ function CreatureSummary({ objects }: { objects: GameObject[] }) {
     <span className="group relative inline-flex h-5 items-center gap-1 rounded-full bg-black/45 px-2 text-[10px] font-black tabular-nums text-slate-100 ring-1 ring-white/12">
       <span aria-hidden>⚔</span>
       <span>{`${power}/${toughness}`}</span>
-      <GameplayTooltip className="left-0 right-auto w-52">
+      <GameplayTooltip className="left-0 right-auto w-52" touch="toggle">
         {t("battlefieldOverflow.creatures.totalPower", { power, toughness })}
       </GameplayTooltip>
     </span>
@@ -882,6 +890,7 @@ function BattlefieldZoneDrawer({
           </button>
         </div>
         <div
+          data-card-swing-clip=""
           className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-3"
           style={{
             "--art-crop-w": "7rem",

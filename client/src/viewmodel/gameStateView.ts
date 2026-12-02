@@ -18,6 +18,9 @@ import {
   partitionByType,
   type GroupedPermanent,
 } from "./battlefieldProps";
+import { getSeatCount } from "./seatCount";
+
+export { getSeatCount };
 
 export interface PlayerBattlefieldView {
   creatures: GroupedPermanent[];
@@ -57,6 +60,24 @@ export function getOpponentIds(
   return getAllOpponentIds(gameState, playerId).filter((id) => !eliminated.has(id));
 }
 
+/**
+ * Opposing seats whose battlefield the board renders. Live seats, except after a
+ * 1v1 game ends: the engine keeps a two-player loser's permanents on the
+ * battlefield (CR 104.1), so the post-game review shows that seat too. In a
+ * multiplayer game a departed seat's objects are already gone (CR 800.4a), so it
+ * stays hidden, which keeps board focus in line with OpponentHud.
+ */
+export function getBoardOpponentIds(
+  gameState: GameState | null,
+  playerId: PlayerId,
+): PlayerId[] {
+  const isPostGameOneOnOne =
+    gameState?.waiting_for?.type === "GameOver" && isOneOnOne(gameState);
+  return isPostGameOneOnOne
+    ? getAllOpponentIds(gameState, playerId)
+    : getOpponentIds(gameState, playerId);
+}
+
 /** Resolve the opponent tab/board focus, ignoring eliminated seats. */
 export function resolveFocusedOpponent(
   focusedOpponent: PlayerId | null,
@@ -69,19 +90,26 @@ export function resolveFocusedOpponent(
   return liveOpponents[0] ?? null;
 }
 
-// The game's seat count, stable across eliminations — the engine never
-// removes from `seat_order`. Single source of truth for layout decisions
-// like "is this 1v1?". Keep all callers (GameBoard, OpponentHud,
-// BlockAssignmentLines, AttackTargetLines) routed through here so they
-// cannot drift apart — the bug this helper exists to prevent is exactly
-// that drift.
-export function getSeatCount(gameState: GameState | null): number {
-  if (!gameState) return 0;
-  return gameState.seat_order?.length ?? gameState.players.length;
-}
-
 export function isOneOnOne(gameState: GameState | null): boolean {
   return getSeatCount(gameState) === 2;
+}
+
+/**
+ * Whether two seats are teammates — the single client-side team-membership
+ * authority for display (ally tags, teammate chrome). Membership is the
+ * engine's `derived.teammates` projection; `team_based` stays the
+ * presentation gate (only the 2HG family sets it, so Archenemy heroes are
+ * projected but deliberately display no pill). A seat is never its own
+ * teammate; missing state or missing derived data means no teammates.
+ */
+export function isTeammateSeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b) return false;
+  if (!(gameState.format_config?.team_based ?? false)) return false;
+  return gameState.derived?.teammates?.[a]?.includes(b) ?? false;
 }
 
 /**
@@ -122,7 +150,7 @@ export function getVisibleBoardPlayerIds(
 ): PlayerId[] {
   if (!gameState) return [];
 
-  const opponents = getOpponentIds(gameState, viewerId);
+  const opponents = getBoardOpponentIds(gameState, viewerId);
   if (isOneOnOne(gameState)) {
     return opponents[0] == null ? [viewerId] : [viewerId, opponents[0]];
   }
@@ -444,8 +472,11 @@ export interface BoardChoiceView {
   selection: BoardChoiceSelection;
   response: BoardChoiceResponse;
   sourceId?: ObjectId;
+  blightCounters?: number;
+  affectedObject?: ObjectId | null;
+  effectDescription?: string | null;
   skipAction?: GameAction;
-  skipLabel?: "keepTapped";
+  skipLabel?: "keepTapped" | "decline";
   cancelAction?: GameAction;
 }
 
@@ -599,7 +630,11 @@ export function getBoardChoiceView(
         player: waitingFor.data.player,
         objectIds: waitingFor.data.eligible,
         intent: "keep",
-        selection: { type: "exactCount", count: waitingFor.data.required_count },
+        // Exact or up-to keeper cardinality; the engine supplies both bounds.
+        selection: confirmedCountSelection(
+          waitingFor.data.required_count,
+          waitingFor.data.minimum_count ?? waitingFor.data.required_count,
+        ),
         response: { type: "ChooseKeptPermanents" },
         sourceId: waitingFor.data.source_id,
       };
@@ -738,10 +773,24 @@ export function getBoardChoiceView(
         player: waitingFor.data.player,
         objectIds: waitingFor.data.creatures,
         intent: "blight",
+        blightCounters: waitingFor.data.counters,
         selection: confirmedCountSelection(1, 1),
         response: { type: "SelectCards" },
         sourceId: waitingFor.data.pending_cast.object_id,
         cancelAction: { type: "CancelCast" },
+      };
+    case "UnlessBlightChoice":
+      return {
+        player: waitingFor.data.player,
+        objectIds: waitingFor.data.creatures,
+        intent: "blight",
+        blightCounters: waitingFor.data.counters,
+        affectedObject: waitingFor.data.affected_object,
+        effectDescription: waitingFor.data.effect_description,
+        selection: confirmedCountSelection(1, 1),
+        response: { type: "SelectCards" },
+        skipAction: { type: "PayUnlessCost", data: { pay: false } },
+        skipLabel: "decline",
       };
     case "UnlessBounceChoice":
       return {

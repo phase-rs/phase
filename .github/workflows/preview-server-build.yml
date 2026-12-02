@@ -1,0 +1,191 @@
+name: Build Preview Server Artifacts
+
+on:
+  workflow_call:
+    outputs:
+      already_published:
+        description: The manifest already contains this fingerprint
+        value: ${{ jobs.gate.outputs.already_published }}
+    inputs:
+      force_build:
+        description: Rebuild a fingerprint the publication job found missing at R2
+        type: boolean
+        default: false
+      fingerprint:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+      card_data_sha256:
+        required: true
+        type: string
+      card_data_hash16:
+        required: true
+        type: string
+      draft_pools_sha256:
+        required: true
+        type: string
+      draft_pools_hash16:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Skip published fingerprint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      already_published: ${{ steps.gate.outputs.already_published }}
+    steps:
+      - name: Check manifest membership
+        id: gate
+        env:
+          FORCE_BUILD: ${{ inputs.force_build }}
+          FINGERPRINT: ${{ inputs.fingerprint }}
+          COMMIT: ${{ inputs.commit }}
+          CARD_DATA_SHA256: ${{ inputs.card_data_sha256 }}
+          CARD_DATA_HASH16: ${{ inputs.card_data_hash16 }}
+          DRAFT_POOLS_SHA256: ${{ inputs.draft_pools_sha256 }}
+          DRAFT_POOLS_HASH16: ${{ inputs.draft_pools_hash16 }}
+        run: |
+          set -euo pipefail
+
+          for value in "$FINGERPRINT" "$CARD_DATA_HASH16" "$DRAFT_POOLS_HASH16"; do
+            if ! [[ "$value" =~ ^[0-9a-f]{16}$ ]]; then
+              echo "::error::Expected a 16-character lowercase hex fingerprint, got: $value"
+              exit 1
+            fi
+          done
+          for value in "$CARD_DATA_SHA256" "$DRAFT_POOLS_SHA256"; do
+            if ! [[ "$value" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Expected a 64-character lowercase SHA-256, got: $value"
+              exit 1
+            fi
+          done
+          if [[ "$CARD_DATA_SHA256" != "$CARD_DATA_HASH16"* || "$DRAFT_POOLS_SHA256" != "$DRAFT_POOLS_HASH16"* ]]; then
+            echo "::error::Each data hash16 must be the first 16 characters of its SHA-256: the manifest names each data file by that prefix."
+            exit 1
+          fi
+          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a 40-character lowercase commit SHA, got: $COMMIT"
+            exit 1
+          fi
+
+          if [[ "$FORCE_BUILD" == true ]]; then
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          manifest=$(mktemp)
+          status=$(curl -sS -o "$manifest" -w '%{http_code}' \
+            --connect-timeout 5 --max-time 30 \
+            https://data.phase-rs.dev/desktop/preview-server.json || true)
+          case "$status" in
+            200)
+              jq -e 'type == "object" and (.fingerprints | type == "object")' "$manifest" >/dev/null
+              if jq -e --arg fingerprint "$FINGERPRINT" '.fingerprints | has($fingerprint)' "$manifest" >/dev/null; then
+                echo "already_published=true" >> "$GITHUB_OUTPUT"
+                echo "Preview fingerprint $FINGERPRINT is already published."
+              else
+                echo "already_published=false" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+            404)
+              echo "already_published=false" >> "$GITHUB_OUTPUT"
+              echo "Preview manifest does not exist yet."
+              ;;
+            *)
+              echo "::error::Could not fetch preview manifest (HTTP ${status:-curl failure})."
+              exit 1
+              ;;
+          esac
+
+  build:
+    name: Build preview server (${{ matrix.os }})
+    needs: [gate]
+    if: needs.gate.outputs.already_published != 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    env:
+      PHASE_CHANNEL: preview
+      PHASE_ENGINE_FINGERPRINT: ${{ inputs.fingerprint }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: ubuntu-latest
+            triple: x86_64-unknown-linux-musl
+            extension: ""
+            cargo_cmd: build
+          - os: linux-arm64
+            runner: ubuntu-latest
+            triple: aarch64-unknown-linux-musl
+            extension: ""
+            cargo_cmd: zigbuild
+          - os: macos
+            runner: macos-latest
+            triple: aarch64-apple-darwin
+            extension: ""
+            cargo_cmd: build
+          - os: windows
+            runner: windows-latest
+            triple: x86_64-pc-windows-msvc
+            extension: .exe
+            cargo_cmd: build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache-shared-key: rust-server-${{ matrix.os }}
+
+      - name: Install musl tools and target
+        if: matrix.triple == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+
+      - name: Install zig cross toolchain and target
+        if: matrix.cargo_cmd == 'zigbuild'
+        # --break-system-packages: ubuntu-latest is 24.04, whose default
+        # Python is PEP 668 externally-managed since GitHub reverted its
+        # pip workaround (actions/runner-images#10897, 2025-05-09). Same
+        # flag the Dockerfile already passes for this identical install.
+        run: |
+          pip install --break-system-packages --require-hashes -r scripts/requirements-zigbuild.txt
+          rustup target add ${{ matrix.triple }}
+
+      - name: Build phase-server
+        # -p scopes feature unification to phase-server's own dependency set;
+        # an unscoped workspace build unifies feed-scraper's default-features
+        # reqwest (native-tls -> openssl-sys) into the musl target and fails.
+        run: cargo ${{ matrix.cargo_cmd }} -p phase-server --profile server-release --bin phase-server --target ${{ matrix.triple }}
+
+      - name: Prepare preview server binary (Unix)
+        if: matrix.os != 'windows'
+        run: |
+          cp "target/${{ matrix.triple }}/server-release/phase-server" "phase-server-${{ matrix.triple }}"
+          chmod +x "phase-server-${{ matrix.triple }}"
+        shell: bash
+
+      - name: Prepare preview server binary (Windows)
+        if: matrix.os == 'windows'
+        run: |
+          Copy-Item "target/${{ matrix.triple }}/server-release/phase-server.exe" "phase-server-${{ matrix.triple }}.exe"
+        shell: pwsh
+
+      - name: Upload preview server binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: preview-server-${{ matrix.triple }}
+          path: phase-server-${{ matrix.triple }}${{ matrix.extension }}
+          if-no-files-found: error
+          retention-days: 1

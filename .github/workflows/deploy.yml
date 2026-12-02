@@ -323,11 +323,14 @@ jobs:
         # The publication job runs on a fresh runner. Transfer only its
         # generated inputs so the preview-server matrix can overlap Scryfall,
         # audit, compression, and R2 work instead of re-generating card data.
+        # card-data.provenance.json travels with data/card-data.json because
+        # the card-data job's coverage-report refuses an export without it.
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: preview-inputs
           path: |
             data/card-data.json
+            data/card-data.provenance.json
             client/public/card-data-*.json
             client/public/card-data.*.json
             !client/public/card-data.json
@@ -606,7 +609,7 @@ jobs:
     name: Build WASM
     needs: [deploy-gate]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -648,17 +651,25 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # ── Signed preview server (after data publication) ─────────────────────────
-  # The shell uses ENGINE_FINGERPRINT to fetch this exact binary. Keep the
-  # server publication in the same workflow graph so Pages can never publish a
-  # fingerprint whose signed server artifact is missing from the manifest.
-  # It needs `card-data`, which uploads the files its manifest entry names, so
-  # the manifest can never advertise data that is not on R2.
+  # Compile as soon as the fingerprint is ready. Only publication needs R2.
+  build-preview-server:
+    name: Build Preview Server
+    needs: [deploy-gate, preview-inputs]
+    uses: ./.github/workflows/preview-server-build.yml
+    with:
+      fingerprint: ${{ needs.preview-inputs.outputs.engine_fingerprint }}
+      commit: ${{ github.event.workflow_run.head_sha || github.sha }}
+      card_data_sha256: ${{ needs.preview-inputs.outputs.card_data_sha256 }}
+      card_data_hash16: ${{ needs.preview-inputs.outputs.card_data_hash16 }}
+      draft_pools_sha256: ${{ needs.preview-inputs.outputs.draft_pools_sha256 }}
+      draft_pools_hash16: ${{ needs.preview-inputs.outputs.draft_pools_hash16 }}
+
   preview-server:
     name: Publish Preview Server
-    needs: [deploy-gate, preview-inputs, card-data]
-    uses: ./.github/workflows/preview-server.yml
+    needs: [preview-inputs, build-preview-server, card-data]
+    uses: ./.github/workflows/preview-server-publish.yml
     with:
+      already_published: ${{ needs.build-preview-server.outputs.already_published == 'true' }}
       fingerprint: ${{ needs.preview-inputs.outputs.engine_fingerprint }}
       commit: ${{ github.event.workflow_run.head_sha || github.sha }}
       card_data_sha256: ${{ needs.preview-inputs.outputs.card_data_sha256 }}
@@ -682,7 +693,8 @@ jobs:
     name: Deploy Preview Lobby Worker (Cloudflare)
     needs: [deploy-gate]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Allow 22 minutes for setup and deployment, six for convergence, and two for cleanup.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -741,15 +753,17 @@ jobs:
             echo "::error::Could not read protocol constants from the tree."
             exit 1
           fi
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+          # Active Durable Objects can serve the previous version for five minutes.
+          SECONDS=0
+          while (( SECONDS < 360 )); do
             health=$(curl -sS -m 15 https://lobby-preview.phase-rs.dev/health || true)
             actual=$(printf '%s' "$health" | jq -r '.protocol_version // empty' || true)
             actual_lobby=$(printf '%s' "$health" | jq -r '.lobby_protocol_version // empty' || true)
             if [ "$actual" = "$expected" ] && [ "$actual_lobby" = "$expected_lobby" ]; then
-              echo "Preview lobby advertises protocol_version=$actual, lobby_protocol_version=$actual_lobby (both match tree)."
+              echo "Preview lobby matched protocol_version=$actual and lobby_protocol_version=$actual_lobby after ${SECONDS}s."
               exit 0
             fi
-            echo "Attempt $attempt: got protocol='${actual:-<none>}' lobby='${actual_lobby:-<none>}';" \
+            echo "After ${SECONDS}s: got protocol='${actual:-<none>}' lobby='${actual_lobby:-<none>}';" \
               "want protocol='$expected' lobby='$expected_lobby'; retrying..."
             sleep 10
           done
@@ -933,7 +947,7 @@ jobs:
   # ── Server binary compile (after preview inputs) ────────────────────────────
   # phase-server is compiled NATIVELY as a static musl binary, then uploaded as
   # an artifact for push-server-image. It embeds the preview identity that
-  # preview-server.yml's native builds carry (PHASE_CHANNEL=preview plus the
+  # preview-server-build.yml's native builds carry (PHASE_CHANNEL=preview plus the
   # engine fingerprint), so the image fetches its data into an empty
   # PHASE_DATA_DIR. The fingerprint comes from preview-inputs; the compile then
   # overlaps card-data and the preview-server builds.

@@ -60,6 +60,10 @@ interface GameMenuProps {
    *  multiplayer sandbox). */
   showSandboxTools?: boolean;
   onSandboxToolsClick?: () => void;
+  /** Toggles Click Mode directly. Present only where debug actions apply —
+   *  the prop's presence is the authority (GamePage decides). */
+  debugInteractionMode?: boolean;
+  onToggleDebugInteractionMode?: () => void;
   debugClickModeButtonVisible?: boolean;
   onToggleDebugClickModeButtonVisible?: () => void;
   /** Show the always-visible "Report a card problem" flag button. Gated by the
@@ -89,6 +93,8 @@ export function GameMenu({
   takebackAudience = "table",
   showSandboxTools,
   onSandboxToolsClick,
+  debugInteractionMode = false,
+  onToggleDebugInteractionMode,
   debugClickModeButtonVisible = false,
   onToggleDebugClickModeButtonVisible,
   showReportCard,
@@ -143,6 +149,7 @@ export function GameMenu({
   return (
     <div
       ref={menuRef}
+      data-game-menu-anchor
       /* Row, not a column: the engine badge sits beside the menu button. The
          dropdown below is absolutely positioned, so it stays anchored to this
          container's left edge and is unaffected by the row's flow. */
@@ -253,6 +260,18 @@ export function GameMenu({
               label={t("gameMenu.openSandboxTools")}
               onClick={() => {
                 onSandboxToolsClick();
+                setOpen(false);
+              }}
+            />
+          )}
+          {onToggleDebugInteractionMode && (
+            <MenuButton
+              label={t("gameMenu.clickMode")}
+              shortcut="K"
+              active={debugInteractionMode}
+              pressed={debugInteractionMode}
+              onClick={() => {
+                onToggleDebugInteractionMode();
                 setOpen(false);
               }}
             />

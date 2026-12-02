@@ -2,11 +2,14 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 import type {
+  ChallengeDeck,
   GameFormat,
+  LoopDetectionMode,
   MatchType,
   PhaseStop,
   PriorityPassingMode,
 } from "../adapter/types";
+import { DEFAULT_CHALLENGE_DECK } from "../data/challengeDeckRegistry";
 import type { CommanderBracket } from "../types/bracket";
 import type { SortKey } from "../components/modal/cardChoice/gridSelection";
 import {
@@ -149,9 +152,9 @@ export const DEFAULT_MIDDLE_ROW_ORDER: readonly MiddleCell[] = ["lands", "suppor
 /** Table sizes the opponent HUD position is keyed by: 1v1 renders a single pill,
  *  multiplayer a tab strip, so a shared offset wouldn't fit both. */
 export type FlexTableSize = "oneVsOne" | "multiplayer";
-/** A board grid row capped at `min(pct%, pxCap px)` — mirrors today's
- *  `minmax(0,min(12%,100px))` track. The middle (battlefield) row is always
- *  `1fr` and absorbs the remainder, so only the top/bottom bands are stored. */
+/** Pixel caps are reference-viewport lengths: desktop rows paint
+ * `min(pct%, pxCap × screenScale px)`. Percentages remain viewport-relative;
+ * the battlefield's middle `1fr` absorbs the remainder. */
 export interface CappedTrack {
   pct: number;
   pxCap: number;
@@ -224,6 +227,19 @@ export function defaultFlexLayout(): FlexLayoutConfig {
     opponentHudByTableSize: {},
     activePreset: "default",
   };
+}
+
+function readableTrack(saved: unknown, fallback: CappedTrack): CappedTrack {
+  if (
+    saved !== null && typeof saved === "object" && !Array.isArray(saved) &&
+    "pct" in saved && typeof saved.pct === "number" &&
+    Number.isFinite(saved.pct) && saved.pct >= 0 && saved.pct <= 100 &&
+    "pxCap" in saved && typeof saved.pxCap === "number" &&
+    Number.isFinite(saved.pxCap) && saved.pxCap >= 0
+  ) {
+    return saved as CappedTrack;
+  }
+  return fallback;
 }
 
 /** Deep-clone a layout config so applying a preset constant can never let a
@@ -334,6 +350,7 @@ function buildDefaultPreferences(): PreferencesState {
     multiplayerSplitLayoutNudgeDismissed: true,
     aiSeats: [defaultAiSeat()],
     cedhMode: false,
+    hordeChallengeDeck: DEFAULT_CHALLENGE_DECK,
     draftPickEnhancements: false,
     aiArchetypeFilter: "Any",
     aiCoverageFloor: DEFAULT_AI_COVERAGE_FLOOR,
@@ -342,6 +359,7 @@ function buildDefaultPreferences(): PreferencesState {
     aiPoolSelection: emptyPoolSelection(),
     lastFormat: null,
     lastMatchType: "Bo1",
+    lastLoopDetection: { type: "Off" },
     lastPlayerCount: 2,
     dismissedFlowHelpNudge: false,
     dismissedSandboxToolsNudge: false,
@@ -379,7 +397,9 @@ interface PreferencesState {
   phaseStops: PhaseStop[];
   priorityPassingMode: PriorityPassingMode;
   /** Glow the turn-status pill and pass button (stronger once unanswered) when
-   *  a meaningful priority window opens after you were waiting on someone else. */
+   *  a meaningful priority window opens after you were waiting on someone else,
+   *  and pulse the pill's border while the decision is yours (the border stays,
+   *  static, when this is off). */
   priorityAlertVisual: boolean;
   /** Play a short cue when a meaningful priority window opens. */
   priorityAlertSound: boolean;
@@ -461,6 +481,10 @@ interface PreferencesState {
    *  pools are restricted to bracket-5 decks. cEDH is a table property, not a
    *  per-seat difficulty — see `effectiveAiDifficulty` in `services/cedhLock`. */
   cedhMode: boolean;
+  /** Which self-piloting Horde deck the survivors face in a `Horde` game. The
+   *  engine's `ChallengeDeck::registry()` (mirrored in `challengeDeckRegistry`)
+   *  is the source of truth for which decks exist; this only remembers the pick. */
+  hordeChallengeDeck: ChallengeDeck;
   /** Draft bots (Medium and above) apply the built-in per-format draft guides
    *  to their picks. Off by default; formats without a guide are unaffected. */
   draftPickEnhancements: boolean;
@@ -475,6 +499,7 @@ interface PreferencesState {
   aiPoolSelection: RandomPoolSelection;
   lastFormat: GameFormat | null;
   lastMatchType: MatchType;
+  lastLoopDetection: LoopDetectionMode;
   lastPlayerCount: number;
   dismissedFlowHelpNudge: boolean;
   dismissedSandboxToolsNudge: boolean;
@@ -560,6 +585,8 @@ interface PreferencesActions {
   ensureAiSeatCount: (count: number) => void;
   /** Toggle the table-wide cEDH mode (all AI play cEDH, deck pools → bracket 5). */
   setCedhMode: (enabled: boolean) => void;
+  /** Remember which Horde challenge deck the survivors face. */
+  setHordeChallengeDeck: (deck: ChallengeDeck) => void;
   setDraftPickEnhancements: (enabled: boolean) => void;
   setAiArchetypeFilter: (filter: AiArchetypeFilter) => void;
   setAiCoverageFloor: (floor: number) => void;
@@ -568,6 +595,7 @@ interface PreferencesActions {
   setAiPoolSelection: (selection: RandomPoolSelection) => void;
   setLastFormat: (format: GameFormat) => void;
   setLastMatchType: (matchType: MatchType) => void;
+  setLastLoopDetection: (mode: LoopDetectionMode) => void;
   setLastPlayerCount: (count: number) => void;
   setDismissedFlowHelpNudge: (dismissed: boolean) => void;
   setDismissedSandboxToolsNudge: (dismissed: boolean) => void;
@@ -763,6 +791,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           return { aiSeats: grown };
         }),
       setCedhMode: (enabled) => set({ cedhMode: enabled }),
+      setHordeChallengeDeck: (deck) => set({ hordeChallengeDeck: deck }),
       setDraftPickEnhancements: (enabled) => set({ draftPickEnhancements: enabled }),
       setAiArchetypeFilter: (filter) => set({ aiArchetypeFilter: filter }),
       setAiCoverageFloor: (floor) => set({ aiCoverageFloor: floor }),
@@ -771,6 +800,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setAiPoolSelection: (selection) => set({ aiPoolSelection: selection }),
       setLastFormat: (format) => set({ lastFormat: format }),
       setLastMatchType: (matchType) => set({ lastMatchType: matchType }),
+      setLastLoopDetection: (mode) => set({ lastLoopDetection: mode }),
       setLastPlayerCount: (count) => set({ lastPlayerCount: count }),
       setDismissedFlowHelpNudge: (dismissed) => set({ dismissedFlowHelpNudge: dismissed }),
       setDismissedSandboxToolsNudge: (dismissed) => set({ dismissedSandboxToolsNudge: dismissed }),
@@ -1234,9 +1264,25 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
         const saved = persisted && typeof persisted === "object"
           ? persisted as Partial<PreferencesState>
           : {};
+        const defaults = defaultFlexLayout();
+        const layout: unknown = saved.flexLayout;
+        const flexLayout = layout !== null && typeof layout === "object" && !Array.isArray(layout)
+          ? { ...defaults, ...layout }
+          : defaults;
+        const bands: unknown = flexLayout.gridBands;
+        const gridBands = bands !== null && typeof bands === "object" && !Array.isArray(bands)
+          ? bands
+          : {};
         return {
           ...current,
           ...saved,
+          flexLayout: {
+            ...flexLayout,
+            gridBands: {
+              top: readableTrack("top" in gridBands ? gridBands.top : undefined, defaults.gridBands.top),
+              bottom: readableTrack("bottom" in gridBands ? gridBands.bottom : undefined, defaults.gridBands.bottom),
+            },
+          },
           language: normalizeSupportedLng(saved.language, current.language),
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide

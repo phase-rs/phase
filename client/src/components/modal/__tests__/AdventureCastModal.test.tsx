@@ -24,13 +24,9 @@ const adventureAction = {
   data: { creature: false },
 };
 
-function adventureState(player = 0) {
-  const hildibrand = gameObjectFactory
-    .creature(2, 2)
-    .inHand()
-    .withId(157)
-    .named("Hildibrand Manderville")
-    .build();
+function adventureState(player = 0, zone: "Hand" | "Graveyard" = "Hand") {
+  const card = gameObjectFactory.creature(2, 2).withId(157).named("Hildibrand Manderville");
+  const hildibrand = (zone === "Graveyard" ? card.inGraveyard() : card.inHand()).build();
 
   return gameStateFactory
     .withPlayers(0, 1)
@@ -50,14 +46,18 @@ describe("AdventureCastModal", () => {
     dispatchMock.mockReset();
   });
 
-  it("renders and dispatches only the engine-authorized Adventure face", () => {
-    const gameState = adventureState();
+  it("renders and dispatches only the engine-authorized Adventure face from the graveyard", () => {
+    const gameState = adventureState(0, "Graveyard");
     setGameStoreForTest({ gameState, legalActions: [adventureAction] });
 
     render(<AdventureCastModal />);
 
     expect(
       screen.queryByRole("button", { name: /^Cast Hildibrand Manderville \(Creature\)$/ }),
+    ).not.toBeInTheDocument();
+
+    expect(
+      screen.queryByText("Cast as the creature or as the Adventure spell."),
     ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Cast Adventure \(Adventure\)$/ }));
@@ -69,6 +69,8 @@ describe("AdventureCastModal", () => {
     setGameStoreForTest({ gameState, legalActions: [creatureAction, adventureAction] });
 
     render(<AdventureCastModal />);
+
+    expect(screen.getByText("Cast as the creature or as the Adventure spell.")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: /^Cast Hildibrand Manderville \(Creature\)$/ }),

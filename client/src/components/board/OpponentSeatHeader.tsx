@@ -3,13 +3,14 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
-import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import { usePlayerDesignations } from "../../hooks/usePlayerDesignations.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
+import { useHordeDeckMeta } from "../../hooks/useHordeDeckMeta.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
-import { getWaitingForPlayerChoiceIds } from "../../viewmodel/gameStateView.ts";
+import { getWaitingForPlayerChoiceIds, isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
 import {
   CityBlessingBadge,
@@ -17,9 +18,11 @@ import {
   CounterBadge,
   DungeonBadge,
   EnduringStoryBadge,
+  HordeRulesBadge,
   InitiativeBadge,
   MonarchBadge,
   PendingSpellBadge,
+  PoisonCounterBadge,
   StatusBadge,
   UnboundedBadge,
 } from "../hud/HudBadges.tsx";
@@ -49,6 +52,8 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   const designations = usePlayerDesignations(playerId);
   const player = gameState?.players[playerId];
   const label = getOpponentDisplayName(playerId);
+  // The Horde deck's engine-authored rules summary (undefined outside Horde).
+  const hordeMeta = useHordeDeckMeta();
   const activeAvatarSrc = avatar.src;
 
   const canActForWaitingState = useCanActForWaitingState();
@@ -57,6 +62,10 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   const isValidPlayerTarget =
     canActForWaitingState && getWaitingForPlayerChoiceIds(waitingFor).includes(playerId);
   const isTheirTurn = gameState?.active_player === playerId;
+  // Team display shares legacy OpponentHud's authority (`isTeammateSeat`,
+  // perspective seat included) so both views agree in every state.
+  const localPlayerId = usePerspectivePlayerId();
+  const isTeammate = isTeammateSeat(gameState, localPlayerId, playerId);
   const isUnderAttack = gameState?.combat?.attackers.some(
     (attacker) => attacker.attack_target.type === "Player" && attacker.attack_target.data === playerId,
   ) ?? false;
@@ -83,13 +92,23 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   const rootTargetChrome = isValidPlayerTarget
     ? "cursor-pointer hover:border-cyan-300/70 hover:bg-cyan-950/45 hover:shadow-[0_0_24px_rgba(34,211,238,0.22)]"
     : "";
-  const activeTurnChrome = isTheirTurn
-    ? "border-rose-300/70 bg-rose-950/58 shadow-[0_10px_26px_rgba(244,63,94,0.28)] after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-rose-300 after:shadow-[0_0_10px_rgba(251,113,133,0.95)]"
-    : "";
+  // The root color treatment is one mutually exclusive selection, mirroring
+  // OpponentHud's borderClass: target > turn > teammate > default. The
+  // valid-target ring and hover/cursor affordances stay orthogonal (appended
+  // below), so the target arm keeps the default base — the ring, not a fill,
+  // marks a legal target. Exactly one arm applies, so competing border/bg
+  // pairs can never cascade against each other again.
+  const rootStateChrome = isValidPlayerTarget
+    ? "border-white/8 bg-slate-950/64"
+    : isTheirTurn
+      ? "border-rose-300/70 bg-rose-950/58 shadow-[0_10px_26px_rgba(244,63,94,0.28)] after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-rose-300 after:shadow-[0_0_10px_rgba(251,113,133,0.95)]"
+      : isTeammate
+        ? "border-emerald-400/40 bg-emerald-950/25"
+        : "border-white/8 bg-slate-950/64";
 
   return (
     <div
-      className={`relative z-10 flex min-w-0 items-center justify-end rounded-sm border border-white/8 bg-slate-950/64 shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${activeTurnChrome} ${rootTargetChrome} ${
+      className={`relative z-10 flex min-w-0 items-center justify-end rounded-sm border shadow-[0_8px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-150 ${rootChrome} ${rootStateChrome} ${rootTargetChrome} ${
         isValidPlayerTarget ? "ring-1 ring-cyan-300/55" : ""
       }`}
       data-testid={`opponent-seat-header-${playerId}`}
@@ -155,13 +174,24 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
           >
             {label}
           </span>
+          {isTeammate ? (
+            <span className="shrink-0 rounded-sm border border-emerald-300/50 bg-emerald-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-emerald-200">
+              {t("opponentHud.ally")}
+            </span>
+          ) : null}
           {isOnline && (
             <span
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${disconnected ? "bg-red-500" : "bg-emerald-400"}`}
               title={disconnected ? t("opponentHud.disconnected") : t("opponentHud.connected")}
             />
           )}
-          <LifeTotal playerId={playerId} size="sm" hideLabel />
+          {/* The enclosing identity block is pointer-events-none, so the clock
+              needs the same conditional override as the badge cluster below:
+              hoverable (tooltips work) except while this seat is a legal
+              target, where the header's full-area target button must win. */}
+          <div className={isValidPlayerTarget ? "pointer-events-none" : "pointer-events-auto"}>
+            <LifeTotal playerId={playerId} size="sm" hideLabel />
+          </div>
           <PlayerLatency playerId={playerId} />
           {/* The enclosing identity block is pointer-events-none (so the
               header's full-area target button owns clicks while this seat is a
@@ -174,11 +204,18 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
                 with `Enchant player`). Reads the engine's `auras_attached_to_player`
                 projection; brings the split seat header to parity with the
                 legacy 1v1/tab HUDs, which already surface curses. */}
+            {player.has_no_life_total && hordeMeta ? (
+              <HordeRulesBadge deckLabel={hordeMeta.label} rules={hordeMeta.rules} />
+            ) : null}
             <EnchantmentsBadge playerId={playerId} />
-            {designations.isMonarch ? <MonarchBadge /> : null}
-            {designations.hasInitiative ? <InitiativeBadge /> : null}
-            {designations.hasCityBlessing ? <CityBlessingBadge /> : null}
-            {designations.hasEnduringStory ? <EnduringStoryBadge /> : null}
+            {/* The badges sit in no control: the target button is a
+                full-header overlay behind this row, and this row stops taking
+                pointer events while the button shows, so a tap on a badge never
+                also targets the seat. A tap on a badge shows its explanation. */}
+            {designations.isMonarch ? <MonarchBadge touch="toggle" /> : null}
+            {designations.hasInitiative ? <InitiativeBadge touch="toggle" /> : null}
+            {designations.hasCityBlessing ? <CityBlessingBadge touch="toggle" /> : null}
+            {designations.hasEnduringStory ? <EnduringStoryBadge touch="toggle" /> : null}
             {designations.dungeonRoom ? (
               <DungeonBadge room={designations.dungeonRoom} />
             ) : null}
@@ -187,28 +224,37 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
                 kind="ring"
                 value={designations.ringLevel}
                 ringBearerName={designations.ringBearerName}
+                touch="toggle"
               />
             ) : null}
-            {designations.energy > 0 ? <CounterBadge kind="energy" value={designations.energy} /> : null}
-            {poisonCounters > 0 ? <CounterBadge kind="poison" value={poisonCounters} /> : null}
-            {radCounters > 0 ? <CounterBadge kind="rad" value={radCounters} /> : null}
-            {experienceCounters > 0 ? <CounterBadge kind="experience" value={experienceCounters} /> : null}
-            {speed > 0 ? <CounterBadge kind="speed" value={speed} /> : null}
+            {designations.energy > 0 ? (
+              <CounterBadge kind="energy" value={designations.energy} touch="toggle" />
+            ) : null}
+            {poisonCounters > 0 ? (
+              <PoisonCounterBadge playerId={playerId} value={poisonCounters} touch="toggle" />
+            ) : null}
+            {radCounters > 0 ? <CounterBadge kind="rad" value={radCounters} touch="toggle" /> : null}
+            {experienceCounters > 0 ? (
+              <CounterBadge kind="experience" value={experienceCounters} touch="toggle" />
+            ) : null}
+            {speed > 0 ? <CounterBadge kind="speed" value={speed} touch="toggle" /> : null}
             {designations.pendingSpellModifiers.length > 0
             || designations.pendingSpellReductions.length > 0 ? (
               <PendingSpellBadge
                 modifiers={designations.pendingSpellModifiers}
                 reductions={designations.pendingSpellReductions}
+                touch="toggle"
               />
             ) : null}
             {designations.statusConditions.map((condition, i) => (
               <ConditionBadge
                 key={`${condition.kind.type}-${condition.source ?? "x"}-${i}`}
                 condition={condition}
+                touch="toggle"
               />
             ))}
             {designations.unboundedFamilies.map(
-              (u) => <UnboundedBadge key={u.family} family={u.family} state={u.state} />,
+              (u) => <UnboundedBadge key={u.family} family={u.family} state={u.state} touch="toggle" />,
             )}
             {isPhasedOut ? <StatusBadge label={t("player.phasedOut")} tone="neutral" /> : null}
             {player.companion ? <StatusBadge label={t("badges.companion")} /> : null}

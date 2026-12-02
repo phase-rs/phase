@@ -9,9 +9,11 @@ import {
   lifeTierClass,
   useDisplayedLife,
 } from "../../hooks/useDisplayedLife.ts";
+import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { damageCauseState } from "../animation/cardVfx/cardVfxSpecs.ts";
+import { HordeClockReadout } from "./HordeClockReadout.tsx";
 
 interface LifeTotalProps {
   playerId: number;
@@ -23,11 +25,16 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   const { t } = useTranslation("game");
   const readout = useDisplayedLife(playerId);
   const life = formatLifeReadout(readout);
+  // Engine-derived: this seat has no life total (the Horde). Never inferred from
+  // format/archenemy on the client — the engine publishes the fact.
+  const hasNoLifeTotal = useGameStore(
+    (s) => s.gameState?.players[playerId]?.has_no_life_total ?? false,
+  );
   const activeStep = useAnimationStore((s) => s.activeStep);
   const [flashColor, setFlashColor] = useState<"red" | "green" | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const speedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const pace = usePresentationPace();
   const impactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Engine-supplied totals are the sole authority for the displayed number —
@@ -54,7 +61,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
       // number it is flashing about land together.
       const impactDelay = lifeChangeImpactDelayMs(effect, activeStep.effects, playerId, damageCauseState());
       if (impactDelay > 0) {
-        impactTimerRef.current = setTimeout(flashLifeChange, impactDelay * speedMultiplier);
+        impactTimerRef.current = setTimeout(flashLifeChange, impactDelay * pace);
       } else {
         flashLifeChange();
       }
@@ -67,7 +74,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
         impactTimerRef.current = null;
       }
     };
-  }, [activeStep, playerId, speedMultiplier]);
+  }, [activeStep, playerId, pace]);
 
   const colorClass = lifeTierClass(readout);
   const title = lifeReadoutTitle(t, readout);
@@ -83,6 +90,17 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
     : size === "sm"
       ? "text-sm lg:text-base"
       : "text-base lg:text-lg";
+
+  // A seat with no life total (the Horde) has no life worth showing: damage and
+  // life loss are redirected into milling, and it loses when its libraries are
+  // empty AND it controls no creatures. Render the shared defeat-clock (always
+  // labeled, so the count can't be mistaken for a life total) instead of a life
+  // total frozen at its starting value. Placed after every hook so the rules
+  // of hooks hold. `hideLabel` only applies to normal seats — the Horde clock
+  // always keeps its label, since a bare number reads as "0 life".
+  if (hasNoLifeTotal) {
+    return <HordeClockReadout playerId={playerId} size={size} />;
+  }
 
   return (
     <div className={`flex items-baseline ${size === "sm" ? "gap-1" : "gap-2"}`}>

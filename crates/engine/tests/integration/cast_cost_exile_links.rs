@@ -525,6 +525,7 @@ fn kept_tracked_pile_does_not_join_the_new_cast_cost_pile() {
         exiled_id: x,
         source_id: keeper,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     runner.cast(release).target_objects(&[keeper]).resolve();
     // Reach guard: the seeded pile is kept across the exit to exile (Mechtitan
@@ -911,7 +912,7 @@ fn cancelled_gorex_cast_pile_does_not_reach_the_next_cast() {
         })
         .expect("begin casting Gorex");
     runner
-        .act(GameAction::DecideOptionalCost { pay: true })
+        .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("pay the optional exile cost");
     runner
         .act(GameAction::SelectCards { cards: vec![a] })

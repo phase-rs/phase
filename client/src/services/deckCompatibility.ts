@@ -1,4 +1,4 @@
-import type { GameFormat, MatchType } from "../adapter/types";
+import type { ChallengeDeck, GameFormat, ManaColor, MatchType } from "../adapter/types";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
 import { expandParsedDeck, type ParsedDeck } from "./deckParser";
 
@@ -18,12 +18,28 @@ export interface ParsedItem {
   children?: ParsedItem[];
 }
 
+/** One engine-authored reason a card is unsupported: a gap-kind handler
+ *  label (e.g. "Misparse:wrong_object") plus the printed clause or feature
+ *  that produced it, when the engine sends one. Extra engine fields are
+ *  ignored. */
+export interface GapDetail {
+  handler: string;
+  source_text?: string;
+}
+
 export interface UnsupportedCard {
   name: string;
   gaps: string[];
   copies?: number;
   oracle_text?: string;
   parse_details?: ParsedItem[];
+  /** Per-gap detail (handler + clause) from newer engines; older builds omit it. */
+  gap_details?: GapDetail[];
+  /** Every deck-request spelling that resolves to this card, in engine order
+   *  (sorted, byte-exact as requested). Deck rows are matched only through the
+   *  engine-provided resolved name and these `entry_names`; older builds that
+   *  omit the field match only the resolved name. */
+  entry_names?: string[];
 }
 
 export interface DeckCoverage {
@@ -50,6 +66,12 @@ export interface DeckCompatibilityResult {
   selected_format_reasons: string[];
   /** Combined color identity of all cards in the deck, in WUBRG order (e.g. ["W", "U", "R"]). */
   color_identity: string[];
+  /**
+   * CR 903.4 + CR 903.4b: the commanders' color identity, in WUBRG order, as the engine's
+   * commander validators check it: their printed identities plus a color the deck fixes for a
+   * pre-game choice (The Prismatic Piper, Clara Oswald). Empty for a deck with no commander.
+   */
+  commander_color_identity?: ManaColor[];
   /** Engine-authored main-deck color distribution in canonical WUBRG order. */
   color_distribution: DeckColorDistributionEntry[];
   /** Engine coverage summary — how many unique cards are fully supported. */
@@ -69,8 +91,14 @@ interface DeckCompatibilityRequest {
   companion: string[];
   /** CR 903.13f(3): set codes the draft contained, latched by the draft session. */
   draft_set_codes: string[];
+  /**
+   * CR 100.2b + CR 702.139b: the draft session's own minimum deck size, which a
+   * Cube may configure away from 40. Absent keeps the selected format's minimum.
+   */
+  min_deck_size?: number | null;
   selected_format?: GameFormat | null;
   selected_match_type?: MatchType | null;
+  selected_challenge_deck?: ChallengeDeck | null;
   player_count?: number;
   summary_only?: boolean;
 }
@@ -78,11 +106,33 @@ interface DeckCompatibilityRequest {
 interface EvaluateOptions {
   selectedFormat?: GameFormat | null;
   draftSetCodes?: readonly string[];
+  /** The draft session's resolved minimum deck size (engine-published `min_deck_size`). */
+  minDeckSize?: number | null;
   selectedMatchType?: MatchType | null;
+  /**
+   * The Horde challenge deck to validate survivor requirements against, with
+   * or without a format tag. The AI-survivor catalog passes this alone (no
+   * selected format): the engine answers the picked challenge's survivor
+   * verdict (Commander shape for EDH hordes, unrestricted for
+   * constructed-block hordes).
+   */
+  selectedChallengeDeck?: ChallengeDeck | null;
   summaryOnly?: boolean;
   onResult?: (name: string, result: DeckCompatibilityResult) => void;
   onStatus?: (status: "starting-worker" | "loading-card-database" | "checking-deck", name?: string) => void;
   playerCount?: number;
+}
+
+/** Plain-text one-liner for tooltips: joins engine-authored gap strings
+ *  verbatim — no game logic. Uses gap_details (clause + handler) when the
+ *  engine sent it, falling back to the plain handler labels in `gaps`. */
+export function describeUnsupportedGaps(card: UnsupportedCard): string {
+  if (card.gap_details && card.gap_details.length > 0) {
+    return card.gap_details
+      .map((gap) => (gap.source_text ? `${gap.source_text} [${gap.handler}]` : `[${gap.handler}]`))
+      .join("; ");
+  }
+  return card.gaps.join(", ");
 }
 
 const fullCompatibilityCache = new Map<string, DeckCompatibilityResult>();
@@ -95,9 +145,11 @@ function buildRequest(deck: ParsedDeck, options: EvaluateOptions): DeckCompatibi
     ...expandParsedDeck(deck),
     selected_format: options.selectedFormat ?? null,
     selected_match_type: options.selectedMatchType ?? null,
+    selected_challenge_deck: options.selectedChallengeDeck ?? null,
     player_count: options.playerCount ?? 2,
     summary_only: options.summaryOnly ?? false,
     draft_set_codes: [...(options.draftSetCodes ?? [])],
+    min_deck_size: options.minDeckSize ?? null,
   };
 }
 
@@ -112,6 +164,7 @@ function compatibilityCacheKey(request: DeckCompatibilityRequest): string {
     companion: request.companion,
     selected_format: request.selected_format ?? null,
     selected_match_type: request.selected_match_type ?? null,
+    selected_challenge_deck: request.selected_challenge_deck ?? null,
     player_count: request.player_count ?? 2,
     // Every request field the engine READS has to be named in
     // compatibilityCacheKey, because this module's four cache/inflight maps are
@@ -123,6 +176,7 @@ function compatibilityCacheKey(request: DeckCompatibilityRequest): string {
     // run `cd client && npx vitest run --coverage.enabled=false
     // src/services/__tests__/deckCompatibility.test.ts`.
     draft_set_codes: request.draft_set_codes,
+    min_deck_size: request.min_deck_size ?? null,
   });
 }
 

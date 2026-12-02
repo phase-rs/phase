@@ -142,6 +142,9 @@ vi.mock("../../stores/gameStore", async () => ({
   canExportAuthoritativeState: (
     await vi.importActual<typeof import("../../stores/gameStore")>("../../stores/gameStore")
   ).canExportAuthoritativeState,
+  seatSource: (
+    await vi.importActual<typeof import("../../stores/gameStore")>("../../stores/gameStore")
+  ).seatSource,
   loadActiveGame: vi.fn(() => null),
   saveActiveGame: vi.fn(),
   clearActiveGame: vi.fn(),
@@ -408,6 +411,29 @@ describe("GamePage — game-over life summary", () => {
     renderGameOver();
 
     expect(await screen.findByText(/You:/)).toHaveTextContent("You: ∞ / Opponent: 20");
+  });
+
+  it("shows a Horde seat's remaining library instead of its frozen life", async () => {
+    MotionGlobalConfig.skipAnimations = true;
+    const gameState = gameStateFactory.withPlayers(
+      { id: 0, life: 24 },
+      {
+        id: 1,
+        // Frozen starting value — the summary must never show it.
+        life: 100,
+        has_no_life_total: true,
+        library: Array.from({ length: 12 }, (_, n) => n + 1),
+      },
+    ).build();
+    storeOverrides.gameState = gameState;
+    storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
+    mockMultiplayerState.activePlayerId = 0;
+
+    renderGameOver();
+
+    // REVERT-FAILING: restore the prior life formatter in the result screen
+    // and this reds with "Opponent: 100".
+    expect(await screen.findByText(/You:/)).toHaveTextContent("You: 24 / Opponent: Library (12 cards)");
   });
 });
 

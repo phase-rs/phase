@@ -735,11 +735,8 @@ pub(super) fn handle_assign_combat_damage(
     let assigned_total: u32 = assignments.iter().map(|(_, amount)| *amount).sum::<u32>()
         + trample_damage
         + controller_damage;
-    let expected_total = if blockers.is_empty() && trample.is_none() {
-        0
-    } else {
-        total_damage
-    };
+    let expected_total =
+        super::combat_damage::normal_assignment_total(total_damage, blockers, trample);
     if assigned_total != expected_total {
         return Err(EngineError::InvalidAction(format!(
             "Damage assignment total {} != expected {}",
@@ -974,7 +971,7 @@ pub(super) fn handle_empty_blockers(
     next_blocker_or_finish_declaration(state, events)
 }
 
-fn next_blocker_or_finish_declaration(
+pub(super) fn next_blocker_or_finish_declaration(
     state: &mut GameState,
     _events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {

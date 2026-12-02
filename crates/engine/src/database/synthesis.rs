@@ -3,10 +3,12 @@ use std::str::FromStr;
 use crate::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use crate::game::printed_cards::derive_colors_from_mana_cost;
 use crate::parser::oracle::{
-    compute_deck_copy_limit_from_text, oracle_text_allows_commander, parse_oracle_text,
+    compute_deck_copy_limit_from_text, compute_no_maximum_deck_size_from_text,
+    compute_pregame_color_choice_from_text, oracle_text_allows_commander, parse_oracle_text,
 };
 use crate::parser::oracle_keyword::{keyword_display_name, parse_granted_keyword_fragment};
 use crate::parser::oracle_util::{apply_bracket_mode, strip_reminder_text, BracketMode};
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     ActivationRestriction, AdditionalCost, AdditionalCostOrigin, AdditionalCostPaymentSource,
@@ -26,7 +28,7 @@ use crate::types::ability::{
 use crate::types::card::{CardFace, CardLayout, CleaveVariant};
 use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
-use crate::types::format::DeckCopyLimit;
+use crate::types::format::{DeckCopyLimit, DeckSizeOverride};
 use crate::types::keywords::{
     BloodthirstValue, BuybackCost, CyclingCost, EchoCost, EntwineCost, Keyword, PartnerType,
 };
@@ -265,6 +267,26 @@ pub fn layout_faces(layout: &CardLayout) -> Vec<&CardFace> {
     }
 }
 
+/// Mutable counterpart of [`layout_faces`], in the same face order.
+pub fn layout_faces_mut(layout: &mut CardLayout) -> Vec<&mut CardFace> {
+    match layout {
+        CardLayout::Single(face) => vec![face],
+        CardLayout::Split(a, b)
+        | CardLayout::Flip(a, b)
+        | CardLayout::Transform(a, b)
+        | CardLayout::Meld(a, b)
+        | CardLayout::Adventure(a, b)
+        | CardLayout::Modal(a, b)
+        | CardLayout::Omen(a, b)
+        | CardLayout::Prepare(a, b) => vec![a, b],
+        CardLayout::Specialize(base, variants) => {
+            let mut faces = vec![base];
+            faces.extend(variants.iter_mut());
+            faces
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Synthesize functions — keyword → ability/trigger expansion
 // ---------------------------------------------------------------------------
@@ -283,7 +305,7 @@ impl KeywordTriggerInstaller {
             // boundary for what `handle_unless_payment` + the
             // `expand_per_counter` pipeline can pay end-to-end today.
             // Installing the trigger for an unsupported base (Discard, Exile,
-            // EffectCost, etc.) would silently sacrifice the permanent every
+            // unsupported EffectCost shapes, etc.) would silently sacrifice the permanent every
             // upkeep because the payment falls through to `payment_failed =
             // true`, causing the unless-effect (Sacrifice) to always fire.
             // Pre-branch these cards had no trigger at all (silent no-op),
@@ -575,7 +597,7 @@ pub(crate) fn equip_ability_for_keyword(keyword: &Keyword) -> Option<AbilityDefi
         AbilityKind::Activated,
         Effect::Attach {
             attachment: TargetFilter::SelfRef,
-            target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            target: TargetFilter::equip_target(),
             // CR 702.6a: the keyword's "target" names the HOST (the equipped
             // creature); the attachment ("this permanent") is determined.
             selection: AttachSelection::AtResolution {
@@ -762,6 +784,8 @@ pub fn synthesize_craft(face: &mut CardFace) {
             AbilityDefinition::new(
                 AbilityKind::Activated,
                 Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
                     origin: Some(Zone::Exile),
                     destination: Zone::Battlefield,
                     target: TargetFilter::SelfRef,
@@ -863,9 +887,11 @@ fn build_mobilize_trigger(qty: &QuantityExpr) -> TriggerDefinition {
         attach_to: None,
         enters_attacking: true,
         attack_destination: TokenAttackDestination::ControllerChooses,
+        enters_blocking: None,
         supertypes: vec![],
         static_abilities: vec![],
         enter_with_counters: vec![],
+        additional_members: Vec::new(),
     };
 
     let sacrifice_at_end_step = AbilityDefinition::new(
@@ -876,7 +902,7 @@ fn build_mobilize_trigger(qty: &QuantityExpr) -> TriggerDefinition {
                 AbilityKind::Spell,
                 Effect::Sacrifice {
                     target: TargetFilter::LastCreated,
-                    count: qty.clone(),
+                    count: crate::types::ability::SacrificeSelection::EntireReferent,
                     min_count: 0,
                 },
             )),
@@ -1023,9 +1049,11 @@ fn synthesize_etb_token_attach_keyword(
         attach_to: None,
         enters_attacking: false,
         attack_destination: TokenAttackDestination::ControllerChooses,
+        enters_blocking: None,
         supertypes: vec![],
         static_abilities: vec![],
         enter_with_counters: vec![],
+        additional_members: Vec::new(),
     };
 
     let attach_effect = AbilityDefinition::new(
@@ -1200,18 +1228,25 @@ pub fn synthesize_station(face: &mut CardFace) {
     );
 }
 
+/// CR 702.73a + CR 604.3: the Changeling characteristic-defining ability —
+/// "This object is every creature type." The single constructor for both the
+/// printed-card synthesis below and a token that carries Changeling when it is
+/// created (`game::effects::token::ensure_changeling_cda`), so the layer pass
+/// and `layers::apply_changeling_keyword_fixup` see the identical ability.
+pub(crate) fn changeling_cda_definition() -> StaticDefinition {
+    StaticDefinition::continuous()
+        .affected(TargetFilter::SelfRef)
+        .modifications(vec![ContinuousModification::AddAllCreatureTypes])
+        .cda()
+}
+
 pub fn synthesize_changeling_cda(face: &mut CardFace) {
     if face
         .keywords
         .iter()
         .any(|k| matches!(k, Keyword::Changeling))
     {
-        face.static_abilities.push(
-            StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
-                .modifications(vec![ContinuousModification::AddAllCreatureTypes])
-                .cda(),
-        );
+        face.static_abilities.push(changeling_cda_definition());
     }
 }
 
@@ -1724,6 +1759,488 @@ pub fn compute_deck_copy_limit(face: &CardFace) -> Option<DeckCopyLimit> {
         .and_then(compute_deck_copy_limit_from_text)
 }
 
+/// CR 903.5a: determine a card's deck-construction maximum-size override
+/// from its Oracle text. `Some(NoMaximum)` for the Class A marker (Whtz, the
+/// Bibliophile: "A deck with this commander has no maximum deck size") and
+/// the Class B marker naming this face (The Covert Blue Mage: "if <this> is
+/// your commander, your starting deck can contain any number of cards beyond
+/// the maximum deck size"). `None` for every other face — including partners
+/// that merely share a deck with a marker (the subject check pins the marker
+/// to the commander's own face). Delegates to the parser so the recognizer,
+/// the validator, and the coverage skips agree.
+pub fn compute_no_maximum_deck_size(face: &CardFace) -> Option<DeckSizeOverride> {
+    match face.oracle_text.as_deref() {
+        Some(text) => compute_no_maximum_deck_size_from_text(text, &face.name),
+        None => None,
+    }
+}
+
+#[cfg(test)]
+mod no_maximum_deck_size_tests {
+    use super::*;
+
+    fn face_with_oracle(name: &str, oracle: &str) -> CardFace {
+        CardFace {
+            name: name.to_string(),
+            oracle_text: Some(oracle.to_string()),
+            ..CardFace::default()
+        }
+    }
+
+    const WHTZ_ORACLE: &str = "Rulebreaker — A deck with this commander has no maximum deck size.\n{3}, {T}: You draw a card and gain 1 life. This ability costs {3} less to activate if you had 200 or more cards in your starting deck.";
+    const COVERT_ORACLE: &str = "If The Covert Blue Mage is your commander, your starting deck can contain any number of cards beyond the maximum deck size. (For example, your deck can be 120 cards.)\nWhen The Covert Blue Mage enters, create a colorless Equipment artifact token named Covert Sunglasses. It has \"Equipped creature can't be blocked\" and equip {2}{W/U}.";
+
+    /// CR 903.5a: the Class A marker latches the override on the face.
+    #[test]
+    fn whtz_face_marks_no_maximum_deck_size() {
+        let face = face_with_oracle("Whtz, the Bibliophile", WHTZ_ORACLE);
+        assert_eq!(
+            compute_no_maximum_deck_size(&face),
+            Some(DeckSizeOverride::NoMaximum)
+        );
+    }
+
+    /// CR 903.5a: the Class B marker latches only when the face IS the named
+    /// commander; a partner that merely shares the deck stays unmarked.
+    #[test]
+    fn covert_face_marks_only_when_it_is_the_named_commander() {
+        let covert = face_with_oracle("The Covert Blue Mage", COVERT_ORACLE);
+        assert_eq!(
+            compute_no_maximum_deck_size(&covert),
+            Some(DeckSizeOverride::NoMaximum)
+        );
+        let partner = face_with_oracle("Some Partner", COVERT_ORACLE);
+        assert_eq!(
+            compute_no_maximum_deck_size(&partner),
+            None,
+            "a partner sharing the deck must not inherit the marker"
+        );
+    }
+
+    /// Ordinary faces — including companion-text faces (Class C) and
+    /// keyword-only faces — stay unmarked.
+    #[test]
+    fn ordinary_faces_stay_unmarked() {
+        for (name, oracle) in [
+            ("Relentless Rats", "A deck can have any number of cards named Relentless Rats."),
+            (
+                "Jegantha, the Wellspring",
+                "Companion — No card in your starting deck has more than one of the same mana symbol in its mana cost.",
+            ),
+            ("Grizzly Bears", "Trample"),
+        ] {
+            let face = face_with_oracle(name, oracle);
+            assert_eq!(
+                compute_no_maximum_deck_size(&face),
+                None,
+                "{name} must not mark no-maximum-deck-size"
+            );
+        }
+        let textless = CardFace {
+            name: "Vanilla".to_string(),
+            ..CardFace::default()
+        };
+        assert_eq!(compute_no_maximum_deck_size(&textless), None);
+    }
+}
+
+#[cfg(test)]
+mod pregame_color_choice_tests {
+    use super::*;
+    use crate::database::CardDatabase;
+    use crate::types::format::PregameColorChoice;
+    use std::num::NonZeroU8;
+
+    /// "Choose a color": the ability has its player choose exactly one color.
+    const ONE_COLOR: PregameColorChoice = PregameColorChoice::Colors(NonZeroU8::MIN);
+
+    // Oracle text verbatim from MTGJSON `AtomicCards.json` 5.3.0+20261129.
+    const CLARA_ORACLE: &str = "Impossible Girl — If Clara Oswald is your commander, choose a color before the game begins. Clara Oswald is the chosen color.\nIf a triggered ability of a Doctor you control triggers, that ability triggers an additional time.\nDoctor's companion (You can have two commanders if the other is the Doctor.)";
+    const PIPER_ORACLE: &str = "If The Prismatic Piper is your commander, choose a color before the game begins. The Prismatic Piper is the chosen color.\nPartner (You can have two commanders if both have partner.)";
+    const FACELESS_ORACLE: &str = "If Faceless One is your commander, choose a color before the game begins. Faceless One is the chosen color.\nChoose a Background (You can have a Background as a second commander.)";
+    const COVERT_ORACLE: &str = "If The Covert Blue Mage is your commander, your starting deck can contain any number of cards beyond the maximum deck size. (For example, your deck can be 120 cards.)\nWhen The Covert Blue Mage enters, create a colorless Equipment artifact token named Covert Sunglasses. It has \"Equipped creature can't be blocked\" and equip {2}{W/U}.";
+    const WHTZ_ORACLE: &str = "Rulebreaker — A deck with this commander has no maximum deck size.\n{3}, {T}: You draw a card and gain 1 life. This ability costs {3} less to activate if you had 200 or more cards in your starting deck.";
+    const TOLABOW_ORACLE: &str = "Rulebreaker — If Tolabow, Loch Rascal is your commander, the color identity of instant and sorcery cards in your deck can include one color of your choice not in your commander's color identity, and your deck can have any basic land cards.\nWhenever you cast an instant or sorcery spell, create a 1/1 blue and red Otter creature token with prowess. (Whenever you cast a noncreature spell, it gets +1/+1 until end of turn.)";
+    const TOMIK_ORACLE: &str = "Law and Ardor — If Tomik, Devoted to Chaos is your commander, a Ral card can also be your commander.\nFlying, lifelink\nRal planeswalkers' loyalty abilities you activate cost an additional +1 to activate.";
+    const FACTION_DRAGON_ORACLE: &str = "Flying\nIf The Faction Dragon is your commander, choose a faction during deck building. This card's mana cost is that faction's mana symbols. (For example, if you choose Abzan, it costs {W}{B}{G}.)\nSpells you cast with the chosen faction's watermark cost {1} less to cast.\nOther creatures you control with the chosen faction's watermark get +1/+1.";
+    const PAINTERS_SERVANT_ORACLE: &str = "As this creature enters, choose a color.\nAll cards that aren't on the battlefield, spells, and permanents are the chosen color in addition to their other colors.";
+
+    /// Builds a face through the card-data build from an MTGJSON `AtomicCards.json` record.
+    fn build_mtgjson_face(card: serde_json::Value) -> CardFace {
+        let atomic: AtomicCard =
+            serde_json::from_value(card).expect("an MTGJSON-shaped record deserializes");
+        build_oracle_face(&atomic, None)
+    }
+
+    /// Clara Oswald's verbatim MTGJSON record, with `text` as its Oracle text. The synthetic
+    /// rows reuse the record so only the paragraph under test differs from the printed card.
+    fn clara_oswald_face(text: &str) -> CardFace {
+        build_mtgjson_face(serde_json::json!({
+            "name": "Clara Oswald",
+            "manaCost": "{6}",
+            "manaValue": 6.0,
+            "colors": [],
+            "colorIdentity": [],
+            "type": "Legendary Creature — Human Advisor",
+            "supertypes": ["Legendary"],
+            "types": ["Creature"],
+            "subtypes": ["Human", "Advisor"],
+            "keywords": ["Doctor's companion", "Impossible Girl"],
+            "power": "2",
+            "toughness": "6",
+            "layout": "normal",
+            "text": text,
+            "identifiers": {}
+        }))
+    }
+
+    /// The three faces that print the CR 903.4b paragraph, from their verbatim MTGJSON records.
+    fn class_faces() -> [CardFace; 3] {
+        [
+            clara_oswald_face(CLARA_ORACLE),
+            build_mtgjson_face(serde_json::json!({
+                "name": "The Prismatic Piper",
+                "manaCost": "{5}",
+                "manaValue": 5.0,
+                "colors": [],
+                "colorIdentity": [],
+                "type": "Legendary Creature — Shapeshifter",
+                "supertypes": ["Legendary"],
+                "types": ["Creature"],
+                "subtypes": ["Shapeshifter"],
+                "keywords": ["Partner"],
+                "power": "3",
+                "toughness": "3",
+                "layout": "normal",
+                "text": PIPER_ORACLE,
+                "identifiers": {}
+            })),
+            build_mtgjson_face(serde_json::json!({
+                "name": "Faceless One",
+                "manaCost": "{5}",
+                "manaValue": 5.0,
+                "colors": [],
+                "colorIdentity": [],
+                "type": "Legendary Enchantment Creature — Background",
+                "supertypes": ["Legendary"],
+                "types": ["Enchantment", "Creature"],
+                "subtypes": ["Background"],
+                "keywords": ["Choose a background"],
+                "power": "3",
+                "toughness": "3",
+                "layout": "normal",
+                "text": FACELESS_ORACLE,
+                "identifiers": {}
+            })),
+        ]
+    }
+
+    /// Grizzly Bears' verbatim MTGJSON record: a real face with no rules text.
+    fn grizzly_bears_face() -> CardFace {
+        build_mtgjson_face(serde_json::json!({
+            "name": "Grizzly Bears",
+            "manaCost": "{1}{G}",
+            "manaValue": 2.0,
+            "colors": ["G"],
+            "colorIdentity": ["G"],
+            "type": "Creature — Bear",
+            "supertypes": [],
+            "types": ["Creature"],
+            "subtypes": ["Bear"],
+            "power": "2",
+            "toughness": "2",
+            "layout": "normal",
+            "identifiers": {}
+        }))
+    }
+
+    /// CR 903.4b + CR 607.2p: the card-data build stamps a one-color pre-game choice on every
+    /// face that prints the paragraph. Clara Oswald's two-word flavor word "Impossible Girl"
+    /// also drives the shared label grammar.
+    ///
+    /// Revert-red: removing the stamp in `build_oracle_face_inner` fails all three faces, and
+    /// narrowing the label back to one word fails Clara Oswald.
+    #[test]
+    fn class_faces_carry_the_pregame_color_choice() {
+        for face in class_faces() {
+            assert_eq!(
+                face.pregame_color_choice,
+                Some(ONE_COLOR),
+                "CR 903.4b: {} has its player choose one color before the game begins",
+                face.name
+            );
+        }
+    }
+
+    /// CR 903.4b + CR 903.5a: real near-misses carry no pre-game color choice, and the grammar
+    /// shared with the deck-size recognizer leaves each deck-size marker at its derived value.
+    ///
+    /// Revert-red: an over-accepting pre-game grammar fails the first assertion; a shared label
+    /// or prefix that breaks Class A or Class B, or over-accepts, fails the second.
+    #[test]
+    fn near_misses_stay_unmarked_and_keep_their_deck_size_marker() {
+        // Reach guard: the same build stamps a class face, so each `None` below is the
+        // grammar refusing the line, not a stamp that never ran.
+        assert_eq!(
+            clara_oswald_face(CLARA_ORACLE).pregame_color_choice,
+            Some(ONE_COLOR),
+            "reach guard: the build stamps Clara Oswald"
+        );
+
+        let rows = [
+            // Refused at `tag("choose a color")`, after the shared prefix accepts its own name.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "The Covert Blue Mage",
+                    "manaCost": "{2}{U}",
+                    "manaValue": 3.0,
+                    "colors": ["U"],
+                    "colorIdentity": ["U", "W"],
+                    "type": "Legendary Creature — Human Rogue",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Human", "Rogue"],
+                    "power": "1",
+                    "toughness": "1",
+                    "layout": "normal",
+                    "text": COVERT_ORACLE,
+                    "identifiers": {}
+                })),
+                Some(DeckSizeOverride::NoMaximum),
+            ),
+            // Refused at the prefix's `tag("if ")`, after the one-word label.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "Whtz, the Bibliophile",
+                    "manaCost": "{1}{W}{U}",
+                    "manaValue": 3.0,
+                    "colors": ["U", "W"],
+                    "colorIdentity": ["U", "W"],
+                    "type": "Legendary Creature — Homunculus",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Homunculus"],
+                    "keywords": ["Rulebreaker"],
+                    "power": "1",
+                    "toughness": "3",
+                    "layout": "normal",
+                    "text": WHTZ_ORACLE,
+                    "identifiers": {}
+                })),
+                Some(DeckSizeOverride::NoMaximum),
+            ),
+            // Refused at `tag("choose a color")`: "one color of your choice" is a
+            // deck-construction permission, not a pre-game choice of the commander's color.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "Tolabow, Loch Rascal",
+                    "manaCost": "{2}{U}{U}",
+                    "manaValue": 4.0,
+                    "colors": ["U"],
+                    "colorIdentity": ["U"],
+                    "type": "Legendary Creature — Otter",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Otter"],
+                    "keywords": ["Rulebreaker"],
+                    "power": "3",
+                    "toughness": "2",
+                    "layout": "normal",
+                    "text": TOLABOW_ORACLE,
+                    "identifiers": {}
+                })),
+                None,
+            ),
+            // The multi-word-label hostile on both recognizers: "Law and Ardor" now reaches
+            // the prefix, and both recognizers refuse what follows it.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "Tomik, Devoted to Chaos",
+                    "manaCost": "{2}{W}",
+                    "manaValue": 3.0,
+                    "colors": ["W"],
+                    "colorIdentity": ["W"],
+                    "type": "Legendary Creature — Human Advisor",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Human", "Advisor"],
+                    "keywords": ["Flying", "Law and Ardor", "Lifelink"],
+                    "power": "3",
+                    "toughness": "1",
+                    "layout": "normal",
+                    "text": TOMIK_ORACLE,
+                    "identifiers": {}
+                })),
+                None,
+            ),
+            // Refused at `tag("choose a color")` on "choose a faction during deck building".
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "The Faction Dragon",
+                    "manaCost": null,
+                    "manaValue": 3.0,
+                    "colors": [],
+                    "colorIdentity": [],
+                    "type": "Legendary Creature — Dragon",
+                    "supertypes": ["Legendary"],
+                    "types": ["Creature"],
+                    "subtypes": ["Dragon"],
+                    "keywords": ["Flying"],
+                    "power": "4",
+                    "toughness": "3",
+                    "layout": "normal",
+                    "text": FACTION_DRAGON_ORACLE,
+                    "identifiers": {}
+                })),
+                None,
+            ),
+            // Refused at the prefix's `tag("if ")`: an as-enters color choice, not a pre-game one.
+            (
+                build_mtgjson_face(serde_json::json!({
+                    "name": "Painter's Servant",
+                    "manaCost": "{2}",
+                    "manaValue": 2.0,
+                    "colors": [],
+                    "colorIdentity": [],
+                    "type": "Artifact Creature — Scarecrow",
+                    "supertypes": [],
+                    "types": ["Artifact", "Creature"],
+                    "subtypes": ["Scarecrow"],
+                    "power": "1",
+                    "toughness": "3",
+                    "layout": "normal",
+                    "text": PAINTERS_SERVANT_ORACLE,
+                    "identifiers": {}
+                })),
+                None,
+            ),
+            // No Oracle text: the stamp's textless branch.
+            (grizzly_bears_face(), None),
+        ];
+
+        for (face, deck_size_override) in rows {
+            assert_eq!(
+                face.pregame_color_choice, None,
+                "CR 903.4b: {} has no pre-game color choice",
+                face.name
+            );
+            assert_eq!(
+                face.deck_size_override, deck_size_override,
+                "CR 903.5a: {}'s deck-size marker must keep its derived value",
+                face.name
+            );
+        }
+    }
+
+    /// CR 607.2p: the pre-game choice and the characteristic-defining ability printed with it
+    /// are linked, so the recognizer needs both sentences, and both must name this face.
+    ///
+    /// Synthetic: no printed face has this shape; nearest printed card Clara Oswald. Each row
+    /// is Clara Oswald's record with one sentence of the paragraph altered.
+    ///
+    /// Revert-red: loosening the prefix subject fails S1, making the linked sentence optional
+    /// fails S2, and loosening its subject fails S3.
+    #[test]
+    fn the_paragraph_binds_this_face_and_needs_its_linked_sentence() {
+        // Reach guard: the printed paragraph on the same record is accepted.
+        assert_eq!(
+            clara_oswald_face(CLARA_ORACLE).pregame_color_choice,
+            Some(ONE_COLOR),
+            "reach guard: the build stamps Clara Oswald"
+        );
+
+        let rows = [
+            (
+                "S1, where the pre-game choice names another face",
+                "Impossible Girl — If The Prismatic Piper is your commander, choose a color before the game begins. Clara Oswald is the chosen color.",
+            ),
+            (
+                "S2, where the linked sentence is missing",
+                "Impossible Girl — If Clara Oswald is your commander, choose a color before the game begins.",
+            ),
+            (
+                "S3, where the linked sentence names another face",
+                "Impossible Girl — If Clara Oswald is your commander, choose a color before the game begins. The Prismatic Piper is the chosen color.",
+            ),
+        ];
+
+        for (row, text) in rows {
+            assert_eq!(
+                clara_oswald_face(text).pregame_color_choice,
+                None,
+                "CR 607.2p: Clara Oswald must stay unmarked in {row}"
+            );
+        }
+    }
+
+    /// CR 604.3a: the marker records only the linked choice. The paragraph's "~ is the chosen
+    /// color" characteristic-defining ability stays unimplemented, so each class card stays red
+    /// in coverage until phase-rs/phase#5819 models it.
+    ///
+    /// Preservation: the unimplemented assertions hold before the marker exists, and fail if
+    /// the recognizer is wired into line dispatch.
+    #[test]
+    fn the_chosen_color_sentence_stays_unimplemented() {
+        for face in class_faces() {
+            // Paired positive on the same face: the paragraph reached the recognizer.
+            assert_eq!(
+                face.pregame_color_choice,
+                Some(ONE_COLOR),
+                "reach guard: the build stamps {}",
+                face.name
+            );
+            assert!(
+                crate::game::coverage::card_face_has_unimplemented_parts(&face),
+                "{} must stay red in coverage",
+                face.name
+            );
+            let chosen_color_sentence_is_unimplemented = face.abilities.iter().any(|ability| {
+                matches!(&*ability.effect, Effect::Unimplemented { .. })
+                    && ability
+                        .description
+                        .as_deref()
+                        .is_some_and(|description| description.contains("is the chosen color"))
+            });
+            assert!(
+                chosen_color_sentence_is_unimplemented,
+                "CR 604.3a: {}'s \"is the chosen color\" sentence must stay unimplemented",
+                face.name
+            );
+        }
+    }
+
+    /// CR 903.4b: the marker survives the card-data export that the WASM bridge, the server and
+    /// the coverage report load. Each face is serialized, then read back through
+    /// `CardDatabase::from_json_str`, whose `CardExportEntry` flattens the face.
+    ///
+    /// Revert-red: skipping the field on serialize, or losing it through the flatten, fails
+    /// Clara Oswald; Grizzly Bears is the paired unmarked round trip.
+    #[test]
+    fn the_marker_survives_the_card_data_export() {
+        for (face, expected) in [
+            (clara_oswald_face(CLARA_ORACLE), Some(ONE_COLOR)),
+            (grizzly_bears_face(), None),
+        ] {
+            let mut export = serde_json::Map::new();
+            export.insert(
+                face.name.to_lowercase(),
+                serde_json::to_value(&face).expect("CardFace serializes"),
+            );
+            let database =
+                CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+                    .expect("a one-face export parses");
+            let loaded = database
+                .get_face_by_name(&face.name)
+                .expect("the exported face loads by name");
+            assert_eq!(
+                loaded.pregame_color_choice, expected,
+                "CR 903.4b: {}'s marker must survive the card-data export",
+                face.name
+            );
+        }
+    }
+}
+
 /// CR 903.3 / CR 702.124k: how a card qualifies to be designated a commander.
 ///
 /// This is the decomposition of [`type_line_commander_eligible`], not a sibling
@@ -1949,6 +2466,8 @@ pub fn cycling_ability_for_keyword(keyword: &Keyword) -> Option<AbilityDefinitio
             let mut put_in_hand_def = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
                     origin: Some(Zone::Library),
                     destination: Zone::Hand,
                     target: TargetFilter::Any,
@@ -2033,6 +2552,8 @@ pub fn synthesize_transmute(face: &mut CardFace) {
                 let mut put_in_hand_def = AbilityDefinition::new(
                     AbilityKind::Spell,
                     Effect::ChangeZone {
+                        actor: crate::types::ability::LibraryInstructionActor::Controller,
+                        library_shuffle: Default::default(),
                         origin: Some(Zone::Library),
                         destination: Zone::Hand,
                         target: TargetFilter::Any,
@@ -2129,6 +2650,8 @@ pub fn synthesize_transfigure(face: &mut CardFace) {
             let mut put_on_battlefield_def = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
                     origin: Some(Zone::Library),
                     destination: Zone::Battlefield,
                     target: TargetFilter::Any,
@@ -2544,10 +3067,7 @@ pub(crate) fn replicate_copy_ability_definition_for_ordinal(
             starting_loyalty_from_casualty_sacrifice: false,
         },
     )
-    // CR 702.56a: "if a replicate cost was paid for it". With zero payments the
-    // count is also zero, but the condition keeps the trigger's resolution a
-    // no-op (no SpellCopied events) when replicate was declined, matching the
-    // intervening-if phrasing exactly.
+    // CR 702.56a and CR 603.4: Recheck the paid instance as the trigger resolves.
     .condition(AbilityCondition::AdditionalCostPaid {
         subject: ObjectScope::Source,
         source: AdditionalCostPaymentSource::NonKicker,
@@ -2601,15 +3121,10 @@ pub fn synthesize_replicate(face: &mut CardFace) {
     }
 
     // CR 702.56a: "As an additional cost to cast this spell, you may pay [cost]
-    // any number of times." Repeatable optional mana cost — the cast-time
+    // any number of times." Repeatable optional cost — the cast-time
     // payment loop records each payment in `additional_cost_payment_count`.
     if face.additional_cost.is_none() {
-        face.additional_cost = Some(AdditionalCost::Optional {
-            cost: AbilityCost::Mana {
-                cost: replicate_costs[0].clone(),
-            },
-            repeatability: crate::types::ability::AdditionalCostRepeatability::Repeatable,
-        });
+        face.additional_cost = Some(replicate_cost_instance(replicate_costs[0].clone(), 0).cost);
     }
 
     // CR 702.56a: "When you cast this spell, if a replicate cost was paid for
@@ -2617,7 +3132,15 @@ pub fn synthesize_replicate(face: &mut CardFace) {
     for (replicate_ordinal, _) in replicate_costs.iter().enumerate() {
         let replicate_ordinal = u32::try_from(replicate_ordinal).unwrap_or(u32::MAX);
         let execute = replicate_copy_ability_definition_for_ordinal(Some(replicate_ordinal));
-        let already_has_trigger = face.triggers.iter().any(|t| {
+        let condition = TriggerCondition::AdditionalCostPaid {
+            source: AdditionalCostPaymentSource::NonKicker,
+            origin: Some(AdditionalCostOrigin::Replicate),
+            origin_ordinal: Some(replicate_ordinal),
+            variant: None,
+            kicker_cost: None,
+            min_count: 1,
+        };
+        let existing = face.triggers.iter_mut().find(|t| {
             matches!(t.mode, TriggerMode::SpellCast)
                 && matches!(t.valid_card, Some(TargetFilter::SelfRef))
                 && t.trigger_zones.contains(&Zone::Stack)
@@ -2625,7 +3148,9 @@ pub fn synthesize_replicate(face: &mut CardFace) {
                     .as_deref()
                     .is_some_and(|ability| ability == &execute)
         });
-        if already_has_trigger {
+        if let Some(trigger) = existing {
+            // CR 603.4: Older exports carried the check only on the ability.
+            trigger.condition.get_or_insert(condition);
             continue;
         }
 
@@ -2633,6 +3158,7 @@ pub fn synthesize_replicate(face: &mut CardFace) {
             TriggerDefinition::new(TriggerMode::SpellCast)
                 .valid_card(TargetFilter::SelfRef)
                 .trigger_zones(vec![Zone::Stack])
+                .condition(condition)
                 .execute(execute)
                 .description(
                     "Replicate — copy this spell once for each time its replicate cost was paid"
@@ -2640,6 +3166,37 @@ pub fn synthesize_replicate(face: &mut CardFace) {
                 ),
         );
     }
+}
+
+pub(crate) fn replicate_cost_instance(
+    cost: crate::types::keywords::ReplicateCost,
+    ordinal: u32,
+) -> crate::types::ability::AdditionalCostInstance {
+    use crate::types::ability::{
+        AdditionalCostInstance, AdditionalCostRepeatability, TapCreaturesRequirement,
+    };
+    use crate::types::keywords::ReplicateCost;
+
+    let cost = match cost {
+        ReplicateCost::Mana(cost) => AbilityCost::Mana { cost },
+        ReplicateCost::TapOne(filter) => AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: *filter,
+        },
+        ReplicateCost::PayEnergy(amount) => AbilityCost::PayEnergy {
+            amount: QuantityExpr::Fixed {
+                value: amount.get(),
+            },
+        },
+    };
+    AdditionalCostInstance::new_with_ordinal(
+        AdditionalCostOrigin::Replicate,
+        ordinal,
+        AdditionalCost::Optional {
+            cost,
+            repeatability: AdditionalCostRepeatability::Repeatable,
+        },
+    )
 }
 
 /// CR 702.144a: The `AbilityDefinition` produced by a Demonstrate trigger — an
@@ -2793,13 +3350,27 @@ pub fn synthesize_conspire(face: &mut CardFace) {
         });
     }
 
-    // CR 702.78a: "When you cast this spell, if its conspire cost was paid, copy
-    // it." Idempotent against re-synthesis.
-    if !face.triggers.iter().any(is_conspire_copy_trigger) {
+    // CR 702.78a + CR 603.4: the spell's other costs cannot satisfy this trigger.
+    let paid = TriggerCondition::AdditionalCostPaid {
+        source: AdditionalCostPaymentSource::NonKicker,
+        origin: Some(AdditionalCostOrigin::Conspire),
+        origin_ordinal: Some(0),
+        variant: None,
+        kicker_cost: None,
+        min_count: 1,
+    };
+    if let Some(trigger) = face
+        .triggers
+        .iter_mut()
+        .find(|trigger| is_conspire_copy_trigger(trigger))
+    {
+        trigger.condition.get_or_insert(paid);
+    } else {
         face.triggers.push(
             TriggerDefinition::new(TriggerMode::SpellCast)
                 .valid_card(TargetFilter::SelfRef)
                 .trigger_zones(vec![Zone::Stack])
+                .condition(paid)
                 .execute(conspire_copy_ability_definition())
                 .description(
                     "CR 702.78a: Conspire — when you cast this spell, if its conspire cost was \
@@ -3052,6 +3623,8 @@ pub fn synthesize_madness_intrinsics(face: &mut CardFace) {
         replacement.execute = Some(Box::new(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
                 origin: Some(Zone::Hand),
                 destination: Zone::Exile,
                 target: TargetFilter::SelfRef,
@@ -3144,6 +3717,8 @@ pub(crate) fn dredge_replacement_definition(n: u32) -> ReplacementDefinition {
     let return_to_hand = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
             origin: Some(Zone::Graveyard),
             destination: Zone::Hand,
             target: TargetFilter::SelfRef,
@@ -3168,6 +3743,7 @@ pub(crate) fn dredge_replacement_definition(n: u32) -> ReplacementDefinition {
             count: QuantityExpr::Fixed { value: n as i32 },
             target: TargetFilter::Controller,
             destination: Zone::Graveyard,
+            position: crate::types::ability::LibraryPosition::Top,
         },
     );
     mill.sub_ability = Some(Box::new(return_to_hand));
@@ -3274,7 +3850,7 @@ pub(crate) fn build_evoke_etb_sac_trigger() -> TriggerDefinition {
         AbilityKind::Spell,
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     );
@@ -3774,9 +4350,11 @@ fn build_fabricate_trigger(n: u32) -> TriggerDefinition {
             attach_to: None,
             enters_attacking: false,
             attack_destination: TokenAttackDestination::ControllerChooses,
+            enters_blocking: None,
             supertypes: vec![],
             static_abilities: vec![],
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         },
     )
     .description(format!(
@@ -3911,6 +4489,32 @@ pub(crate) fn entry_replacement_for_grant_static(
             return None;
         };
         keyword_entry_replacement(keyword, affected.clone())
+    })
+}
+
+/// CR 614.12 + CR 702.136a + CR 702.98a: whether `replacement`, carried by an object with
+/// `statics`, is the as-enters replacement a keyword grant among those statics contributes — the
+/// same builders `synthesize_riot`, `synthesize_unleash` and the layer seam-3 derivation install
+/// (`build_riot_replacement` / `build_unleash_replacement` over the static's `affected` filter).
+///
+/// Compared structurally against the builders' own output, the equality the layer seam uses for
+/// idempotent install, so a printed grant and its runtime re-derivation are recognised alike. A
+/// replacement that merely shares the granted population (Metallic Mimic's "Each other creature
+/// you control of the chosen type enters with an additional +1/+1 counter on it.") is built by
+/// neither builder and is not recognised.
+pub(crate) fn is_keyword_grant_entry_replacement<'a>(
+    statics: impl IntoIterator<Item = &'a StaticDefinition>,
+    replacement: &ReplacementDefinition,
+) -> bool {
+    statics.into_iter().any(|static_def| {
+        // CR 702.136a: a Riot grant (seam 3's keyword → as-enters replacement mapping).
+        let grants_riot_replacement = entry_replacement_for_grant_static(static_def)
+            .is_some_and(|derived| derived == *replacement);
+        // CR 702.98a: an Unleash grant, as `synthesize_unleash` installs it.
+        let grants_unleash_replacement = static_grants_unleash(static_def)
+            && build_unleash_replacement(static_def.affected.clone().unwrap_or(TargetFilter::Any))
+                == *replacement;
+        grants_riot_replacement || grants_unleash_replacement
     })
 }
 
@@ -4388,9 +4992,11 @@ fn build_afterlife_trigger(count: u32) -> TriggerDefinition {
         attach_to: None,
         enters_attacking: false,
         attack_destination: TokenAttackDestination::ControllerChooses,
+        enters_blocking: None,
         supertypes: vec![],
         static_abilities: vec![],
         enter_with_counters: vec![],
+        additional_members: Vec::new(),
     };
 
     let execute = AbilityDefinition::new(AbilityKind::Spell, token_effect).description(format!(
@@ -4535,6 +5141,8 @@ fn build_soulshift_trigger(n: u32) -> TriggerDefinition {
     // from your graveyard to your hand" shape (oracle_effect's Graveyard→Hand
     // ChangeZone). Default flags (no counters, no transform, owner's control).
     let return_to_hand = Effect::ChangeZone {
+        actor: crate::types::ability::LibraryInstructionActor::Controller,
+        library_shuffle: Default::default(),
         origin: Some(Zone::Graveyard),
         destination: Zone::Hand,
         target: spirit_in_graveyard,
@@ -4951,7 +5559,7 @@ fn is_annihilator_attack_trigger(t: &TriggerDefinition) -> bool {
     matches!(
         target,
         TargetFilter::Typed(tf)
-            if tf.controller == Some(ControllerRef::DefendingPlayer)
+            if tf.controller == Some(ControllerRef::DefendingPlayer { reading: AttackRelationReading::Current })
     )
 }
 
@@ -4973,7 +5581,7 @@ fn is_myriad_attack_trigger(t: &TriggerDefinition) -> bool {
 /// Idempotency-shape predicate for `synthesize_dethrone`. True iff `trigger`
 /// is the synthesized Dethrone attack-trigger shape (`TriggerMode::Attacks`
 /// + `valid_card = SelfRef` + execute = PutCounter(P1P1) on SelfRef
-/// + condition = DefendingPlayer life >= AllPlayers max life).
+/// + condition = as-declared `DefendingPlayer` life >= AllPlayers max life).
 fn is_dethrone_attack_trigger(t: &TriggerDefinition) -> bool {
     if !matches!(t.mode, TriggerMode::Attacks)
         || !matches!(t.valid_card, Some(TargetFilter::SelfRef))
@@ -5081,7 +5689,7 @@ fn build_echo_trigger(cost: EchoCost) -> TriggerDefinition {
         AbilityKind::Spell,
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     );
@@ -5187,7 +5795,7 @@ pub(crate) fn build_cumulative_upkeep_trigger(base_cost: AbilityCost) -> Trigger
         AbilityKind::Spell,
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     );
@@ -5241,10 +5849,12 @@ fn build_annihilator_trigger(n: u32) -> TriggerDefinition {
     // `DefendingPlayer` routes to `defending_player_for_attacker(state,
     // source_id)` at resolution.
     let sacrifice_effect = Effect::Sacrifice {
-        target: TargetFilter::Typed(
-            TypedFilter::permanent().controller(ControllerRef::DefendingPlayer),
-        ),
-        count: QuantityExpr::Fixed { value: n as i32 },
+        target: TargetFilter::Typed(TypedFilter::permanent().controller(
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+        )),
+        count: QuantityExpr::Fixed { value: n as i32 }.into(),
         min_count: 0,
     };
 
@@ -5294,7 +5904,11 @@ fn is_provoke_attack_trigger(t: &TriggerDefinition) -> bool {
     else {
         return false;
     };
-    if tf.controller != Some(ControllerRef::DefendingPlayer) {
+    if tf.controller
+        != Some(ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        })
+    {
         return false;
     }
     // CR 702.39a + CR 509.1c: the chained sub-body force-blocks that same
@@ -5322,13 +5936,17 @@ fn build_enlist_trigger() -> TriggerDefinition {
     // CR 702.154a: "this creature gets +X/+0 until end of turn, where X is the
     // tapped creature's power." `Power { scope: Anaphoric }` reads the
     // enlisted creature from the linked trigger's `effect_context_object`.
+    // CR 107.1b: a negative tapped-creature power gives X = 0.
     let pump = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Pump {
-            power: PtValue::Quantity(QuantityExpr::Ref {
-                qty: QuantityRef::Power {
-                    scope: ObjectScope::Anaphoric,
-                },
+            power: PtValue::Quantity(QuantityExpr::ClampMin {
+                inner: Box::new(QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Anaphoric,
+                    },
+                }),
+                minimum: 0,
             }),
             toughness: PtValue::Fixed(0),
             target: TargetFilter::SelfRef,
@@ -5373,10 +5991,12 @@ pub(crate) fn enlist_tap_target_filter() -> TargetFilter {
                     ]),
             ),
             TargetFilter::Not {
-                filter: Box::new(TargetFilter::Typed(
-                    TypedFilter::creature()
-                        .properties(vec![FilterProp::Attacking { defender: None }]),
-                )),
+                filter: Box::new(TargetFilter::Typed(TypedFilter::creature().properties(
+                    vec![FilterProp::Attacking {
+                        scope: Default::default(),
+                        defender: None,
+                    }],
+                ))),
             },
         ],
     }
@@ -5422,8 +6042,11 @@ fn build_provoke_trigger() -> TriggerDefinition {
     // CR 702.39a: "target creature defending player controls". `DefendingPlayer`
     // routes to `defending_player_for_attacker(state, source_id)` at
     // target-selection time (CR 508.5 / 508.5a).
-    let untap_target =
-        TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::DefendingPlayer));
+    let untap_target = TargetFilter::Typed(TypedFilter::creature().controller(
+        ControllerRef::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        },
+    ));
 
     // CR 702.39a + CR 509.1c: chained continuation forcing the untapped target
     // to block this attacker. Reuses the existing source-referential ForceBlock
@@ -5641,7 +6264,10 @@ fn is_frenzy_trigger(t: &TriggerDefinition, n: u32) -> bool {
 fn battlecry_target_filter() -> TypedFilter {
     let mut tf = TypedFilter::creature();
     tf.properties = vec![
-        FilterProp::Attacking { defender: None },
+        FilterProp::Attacking {
+            scope: Default::default(),
+            defender: None,
+        },
         FilterProp::Another,
     ];
     tf
@@ -5838,7 +6464,7 @@ fn is_mentor_trigger(t: &TriggerDefinition) -> bool {
                     counter_type: CounterType::Plus1Plus1,
                     count: QuantityExpr::Fixed { value: 1 },
                     target: TargetFilter::Typed(tf),
-                } if tf.properties.contains(&FilterProp::Attacking { defender: None })
+                } if tf.properties.contains(&FilterProp::Attacking { scope: Default::default(), defender: None })
                     && tf.properties.iter().any(|prop| matches!(
                         prop,
                         FilterProp::PtComparison {
@@ -5860,7 +6486,10 @@ fn build_mentor_trigger() -> TriggerDefinition {
     let mut target_filter = TypedFilter::creature();
     target_filter.properties = vec![
         // CR 702.134a: only attacking creatures are legal Mentor targets.
-        FilterProp::Attacking { defender: None },
+        FilterProp::Attacking {
+            scope: Default::default(),
+            defender: None,
+        },
         // CR 702.134a + CR 208.1: Mentor targets a creature with power
         // strictly less than the source creature's current power.
         FilterProp::PtComparison {
@@ -5906,7 +6535,9 @@ fn build_afflict_trigger(n: u32) -> TriggerDefinition {
     // CR 702.130a: "defending player loses N life."
     let lose_life = Effect::LoseLife {
         amount: QuantityExpr::Fixed { value: n as i32 },
-        target: Some(TargetFilter::DefendingPlayer),
+        target: Some(TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        }),
     };
     let execute = AbilityDefinition::new(AbilityKind::Spell, lose_life).description(format!(
         "CR 702.130a: Afflict {n} — defending player loses {n} life"
@@ -5932,7 +6563,7 @@ fn is_afflict_trigger(t: &TriggerDefinition, n: u32) -> bool {
             t.execute.as_deref().map(|a| &*a.effect),
             Some(Effect::LoseLife {
                 amount: QuantityExpr::Fixed { value },
-                target: Some(TargetFilter::DefendingPlayer),
+                target: Some(TargetFilter::DefendingPlayer { reading: AttackRelationReading::Current }),
             }) if *value == n as i32
         )
 }
@@ -6332,14 +6963,16 @@ fn build_dethrone_trigger() -> TriggerDefinition {
     )
     .description("Put a +1/+1 counter on this creature".to_string());
 
-    // CR 702.105a: "attacks the player with the most life or tied for most
-    // life". The defending player's life total must be >= the maximum life
-    // total among all players. This is an intervening-if condition checked
-    // at both detection and resolution per CR 603.4.
+    // CR 702.105a + CR 603.2: the life comparison qualifies the attack event.
+    // Once Dethrone triggers, subsequent changes in life totals cannot stop it.
+    // CR 508.7a: "the player" is the one the creature was declared as
+    // attacking — a reselection (CR 508.7) does not change it.
     let condition = TriggerCondition::QuantityComparison {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::LifeTotal {
-                player: PlayerScope::DefendingPlayer,
+                player: PlayerScope::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                },
             },
         },
         comparator: Comparator::GE,
@@ -6355,7 +6988,9 @@ fn build_dethrone_trigger() -> TriggerDefinition {
 
     let mut trigger = TriggerDefinition::new(TriggerMode::Attacks)
         .valid_card(TargetFilter::SelfRef)
-        .condition(condition)
+        .condition(TriggerCondition::EventTime {
+            condition: Box::new(condition),
+        })
         .execute(put_counter)
         .description(
             "CR 702.105a: Dethrone — whenever ~ attacks the player with the most life or tied for most life, put a +1/+1 counter on ~."
@@ -6372,6 +7007,8 @@ fn build_dethrone_trigger() -> TriggerDefinition {
 /// (`Zone::Hand` for the pay branch, `Zone::Exile` for the otherwise branch).
 fn build_recover_self_change_zone(destination: Zone) -> Effect {
     Effect::ChangeZone {
+        actor: crate::types::ability::LibraryInstructionActor::Controller,
+        library_shuffle: Default::default(),
         origin: Some(Zone::Graveyard),
         destination,
         target: TargetFilter::SelfRef,
@@ -6672,6 +7309,8 @@ fn build_dies_return_with_counter_trigger(
     // the object enters the battlefield, via the existing
     // `Effect::ChangeZone.enter_with_counters` plumbing.
     let return_effect = Effect::ChangeZone {
+        actor: crate::types::ability::LibraryInstructionActor::Controller,
+        library_shuffle: Default::default(),
         origin: Some(Zone::Graveyard),
         destination: Zone::Battlefield,
         target: TargetFilter::SelfRef,
@@ -6731,6 +7370,7 @@ fn build_suspend_upkeep_removal_trigger() -> TriggerDefinition {
             counter_type: Some(CounterType::Time),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
+            scope: EffectScope::Single,
         },
     );
     let mut trigger = TriggerDefinition::new(TriggerMode::Phase)
@@ -6808,15 +7448,41 @@ fn is_suspend_upkeep_trigger(t: &TriggerDefinition) -> bool {
         )
 }
 
-/// Structural predicate: true iff `trigger` is the suspend last-counter free-cast
-/// trigger shape. Mirrors `is_echo_trigger` — stays correct if the builder ever
-/// gains a parameter.
-fn is_suspend_last_counter_trigger(t: &TriggerDefinition) -> bool {
+/// Shared structural core of the keyword last-time-counter triggers (suspend's
+/// free cast, CR 702.62a; Vanishing's sacrifice, CR 702.63a): a `CounterRemoved`
+/// trigger on the source itself that fires only when the removal leaves no time
+/// counters. The event alone does not identify a keyword trigger: a printed
+/// "When the last time counter is removed from this card while it's exiled, …"
+/// (Riftmarked Knight) has the same event, so each keyword predicate adds its
+/// own effect check on top of this core.
+fn is_self_last_time_counter_removal(t: &TriggerDefinition) -> bool {
     matches!(t.mode, TriggerMode::CounterRemoved)
         && matches!(t.valid_card, Some(TargetFilter::SelfRef))
         && t.counter_filter
             .as_ref()
             .is_some_and(|f| matches!(f.counter_type, CounterType::Time) && f.threshold == Some(0))
+}
+
+/// Structural predicate: true iff `trigger` is the suspend last-counter free-cast
+/// trigger shape. Mirrors `is_echo_trigger` — stays correct if the builder ever
+/// gains a parameter.
+///
+/// CR 702.62a: the third suspend ability functions from exile and casts the card
+/// itself without paying its mana cost. Testing the zone and the free self-cast
+/// keeps a printed last-time-counter trigger on a suspend card (Riftmarked
+/// Knight, Veiling Oddity) from being mistaken for the keyword trigger, which
+/// would stop `synthesize_suspend` from adding the real one.
+fn is_suspend_last_counter_trigger(t: &TriggerDefinition) -> bool {
+    is_self_last_time_counter_removal(t)
+        && t.trigger_zones == vec![Zone::Exile]
+        && matches!(
+            t.execute.as_deref().map(|a| &*a.effect),
+            Some(Effect::CastFromZone {
+                target: TargetFilter::SelfRef,
+                without_paying_mana_cost: true,
+                ..
+            })
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -6858,6 +7524,7 @@ fn build_battlefield_upkeep_counter_removal_trigger(
             counter_type: Some(counter_type.clone()),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
+            scope: EffectScope::Single,
         },
     );
     TriggerDefinition::new(TriggerMode::Phase)
@@ -6887,7 +7554,7 @@ fn build_fading_upkeep_trigger() -> TriggerDefinition {
         AbilityKind::Spell,
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     )
@@ -6902,6 +7569,7 @@ fn build_fading_upkeep_trigger() -> TriggerDefinition {
             counter_type: Some(CounterType::Fade),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
+            scope: EffectScope::Single,
         },
     )
     .sub_ability(sacrifice_if_none_removed);
@@ -6928,7 +7596,7 @@ fn build_vanishing_sacrifice_trigger() -> TriggerDefinition {
         AbilityKind::Spell,
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     );
@@ -7006,11 +7674,7 @@ fn is_fading_upkeep_trigger(t: &TriggerDefinition) -> bool {
 /// sacrifice trigger shape. Mirrors `is_suspend_last_counter_trigger` but
 /// executes a self-sacrifice rather than a free cast.
 fn is_vanishing_sacrifice_trigger(t: &TriggerDefinition) -> bool {
-    matches!(t.mode, TriggerMode::CounterRemoved)
-        && matches!(t.valid_card, Some(TargetFilter::SelfRef))
-        && t.counter_filter
-            .as_ref()
-            .is_some_and(|f| matches!(f.counter_type, CounterType::Time) && f.threshold == Some(0))
+    is_self_last_time_counter_removal(t)
         && matches!(
             t.execute.as_deref().map(|a| &*a.effect),
             Some(Effect::Sacrifice {
@@ -7894,6 +8558,7 @@ pub fn synthesize_backup(face: &mut CardFace) {
                         filter: TargetFilter::SelfRef,
                         use_lki: false,
                         subject_slot: None,
+                        subject: ObjectScope::Target,
                     }),
                 })
                 .description(
@@ -7974,7 +8639,9 @@ fn is_champion_self_sacrifice_ability(ability: &AbilityDefinition) -> bool {
         &*ability.effect,
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed {
+                value: 1
+            }),
             ..
         }
     )
@@ -8028,6 +8695,8 @@ fn build_champion_etb_trigger(type_str: &str) -> TriggerDefinition {
     let exile_branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
             origin: Some(Zone::Battlefield),
             destination: Zone::Exile,
             target: champion_filter.clone(),
@@ -8051,7 +8720,7 @@ fn build_champion_etb_trigger(type_str: &str) -> TriggerDefinition {
         AbilityKind::Spell,
         Effect::Sacrifice {
             target: TargetFilter::SelfRef,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     )
@@ -8088,6 +8757,8 @@ fn build_champion_ltb_return_trigger() -> TriggerDefinition {
     let return_ability = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
             origin: Some(Zone::Exile),
             destination: Zone::Battlefield,
             target: TargetFilter::ExiledBySource,
@@ -8647,6 +9318,7 @@ fn type_filter_noun(filter: &TypeFilter, plural: bool) -> String {
         TypeFilter::Planeswalker => "planeswalker",
         TypeFilter::Battle => "battle",
         TypeFilter::Kindred => "kindred",
+        TypeFilter::Scheme => "scheme",
         TypeFilter::Permanent => "permanent",
         TypeFilter::Card => "card",
         TypeFilter::Any => "permanent",
@@ -8760,7 +9432,8 @@ pub fn synthesize_devour(face: &mut CardFace) {
                             TypedFilter::new(quality.clone()).controller(ControllerRef::You),
                         ),
                     },
-                }),
+                })
+                .into(),
                 min_count: 0,
             },
         )
@@ -9019,19 +9692,16 @@ fn is_amplify_etb_replacement(replacement: &ReplacementDefinition, expected_n: u
     *counter_type == CounterType::Plus1Plus1 && *count == amplify_counter_quantity(expected_n)
 }
 
-/// CR 702.62a: Suspend N—{cost} synthesizes three abilities for every face
-/// carrying `Keyword::Suspend { count, cost }`:
+/// CR 702.62a: Each face carrying `Keyword::Suspend { count, cost }` gets two exile triggers.
+/// A fixed count also gets a hand ability.
 ///
-///   1. **Hand-activated alt-cost** ("Rather than cast this card from your hand,
+///   1. **Hand special action** (fixed counts only, CR 116.2f)
+///      ("Rather than cast this card from your hand,
 ///      you may pay [cost] and exile it with N time counters on it. This action
 ///      doesn't use the stack."). Modeled as an activated ability with
 ///      `activation_zone = Hand` and `ActivationRestriction::MatchesCardCastTiming`
 ///      (CR 702.62a "if you could begin to cast this card by putting it onto the
-///      stack from your hand"). Cost is composite (mana + exile self from hand);
-///      effect is a Time-counter `PutCounter` on the now-exiled SelfRef. The
-///      synthesized activation does land on the stack as an activated ability,
-///      which is a controlled approximation of the rule's "doesn't use the stack"
-///      — no card today interacts with that distinction.
+///      stack from your hand"). Cost is composite (mana + exile self from hand).
 ///
 ///   2. **Upkeep counter-removal trigger** ("At the beginning of your upkeep,
 ///      if this card is suspended, remove a time counter from it.") fires from
@@ -9068,8 +9738,6 @@ pub fn synthesize_suspend(face: &mut CardFace) {
         return;
     };
 
-    // CR 702.62a: Activated ability — pay [cost], exile self from hand, then
-    // place N time counters on it. Composite cost mirrors `synthesize_cycling`.
     let already_has_activation = face.abilities.iter().any(|a| {
         a.activation_zone == Some(Zone::Hand)
             && a.activation_restrictions
@@ -9080,7 +9748,9 @@ pub fn synthesize_suspend(face: &mut CardFace) {
                     if *counter_type == CounterType::Time
             )
     });
-    if !already_has_activation {
+    // CR 702.62a: no card prints suspend 0 ("X can't be 0", Aeon Chronicler); a count of 0 is
+    // the placeholder for an unread X, whose cost reads {0} too.
+    if time_counters > 0 && !already_has_activation {
         let composite_cost = AbilityCost::Composite {
             costs: vec![
                 AbilityCost::Mana {
@@ -9840,6 +10510,7 @@ pub fn synthesize_impending(face: &mut CardFace) {
             counter_type: Some(CounterType::Time),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
+            scope: EffectScope::Single,
         },
     );
     // CR 702.176a: gated on impending cost paid AND has a time counter.
@@ -9921,6 +10592,8 @@ pub fn synthesize_partner_with(face: &mut CardFace) {
     let put_in_hand = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
             origin: Some(Zone::Library),
             destination: Zone::Hand,
             target: TargetFilter::Any,
@@ -10060,6 +10733,8 @@ pub fn synthesize_siege_intrinsics(face: &mut CardFace) {
         let exile_then_cast = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
                 origin: Some(Zone::Battlefield),
                 destination: Zone::Exile,
                 target: TargetFilter::SelfRef,
@@ -10210,7 +10885,7 @@ fn extracted_supersedes_base(existing: &Keyword, extracted: &Keyword) -> bool {
 /// applies them and then appends the authoritative parser-recovered keywords.
 /// Fallback: if the parser found zero occurrences of a keyword, no rule runs for
 /// it, so the single MTGJSON copy is preserved.
-pub(crate) fn merge_extracted_keywords(base: &mut Vec<Keyword>, extracted: Vec<Keyword>) {
+pub fn merge_extracted_keywords(base: &mut Vec<Keyword>, extracted: Vec<Keyword>) {
     for extracted_kw in &extracted {
         base.retain(|existing| !extracted_supersedes_base(existing, extracted_kw));
     }
@@ -10442,7 +11117,7 @@ fn build_oracle_face_inner(
     // CR 702.124j: "Partner with [Name]" — upgrade Generic → With(name).
     // MTGJSON sends both "Partner" and "Partner with" keywords; the former produces
     // Partner(Generic) via FromStr. Scan Oracle text for the actual partner name.
-    if mtgjson_keyword_names.contains(&"partner with".to_string()) {
+    if mtgjson_keyword_names.iter().any(|i| i == "partner with") {
         let lower_oracle = raw_oracle_text.to_lowercase();
         if let Some(line) = lower_oracle
             .lines()
@@ -10556,6 +11231,8 @@ fn build_oracle_face_inner(
         is_commander: false,
         is_oathbreaker: false,
         deck_copy_limit: None,
+        deck_size_override: None,
+        pregame_color_choice: None,
         metadata: Default::default(),
         rarities: Default::default(),
         attraction_lights: vec![],
@@ -10568,6 +11245,17 @@ fn build_oracle_face_inner(
     // `face.oracle_text` retains reminder text + DCI prefix, so reminder-only
     // limits (Vazal, the Compleat's Megalegendary) are still discovered.
     face.deck_copy_limit = compute_deck_copy_limit(&face);
+    // CR 903.5a: deck-construction maximum-size override (Whtz / Covert
+    // Blue Mage class). Read at deck-validation time, never at runtime.
+    face.deck_size_override = compute_no_maximum_deck_size(&face);
+    // CR 903.4b: a commander whose player chooses its color before the game begins. Only the
+    // pre-game choice is recorded. Deck validation and the companion check read it, and the deck
+    // load latches the colors the deck fixes for the whole game; the paragraph's "~ is the chosen
+    // color" sentence still parses as unimplemented.
+    face.pregame_color_choice = face
+        .oracle_text
+        .as_deref()
+        .and_then(|text| compute_pregame_color_choice_from_text(text, &face.name));
     synthesize_all(&mut face);
     face
 }
@@ -11776,8 +12464,8 @@ mod job_select_synthesis_tests {
                     toughness,
                     crate::types::ability::PtValue::Fixed(1)
                 ));
-                assert!(types.contains(&"Creature".to_string()));
-                assert!(types.contains(&"Hero".to_string()));
+                assert!(types.iter().any(|i: &String| i == "Creature"));
+                assert!(types.iter().any(|i: &String| i == "Hero"));
                 assert!(colors.is_empty(), "Hero token should be colorless");
             }
             other => panic!("expected Token effect, got {:?}", other),
@@ -13062,8 +13750,8 @@ mod undying_persist_synthesis_tests {
         assert_eq!(name, "Spirit");
         assert!(matches!(power, PtValue::Fixed(1)));
         assert!(matches!(toughness, PtValue::Fixed(1)));
-        assert!(types.contains(&"Creature".to_string()));
-        assert!(types.contains(&"Spirit".to_string()));
+        assert!(types.iter().any(|i: &String| i == "Creature"));
+        assert!(types.iter().any(|i: &String| i == "Spirit"));
         assert_eq!(colors, &vec![ManaColor::White, ManaColor::Black]);
         assert_eq!(keywords, &vec![Keyword::Flying]);
         assert!(matches!(count, QuantityExpr::Fixed { value: 2 }));
@@ -14116,7 +14804,7 @@ mod annihilator_synthesis_tests {
         };
         let Effect::Sacrifice {
             target,
-            count,
+            count: crate::types::ability::SacrificeSelection::Count(count),
             min_count,
         } = &*execute.effect
         else {
@@ -14130,7 +14818,9 @@ mod annihilator_synthesis_tests {
         };
         assert_eq!(
             tf.controller,
-            Some(ControllerRef::DefendingPlayer),
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }),
             "sacrifice scope must be the defending player (CR 508.5)"
         );
         // CR 701.21a: Annihilator sacrifices permanents, not just creatures.
@@ -14197,12 +14887,14 @@ mod annihilator_synthesis_tests {
         // Both N=1 and N=3 must be present from the first pass.
         let ns: Vec<i32> = triggers
             .iter()
-            .filter_map(|t| match t.execute.as_deref().map(|a| &*a.effect) {
-                Some(Effect::Sacrifice {
-                    count: QuantityExpr::Fixed { value },
-                    ..
-                }) => Some(*value),
-                _ => None,
+            .filter_map(|t| {
+                let Effect::Sacrifice { count, .. } = t.execute.as_deref()?.effect.as_ref() else {
+                    return None;
+                };
+                let QuantityExpr::Fixed { value } = count.count_expr()? else {
+                    return None;
+                };
+                Some(*value)
             })
             .collect();
         assert!(ns.contains(&1) && ns.contains(&3));
@@ -14303,7 +14995,9 @@ mod provoke_synthesis_tests {
         };
         assert_eq!(
             tf.controller,
-            Some(ControllerRef::DefendingPlayer),
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }),
             "untap target must be a creature the defending player controls (CR 702.39a / CR 508.5)"
         );
         assert!(
@@ -14367,9 +15061,11 @@ mod provoke_synthesis_tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::SetTapState {
-                    target: TargetFilter::Typed(
-                        TypedFilter::creature().controller(ControllerRef::DefendingPlayer),
-                    ),
+                    target: TargetFilter::Typed(TypedFilter::creature().controller(
+                        ControllerRef::DefendingPlayer {
+                            reading: AttackRelationReading::Current,
+                        },
+                    )),
                     scope: EffectScope::Single,
                     state: TapStateChange::Untap,
                 },
@@ -14443,16 +15139,17 @@ mod provoke_synthesis_tests {
             matches!(target, TargetFilter::SelfRef),
             "pump must affect the attacker"
         );
-        assert!(
-            matches!(
-                power,
-                PtValue::Quantity(QuantityExpr::Ref {
+        assert_eq!(
+            *power,
+            PtValue::Quantity(QuantityExpr::ClampMin {
+                inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Anaphoric
                     }
-                })
-            ),
-            "X must be the tapped creature's power via Power{{Anaphoric}}, got {power:?}"
+                }),
+                minimum: 0,
+            }),
+            "X must be the tapped creature's power, floored at 0 (CR 107.1b)"
         );
         assert!(
             matches!(toughness, PtValue::Fixed(0)),
@@ -14720,8 +15417,10 @@ mod mentor_synthesis_tests {
             panic!("counter target must be a TypedFilter");
         };
         assert!(
-            tf.properties
-                .contains(&FilterProp::Attacking { defender: None }),
+            tf.properties.contains(&FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None
+            }),
             "target must be an attacking creature (CR 702.134a)"
         );
         // CR 702.134a + CR 208.1: power strictly less than this creature's power.
@@ -15143,7 +15842,10 @@ mod battlecry_synthesis_tests {
         assert_eq!(
             tf.properties,
             vec![
-                FilterProp::Attacking { defender: None },
+                FilterProp::Attacking {
+                    scope: Default::default(),
+                    defender: None
+                },
                 FilterProp::Another
             ]
         );
@@ -15972,13 +16674,143 @@ mod riot_synthesis_tests {
             face.static_abilities
         );
     }
+
+    /// The face a card's verbatim Oracle text builds, with its keyword-grant replacements
+    /// synthesized as card-data does.
+    fn synthesized_face(
+        oracle_text: &str,
+        name: &str,
+        keyword_names: &[&str],
+        types: &[&str],
+        subtypes: &[&str],
+    ) -> CardFace {
+        let owned = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let parsed = parse_oracle_text(
+            oracle_text,
+            name,
+            &owned(keyword_names),
+            &owned(types),
+            &owned(subtypes),
+        );
+        let mut face = CardFace {
+            keywords: parsed.extracted_keywords,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            ..CardFace::default()
+        };
+        synthesize_riot(&mut face);
+        synthesize_unleash(&mut face);
+        face
+    }
+
+    /// CR 614.12 + CR 702.136a + CR 702.98a: `is_keyword_grant_entry_replacement` recognises the
+    /// as-enters replacement a keyword grant contributes to its granting source (Rhythm of the
+    /// Wild's riot grant, Tesak, Judith's Hellhound's unleash grant), and nothing else: not the
+    /// source's own printed unleash, not an entry replacement that only shares the granted
+    /// population (Metallic Mimic), and not the riot builder's output over another filter.
+    #[test]
+    fn keyword_grant_entry_replacement_is_recognised() {
+        let rhythm = synthesized_face(
+            "Creature spells you control can't be countered.\nNontoken creatures you control have riot. (They enter with your choice of a +1/+1 counter or haste.)",
+            "Rhythm of the Wild",
+            &[],
+            &["Enchantment"],
+            &[],
+        );
+        let rhythm_grant = rhythm
+            .static_abilities
+            .iter()
+            .find(|static_def| static_grants_riot(static_def))
+            .expect("Rhythm of the Wild parses a riot grant");
+        let rhythm_affected = rhythm_grant
+            .affected
+            .clone()
+            .expect("riot grant population");
+        let rhythm_riot = rhythm
+            .replacements
+            .iter()
+            .find(|replacement| is_riot_replacement(replacement, &rhythm_affected))
+            .expect("synthesize_riot installs the grant's replacement");
+        assert!(is_keyword_grant_entry_replacement(
+            &rhythm.static_abilities,
+            rhythm_riot
+        ));
+
+        let tesak = synthesized_face(
+            "Unleash (You may have this creature enter with a +1/+1 counter on it. It can't block as long as it has a +1/+1 counter on it.)\nOther Dogs you control have unleash.\nCreatures you control with counters on them have haste.\nWhenever Tesak attacks, add {R} for each attacking creature.",
+            "Tesak, Judith's Hellhound",
+            &["Unleash"],
+            &["Creature"],
+            &["Elemental", "Dog"],
+        );
+        let tesak_affected = tesak
+            .static_abilities
+            .iter()
+            .find(|static_def| static_grants_unleash(static_def))
+            .and_then(|static_def| static_def.affected.clone())
+            .expect("Tesak parses an unleash grant to other Dogs");
+        let tesak_grant = tesak
+            .replacements
+            .iter()
+            .find(|replacement| is_unleash_replacement(replacement, &tesak_affected))
+            .expect("synthesize_unleash installs the grant's replacement");
+        let tesak_printed = tesak
+            .replacements
+            .iter()
+            .find(|replacement| is_unleash_replacement(replacement, &TargetFilter::SelfRef))
+            .expect("Tesak's printed unleash installs its own replacement");
+        assert!(is_keyword_grant_entry_replacement(
+            &tesak.static_abilities,
+            tesak_grant
+        ));
+        // The source's own printed keyword is an ability of the source, not a grant.
+        assert!(!is_keyword_grant_entry_replacement(
+            &tesak.static_abilities,
+            tesak_printed
+        ));
+
+        // Hostile: an entry replacement over an overlapping population that no keyword grant
+        // builds (Metallic Mimic's "Each other creature you control of the chosen type enters
+        // with an additional +1/+1 counter on it.").
+        let mimic = synthesized_face(
+            "As this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nEach other creature you control of the chosen type enters with an additional +1/+1 counter on it.",
+            "Metallic Mimic",
+            &[],
+            &["Artifact", "Creature"],
+            &["Shapeshifter"],
+        );
+        let mimic_counters = mimic
+            .replacements
+            .iter()
+            .find(|replacement| replacement.event == ReplacementEvent::ChangeZone)
+            .expect("Metallic Mimic parses its chosen-type counter replacement");
+        let statics_together: Vec<StaticDefinition> = rhythm
+            .static_abilities
+            .iter()
+            .chain(&mimic.static_abilities)
+            .cloned()
+            .collect();
+        assert!(!is_keyword_grant_entry_replacement(
+            &statics_together,
+            mimic_counters
+        ));
+
+        // Hostile: the riot builder's output over a filter no grant among the statics names.
+        let other_filter = build_riot_replacement(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You),
+        ));
+        assert!(!is_keyword_grant_entry_replacement(
+            &rhythm.static_abilities,
+            &other_filter
+        ));
+    }
 }
 
 #[cfg(test)]
 mod dethrone_tests {
     //! CR 702.105a: Dethrone synthesis tests. The synthesized trigger must be
-    //! `TriggerMode::Attacks` with `valid_card = SelfRef`, an intervening-if
-    //! condition comparing the defending player's life total against the maximum
+    //! `TriggerMode::Attacks` with `valid_card = SelfRef`, an event-time
+    //! condition comparing the attacked player's life total against the maximum
     //! life total among all players, and execute body `Effect::PutCounter` with
     //! a single +1/+1 counter on `SelfRef`.
     use super::*;
@@ -16026,9 +16858,32 @@ mod dethrone_tests {
         assert_eq!(*counter_type, CounterType::Plus1Plus1);
         assert!(matches!(count, QuantityExpr::Fixed { value: 1 }));
         assert!(matches!(target, TargetFilter::SelfRef));
-        assert!(
-            trigger.condition.is_some(),
-            "dethrone trigger must have an intervening-if condition"
+        // CR 702.105a + CR 603.2 + CR 508.7a: the event-time left-hand side
+        // reads the player the creature was declared as attacking, not the
+        // live defending player.
+        assert_eq!(
+            trigger.condition,
+            Some(TriggerCondition::EventTime {
+                condition: Box::new(TriggerCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::LifeTotal {
+                            player: PlayerScope::DefendingPlayer {
+                                reading: AttackRelationReading::AsDeclared
+                            },
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Ref {
+                        qty: QuantityRef::LifeTotal {
+                            player: PlayerScope::AllPlayers {
+                                aggregate: AggregateFunction::Max,
+                                exclude: None,
+                            },
+                        },
+                    },
+                }),
+            }),
+            "dethrone must compare the attacked player's life total at the attack event"
         );
     }
 
@@ -18352,6 +19207,132 @@ mod suspend_synthesis_tests {
             "printed Suspend's last-counter trigger must equal the shared builder output"
         );
     }
+
+    /// Drift guard: each keyword last-time-counter predicate recognizes its own
+    /// builder's output and not the other keyword's, so the builders and the
+    /// dedupe / removal predicates cannot silently diverge.
+    #[test]
+    fn last_time_counter_predicates_match_only_their_own_builder() {
+        let suspend_cast = build_suspend_last_counter_cast_trigger();
+        let vanishing_sacrifice = build_vanishing_sacrifice_trigger();
+        assert!(is_suspend_last_counter_trigger(&suspend_cast));
+        assert!(is_vanishing_sacrifice_trigger(&vanishing_sacrifice));
+        assert!(!is_suspend_last_counter_trigger(&vanishing_sacrifice));
+        assert!(!is_vanishing_sacrifice_trigger(&suspend_cast));
+    }
+
+    /// Parses one printed Oracle line and returns its triggers.
+    fn printed_triggers(line: &str, card_name: &str) -> Vec<TriggerDefinition> {
+        parse_oracle_text(line, card_name, &[], &["Creature".to_string()], &[]).triggers
+    }
+
+    fn is_printed_last_counter_trigger(t: &TriggerDefinition) -> bool {
+        matches!(t.mode, TriggerMode::CounterRemoved)
+            && !matches!(
+                t.execute.as_deref().map(|a| &*a.effect),
+                Some(Effect::CastFromZone { .. })
+            )
+    }
+
+    /// CR 702.62a: a suspend card that also prints its own "When the last time
+    /// counter is removed from this card while it's exiled, …" trigger
+    /// (Riftmarked Knight, Veiling Oddity) keeps that printed trigger AND gets
+    /// the keyword's free-cast trigger. The printed trigger shares the event
+    /// and the exile zone with the keyword trigger but not its effect, so it
+    /// must not satisfy the synthesizer's dedupe check.
+    #[test]
+    fn synthesize_suspend_keeps_printed_last_counter_trigger_and_adds_cast() {
+        for (line, card_name, count) in [
+            (
+                "When the last time counter is removed from this card while it's exiled, create a 2/2 black Knight creature token with flanking, protection from white, and haste.",
+                "Riftmarked Knight",
+                3,
+            ),
+            (
+                "When the last time counter is removed from this card while it's exiled, creatures can't be blocked this turn.",
+                "Veiling Oddity",
+                4,
+            ),
+        ] {
+            let mut face = suspend_face(count);
+            face.triggers = printed_triggers(line, card_name);
+            // Reach guard: the printed line parses to a last-time-counter
+            // trigger from exile that is not a free cast.
+            assert_eq!(face.triggers.len(), 1, "{card_name}");
+            let printed = face.triggers[0].clone();
+            assert!(is_printed_last_counter_trigger(&printed), "{card_name}");
+            assert_eq!(printed.trigger_zones, vec![Zone::Exile], "{card_name}");
+            assert_eq!(
+                printed.counter_filter,
+                Some(CounterTriggerFilter {
+                    counter_type: CounterType::Time,
+                    threshold: Some(0),
+                }),
+                "{card_name}"
+            );
+
+            synthesize_suspend(&mut face);
+            synthesize_suspend(&mut face);
+
+            let cast = build_suspend_last_counter_cast_trigger();
+            assert_eq!(
+                face.triggers.iter().filter(|t| **t == cast).count(),
+                1,
+                "{card_name}: exactly one keyword free-cast trigger"
+            );
+            assert_eq!(
+                face.triggers
+                    .iter()
+                    .filter(|t| is_printed_last_counter_trigger(t))
+                    .count(),
+                1,
+                "{card_name}: the printed trigger is kept once"
+            );
+            assert!(face.triggers.contains(&printed), "{card_name}");
+            assert_eq!(
+                face.triggers
+                    .iter()
+                    .filter(|t| **t == build_suspend_upkeep_removal_trigger())
+                    .count(),
+                1,
+                "{card_name}: exactly one upkeep trigger"
+            );
+        }
+    }
+
+    /// CR 702.62a + CR 604.1: removing Suspend strips only the keyword's own
+    /// triggers. The same retain predicate the `RemoveKeyword` layer arm and
+    /// the copy-install dedupe use keeps Riftmarked Knight's printed
+    /// last-time-counter trigger.
+    #[test]
+    fn suspend_keyword_kind_excludes_printed_last_counter_trigger() {
+        let mut face = suspend_face(3);
+        face.triggers = printed_triggers(
+            "When the last time counter is removed from this card while it's exiled, create a 2/2 black Knight creature token with flanking, protection from white, and haste.",
+            "Riftmarked Knight",
+        );
+        let printed = face.triggers[0].clone();
+        assert!(is_printed_last_counter_trigger(&printed));
+        synthesize_suspend(&mut face);
+        let suspend = face.keywords[0].clone();
+
+        assert!(!KeywordTriggerInstaller::trigger_matches_keyword_kind(
+            &printed, &suspend,
+        ));
+        // Reach guards: the keyword's own triggers still match.
+        assert!(KeywordTriggerInstaller::trigger_matches_keyword_kind(
+            &build_suspend_last_counter_cast_trigger(),
+            &suspend,
+        ));
+        assert!(KeywordTriggerInstaller::trigger_matches_keyword_kind(
+            &build_suspend_upkeep_removal_trigger(),
+            &suspend,
+        ));
+
+        face.triggers
+            .retain(|t| !KeywordTriggerInstaller::trigger_matches_keyword_kind(t, &suspend));
+        assert_eq!(face.triggers, vec![printed]);
+    }
 }
 
 #[cfg(test)]
@@ -18595,7 +19576,7 @@ mod idempotency_tests {
                 match &*effect.effect {
                     Effect::Sacrifice {
                         target: TargetFilter::LastCreated,
-                        count: QuantityExpr::Fixed { value: 2 },
+                        count: crate::types::ability::SacrificeSelection::EntireReferent,
                         ..
                     } => {}
                     other => panic!("expected LastCreated Sacrifice, got {other:?}"),
@@ -20231,7 +21212,9 @@ mod replicate_synthesis_tests {
             shards: vec![ManaCostShard::Blue],
         };
         let mut face = CardFace {
-            keywords: vec![Keyword::Replicate(replicate_cost.clone())],
+            keywords: vec![Keyword::Replicate(
+                crate::types::keywords::ReplicateCost::Mana(replicate_cost.clone()),
+            )],
             ..CardFace::default()
         };
 
@@ -20287,10 +21270,12 @@ mod replicate_synthesis_tests {
     #[test]
     fn synthesize_replicate_is_idempotent() {
         let mut face = CardFace {
-            keywords: vec![Keyword::Replicate(ManaCost::Cost {
-                generic: 2,
-                shards: vec![],
-            })],
+            keywords: vec![Keyword::Replicate(
+                crate::types::keywords::ReplicateCost::Mana(ManaCost::Cost {
+                    generic: 2,
+                    shards: vec![],
+                }),
+            )],
             ..CardFace::default()
         };
 
@@ -20309,14 +21294,18 @@ mod replicate_synthesis_tests {
     fn synthesize_replicate_emits_one_trigger_per_instance() {
         let mut face = CardFace {
             keywords: vec![
-                Keyword::Replicate(ManaCost::Cost {
-                    generic: 1,
-                    shards: vec![],
-                }),
-                Keyword::Replicate(ManaCost::Cost {
-                    generic: 2,
-                    shards: vec![],
-                }),
+                Keyword::Replicate(crate::types::keywords::ReplicateCost::Mana(
+                    ManaCost::Cost {
+                        generic: 1,
+                        shards: vec![],
+                    },
+                )),
+                Keyword::Replicate(crate::types::keywords::ReplicateCost::Mana(
+                    ManaCost::Cost {
+                        generic: 2,
+                        shards: vec![],
+                    },
+                )),
             ],
             ..CardFace::default()
         };
@@ -20874,6 +21863,9 @@ mod modular_runtime_tests {
                 object_id,
                 counter_type.clone(),
                 *count,
+                // CR 614.16: the mirrored ETB entry pipeline places
+                // entering-with-counters (replacement-driven).
+                crate::types::proposed_event::CounterCause::ReplacementOrPrevention,
                 &mut events,
             );
         }
@@ -21889,6 +22881,9 @@ mod graft_runtime_tests {
                 object_id,
                 counter_type.clone(),
                 *count,
+                // CR 614.16: Graft's entering-with-counters are
+                // replacement-driven entry modifications.
+                crate::types::proposed_event::CounterCause::ReplacementOrPrevention,
                 &mut events,
             );
         }
@@ -22934,6 +23929,9 @@ mod bloodthirst_runtime_tests {
                 object_id,
                 counter_type.clone(),
                 *count,
+                // CR 614.16: Bloodthirst's entering-with-counters are
+                // replacement-driven entry modifications.
+                crate::types::proposed_event::CounterCause::ReplacementOrPrevention,
                 &mut events,
             );
         }
@@ -23339,7 +24337,7 @@ mod devour_synthesis_tests {
         // Parent effect: ranged "sacrifice up to N of your creatures".
         let Effect::Sacrifice {
             target,
-            count,
+            count: crate::types::ability::SacrificeSelection::Count(count),
             min_count,
         } = &*execute.effect
         else {
@@ -23934,9 +24932,9 @@ mod living_weapon_synthesis_tests {
                     toughness,
                     crate::types::ability::PtValue::Fixed(0)
                 ));
-                assert!(types.contains(&"Creature".to_string()));
-                assert!(types.contains(&"Phyrexian".to_string()));
-                assert!(types.contains(&"Germ".to_string()));
+                assert!(types.iter().any(|i: &String| i == "Creature"));
+                assert!(types.iter().any(|i: &String| i == "Phyrexian"));
+                assert!(types.iter().any(|i: &String| i == "Germ"));
                 assert_eq!(
                     colors,
                     &vec![crate::types::mana::ManaColor::Black],
@@ -24050,8 +25048,8 @@ mod for_mirrodin_synthesis_tests {
                     toughness,
                     crate::types::ability::PtValue::Fixed(2)
                 ));
-                assert!(types.contains(&"Creature".to_string()));
-                assert!(types.contains(&"Rebel".to_string()));
+                assert!(types.iter().any(|i: &String| i == "Creature"));
+                assert!(types.iter().any(|i: &String| i == "Rebel"));
                 assert_eq!(
                     colors,
                     &vec![crate::types::mana::ManaColor::Red],
@@ -24305,6 +25303,7 @@ mod fading_vanishing_tests {
                 counter_type: Some(CounterType::Fade),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
+                scope: crate::types::ability::EffectScope::Single,
             })
         ));
         let sacrifice = removal
@@ -24324,7 +25323,9 @@ mod fading_vanishing_tests {
             &*sacrifice.effect,
             Effect::Sacrifice {
                 target: TargetFilter::SelfRef,
-                count: QuantityExpr::Fixed { value: 1 },
+                count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed {
+                    value: 1
+                }),
                 min_count: 0,
             }
         ));
@@ -24365,6 +25366,7 @@ mod fading_vanishing_tests {
                 counter_type: Some(CounterType::Time),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
+                scope: crate::types::ability::EffectScope::Single,
             })
         ));
 
@@ -25063,7 +26065,12 @@ mod afflict_training_poisonous_synthesis_tests {
         };
         assert!(matches!(amount, QuantityExpr::Fixed { value: 3 }));
         assert!(
-            matches!(target, Some(TargetFilter::DefendingPlayer)),
+            matches!(
+                target,
+                Some(TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                })
+            ),
             "CR 702.130a: the defending player loses the life"
         );
     }

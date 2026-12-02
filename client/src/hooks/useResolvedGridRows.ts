@@ -5,19 +5,16 @@ import {
   type GridBands,
 } from "../stores/preferencesStore.ts";
 
-/** Render one grid band as a CSS track. Desktop caps the band at
- *  `min(pct%, pxCap px)` (mirroring the prior hardcoded `minmax(0,min(12%,100px))`);
- *  compact-height mode drops the px cap, matching the prior compact layout. */
+/** Stored pixel caps are reference-viewport lengths, scaled by the board.
+ * Compact-height mode drops the cap and retains percentage-only bands. */
 function band(track: CappedTrack, isCompactHeight: boolean): string {
   return isCompactHeight
     ? `minmax(0,${track.pct}%)`
-    : `minmax(0,min(${track.pct}%,${track.pxCap}px))`;
+    : `minmax(0,min(${track.pct}%,calc(${track.pxCap}px * var(--screen-scale, 1))))`;
 }
 
-/** Pure resolver: {@link GridBands} → a CSS `grid-template-rows` value. The
- *  middle (battlefield) row is always `1fr` and absorbs the remainder, so only
- *  the top/bottom bands are configurable. Exported so the byte-identical-to-today
- *  regression can be asserted directly in tests. */
+/** Pure resolver: {@link GridBands} → CSS grid tracks. The battlefield's
+ * middle `1fr` absorbs the remainder; saved percentages remain unchanged. */
 export function resolveGridRows(bands: GridBands, isCompactHeight: boolean): string {
   return `${band(bands.top, isCompactHeight)} 1fr ${band(bands.bottom, isCompactHeight)}`;
 }
@@ -26,10 +23,7 @@ export function resolveSplitGridRows(bands: GridBands, isCompactHeight: boolean)
   return `0px 1fr ${band(bands.bottom, isCompactHeight)}`;
 }
 
-/** Hook form: reads the persisted bands and the live compact-height media query,
- *  returning the `grid-template-rows` string for the board grid. Mirrors the
- *  `useResolvedCommandZoneDisplay` resolve-at-use-site precedent. The default
- *  layout resolves byte-identical to the prior hardcoded value. */
+/** Read the normalized persisted bands and the live compact-height query. */
 export function useResolvedGridRows(): string {
   const bands = usePreferencesStore((s) => s.flexLayout.gridBands);
   const isCompactHeight = useIsCompactHeight();

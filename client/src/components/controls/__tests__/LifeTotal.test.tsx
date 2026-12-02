@@ -186,4 +186,111 @@ describe("LifeTotal", () => {
     });
     expect(screen.getByText("20")).toBeInTheDocument();
   });
+
+  describe("a seat with no life total (the Horde)", () => {
+    function setHordeSeat(playerId: number, libraryLength: number) {
+      useGameStore.setState((s) => {
+        const prev = s.gameState ?? buildGameState();
+        const players = prev.players.map((p, i) =>
+          i === playerId
+            ? {
+                ...p,
+                has_no_life_total: true,
+                // Life stays at its frozen starting value — that's exactly the
+                // number we must NOT show.
+                life: 20,
+                library: Array.from({ length: libraryLength }, (_, n) => n + 1),
+              }
+            : p,
+        );
+        return { gameState: { ...prev, players } };
+      });
+    }
+
+    it("shows the library count instead of the frozen life total", () => {
+      setHordeSeat(0, 287);
+      render(<LifeTotal playerId={0} />);
+
+      expect(screen.getByText("287")).toBeInTheDocument();
+      // The whole point: the meaningless life total must not be rendered.
+      expect(screen.queryByText("20")).not.toBeInTheDocument();
+    });
+
+    it("tracks the library shrinking as the Horde is milled", () => {
+      setHordeSeat(0, 300);
+      render(<LifeTotal playerId={0} />);
+      expect(screen.getByText("300")).toBeInTheDocument();
+
+      // Damage/life loss on the Horde is redirected into milling, so progress
+      // shows up as the library dropping.
+      act(() => {
+        setHordeSeat(0, 296);
+      });
+      expect(screen.getByText("296")).toBeInTheDocument();
+    });
+
+    it("leaves normal seats rendering their life total", () => {
+      // Positive control: the branch must be scoped to flagged seats only, not
+      // applied to every player.
+      setHordeSeat(0, 287);
+      render(<LifeTotal playerId={1} />);
+
+      expect(screen.getByText("20")).toBeInTheDocument();
+      expect(screen.queryByText("287")).not.toBeInTheDocument();
+    });
+
+    it("keeps the CARDS label even when hideLabel is set", () => {
+      // Every seat header passes hideLabel — for the Horde that used to leave a
+      // bare number that read as "0 life".
+      setHordeSeat(0, 0);
+      render(<LifeTotal playerId={0} hideLabel />);
+
+      expect(screen.getByText("0")).toBeInTheDocument();
+      expect(screen.getByText("CARDS")).toBeInTheDocument();
+      expect(screen.queryByText("20")).not.toBeInTheDocument();
+    });
+
+    it("shows remaining creatures when the library is empty", () => {
+      // The reported confusion: library at zero while the Horde keeps playing.
+      // The readout must answer WHY — the engine's creature census.
+      setHordeSeat(0, 0);
+      useGameStore.setState((s) => {
+        const prev = s.gameState ?? buildGameState();
+        return {
+          gameState: {
+            ...prev,
+            derived: {
+              ...prev.derived,
+              horde: { creature_counts: { 0: 2 } },
+            },
+          },
+        };
+      });
+      render(<LifeTotal playerId={0} hideLabel />);
+
+      expect(screen.getByText("0")).toBeInTheDocument();
+      expect(screen.getByText(/2 creatures left/)).toBeInTheDocument();
+    });
+
+    it("hides the creatures suffix while cards remain", () => {
+      setHordeSeat(0, 5);
+      render(<LifeTotal playerId={0} hideLabel />);
+
+      expect(screen.getByText("5")).toBeInTheDocument();
+      expect(screen.queryByText(/creature/)).not.toBeInTheDocument();
+    });
+
+    it("tooltips the full defeat condition with live counts", () => {
+      setHordeSeat(0, 0);
+      render(<LifeTotal playerId={0} />);
+
+      // The old tooltip said "defeated when its library runs out" — omitting
+      // the creature clause is exactly what made 0 cards look like death.
+      const readout = screen.getByTestId("horde-clock-0");
+      const tooltip = readout.getAttribute("title") ?? "";
+      expect(tooltip).toContain("controls no creatures");
+      expect(tooltip).toContain("this deck: 0 cards, 0 creatures");
+      expect(readout).toHaveAttribute("aria-label", tooltip);
+    });
+  });
 });

@@ -53,6 +53,28 @@ mkdir -p "$(dirname "$OUTPUT")"
 # Non-playable layouts (token, emblem, art_series, etc.) are excluded from the
 # main card entries to prevent name collisions with real cards.
 #
+# `scheme` is deliberately NOT excluded: the engine supports the Archenemy
+# format, and scheme game objects resolve their art through this map by
+# oracle_id (ArchenemyPanel + hover preview). Scheme printings live in ARCH,
+# OARC (API code oe01, "Archenemy: Nicol Bolas Schemes"), and the DSC
+# commander decks (collector numbers 328-367); oracle-cards carries one
+# representative printing per scheme oracle, which is the image this map
+# serves. Name keys are collision-safe: the 102 scheme names share no
+# lowercase name with any of the other ~35k MTGJSON card names (measured
+# against AtomicCards.json; re-measure if a future set reuses a scheme name
+# for a playable card, since from_entries resolves duplicates last-wins).
+#
+# `planar` is deliberately NOT excluded either, for the same reason: the
+# engine supports the Planechase format, and plane/phenomenon game objects
+# (both share Scryfall's `planar` layout) resolve their art through this map
+# by oracle_id (PlanechasePanel + hover preview). Planar printings live in
+# HOP (API code ohop, "Planechase Planes"), PC2 (opc2), the Planechase
+# Anthology (opca), and commander decks such as MOC; oracle-cards carries one
+# representative printing per planar oracle. Name keys are collision-safe:
+# the 205 planar-layout names share no lowercase name with any of the other
+# ~35k MTGJSON card names (measured against AtomicCards.json; same
+# re-measure caveat as schemes above).
+#
 # Each entry value contains:
 #   - oracle_id        — Scryfall's stable per-card id (mirrors the key path)
 #   - face_names       — lowercased face names in Scryfall's card_faces order;
@@ -64,26 +86,33 @@ mkdir -p "$(dirname "$OUTPUT")"
 #                        "landscape" when that face is printed sideways and
 #                        the frontend must turn the image to read it, else
 #                        "portrait". Scryfall `split` layouts (split cards,
-#                        Rooms) are rotated as a whole image, and a battle face
-#                        (type line includes Battle) is printed landscape while
-#                        its back face (e.g. Awaken the Maelstrom on Invasion
-#                        of Alara, a `transform` card) is portrait.
+#                        Rooms) are rotated as a whole image, except Aftermath
+#                        cards (card `keywords` include "Aftermath"): Scryfall
+#                        lays them out as `split` too, but they are printed
+#                        portrait with only the Aftermath half sideways, so
+#                        both faces stay upright. A battle face (type line
+#                        includes Battle) is printed landscape while its back
+#                        face (e.g. Awaken the Maelstrom on Invasion of Alara,
+#                        a `transform` card) is portrait.
 #   - layout           — Scryfall layout string (e.g. "flip", which the
 #                        frontend uses for the 180-degree preview spin).
-#                        Older faces without orientation fall back to split.
+#                        Older faces without orientation fall back to a split
+#                        layout whose keywords lack Aftermath.
 #   - name, mana_cost, cmc, type_line, colors, color_identity, keywords
 #
 # Token entries are included separately with a "token:" prefix key to avoid
 # name collisions (e.g., a card named "Saproling" vs a Saproling token).
 # The frontend resolves token images via this prefix key, avoiding live
 # Scryfall API calls at runtime.
-NON_PLAYABLE='["token","double_faced_token","emblem","art_series","vanguard","scheme","planar","augment","host"]'
+NON_PLAYABLE='["token","double_faced_token","emblem","art_series","vanguard","augment","host"]'
 
 jq -c --argjson exclude "$NON_PLAYABLE" "$SCRYFALL_JQ_PRELUDE"'
   # Printed orientation of one face (a card_faces element, or the card itself
-  # when it has none); see the `faces` entry above.
-  def face_orientation($layout; $type_line):
-    if $layout == "split"
+  # when it has none); see the `faces` entry above. `$keywords` is the card-level
+  # list emitted as the entry `keywords` field, so every face of an Aftermath
+  # card is judged by the whole card.
+  def face_orientation($layout; $keywords; $type_line):
+    if ($layout == "split" and ((($keywords // []) | index("Aftermath")) == null))
       or (((($type_line // "") | split(" — ") | .[0] // "") | split(" ") | index("Battle")) != null)
     then "landscape"
     else "portrait"
@@ -95,6 +124,7 @@ jq -c --argjson exclude "$NON_PLAYABLE" "$SCRYFALL_JQ_PRELUDE"'
     . as $card |
     ($card.oracle_id // $card.card_faces[0].oracle_id) as $oracle_id |
     select($oracle_id != null) |
+    ($card.keywords // $card.card_faces[0].keywords // []) as $keywords |
     {
       oracle_id: $oracle_id,
       face_names: (if $card.card_faces then
@@ -106,13 +136,13 @@ jq -c --argjson exclude "$NON_PLAYABLE" "$SCRYFALL_JQ_PRELUDE"'
         [$card.card_faces[] | {
           normal: (.image_uris.normal // $card.image_uris.normal),
           art_crop: (.image_uris.art_crop // $card.image_uris.art_crop),
-          orientation: face_orientation($card.layout; .type_line)
+          orientation: face_orientation($card.layout; $keywords; .type_line)
         }]
       else
         [{
           normal: $card.image_uris.normal,
           art_crop: $card.image_uris.art_crop,
-          orientation: face_orientation($card.layout; $card.type_line)
+          orientation: face_orientation($card.layout; $keywords; $card.type_line)
         }]
       end),
       layout: $card.layout,
@@ -122,7 +152,7 @@ jq -c --argjson exclude "$NON_PLAYABLE" "$SCRYFALL_JQ_PRELUDE"'
       type_line: ($card.type_line // $card.card_faces[0].type_line // ""),
       colors: ($card.colors // $card.card_faces[0].colors // []),
       color_identity: ($card.color_identity // $card.card_faces[0].color_identity // []),
-      keywords: ($card.keywords // $card.card_faces[0].keywords // [])
+      keywords: $keywords
     } as $entry |
     (
       ([$oracle_id | ascii_downcase]) +
@@ -150,7 +180,7 @@ jq -c --argjson exclude "$NON_PLAYABLE" "$SCRYFALL_JQ_PRELUDE"'
       faces: [{
         normal: $tok.image_uris.normal,
         art_crop: $tok.image_uris.art_crop,
-        orientation: face_orientation($tok.layout; $tok.type_line)
+        orientation: face_orientation($tok.layout; $tok.keywords; $tok.type_line)
       }],
       layout: $tok.layout,
       name: $tok.name,

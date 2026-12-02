@@ -45,6 +45,7 @@ import {
   setPoolGroupIncluded,
 } from "../../../services/randomPoolSelection";
 import { evaluateDeckCompatibilityBatch } from "../../../services/deckCompatibility";
+import type { DeckCompatibilityResult } from "../../../services/deckCompatibility";
 import { setCachedFeed } from "../../../services/feedPersistence";
 import { loadPreconDeckMap, useDecks } from "../../../hooks/useDecks";
 import type { DeckMap } from "../../../hooks/useDecks";
@@ -59,9 +60,11 @@ const { useCardImage, useSetSymbol, advanceSetSource } = vi.hoisted(() => ({
 
 vi.mock("../../../hooks/useCardImage", () => ({ useCardImage }));
 
-vi.mock("../../../hooks/useBracketEstimate", () => ({
-  useBracketEstimate: () => ({ estimate: null, loading: false, unsupported: false }),
+const { useBracketEstimate } = vi.hoisted(() => ({
+  useBracketEstimate: vi.fn(() => ({ estimate: null, loading: false, unsupported: false })),
 }));
+
+vi.mock("../../../hooks/useBracketEstimate", () => ({ useBracketEstimate }));
 
 vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => ({}),
@@ -71,7 +74,8 @@ vi.mock("../../../hooks/useSetSymbols", () => ({
   useSetSymbol,
 }));
 
-vi.mock("../../../services/deckCompatibility", () => ({
+vi.mock("../../../services/deckCompatibility", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/deckCompatibility")>(),
   evaluateDeckCompatibilityBatch: vi.fn(),
 }));
 
@@ -122,6 +126,8 @@ function legalCandidate(name: string, bracket: CommanderBracket | null): AiDeckC
     coveragePct: null,
     archetype: null,
     bracket,
+    declaredBracket: bracket,
+    comboDeclaration: { kind: "undeclared" },
   };
 }
 
@@ -134,6 +140,8 @@ function preconCandidate(deckId: string, name: string): AiDeckCandidate {
     coveragePct: null,
     archetype: null,
     bracket: null,
+    declaredBracket: null,
+    comboDeclaration: { kind: "undeclared" },
     knownFormat: "Commander",
   };
 }
@@ -199,6 +207,25 @@ describe("MyDecks", () => {
     expect(within(commanderTile!).getByLabelText("Declared bracket: B3 Upgraded")).toBeInTheDocument();
   });
 
+  it("estimates an untagged Commander deck with its own combo answer", async () => {
+    const early = { kind: "intended", window: "early_game" };
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Early Combo", JSON.stringify({
+      main: [{ name: "Island", count: 99 }],
+      sideboard: [],
+      commander: ["Test Commander"],
+      format: "Commander",
+      combo_declaration: early,
+    }));
+    vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});
+
+    render(<MyDecks mode="manage" activeDeckName={null} />);
+
+    await screen.findByText("Early Combo");
+    await waitFor(() =>
+      expect(useBracketEstimate).toHaveBeenCalledWith(expect.objectContaining({ comboDeclaration: early })),
+    );
+  });
+
   it("keeps cached subscriptions usable while offline and re-enables refresh on reconnect", async () => {
     const feedDeck = {
       name: "Offline Feed Deck",
@@ -259,6 +286,22 @@ describe("MyDecks", () => {
     act(() => useConnectivityStore.getState().setForcedOffline(false));
 
     expect(screen.getByRole("button", { name: "Refresh All" })).toBeEnabled();
+  });
+
+  it("credits an attributed feed's data provider below the grid only while its decks are listed", async () => {
+    saveDeck("My Own Deck", { main: [{ name: "Island", count: 60 }], sideboard: [] });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});
+
+    render(<MyDecks mode="manage" activeDeckName={null} />);
+    await screen.findByText("My Own Deck");
+    expect(screen.queryByRole("link", { name: "TopDeck.gg" })).not.toBeInTheDocument();
+    cleanup();
+
+    saveDeck("Vivi Ornitier (Weekly #1)", { main: [{ name: "Island", count: 99 }], sideboard: [] });
+    saveDeckOrigins({ "Vivi Ornitier (Weekly #1)": "topdeck-cedh" });
+    render(<MyDecks mode="manage" activeDeckName={null} />);
+
+    expect(await screen.findByRole("link", { name: "TopDeck.gg" })).toHaveAttribute("href", "https://topdeck.gg");
   });
 
   it("checks commander selection context and can reveal incompatible decks on demand", async () => {
@@ -393,6 +436,68 @@ describe("MyDecks", () => {
     expect(screen.queryByText("CMD")).not.toBeInTheDocument();
     expect(await screen.findByText("BO3", { selector: "span" })).toBeInTheDocument();
     expect(await screen.findByText("Unknown 1")).toBeInTheDocument();
+  });
+
+  it("describes an unsupported card with the engine's gap clause and handler in the coverage tooltip", async () => {
+    saveDeck("Coverage Deck", {
+      main: [{ name: "Arcane Adaptation", count: 2 }, { name: "Island", count: 58 }],
+      sideboard: [],
+    });
+
+    const fullResult: DeckCompatibilityResult = {
+      standard: { compatible: true, reasons: [] },
+      commander: { compatible: false, reasons: [] },
+      bo3_ready: false,
+      unknown_cards: [],
+      selected_format_compatible: true,
+      selected_format_reasons: [],
+      color_identity: ["U"],
+      color_distribution: [],
+      coverage: {
+        total_unique: 2,
+        supported_unique: 1,
+        unsupported_cards: [{
+          name: "Arcane Adaptation",
+          gaps: ["Replacement:as_enters_projection"],
+          copies: 2,
+          gap_details: [{
+            handler: "Replacement:as_enters_projection",
+            source_text: "This permanent makes a choice as it enters (such as a creature type) and has static abilities that may write the chosen value into a characteristic (such as adding the chosen creature type to creatures you control, or a chosen colour's protection), a change the engine's entry projection cannot yet prove, so an entry consumer may see unprojected values (CR 614.12)",
+          }],
+        }],
+      },
+    };
+    // The component requests a summary first (a cold summary carries no
+    // coverage) and only then runs the full scan, which delivers each result
+    // through onResult as well as the batch return.
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks, options) => {
+      const name = decks[0]?.name ?? "Coverage Deck";
+      if (options?.summaryOnly) {
+        const summary: DeckCompatibilityResult = { ...fullResult };
+        delete summary.coverage;
+        return { [name]: summary };
+      }
+      options?.onResult?.(name, fullResult);
+      return { [name]: fullResult };
+    });
+
+    render(
+      <MyDecks
+        mode="select"
+        selectedFormat="Standard"
+        activeDeckName="Coverage Deck"
+        onSelectDeck={vi.fn()}
+        onConfirmSelection={vi.fn()}
+      />,
+    );
+
+    const tooltip = (await screen.findByTitle(/Unsupported \(1 unique, 2 copies\)/)).getAttribute("title") ?? "";
+    expect(tooltip).toContain(
+      "This permanent makes a choice as it enters (such as a creature type) and has static abilities that may write the chosen value into a characteristic (such as adding the chosen creature type to creatures you control, or a chosen colour's protection), a change the engine's entry projection cannot yet prove, so an entry consumer may see unprojected values (CR 614.12)",
+    );
+    expect(tooltip).toContain("[Replacement:as_enters_projection]");
+    expect(tooltip).toContain("2x Arcane Adaptation");
+    expect(tooltip).toContain("2 copies");
   });
 
   it("uses supported game formats as deck filters without offering BO3 as a format", async () => {
