@@ -296,13 +296,14 @@ fn resolve_effect_recipients(
         }
         return ability.live_object_targets_excluding(state, excluded);
     }
-    // CR 608.2k + CR 120.1: an untargeted `ParentTarget` damage recipient
-    // ("~ deals N damage to itself", Stuffy Doll class) names the source
-    // object itself when no target was chosen. `damage_source` handles the
-    // source side via its own `source_id` fallback (`target_damage_source`);
-    // this arm handles the recipient side so the Doll is actually dealt the
-    // damage and its `DamageReceived` trigger can fire.
-    if ability.targets.is_empty() && matches!(target_filter, TargetFilter::ParentTarget) {
+    // CR 608.2c + CR 120.1: "~ deals N damage to itself" with no chosen target
+    // (Stuffy Doll, Goblin Bangchuckers) parses as a `DamageSource::Target`
+    // clause with a `ParentTarget` recipient. The damage source falls back to
+    // the ability source (`target_damage_source`), so "itself" is that same
+    // object. The `DamageSource::Target` gate is load-bearing: other untargeted
+    // `ParentTarget` damage ("deals 7 damage to the player", Bronze Bombshell)
+    // names something other than the source and must not be redirected to it.
+    if skip_first_target && matches!(target_filter, TargetFilter::ParentTarget) {
         return ability
             .self_ref_binding(state)
             .map(TargetRef::Object)
