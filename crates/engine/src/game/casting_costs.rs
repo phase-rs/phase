@@ -7077,39 +7077,16 @@ fn finish_sacrifice_for_cost(
         &events[current_start..],
         chosen,
     );
-    let stamp_payment = |state: &mut GameState,
-                         deferred: &mut [GameEvent],
-                         current: &mut [GameEvent],
-                         members: &[ObjectId]| {
-        let departed = crate::game::zones::departed_subset(state, members);
-        crate::game::zones::mark_simultaneous_departures(deferred, &departed);
-        crate::game::zones::mark_simultaneous_departures(current, &departed);
-        crate::game::zones::mark_simultaneous_departure_records(
-            state,
-            &departure_record_indices,
-            &departed,
-        );
-    };
-    if let PendingSacrificeCostCompletion::FinalizeSpell {
-        batch: Some(batch), ..
-    } = &completion
-    {
-        for payment in &batch.payments {
-            stamp_payment(
-                state,
-                &mut deferred_cost_events,
-                &mut events[current_start..],
-                &chosen[payment.clone()],
-            );
-        }
-    } else {
-        stamp_payment(
-            state,
-            &mut deferred_cost_events,
-            &mut events[current_start..],
-            chosen,
-        );
-    }
+    // Payments consult and deliver individually. Trigger collection sees the
+    // completed cost, so preserve the shared look-back group across payments.
+    let departed = crate::game::zones::departed_subset(state, chosen);
+    crate::game::zones::mark_simultaneous_departures(&mut deferred_cost_events, &departed);
+    crate::game::zones::mark_simultaneous_departures(&mut events[current_start..], &departed);
+    crate::game::zones::mark_simultaneous_departure_records(
+        state,
+        &departure_record_indices,
+        &departed,
+    );
     let current_end = events.len();
 
     // Cost-trigger collection must see the fully stamped, cross-action group

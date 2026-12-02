@@ -379,6 +379,8 @@ const LEYLINE_OF_THE_VOID: &str =
 If a card would be put into an opponent's graveyard from anywhere, exile it instead.";
 const A_LITTLE_CHAT: &str = "Casualty 1 (As you cast this spell, you may sacrifice a creature with power 1 or greater. When you do, copy this spell.)
 Look at the top two cards of your library. Put one of them into your hand and the other on the bottom of your library.";
+const ZULAPORT_CUTTHROAT: &str =
+    "Whenever this creature or another creature you control dies, each opponent loses 1 life and you gain 1 life.";
 
 fn plumb_with_mana(scenario: &mut GameScenario) -> ObjectId {
     scenario.at_phase(Phase::PreCombatMain);
@@ -874,6 +876,189 @@ fn prepare_import(
     serde_json::from_value::<PersistedGameState>(saved)
         .expect("save decodes before checked restore")
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+}
+
+/// CR 603.10a: Cutthroat sees Silverquill's death before it dies paying
+/// the second Casualty cost.
+#[test]
+fn cutthroat_observes_both_casualty_payments() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "A Little Chat", true, A_LITTLE_CHAT)
+        .from_oracle_text_with_keywords(&["Casualty"], A_LITTLE_CHAT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        })
+        .id();
+    let silverquill = scenario
+        .add_creature_from_oracle(P0, "Silverquill, the Disputant", 4, 4, SILVERQUILL)
+        .id();
+    let cutthroat = scenario
+        .add_creature_from_oracle(P0, "Zulaport Cutthroat", 1, 1, ZULAPORT_CUTTHROAT)
+        .id();
+    let mut runner = scenario.build();
+    let (own_life, opponent_life) = (runner.life(P0), runner.life(P1));
+
+    cast(&mut runner, spell);
+    for (eligible, selected) in [
+        (&[silverquill, cutthroat][..], silverquill),
+        (&[cutthroat][..], cutthroat),
+    ] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice {
+                player: P0,
+                origin: AdditionalCostOrigin::Casualty,
+                ..
+            }
+        ));
+        elect_optional_cost(&mut runner);
+        pay_sacrifice(&mut runner, eligible, 1, 1, &[selected]);
+    }
+    for id in [silverquill, cutthroat] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+
+    let WaitingFor::OrderTriggers {
+        player: P0,
+        triggers,
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected to order the death and Casualty triggers");
+    };
+    let count = triggers.len();
+    // Resolve the drain triggers while A Little Chat and its copy trigger wait.
+    let mut order: Vec<_> = (0..count).collect();
+    order.sort_by_key(|&index| triggers[index].source_id == cutthroat);
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("put Cutthroat's triggers on top");
+    assert_cast_with_triggers(&runner, spell, count);
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|entry| entry.source_id == cutthroat)
+            .count(),
+        2
+    );
+    for _ in 0..2 {
+        assert_eq!(runner.state().stack.back().unwrap().source_id, cutthroat);
+        resolve_one(&mut runner);
+    }
+    assert_eq!(runner.life(P0), own_life + 2);
+    assert_eq!(runner.life(P1), opponent_life - 2);
+    assert_cast_with_triggers(&runner, spell, count - 2);
+}
+
+/// CR 603.10a: Restore the look-back group for the two creatures sacrificed
+/// to Torgaar, including Cutthroat's view of the other creature's death.
+#[test]
+fn legacy_unkeyed_torgaar_payment_preserves_both_cutthroat_triggers() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_creature_to_hand_from_oracle(P0, "Torgaar, Famine Incarnate", 7, 6, TORGAAR)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 6,
+        })
+        .id();
+    let swamps: Vec<_> = (0..8)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Black))
+        .collect();
+    let cutthroat = scenario
+        .add_creature_from_oracle(P0, "Zulaport Cutthroat", 1, 1, ZULAPORT_CUTTHROAT)
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let chosen = [cutthroat, bears];
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("declare Torgaar");
+    elect_optional_cost(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue {
+            player: P0,
+            min: 0,
+            max: 2,
+            ..
+        }
+    ));
+    runner
+        .act(GameAction::ChooseX { value: 2 })
+        .expect("choose to sacrifice two creatures");
+    pay_sacrifice(&mut runner, &chosen, 2, 2, &chosen);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+
+    let mut saved =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let entries = saved["state"]["pending_cast"]["deferred_sacrificed_permanents"]
+        .as_array_mut()
+        .expect("the pending cast retains deferred selections");
+    assert_eq!(entries.len(), 2);
+    for (entry, id) in entries.iter_mut().zip(chosen) {
+        assert_eq!(entry["object_id"], serde_json::to_value(id).unwrap());
+        // v0.139.0 stored Selected entries without payment keys.
+        *entry = serde_json::json!({
+            "type": "Selected",
+            "object_id": entry["object_id"],
+            "filter": entry["filter"],
+        });
+    }
+    let restored = prepare_import(saved)
+        .unwrap()
+        .finalize_after_rehydration(|_| Ok(()))
+        .unwrap();
+    let mut runner = GameRunner::from_state(restored);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    for id in chosen {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+    }
+    let (own_life, opponent_life) = (runner.life(P0), runner.life(P1));
+    for swamp in swamps.into_iter().take(4) {
+        let (_, _, grouped) = legal_actions_full(runner.state());
+        let tap = grouped[&swamp]
+            .iter()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("the restored mana prompt offers the untapped Swamp");
+        runner.act(tap.clone()).expect("tap Swamp");
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("commit Torgaar's payment");
+    if matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+        order_triggers(&mut runner, 2);
+    }
+    for id in chosen {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+    assert_cast_with_triggers(&runner, spell, 2);
+    for _ in 0..2 {
+        assert_eq!(runner.state().stack.back().unwrap().source_id, cutthroat);
+        resolve_one(&mut runner);
+    }
+    assert_eq!(runner.life(P0), own_life + 2);
+    assert_eq!(runner.life(P1), opponent_life - 2);
+    assert_cast(&runner, spell);
 }
 
 /// CR 702.153b + CR 614.4: The first Casualty payment removes Rest in Peace
