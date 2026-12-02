@@ -8,7 +8,7 @@ import { useAppNotificationStore } from "../../stores/appToastStore";
 import type { ParsedDeck, DeckEntry, FinishIntent } from "../../services/deckParser";
 import type { DeckCardTarget } from "./deckGrouping";
 import { resolveCommander } from "../../services/commanderResolution";
-import { addOneCopy, countDeckEntriesByName, deckEntryKey, deckEntryPrintingKey, deduplicateEntries, expandParsedDeck, removeOneCopy, repairParsedDeck } from "../../services/deckParser";
+import { addOneCopy, countDeckEntriesByName, deckEntryKey, deckEntryPrintingKey, deduplicateEntries, expandParsedDeck, parsedDeckHasCards, removeOneCopy, repairParsedDeck } from "../../services/deckParser";
 import { evaluateDeckCompatibility, type DeckCompatibilityResult } from "../../services/deckCompatibility";
 import {
   STORAGE_KEY_PREFIX,
@@ -240,34 +240,8 @@ export function useDeckBuilder({
   // This editor offers only the commander family's dedicated companion slot.
   const offersDedicatedCompanion = formatMetadata(format)?.companion_slot.type === "CommanderFamily";
 
-  // Stable key for deck contents to debounce compatibility evaluation
-  const deckKey = useMemo(
-    () => [
-      ...deck.main.map((e) => `${e.count}x${e.name}`),
-      "//",
-      ...deck.sideboard.map((e) => `${e.count}x${e.name}`),
-      "//",
-      ...(deck.planar_deck ?? []),
-      "//",
-      ...(deck.scheme_deck ?? []),
-      "//",
-      ...(deck.signature_spell ?? []),
-      "//",
-      deck.companion ?? "",
-      "//",
-      ...commanders,
-    ].join("|"),
-    [deck, commanders],
-  );
-
   useEffect(() => {
-    if (
-      currentDeck.main.length === 0
-      && currentDeck.sideboard.length === 0
-      && (currentDeck.planar_deck?.length ?? 0) === 0
-      && (currentDeck.scheme_deck?.length ?? 0) === 0
-      && (currentDeck.commander?.length ?? 0) === 0
-    ) {
+    if (!parsedDeckHasCards(currentDeck)) {
       setCompatibilityAnswer(null);
       return;
     }
@@ -280,7 +254,7 @@ export function useDeckBuilder({
       });
     }, 300);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [currentDeck, deckKey, format]);
+  }, [currentDeck, format]);
 
   useEffect(() => {
     let cancelled = false;

@@ -3456,6 +3456,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await flushPromises(20);
 
     expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith({
+      attraction_deck: [],
+      contraption_deck: [],
+      sticker_sheets: [],
       main_deck: ["Plains"],
       sideboard: [],
       commander: ["Legal Commander"],
@@ -3506,6 +3509,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     // The gate — NOT the shared UI-hint function — is what ran.
     expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith({
+      attraction_deck: [],
+      contraption_deck: [],
+      sticker_sheets: [],
       main_deck: ["Plains"],
       sideboard: [],
       commander: ["Legal Commander"],
@@ -3887,11 +3893,6 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
    * `commander_draft_partner_grant` never runs and the verdict here is
    * whatever the mock was told to return.
    *
-   * `objectContaining` on this NEW case only — the exact `toHaveBeenCalledWith`
-   * rows above stay exact. Their `makeHost` deck has no `draft_set_codes`, and
-   * `toHaveBeenCalledWith` compares with `toEqual` semantics, which ignores an
-   * `undefined` key; they would go red only if the host normalised the absent
-   * value to `null` or `[]`, which the passthrough deliberately does not do.
    */
   it("sends the host's draft set codes on the guest deck gate request", async () => {
     mockEvaluateDeckFormatGate.mockResolvedValueOnce({ compatible: true, reasons: [] });
@@ -3917,6 +3918,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           main_deck: ["Plains"],
           sideboard: [],
           commander: ["Mono Red Legend", "Mono Blue Legend"],
+          attraction_deck: ["Clown Extruder"],
+          contraption_deck: ["Arms Depot"],
+          sticker_sheets: ["Playable Delusionary Hydra"],
           companion: [],
           signature_spell: [],
         },
@@ -3924,13 +3928,19 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
     await flushPromises(20);
 
-    expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        commander: ["Mono Red Legend", "Mono Blue Legend"],
-        selected_format: "CommanderDraft",
-        draft_set_codes: ["CMM"],
-      }),
-    );
+    expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith({
+      main_deck: ["Plains"],
+      sideboard: [],
+      commander: ["Mono Red Legend", "Mono Blue Legend"],
+      companion: [],
+      signature_spell: [],
+      attraction_deck: ["Clown Extruder"],
+      contraption_deck: ["Arms Depot"],
+      sticker_sheets: ["Playable Delusionary Hydra"],
+      selected_format: "CommanderDraft",
+      draft_set_codes: ["CMM"],
+      min_deck_size: 60,
+    });
     // Reach guard: the guest survived the gate, so the assertion above read a
     // real request rather than one built on a path that then kicked.
     expect(guest.open).toBe(true);
@@ -3959,6 +3969,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await flushPromises(20);
 
     expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith({
+      attraction_deck: [],
+      contraption_deck: [],
+      sticker_sheets: [],
       main_deck: ["Plains"],
       sideboard: [],
       commander: [],

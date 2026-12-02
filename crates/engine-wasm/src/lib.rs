@@ -33,7 +33,9 @@ use engine::game::takeback::{
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
-use engine::game::deck_validation::{draft_set_concessions_for, evaluate_deck_format_gate};
+use engine::game::deck_validation::{
+    draft_set_concessions_for, evaluate_deck_format_gate, validate_player_deck_for_format,
+};
 use engine::game::visibility::HandDisclosure;
 use engine::game::CardDbRehydrationFinalization;
 use engine::game::{
@@ -43,10 +45,9 @@ use engine::game::{
     is_card_commander_eligible_for_format as engine_is_card_commander_eligible_for_format,
     is_commander_eligible, load_and_hydrate_decks, max_deck_copies,
     rehydrate_game_from_card_db_with_finalization, resolve_deck_list,
-    signature_spell_selection_policy, start_game, start_game_with_starting_player,
-    validate_name_deck_for_format_full, BracketEstimate, BracketEstimateRequest,
-    CommanderDeckComposition, CommanderInferenceRow, DeckCompatibilityRequest, DeckList,
-    PlayerDeckList, ReplayPlayer,
+    signature_spell_selection_policy, start_game, start_game_with_starting_player, BracketEstimate,
+    BracketEstimateRequest, CommanderDeckComposition, CommanderInferenceRow,
+    DeckCompatibilityRequest, DeckList, PlayerDeckList, ReplayPlayer,
 };
 use engine::types::actions::{DebugAction, DebugCardCreationKind};
 use engine::types::card_printing::{
@@ -2614,15 +2615,9 @@ fn validate_deck_list_seats(
         if horde_seats.contains(&PlayerId(seat_idx as u8)) {
             continue;
         }
-        if let Err(reasons) = validate_name_deck_for_format_full(
+        if let Err(reasons) = validate_player_deck_for_format(
             db,
-            &deck.main_deck,
-            &deck.sideboard,
-            &deck.commander,
-            &deck.companion,
-            &deck.planar_deck,
-            &deck.scheme_deck,
-            &deck.signature_spell,
+            deck.clone(),
             &deck_list.draft_set_codes,
             format_config,
             match_type,
@@ -14014,6 +14009,23 @@ mod deck_list_seat_validation_tests {
             ),
             None,
             "CR 903.13f(3): every seat validates under the same grant"
+        );
+    }
+
+    #[test]
+    fn supplementary_gate_labels_the_registered_seat() {
+        let db = test_db();
+        let mut seats = three_seat_list(&["CMM"]);
+        seats.player.sticker_sheets = vec!["Notorious Sliver War".into()];
+        seats.ai_decks[0].sticker_sheets = vec!["Playable Delusionary Hydra".into(); 3];
+        let rules = FormatConfig::commander_draft();
+        assert_eq!(validate_deck_list_seats(&db, &seats, &rules, None, 4), None);
+        seats.ai_decks[0].sticker_sheets[1] = "Unknown sheet".into();
+        assert_eq!(
+            validate_deck_list_seats(&db, &seats, &rules, None, 4),
+            Some(vec![
+                "AI player 2 deck: Sticker sheets: unknown sheet Unknown sheet".into()
+            ])
         );
     }
 

@@ -60,11 +60,11 @@ fn sticker_sheets() -> &'static [StickerSheetSpec] {
     })
 }
 
-fn canonical_sheet_name(name: &str) -> Option<String> {
+pub(crate) fn canonical_sheet_name(name: &str) -> Option<&'static str> {
     sticker_sheets()
         .iter()
         .find(|sheet| sheet.name.eq_ignore_ascii_case(name))
-        .map(|sheet| sheet.name.clone())
+        .map(|sheet| sheet.name.as_str())
 }
 
 pub fn normalize_selected_sheets(names: &[String]) -> Vec<String> {
@@ -74,9 +74,8 @@ pub fn normalize_selected_sheets(names: &[String]) -> Vec<String> {
         let Some(canonical) = canonical_sheet_name(name) else {
             continue;
         };
-        let lower = canonical.to_ascii_lowercase();
-        if seen.insert(lower) {
-            normalized.push(canonical);
+        if seen.insert(canonical) {
+            normalized.push(canonical.to_owned());
         }
     }
     normalized.truncate(3);

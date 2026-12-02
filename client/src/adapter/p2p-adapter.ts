@@ -3158,6 +3158,9 @@ export class P2PHostAdapter implements EngineAdapter {
         // page, doubling host footprint past iOS Safari's per-tab memory
         // ceiling and silently OOM-reloading the host tab.
         const result = await this.wasm.evaluateDeckFormatGate({
+          attraction_deck: deck.attraction_deck ?? [],
+          contraption_deck: deck.contraption_deck ?? [],
+          sticker_sheets: deck.sticker_sheets ?? [],
           main_deck: deck.main_deck,
           sideboard: deck.sideboard,
           commander: deck.commander ?? [],

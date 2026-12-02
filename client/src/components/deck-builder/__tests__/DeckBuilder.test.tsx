@@ -984,6 +984,39 @@ describe("DeckBuilder", () => {
 
     afterEach(() => vi.mocked(engineRuntime.searchCards).mockRestore());
 
+    it("validates a sheet-only edit, ignores a late verdict and saves the partial registration", async () => {
+      const user = userEvent.setup();
+      const name = "Sheet-only eligibility";
+      localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({ main: [], sideboard: [] }));
+      const verdict = (reason: string) => ({
+        selected_format_compatible: false, selected_format_reasons: [reason],
+        color_distribution: [], color_identity: [], unknown_cards: [],
+        standard: { compatible: false, reasons: [] }, commander: { compatible: false, reasons: [] }, bo3_ready: false,
+      });
+      let finish!: (value: ReturnType<typeof verdict>) => void;
+      const first = new Promise<ReturnType<typeof verdict>>((resolve) => { finish = resolve; });
+      const check = vi.spyOn(getSharedAdapter(), "checkDeckCompatibility")
+        .mockReturnValueOnce(first).mockResolvedValue(verdict("Latest sheet verdict"));
+      try {
+        render(builder(name));
+        await open(user, name);
+        await user.selectOptions(section(), "sticker_sheets");
+        await choose(user, "Playable Delusionary Hydra");
+        await waitFor(() => expect(check).toHaveBeenCalledWith(expect.objectContaining({
+          main_deck: [], sticker_sheets: ["Playable Delusionary Hydra"], selected_format: "Standard",
+        })));
+        await choose(user, "Notorious Sliver War");
+        expect(await screen.findByText("Latest sheet verdict")).toBeInTheDocument();
+        await act(async () => { finish(verdict("Obsolete sheet verdict")); await first; });
+        expect(screen.getByText("Latest sheet verdict")).toBeInTheDocument();
+        expect(screen.queryByText("Obsolete sheet verdict")).not.toBeInTheDocument();
+        await save(user);
+        await waitFor(() => expect(stored(name).sticker_sheets).toEqual(["Playable Delusionary Hydra", "Notorious Sliver War"]));
+      } finally {
+        check.mockRestore();
+      }
+    });
+
     it("edits all three sections in Standard, guards the dirty draft, saves and reopens four sheets", async () => {
       const user = userEvent.setup();
       seed("Standard deck");
