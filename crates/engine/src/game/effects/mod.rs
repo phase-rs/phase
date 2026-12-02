@@ -4044,7 +4044,6 @@ fn drive_spell_copy_batch(
     if game_has_ended(state) {
         return ResolutionProgress::Complete;
     }
-    pending.recover_staged_spell_copy_sources();
     while pending.next_iteration < pending.total_iterations {
         let iteration = pending.next_iteration;
         let spell = pending.tracked_members[iteration];

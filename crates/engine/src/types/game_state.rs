@@ -4662,30 +4662,12 @@ pub struct PendingRepeatIteration {
     pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
 }
 
-impl PendingRepeatIteration {
-    // Older saves carried source snapshots on the provisional copies.
-    pub(crate) fn recover_staged_spell_copy_sources(&mut self) {
-        for copy in self.staged_copies.iter_mut().flatten() {
-            if let Some(snapshot) = copy.source_snapshot.take() {
-                DepartedStackSpell::insert_source_if_absent(
-                    &mut self.spell_copy_sources,
-                    snapshot.entry.id,
-                    || *snapshot,
-                );
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StagedSpellCopy {
     pub(crate) entry: StackEntry,
     pub(crate) object: Option<Box<GameObject>>,
     pub(crate) original_id: ObjectId,
     pub(crate) copied_trigger_firing: Option<TriggerFiring>,
-    /// Legacy save field for the original spell choices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) source_snapshot: Option<Box<DepartedStackSpell>>,
 }
 
 /// CR 705.2: The controller-relevant result of the most recent coin flip
@@ -22538,10 +22520,6 @@ impl GameState {
                         .object
                         .as_ref()
                         .is_some_and(|object| object.id != copy_id)
-                    || copy
-                        .source_snapshot
-                        .as_ref()
-                        .is_some_and(|snapshot| !snapshot.matches_stack_spell(copy.original_id))
                 {
                     return Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id });
                 }

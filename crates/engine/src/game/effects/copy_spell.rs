@@ -327,7 +327,6 @@ fn prepare_from_source(
         entry,
         object,
         original_id: top_entry.entry.id,
-        source_snapshot: None,
         copied_trigger_firing: state
             .stack_trigger_firings
             .get(&top_entry.entry.id)

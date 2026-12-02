@@ -464,7 +464,6 @@ pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
     let Some(frame) = state.active_repeat_for_mut() else {
         return false;
     };
-    frame.recover_staged_spell_copy_sources();
     let Some(copies) = frame.staged_copies.as_mut() else {
         return false;
     };
