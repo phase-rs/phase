@@ -5066,7 +5066,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
 
     // The arena still mirrors these slots here. A later fold can consume a
     // slot, so bind its finished operands before folding the instruction line.
-    for (index, def) in defs.iter_mut().enumerate() {
+    for index in 0..defs.len() {
+        let (earlier, current) = defs.split_at_mut(index);
+        let def = &mut current[0];
         if matches!(def.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
             let contextual_set = env
                 .arena
@@ -5076,7 +5078,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     def.reads_return_result.is_none() && contextual_delayed_clauses.contains(id)
                 })
                 .map(|_| crate::types::identifiers::TrackedSetId(0));
-            def.effect.refresh_delayed_creation_demand(contextual_set);
+            let preceding = earlier.last().filter(|_| def.reads_return_result.is_none());
+            def.effect.refresh_delayed_creation_demand_after(
+                contextual_set,
+                preceding.map(|def| def.effect.as_ref()),
+            );
         }
     }
 

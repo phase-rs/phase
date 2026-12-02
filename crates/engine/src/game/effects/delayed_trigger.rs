@@ -907,6 +907,20 @@ pub fn resolve(
     } else {
         None
     };
+    if uses_tracked_set && ability.reads_return_result.is_none() {
+        // Only this first instruction can name the creating mill. Each attack
+        // still supplies its own subject when the delayed ability fires.
+        delayed_ability
+            .effect
+            .for_each_quantity_expr_mut(&mut |expr| {
+                snapshot_quantity_leaves(expr, &|qty| {
+                    let (filter, cause) = qty.mill_graveyard_count()?;
+                    Some(crate::game::quantity::creating_mill_graveyard_count(
+                        state, ability, filter, cause,
+                    ))
+                });
+            });
+    }
     snapshot_parent_dependent_quantities_in_ability_chain(
         &mut delayed_ability,
         state,
@@ -2067,11 +2081,18 @@ fn snapshot_quantity_expr(
     ability: &ResolvedAbility,
     first_instruction_amount: Option<i32>,
 ) {
+    snapshot_quantity_leaves(expr, &|qty| {
+        snapshot_quantity_ref(qty, state, ability, first_instruction_amount)
+    });
+}
+
+fn snapshot_quantity_leaves(
+    expr: &mut QuantityExpr,
+    snapshot: &dyn Fn(&QuantityRef) -> Option<i32>,
+) {
     match expr {
         QuantityExpr::Ref { qty } => {
-            if let Some(value) =
-                snapshot_quantity_ref(qty, state, ability, first_instruction_amount)
-            {
+            if let Some(value) = snapshot(qty) {
                 *expr = QuantityExpr::Fixed { value };
             }
         }
@@ -2079,22 +2100,22 @@ fn snapshot_quantity_expr(
         | QuantityExpr::ClampMin { inner, .. }
         | QuantityExpr::Multiply { inner, .. }
         | QuantityExpr::DivideRounded { inner, .. } => {
-            snapshot_quantity_expr(inner, state, ability, first_instruction_amount);
+            snapshot_quantity_leaves(inner, snapshot);
         }
         QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
             for e in exprs.iter_mut() {
-                snapshot_quantity_expr(e, state, ability, first_instruction_amount);
+                snapshot_quantity_leaves(e, snapshot);
             }
         }
         QuantityExpr::Difference { left, right } => {
-            snapshot_quantity_expr(left, state, ability, first_instruction_amount);
-            snapshot_quantity_expr(right, state, ability, first_instruction_amount);
+            snapshot_quantity_leaves(left, snapshot);
+            snapshot_quantity_leaves(right, snapshot);
         }
         QuantityExpr::UpTo { max } => {
-            snapshot_quantity_expr(max, state, ability, first_instruction_amount);
+            snapshot_quantity_leaves(max, snapshot);
         }
         QuantityExpr::Power { exponent, .. } => {
-            snapshot_quantity_expr(exponent, state, ability, first_instruction_amount);
+            snapshot_quantity_leaves(exponent, snapshot);
         }
         QuantityExpr::Fixed { .. } => {}
     }

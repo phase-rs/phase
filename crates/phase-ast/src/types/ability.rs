@@ -33291,7 +33291,7 @@ impl Effect {
         contextual_set: Option<TrackedSetId>,
     ) -> Self {
         let uses_tracked_set =
-            Self::delayed_reads_creating_set(&condition, &effect, contextual_set);
+            Self::delayed_reads_creating_set(&condition, &effect, contextual_set, None);
         Self::CreateDelayedTrigger {
             condition,
             effect: Box::new(effect),
@@ -33300,13 +33300,24 @@ impl Effect {
     }
 
     pub fn refresh_delayed_creation_demand(&mut self, contextual_set: Option<TrackedSetId>) {
+        self.refresh_delayed_creation_demand_after(contextual_set, None);
+    }
+
+    /// A delayed body's first instruction can count the cards a preceding mill
+    /// put in the graveyard, independently of the future event's subject.
+    pub fn refresh_delayed_creation_demand_after(
+        &mut self,
+        contextual_set: Option<TrackedSetId>,
+        preceding: Option<&Effect>,
+    ) {
         if let Self::CreateDelayedTrigger {
             condition,
             effect,
             uses_tracked_set,
         } = self
         {
-            *uses_tracked_set = Self::delayed_reads_creating_set(condition, effect, contextual_set);
+            *uses_tracked_set =
+                Self::delayed_reads_creating_set(condition, effect, contextual_set, preceding);
         }
     }
 
@@ -33314,6 +33325,7 @@ impl Effect {
         condition: &DelayedTriggerCondition,
         body: &AbilityDefinition,
         contextual_set: Option<TrackedSetId>,
+        preceding: Option<&Effect>,
     ) -> bool {
         let contextual = contextual_set == Some(TrackedSetId(0));
         let subject = match condition {
@@ -33330,7 +33342,15 @@ impl Effect {
             | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter),
             _ => None,
         };
-        subject.is_some_and(|filter| filter.delayed_set_operand(contextual))
+        let mut counts_creating_mill = false;
+        if matches!(preceding, Some(Self::Mill { .. })) {
+            body.effect.for_each_quantity_expr(&mut |expr| {
+                counts_creating_mill |=
+                    expr.any_ref(&mut |qty| qty.mill_graveyard_count().is_some());
+            });
+        }
+        counts_creating_mill
+            || subject.is_some_and(|filter| filter.delayed_set_operand(contextual))
             || body.delayed_body_reads_creating_set(contextual)
     }
 
@@ -33392,6 +33412,20 @@ impl Effect {
                     ..
                 }
         )
+    }
+}
+
+impl QuantityRef {
+    /// The member filter and optional producer cause of a destination-named mill count.
+    pub fn mill_graveyard_count(&self) -> Option<(&TargetFilter, Option<ThisWayCause>)> {
+        match self {
+            Self::FilteredTrackedSetSize {
+                filter,
+                caused_by: cause @ (None | Some(ThisWayCause::Milled)),
+                destination: Some(Zone::Graveyard),
+            } => Some((filter, *cause)),
+            _ => None,
+        }
     }
 }
 

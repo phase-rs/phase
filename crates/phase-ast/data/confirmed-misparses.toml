@@ -2038,7 +2038,6 @@ face = [
   { key = "solitary sanctuary", class = "dropped_qualifier", clauses = ["Whenever you tap an untapped creature an opponent controls, put a +1/+1 counter on target creature you control."] },
   { key = "soltari guerrillas", class = "wrong_duration", clauses = ["{0}: The next time this creature would deal combat damage to an opponent this turn, it deals that damage to target creature instead."] },
   { key = "sonar strike", class = "target_wrong", clauses = ["Sonar Strike deals 4 damage to target attacking, blocking, or tapped creature."] },
-  { key = "song of blood", class = "dropped_qualifier", clauses = ["Whenever a creature attacks this turn, it gets +1/+0 until end of turn for each creature card put into your graveyard this way."] },
   { key = "song of seasons", class = "wrong_object", clauses = ["Put one of them onto the battlefield and put one of them into your graveyard."] },
   { key = "sonic shrieker", class = "condition_wrong", clauses = ["If a player is dealt damage this way, they discard a card."] },
   { key = "soovril, patient antiquarian", class = "dropped_qualifier", clauses = ["{T}: Put two time counters on target nonland card in exile that was put there from your graveyard this turn."] },
