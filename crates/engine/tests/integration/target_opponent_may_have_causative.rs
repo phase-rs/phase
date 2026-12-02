@@ -46,7 +46,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -1226,13 +1226,6 @@ fn braids_frightful_return_iii_swamp_only_opponent_gets_no_prompt() {
 
 // ── Rakdos, Patron of Chaos ───────────────────────────────────────────────
 
-/// The printed Oracle text, verified against `data/card-data.json`
-/// (`"rakdos, patron of chaos"`): a {4}{B}{R} 6/6 Legendary Creature — Demon
-/// with flying and trample. `add_creature_from_oracle` carries only name and
-/// P/T, so the builder stages the printed subtypes and cost (and the
-/// multi-keyword line's hints) before parsing the text.
-const RAKDOS_PATRON_OF_CHAOS_ORACLE: &str = "Flying, trample\nAt the beginning of your end step, target opponent may sacrifice two nonland, nontoken permanents of their choice. If they don't, you draw two cards.";
-
 struct RakdosBoard {
     runner: GameRunner,
     bears: Vec<ObjectId>,
@@ -1245,14 +1238,7 @@ struct RakdosBoard {
 fn rakdos_board(db: &CardDatabase, p1_permanents: usize) -> RakdosBoard {
     let mut scenario = two_players();
     scenario.at_phase(Phase::PostCombatMain);
-    scenario
-        .add_creature(P0, "Rakdos, Patron of Chaos", 6, 6)
-        .with_subtypes(vec!["Demon"])
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Black, ManaCostShard::Red],
-            generic: 4,
-        })
-        .from_oracle_text_with_keywords(&["Flying", "Trample"], RAKDOS_PATRON_OF_CHAOS_ORACLE);
+    scenario.add_real_card(P0, "Rakdos, Patron of Chaos", Zone::Battlefield, db);
     let bears: Vec<ObjectId> = (0..p1_permanents)
         .map(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db))
         .collect();
@@ -1390,14 +1376,7 @@ fn rakdos_end_step_stale_acceptance_after_a_concession_sacrifices_nothing_and_dr
     // Postcombat main: Rakdos is an eligible attacker, so a precombat-main
     // start would halt at the declare-attackers step (CR 508.1).
     scenario.at_phase(Phase::PostCombatMain);
-    scenario
-        .add_creature(P0, "Rakdos, Patron of Chaos", 6, 6)
-        .with_subtypes(vec!["Demon"])
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Black, ManaCostShard::Red],
-            generic: 4,
-        })
-        .from_oracle_text_with_keywords(&["Flying", "Trample"], RAKDOS_PATRON_OF_CHAOS_ORACLE);
+    scenario.add_real_card(P0, "Rakdos, Patron of Chaos", Zone::Battlefield, db);
     let bear_a = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     let bear_b = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     let mut runner = scenario.build();
