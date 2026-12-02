@@ -744,7 +744,7 @@ pub(in crate::game) fn reconcile_copy_target_walk_after_departure(
         return Err(invalid_walk("Copy announcement changed during departure"));
     }
     let mut ability = original.clone();
-    let step = if keyed {
+    let recovered_step = if keyed {
         let recovered = if let Some(receipt) = walk.announcement_repair.as_deref() {
             replay_copy_receipt(state, original, receipt)
         } else if let Some(capture) = capture {
@@ -760,25 +760,20 @@ pub(in crate::game) fn reconcile_copy_target_walk_after_departure(
         } else {
             return Err(invalid_walk("Copy announcement changed during departure"));
         };
-        match recovered
+        recovered
             .and_then(|recovered| refresh_checked_announcers(state, &mut ability, recovered))
-        {
-            Ok(announcement) => announcing_step(state, &walk, &ability, announcement),
-            Err(error) if no_copy_announcement(state, &ability, &error) => {
-                return Ok(Some(CopyDepartureStep::Abandon(walk)));
-            }
-            Err(error) => return Err(error),
-        }
+            .map(|announcement| announcing_step(state, &walk, &ability, announcement))
     } else {
         let picks = replay_decided_picks(state, &walk, &picks);
-        reelect_dense_announcers(state, &mut ability, picks.len())?;
-        match dense_announcing_step(state, &walk, &ability, picks) {
-            Ok(step) => step,
-            Err(error) if no_copy_announcement(state, &ability, &error) => {
-                return Ok(Some(CopyDepartureStep::Abandon(walk)));
-            }
-            Err(error) => return Err(error),
+        reelect_dense_announcers(state, &mut ability, picks.len())
+            .and_then(|_| dense_announcing_step(state, &walk, &ability, picks))
+    };
+    let step = match recovered_step {
+        Ok(step) => step,
+        Err(error) if no_copy_announcement(state, &ability, &error) => {
+            return Ok(Some(CopyDepartureStep::Abandon(walk)));
         }
+        Err(error) => return Err(error),
     };
     install_copy_ability(state, walk.copy_id, ability)?;
     Ok(Some(CopyDepartureStep::Advance(walk, step)))

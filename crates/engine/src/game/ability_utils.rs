@@ -10959,7 +10959,9 @@ fn build_target_selection_progress_with_specs(
     }
 
     // CR 115.10a: the player's seat is a binder for the following object
-    // slot, not a target. Auto-fill the binder, not the object choice.
+    // slot, not a target. Auto-fill it only when targeting starts at a
+    // fanout root; a fanout under another instruction still publishes its
+    // binder step.
     //
     // CR 115.6: `!slot.optional` — declining an optional slot is a real choice the
     // controller owns ("may allow zero targets to be chosen"), so an optional slot
@@ -10981,7 +10983,9 @@ fn build_target_selection_progress_with_specs(
             // the array literal and make the `push` below E0382. `from_ref`
             // borrows instead, and allocates nothing.
             let pinned = TargetRef::Player(*seat);
-            if current_legal_targets == std::slice::from_ref(&pinned) {
+            if current_legal_targets == std::slice::from_ref(&pinned)
+                && per_player_target_fanout_population(ability).is_some()
+            {
                 let mut bound_slots = selected_slots;
                 bound_slots.push(Some(pinned));
                 return build_target_selection_progress_with_specs(
