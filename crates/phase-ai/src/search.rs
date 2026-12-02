@@ -15270,6 +15270,7 @@ mod tests {
             picks: Some(Vec::new()),
             can_keep_rest: true,
             announcer_election: None,
+            announcement_repair: None,
         };
 
         let action = fallback_action_default(&state).expect("fallback returns an action");
@@ -15301,6 +15302,7 @@ mod tests {
             picks: Some(Vec::new()),
             can_keep_rest: false,
             announcer_election: None,
+            announcement_repair: None,
         };
 
         let action = fallback_action_default(&state).expect("fallback returns an action");
@@ -15334,6 +15336,7 @@ mod tests {
             picks: Some(Vec::new()),
             can_keep_rest: false,
             announcer_election: None,
+            announcement_repair: None,
         };
 
         let action = fallback_action_default(&state).expect("fallback returns an action");

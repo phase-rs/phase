@@ -11652,17 +11652,26 @@ pub(crate) fn advance_copy_walk(
     picks: Vec<crate::game::retarget_completion::RetargetPick>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    match effects::copy_choice::walk_step(state, walk, picks)? {
-        Some(effects::copy_choice::CopyWalkStep::Prompt(prompt)) => {
+    let step = effects::copy_choice::walk_step(state, walk, picks)?.ok_or_else(|| {
+        EngineError::InvalidAction("Copy has no retargetable position".to_string())
+    })?;
+    apply_copy_walk_step(state, walk, step, events)
+}
+
+pub(super) fn apply_copy_walk_step(
+    state: &mut GameState,
+    walk: &effects::copy_choice::CopyWalk,
+    step: effects::copy_choice::CopyWalkStep,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EngineError> {
+    match step {
+        effects::copy_choice::CopyWalkStep::Prompt(prompt) => {
             state.waiting_for = *prompt;
             Ok(())
         }
-        Some(effects::copy_choice::CopyWalkStep::Complete(picks)) => {
+        effects::copy_choice::CopyWalkStep::Complete(picks) => {
             finalize_copy_walk(state, walk, picks, events)
         }
-        None => Err(EngineError::InvalidAction(
-            "Copy has no retargetable position".to_string(),
-        )),
     }
 }
 
@@ -18191,8 +18200,9 @@ fn apply_non_priority_pass_action(
                 effects::copy_choice::walk_of(&state.waiting_for).ok_or_else(|| {
                     EngineError::InvalidAction("Copy target walk is not normalized".to_string())
                 })?;
-            effects::copy_choice::elect_announcing_opponent(state, &walk, opponent)?;
-            advance_copy_walk(state, &walk, picks, &mut events)?;
+            let step =
+                effects::copy_choice::elect_announcing_opponent(state, &walk, opponent, picks)?;
+            apply_copy_walk_step(state, &walk, step, &mut events)?;
             state.waiting_for.clone()
         }
         (
@@ -18202,11 +18212,13 @@ fn apply_non_priority_pass_action(
             },
             GameAction::ChooseTarget { target },
         ) => {
-            let (walk, picks) =
+            let (mut walk, picks) =
                 effects::copy_choice::walk_of(&state.waiting_for).ok_or_else(|| {
                     EngineError::InvalidAction("Copy target walk is not normalized".to_string())
                 })?;
-            let picks = effects::copy_choice::advance_walk(state, &walk, &picks, &target)?;
+            let (picks, receipt) =
+                effects::copy_choice::advance_walk(state, &walk, &picks, &target)?;
+            walk.announcement_repair = receipt;
             advance_copy_walk(state, &walk, picks, &mut events)?;
             state.waiting_for.clone()
         }

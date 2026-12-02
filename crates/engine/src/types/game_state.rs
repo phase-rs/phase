@@ -26563,6 +26563,9 @@ pub enum WaitingFor {
         /// every open, advance and restore.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         announcer_election: Option<AnnouncerElection>,
+        /// Checked answers for an interrupted fresh-copy announcement, not retargeting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        announcement_repair: Option<Box<crate::game::ability_utils::KeyedAnnouncingTargetReceipt>>,
     },
     /// CR 510.1c: Attacker with multiple blockers — controller divides damage as they choose.
     /// CR 702.19b/c: Trample requires lethal to each blocker before assigning excess.

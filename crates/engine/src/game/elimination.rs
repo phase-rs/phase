@@ -700,12 +700,13 @@ pub(crate) fn eliminate_players(
         }
     }
     let leaving_set: HashSet<PlayerId> = leaving.iter().map(|&(player, _)| player).collect();
-    let (cast_answers, trigger_answers) = if leaving_set.is_empty() {
-        (None, None)
+    let (cast_answers, trigger_answers, copy_answers) = if leaving_set.is_empty() {
+        (None, None, None)
     } else {
         (
             capture_cast_target_answers(state),
             super::engine::capture_pending_trigger_target_answers(state),
+            super::effects::copy_choice::capture_copy_target_answers(state),
         )
     };
     // CR 104.3: every leaving player loses the game. Emitted inside
@@ -1333,32 +1334,35 @@ pub(crate) fn eliminate_players(
         }
         super::effects::finish_player_scope_reveal_if_complete(state, events);
 
-        // CR 800.4a + CR 800.4g: a copy announcement is reconciled with the
-        // players still in the game: its prefix is replayed on the current
-        // board, and the copy's controller chooses the replacement announcer
-        // (`reconcile_copy_announcement_after_departure`). Runs before the
-        // generic dead-actor repoint below, which would otherwise replace the
-        // walk with unrelated priority. CR 601.2e: when no legal announcement
-        // remains, the copy's cast is illegal; CR 704.5e: the copy ceases to
-        // exist (`abandon_copy_walk`).
-        let announcement =
-            super::effects::copy_choice::walk_of(&state.waiting_for).map(|(walk, _)| walk);
-        let unannounceable =
-            match super::effects::copy_choice::reconcile_copy_announcement_after_departure(state) {
-                Ok(Some((walk, picks))) => {
-                    super::engine::advance_copy_walk(state, &walk, picks, events)
-                        .is_err()
-                        .then_some(walk)
+        // CR 800.4a + CR 800.4g: reconcile the copy's answers before the
+        // generic dead-actor repoint, which cannot settle an announcement.
+        use super::effects::copy_choice::{
+            reconcile_copy_announcement_after_departure, CopyDepartureStep,
+        };
+        let copy_recovery_unproved =
+            match reconcile_copy_announcement_after_departure(state, copy_answers.as_ref()) {
+                Ok(Some(CopyDepartureStep::Advance(walk, step))) => {
+                    if let Err(error) =
+                        super::engine::apply_copy_walk_step(state, &walk, step, events)
+                    {
+                        tracing::error!(%error, "a proved copy announcement failed to advance");
+                        true
+                    } else {
+                        false
+                    }
                 }
-                Ok(None) => None,
-                // The announcement's slots cannot be built on the current board.
-                Err(_) => announcement,
+                Ok(Some(CopyDepartureStep::Abandon(walk))) => {
+                    if let Err(error) = super::engine::abandon_copy_walk(state, &walk, events) {
+                        tracing::error!(%error, "an unannounceable copy was not abandoned");
+                    }
+                    false
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    tracing::error!(%error, "copy announcement recovery could not be proved");
+                    true
+                }
             };
-        if let Some(walk) = unannounceable {
-            if let Err(error) = super::engine::abandon_copy_walk(state, &walk, events) {
-                tracing::error!(%error, "an unannounceable copy was not abandoned");
-            }
-        }
 
         // CR 800.4f + CR 805.6 + CR 118.12: an in-progress collective
         // tap-creatures payment is reconciled with the surviving heroes
@@ -1437,7 +1441,9 @@ pub(crate) fn eliminate_players(
         };
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
-            if !players::is_alive(state, waiting_pid) {
+            let preserve_copy = copy_recovery_unproved
+                && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
+            if !preserve_copy && !players::is_alive(state, waiting_pid) {
                 let next = players::next_player(state, waiting_pid);
                 let owed = match state.waiting_for {
                     // CR 805.10b: the active team's attack is declared by its remaining active

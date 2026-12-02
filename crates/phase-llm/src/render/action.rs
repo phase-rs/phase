@@ -2775,6 +2775,7 @@ mod tests {
             picks: Some(Vec::new()),
             can_keep_rest: true,
             announcer_election: None,
+            announcement_repair: None,
         };
         assert_eq!(
             described(&board, no_target.clone()),

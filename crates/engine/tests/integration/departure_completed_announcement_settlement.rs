@@ -30,14 +30,14 @@ use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, CastingPermission, Effect, EffectKind, TargetRef};
-use engine::types::actions::{CastChoice, GameAction};
+use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastOfferKind, CastPaymentMode, GameState, PendingCast, PersistedGameState,
-    PersistedRestoreError, PersistedRestoreFinalization, StackEntry, StackEntryKind,
-    TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    CastOfferKind, CastPaymentMode, CastingVariant, CopyChoiceMode, CopyTargetSlot, GameState,
+    PendingCast, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
+    StackEntry, StackEntryKind, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
@@ -6336,4 +6336,232 @@ fn r33_cascade_offering_repairs_completed_land_during_resolution() {
     }
     cast.trace.assert_drained(&[cast.wurm], P0);
     cast.resolve_wurm(survivors);
+}
+
+fn r33_copy_election(
+    trace: &R31Trace,
+    copy: ObjectId,
+    candidates: &[PlayerId],
+    index: usize,
+    kind: CoreType,
+) -> Option<usize> {
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        controller: None,
+        copy_id,
+        mode: Some(CopyChoiceMode::Announce),
+        current_slot: 0,
+        picks: Some(picks),
+        target_slots,
+        announcer_election: Some(election),
+        announcement_repair,
+        ..
+    } = &trace.runner.state().waiting_for
+    else {
+        panic!(
+            "expected a copy election, got {:?}",
+            trace.runner.state().waiting_for
+        );
+    };
+    assert_eq!(*copy_id, copy);
+    assert!(picks.is_empty() && target_slots.is_empty());
+    assert_eq!(election.candidates, candidates);
+    assert_eq!((election.choice_index, election.choice_count), (index, 2));
+    assert_eq!(election.target_type, Some(kind));
+    announcement_repair
+        .as_ref()
+        .map(|receipt| receipt.answered_count())
+}
+
+fn r33_copy_target_prompt<'a>(
+    trace: &'a R31Trace,
+    copy: ObjectId,
+    actor: PlayerId,
+    prefix: &[ObjectId],
+) -> &'a CopyTargetSlot {
+    let WaitingFor::CopyRetarget {
+        player,
+        controller,
+        copy_id,
+        mode: Some(CopyChoiceMode::Announce),
+        current_slot,
+        picks: Some(picks),
+        target_slots,
+        announcer_election: None,
+        ..
+    } = &trace.runner.state().waiting_for
+    else {
+        panic!(
+            "expected a copy target, got {:?}",
+            trace.runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        (*copy_id, *player, controller.unwrap_or(*player)),
+        (copy, actor, P0)
+    );
+    assert_eq!(*current_slot, prefix.len());
+    assert!(picks
+        .iter()
+        .cloned()
+        .eq(prefix.iter().map(|id| Some(TargetRef::Object(*id)))));
+    &target_slots[*current_slot]
+}
+
+#[test]
+fn r33_fresh_offering_copy_keeps_completed_land() {
+    for creature_announcer in [P2, P1] {
+        let db = shared_card_db().expect("printed cards");
+        let mut scenario = OfferingAnnouncement::scenario(5);
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+        }
+        let [land_p1, land_p3, land_p4] = [P1, P3, P4]
+            .map(|owner| scenario.add_real_card(owner, "Evolving Wilds", Zone::Battlefield, db));
+        let [bear_p3, bear_p4] =
+            [P3, P4].map(|owner| scenario.add_real_card(owner, VICTIM, Zone::Battlefield, db));
+        let original = scenario.add_real_card(P0, "Volcanic Offering", Zone::Graveyard, db);
+        let mastery = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
+        let mut trace = R31Trace::new(scenario);
+        trace.events = trace
+            .runner
+            .cast(mastery)
+            .alternative_cast(AlternativeCastDecision::Normal)
+            .casting_variant(CastingVariant::Normal)
+            .target_object(original)
+            .commit()
+            .events()
+            .to_vec();
+        trace.assert_cast(mastery, 4, 4);
+        trace.pass(&R31_FIVE_SEATS);
+        trace.assert_resolving(mastery);
+        trace.assert_zone_move(original, Zone::Graveyard, Zone::Exile);
+        assert!(matches!(
+            &trace.runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { player: P0, cards, source_id, .. }
+                if *source_id == mastery && cards.as_slice() == [original]
+        ));
+        let offer = trace.events.len();
+        trace.act(GameAction::SelectCards {
+            cards: vec![original],
+        });
+        let WaitingFor::CopyRetarget { copy_id: copy, .. } = trace.runner.state().waiting_for
+        else {
+            panic!("Mastery did not open the copy announcement");
+        };
+        assert_ne!(copy, original);
+        let opponents = &[P1, P2, P3, P4];
+        for (index, kind, opponent) in [
+            (1, CoreType::Land, P1),
+            (2, CoreType::Creature, creature_announcer),
+        ] {
+            assert_eq!(
+                r33_copy_election(&trace, copy, opponents, index, kind),
+                None
+            );
+            trace.elect(opponent);
+        }
+        let prefix = [land_p1, land_p4];
+        for (slot, (actor, target)) in [P0, P1].into_iter().zip(prefix).enumerate() {
+            let prompt = r33_copy_target_prompt(&trace, copy, actor, &prefix[..slot]);
+            assert!(prompt
+                .legal_alternatives
+                .contains(&TargetRef::Object(target)));
+            trace.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            });
+        }
+        let prompt = r33_copy_target_prompt(&trace, copy, P0, &prefix);
+        assert_eq!(prompt.legal_alternatives.len(), 2);
+        for bear in [bear_p3, bear_p4] {
+            assert!(prompt.legal_alternatives.contains(&TargetRef::Object(bear)));
+        }
+        trace.assert_resolving(mastery);
+        let copy_object = &trace.runner.state().objects[&copy];
+        assert!(copy_object.is_copy && copy_object.cast_occurrence.is_none());
+        assert_eq!(trace.runner.state().stack.back().unwrap().id, copy);
+        trace.assert_unannounced(copy);
+
+        trace.concede(P1);
+        assert!(!trace.runner.state().battlefield.contains(&land_p1));
+        trace.assert_resolving(mastery);
+        if creature_announcer == P1 {
+            assert_eq!(
+                r33_copy_election(&trace, copy, &[P2, P3, P4], 2, CoreType::Creature),
+                Some(1)
+            );
+            trace.runner = save_and_restore(&trace.runner);
+            assert_eq!(
+                r33_copy_election(&trace, copy, &[P2, P3, P4], 2, CoreType::Creature),
+                Some(1)
+            );
+            trace.elect(P2);
+        } else {
+            assert!(r33_copy_target_prompt(&trace, copy, P0, &[])
+                .legal_alternatives
+                .contains(&TargetRef::Object(land_p3)));
+            let mut wrong_mode = trace.runner.state().clone();
+            let WaitingFor::CopyRetarget {
+                mode,
+                announcement_repair: Some(receipt),
+                ..
+            } = &mut wrong_mode.waiting_for
+            else {
+                panic!("reach: the live announcement carries a held answer");
+            };
+            assert_eq!(receipt.answered_count(), 1);
+            *mode = Some(CopyChoiceMode::Retarget);
+            assert!(matches!(
+                restore_announcement_snapshot(wrong_mode),
+                Err(PersistedRestoreError::InvalidCopyTargetWalk(_))
+            ));
+            trace.runner = save_and_restore(&trace.runner);
+        }
+        let picks = [land_p3, land_p4, bear_p3, bear_p4];
+        for (slot, actor) in [(0, P0), (2, P0), (3, P2)] {
+            trace.assert_resolving(mastery);
+            trace.assert_unannounced(copy);
+            assert!(trace.runner.state().objects[&copy]
+                .cast_occurrence
+                .is_none());
+            let target = TargetRef::Object(picks[slot]);
+            let prompt = r33_copy_target_prompt(&trace, copy, actor, &picks[..slot]);
+            assert!(prompt.legal_alternatives.contains(&target));
+            trace.act(GameAction::ChooseTarget {
+                target: Some(target),
+            });
+        }
+        assert!(!trace.events[offer..]
+            .iter()
+            .any(|event| matches!(event, GameEvent::PriorityPassed { .. })));
+        trace.assert_drained(&[copy], P0);
+        trace.assert_zone_move(mastery, Zone::Stack, Zone::Exile);
+        let entry = trace.runner.state().stack.back().unwrap();
+        assert_eq!(entry.controller, P0);
+        assert_eq!(
+            declared_targets_in_chain(entry.ability().unwrap()),
+            picks.map(TargetRef::Object)
+        );
+        trace.assert_cast(copy, 5, 0);
+        assert!(trace.runner.state().objects[&copy]
+            .cast_occurrence
+            .is_some());
+        trace.pass(&[P0, P2, P3, P4]);
+        trace.assert_drained(&[], P0);
+        assert_eq!(trace.runner.state().objects[&original].zone, Zone::Exile);
+        for target in picks {
+            trace.assert_zone_move(target, Zone::Battlefield, Zone::Graveyard);
+            let state = trace.runner.state();
+            let owner = state.objects[&target].owner;
+            assert!(state.players[owner.0 as usize].graveyard.contains(&target));
+        }
+        for bear in [bear_p3, bear_p4] {
+            assert!(trace.events.iter().any(|event| matches!(
+                event,
+                GameEvent::DamageDealt {
+                    source_id, target: TargetRef::Object(target), amount: 7, ..
+                } if *source_id == copy && *target == bear
+            )));
+        }
+    }
 }
