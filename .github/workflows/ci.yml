@@ -272,6 +272,7 @@ jobs:
           tool: cargo-nextest
 
       - name: Add swap for parallel test-binary compilation
+        id: swap
         # The large test crates compile at the same time and can need more than
         # the runner's 16 GB. GitHub places some jobs on AWS hosts, which reportedly
         # have no swap on ubuntu-26.04 (Azure hosts have 3 GiB), and there the
@@ -280,6 +281,9 @@ jobs:
         # so a failure here does not fail the job.
         continue-on-error: true
         run: |
+          if [ -z "$(swapon --show --noheadings)" ]; then
+            echo "built-in=none" >> "$GITHUB_OUTPUT"
+          fi
           cat /proc/vmstat > "$RUNNER_TEMP/vmstat-before-build"
           df -h /
           sudo fallocate -l 16G /swapfile-build
@@ -288,6 +292,13 @@ jobs:
           sudo swapon /swapfile-build
           swapon --show
           free -h
+
+      - name: Use two build jobs on a runner without built-in swap
+        # A runner was still lost with the swap step in place, so also compile fewer
+        # large test crates at once on the hosts that ship without swap. A lost
+        # runner's log is gone, but whether this step ran or was skipped stays visible.
+        if: steps.swap.outputs.built-in == 'none'
+        run: echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
 
       - name: Build test archive
         id: test-archive
