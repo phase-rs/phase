@@ -1629,9 +1629,9 @@ describe("multiplayerStore", () => {
       player_token: "host-token",
       full_key: { game_code: "ABCDE", generation: 1 },
     };
-    const selectAi = (seatIndex: number, hashes: string[]) =>
+    const selectAi = (seatIndex: number, hashes: string[], choice: DeckChoice = aiDeck) =>
       useMultiplayerStore.getState().seatMutateAsync({
-        type: "SetKind", data: { seatIndex, kind: ai(seatIndex).kind },
+        type: "SetKind", data: { seatIndex, kind: ai(seatIndex, choice).kind },
       }, hashes);
 
     async function createServerRoom(settings = hostingSettings()) {
@@ -1732,6 +1732,47 @@ describe("multiplayerStore", () => {
       emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), waiting(2)] });
       emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2)] });
       emitServerMessage("GameStarted", {});
+      expect(gameBindings()).toEqual({ 1: [custom], 2: [latest] });
+    });
+
+    it("binds the latest same-seat selection after both server publications", async () => {
+      const secondDeck = { ...aiDeck, data: { ...aiDeck.data, main_deck: ["Island"] } };
+      const thirdDeck = { ...aiDeck, data: { ...aiDeck.data, main_deck: ["Mountain"] } };
+      await createServerRoom();
+      emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1)] });
+
+      await selectAi(1, [custom], secondDeck);
+      await selectAi(1, [latest], thirdDeck);
+      emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1, secondDeck)] });
+      emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1, thirdDeck)] });
+      await useMultiplayerStore.getState().seatMutateAsync({ type: "Start" });
+      emitServerMessage("GameStarted", {});
+
+      expect(gameBindings()).toEqual({ 1: [latest] });
+    });
+
+    it("binds the published AI sleeves when reconnect bootstraps into the started game", async () => {
+      await createServerRoom();
+      emitServerMessage("PlayerSlotsUpdate", { slots: [host, waiting(1), waiting(2)] });
+      await selectAi(1, [custom]);
+      await selectAi(2, [latest]);
+      emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2)] });
+      await useMultiplayerStore.getState().seatMutateAsync({ type: "Start" });
+      expect(JSON.parse(socketMocks.send.mock.lastCall![0] as string))
+        .toMatchObject({ type: "SeatMutate", data: { mutation: { type: "Start" } } });
+      const savedRoom = loadWsSession();
+
+      vi.useFakeTimers();
+      try {
+        socketMocks.currentWs!.onclose!();
+        useMultiplayerStore.setState({ hostSession: savedRoom!.hostSession!, playerSlots: [] });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(JSON.parse(socketMocks.send.mock.lastCall![0] as string)).toMatchObject({ type: "Reconnect" });
+        emitServerMessage("GameStarted", {});
+      } finally {
+        vi.useRealTimers();
+      }
+
       expect(gameBindings()).toEqual({ 1: [custom], 2: [latest] });
     });
 

@@ -1959,16 +1959,28 @@ function hostedAiSleeveKey(deck: DeckChoice): string | undefined {
   return JSON.stringify([deckListIdentityKey(deck.data), pattern, color]);
 }
 
+function pendingHostedSlotValues(pendingFrom: string | readonly string[] | undefined): readonly string[] {
+  return typeof pendingFrom === "string" ? [pendingFrom] : pendingFrom ?? [];
+}
+
 function recordHostedAiSleeve(
   room: HostSession, seat: number, deck: DeckChoice, hashes: readonly string[], prior?: HostedSlot,
 ): void {
   const identityKey = hostedAiSleeveKey(deck);
   if (identityKey !== undefined && hashes.length) {
-    const pendingFrom = prior && hostedSlotValue(prior);
+    const previous = room.aiSleeves?.[seat];
+    const pendingFrom = [...pendingHostedSlotValues(previous?.pendingFrom)];
+    const published = prior && hostedSlotValue(prior);
+    if (!pendingFrom.length && published !== undefined && published !== identityKey) {
+      pendingFrom.push(published);
+    }
+    if (previous && previous.identityKey !== identityKey && previous.identityKey !== published) {
+      pendingFrom.push(previous.identityKey);
+    }
     (room.aiSleeves ??= {})[seat] = {
       identityKey,
       hashes,
-      ...(pendingFrom !== undefined && pendingFrom !== identityKey && { pendingFrom }),
+      ...(pendingFrom.length && { pendingFrom }),
     };
   } else {
     delete room.aiSleeves?.[seat];
@@ -2050,12 +2062,14 @@ function reconcileHostedAiSleeves(
     const binding = previous[seat];
     if (!binding || assigned.has(seat) || occupied.has(seat)) continue;
     const value = hostedSlotValue(slot);
-    if (binding.identityKey === value) {
+    const pending = pendingHostedSlotValues(binding.pendingFrom);
+    const earlier = pending.indexOf(value);
+    if (earlier >= 0) {
+      // Keep the last observed value for subsequent snapshots of the same deck.
+      next[seat] = earlier === 0 ? binding : { ...binding, pendingFrom: pending.slice(earlier) };
+    } else if (binding.identityKey === value) {
       next[seat] = binding.pendingFrom === undefined
         ? binding : { identityKey: binding.identityKey, hashes: binding.hashes };
-    } else if (binding.pendingFrom === value) {
-      // An update for another seat can arrive before this submission lands.
-      next[seat] = binding;
     } else {
       continue;
     }
@@ -2081,15 +2095,22 @@ function reconcileHostedAiSleeves(
 }
 
 function bindHostedGameSleeves(
-  gameId: string, room: HostSession | null, slots: readonly HostedSlot[],
+  gameId: string, room: HostSession | null, slots: readonly HostedSlot[] | undefined,
 ): void {
   if (!room?.localSleeves && !room?.aiSleeves) return;
-  reconcileHostedAiSleeves(room, slots);
   const bindings: GameSleeveBindings = { 0: room.localSleeves?.[0] };
-  for (const slot of slots) {
-    const binding = room.aiSleeves?.[slot.playerId];
-    if (binding && binding.identityKey === hostedSlotSleeveKey(slot)) {
-      bindings[slot.playerId] = binding.hashes;
+  if (slots) {
+    reconcileHostedAiSleeves(room, slots);
+    for (const slot of slots) {
+      const binding = room.aiSleeves?.[slot.playerId];
+      if (binding && binding.identityKey === hostedSlotSleeveKey(slot)) {
+        bindings[slot.playerId] = binding.hashes;
+      }
+    }
+  } else {
+    // A started-game reconnect skips the lobby snapshot.
+    for (const [seat, binding] of Object.entries(room.aiSleeves ?? {})) {
+      if (binding && binding.pendingFrom === undefined) bindings[Number(seat)] = binding.hashes;
     }
   }
   activateGameSleeve(gameId, bindings);
@@ -2869,7 +2890,8 @@ function handleServerHostMessage(
     const { hostSession } = get();
     // A dedicated server can accept a fully AI-filled create and start
     // atomically, before there is a lobby slot publication.
-    bindHostedGameSleeves(gameId, hostSession, held.publishedSlots ?? immediateStartSlots ?? []);
+    bindHostedGameSleeves(gameId, hostSession,
+      held.publishedSlots ?? immediateStartSlots ?? (held.reconnecting ? undefined : []));
     saveActiveGame({ id: gameId, mode: "online", difficulty: "" });
     useGameStore.setState({ gameId });
     const names = new Map<number, string>();

@@ -8,8 +8,8 @@ export const WS_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 export interface HostedAiSleeveBinding {
   identityKey: string;
   hashes: readonly string[];
-  /** Public seat value at submission, until a layout shows the selected deck. */
-  pendingFrom?: string;
+  /** Earlier seat values in publication order. A string is the legacy saved form. */
+  pendingFrom?: string | readonly string[];
 }
 
 export type HostedAiSleeveBindings = Partial<Record<number, HostedAiSleeveBinding>>;
