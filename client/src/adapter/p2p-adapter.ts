@@ -40,6 +40,7 @@ import {
   isActionRejection,
   nextSnapshotSeq,
 } from "./types";
+import { boundedSleeveInput } from "./sleeve-input";
 import {
   createHostSessionOwner,
   getHostAdapter,
@@ -2952,7 +2953,8 @@ export class P2PHostAdapter implements EngineAdapter {
         await this.wasm.checkDeckPrintingsBounds(guestDeck.printings);
         if (guestDeck.sleeve !== undefined) {
           const { sleeve, ...deck } = guestDeck;
-          const admitted = await this.wasm.decodeDeckSleeve(sleeve);
+          const bounded = boundedSleeveInput(sleeve);
+          const admitted = bounded && await this.wasm.decodeDeckSleeve(bounded);
           guestDeck = admitted ? { ...deck, sleeve: admitted } : deck;
         }
       } catch (err) {

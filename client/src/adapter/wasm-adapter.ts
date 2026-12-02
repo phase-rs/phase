@@ -57,6 +57,7 @@ import type {
 import { isBracketEstimate } from "../types/bracketEstimate";
 import type { DeckSignals } from "../types/deckSignals";
 import { isDeckSignals } from "../types/deckSignals";
+import { boundedSleeveInput } from "./sleeve-input";
 import { EngineWorkerClient } from "./engine-worker-client";
 import {
   ENGINE_QUERIES,
@@ -1380,8 +1381,10 @@ export class WasmAdapter
   }
 
   async decodeDeckSleeve(sleeve: unknown): Promise<SleeveRef | undefined> {
+    const bounded = boundedSleeveInput(sleeve);
+    if (!bounded) return;
     await this.initialize();
-    const decoded = await (this.engine ?? this.fallback!).decodeDeckSleeve(sleeve);
+    const decoded = await (this.engine ?? this.fallback!).decodeDeckSleeve(bounded);
     return (decoded ?? undefined) as SleeveRef | undefined;
   }
 

@@ -217,7 +217,11 @@ it("canonicalizes a valid sleeve and drops unusable cosmetics in the WASM decode
   }
 });
 
+const nestedSleeveValue = Array.from({ length: 256 }).reduce<unknown>((inner) => [inner], null);
+
 it.each([
+  ["oversized", { type: "Pattern", pattern: "Orbit", color: "#".repeat(128 * 1024) }, undefined],
+  ["deeply nested", { type: "Pattern", pattern: nestedSleeveValue, color: "#171e2a" }, undefined],
   ["known", { type: "Pattern", pattern: "Slash", color: "#763137" }, sleeveAsset("Slash", "#763137")],
   ["absent", undefined, undefined],
   ["unknown", { type: "Pattern", pattern: "Future", color: "#171e2a" }, undefined],
@@ -227,6 +231,7 @@ it.each([
   ["malformed", { type: "Pattern", pattern: 7, color: "#171e2a" }, undefined],
 ] as const)("projects the guest's %s sleeve through browser admission and reconnect", async (kind, sleeve, asset) => {
   expect(typeof engine.decodeDeckSleeve, "regenerate the engine WASM to test sleeve admission").toBe("function");
+  const decode = vi.spyOn(WasmAdapter.prototype, "decodeDeckSleeve");
   vi.stubGlobal("Worker", class {
     constructor() { throw new Error("force the production main-thread fallback"); }
   });
@@ -275,12 +280,14 @@ it.each([
     };
     assertBacks(setup.state);
     assertBacks(await guest.getState());
+    if (kind === "oversized" || kind === "deeply nested") expect(decode).not.toHaveBeenCalled();
 
     const waiting = (await host.getState()).waiting_for;
     if (waiting.type !== "ChooseStartingPlayer") throw new Error("expected a starting-player choice");
     const action = { type: "ChooseStartingPlayer", data: { player: 0 } } as const;
     if (waiting.data.player === 0) await host.submitAction(action, 0);
     else await guest.submitAction(action, 1);
+    await vi.waitFor(async () => expect((await host.getState()).waiting_for.type).not.toBe("ChooseStartingPlayer"));
 
     guest.dispose();
     initial.host.simulateClose();

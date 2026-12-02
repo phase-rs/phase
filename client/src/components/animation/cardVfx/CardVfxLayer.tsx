@@ -166,6 +166,7 @@ class CardVfxController {
   private initFrame = 0;
   private initTask: ReturnType<typeof setTimeout> | undefined;
   private scene: CardVfxScene | null = null;
+  private stopSleeveWatch?: () => void;
   private lastStackPose: CardPose | null = null;
   private nextToken = 0;
   private readonly faceRequests = new Map<number, FaceRequest>();
@@ -202,6 +203,12 @@ class CardVfxController {
     const lifecycle = { disposed: false };
     this.lifecycle = lifecycle;
     this.canvas = canvas;
+    this.stopSleeveWatch = useGameSleeveImage.subscribe((current, previous) => {
+      const retained = new Set([...Object.values(current.urls), current.legacyViewerUrl]);
+      for (const url of [...Object.values(previous.urls), previous.legacyViewerUrl]) {
+        if (url && !retained.has(url)) this.scene?.releaseSleeveTexture(url);
+      }
+    });
     this.setState("idle");
     this.initScheduled = false;
     // Prefetch: fetch, parse and evaluate the scene module now, so the first
@@ -220,6 +227,8 @@ class CardVfxController {
 
   unmount() {
     this.lifecycle.disposed = true;
+    this.stopSleeveWatch?.();
+    this.stopSleeveWatch = undefined;
     cancelAnimationFrame(this.initFrame);
     clearTimeout(this.initTask);
     // The scene first: disposing a strike that has not landed lands it, and

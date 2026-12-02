@@ -236,16 +236,16 @@ function mergeDeckMetadata(
     if (mergedName === undefined) continue;
     const localMeta = Object.prototype.hasOwnProperty.call(local, mergedName) ? local[mergedName] : undefined;
     const cloudSleeve = readDeckSleeve(meta.sleeve);
-    if (heldLocally.has(name)) {
-      const localSleeve = readDeckSleeve(localMeta?.sleeve);
-      if (!localMeta || (cloudSleeve && (!localSleeve || cloudSleeve.updatedAt > localSleeve.updatedAt))) {
-        local[mergedName] = { addedAt: meta.addedAt, ...localMeta, ...(cloudSleeve && { sleeve: cloudSleeve }) };
+    if (localMeta !== undefined) {
+      const localSleeve = readDeckSleeve(localMeta.sleeve);
+      if (heldLocally.has(name) && cloudSleeve && (!localSleeve || cloudSleeve.updatedAt > localSleeve.updatedAt)) {
+        local[mergedName] = { ...localMeta, sleeve: cloudSleeve };
       }
       continue;
     }
-    if (localMeta !== undefined) continue;
     const folderId = meta.folderId === undefined ? undefined : (folderIds.get(meta.folderId) ?? meta.folderId);
     const entry: DeckMeta = { ...meta, ...(folderId === undefined ? {} : { folderId }) };
+    if (heldLocally.has(name)) delete entry.autosaveSlot;
     if (cloudSleeve) entry.sleeve = cloudSleeve;
     else delete entry.sleeve;
     local[mergedName] = entry;

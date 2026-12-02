@@ -292,10 +292,33 @@ describe("mergeDeckCollections", () => {
       .toEqual({ ...localFields, sleeve: reset });
     expect(merge({ ...localFields, sleeve: gallery }, { ...cloudFields, sleeve: { ...reset, updatedAt: 5 } }))
       .toEqual({ ...localFields, sleeve: gallery });
-    expect(merge(null, { ...cloudFields, sleeve: gallery })).toEqual({ addedAt: 2, sleeve: gallery });
+    expect(merge(null, { ...cloudFields, sleeve: gallery })).toEqual({ ...cloudFields, sleeve: gallery });
     expect(merge({ ...localFields, sleeve: gallery }, null)).toEqual({ ...localFields, sleeve: gallery });
     expect(merge(localFields, { ...cloudFields, sleeve: { choice: { gallery: "future" }, updatedAt: 100 } }))
       .toEqual(localFields);
+  });
+
+  it("imports cloud metadata for identical local decks without a metadata row", () => {
+    const local = backup({ Shared: "same", Owned: "local autosave" });
+    const cloud = backup({ Shared: "same" });
+    const owned = { addedAt: 1, autosaveSlot: "Quick" };
+    local.deckMetadata = JSON.stringify({ Owned: owned });
+    local.deckFolders = JSON.stringify([{ id: "folder", name: "Local", order: 0 }]);
+    cloud.deckFolders = JSON.stringify([{ id: "folder", name: "Cloud", order: 0 }]);
+    const sleeve = { choice: { pattern: "Panel", color: "#171e2a" }, updatedAt: 5 };
+    const fields = { addedAt: 2, lastPlayedAt: 3, starred: true, sleeve };
+    cloud.deckMetadata = JSON.stringify({ Shared: { ...fields, folderId: "folder", autosaveSlot: "Sealed" } });
+
+    const merged = mergeDeckCollections(local, cloud);
+
+    expect(merged.decks).toEqual(local.decks);
+    expect(JSON.parse(merged.deckFolders ?? "[]")).toContainEqual({
+      id: "folder-cloud", name: "Cloud", order: 0,
+    });
+    expect(JSON.parse(merged.deckMetadata ?? "{}")).toEqual({
+      Shared: { ...fields, folderId: "folder-cloud" },
+      Owned: owned,
+    });
   });
 
   it("keeps metadata, origins, and folders for renamed cloud decks", () => {

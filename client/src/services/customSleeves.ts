@@ -162,9 +162,15 @@ export async function listCustomSleeves(): Promise<{ hash: string; image: Blob; 
   return sleeves.flatMap(({ hash, image, name }) => isCustomSleeveImage(image) ? [{ hash, image, name }] : []);
 }
 
-export async function readCustomSleeve(hashes: readonly string[]): Promise<Blob | undefined> {
+export async function resolveCustomSleeve(hashes: readonly string[]): Promise<{ hash: string; image: Blob } | undefined> {
   if (!supportsCustomSleeves() || hashes.length === 0) return undefined;
   const db = await imageDatabase();
-  const images = await Promise.all(hashes.map((hash) => db.get(IMAGE_STORE, hash)));
-  return images.find(isCustomSleeveImage);
+  const matches = await Promise.all(hashes.map(async (hash) => ({ hash, image: await db.get(IMAGE_STORE, hash) })));
+  for (const { hash, image } of matches) {
+    if (isCustomSleeveImage(image)) return { hash, image };
+  }
+}
+
+export async function readCustomSleeve(hashes: readonly string[]): Promise<Blob | undefined> {
+  return (await resolveCustomSleeve(hashes))?.image;
 }

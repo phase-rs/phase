@@ -3657,7 +3657,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const { adapter, emitConnection } = makeHost(2);
     await adapter.initialize();
     mocks.decodeDeckSleeve.mockRejectedValueOnce(new Error("decoder unavailable"));
-    const sleeve = { type: "Pattern", pattern: 7, color: "#171e2a" };
+    const sleeve = { type: "Pattern", pattern: "Panel", color: "#171e2a" };
     const guest = await joinGuest(emitConnection, {
       type: "guest_deck",
       deckData: { player: { main_deck: ["Plains"], sideboard: [], sleeve } },

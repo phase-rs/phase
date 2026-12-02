@@ -170,6 +170,7 @@ export interface CardVfxScene {
   /** Life and counter changes play over their surface and veil nothing. */
   startLifeChange(request: LifeChangeParams): void;
   startCounterChange(request: CounterChangeParams): void;
+  releaseSleeveTexture(url: string): void;
   add(effect: SceneEffect): void;
   dispose(): void;
 }
@@ -331,6 +332,20 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     element: HTMLImageElement;
     image: FlightBackImage["image"];
   }>();
+
+  releaseSleeveTexture(url: string): void {
+    const cached = this.sleeveTextures.get(url);
+    if (!cached) return;
+    this.sleeveTextures.delete(url);
+    const { element, image } = cached;
+    element.onload = null;
+    element.onerror = null;
+    element.removeAttribute("src");
+    image.texture?.dispose();
+    // Active flights share this image and use the regular back on the next frame.
+    image.texture = null;
+    image.loading = false;
+  }
 
   private loadFlightBack(back: BackPresentation | undefined, viewer: number | null, showOpponents: boolean, localImage?: string): FlightBackImage | undefined {
     const src = resolveBack(back, viewer, showOpponents, localImage);
@@ -512,12 +527,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     for (const material of materials) material.dispose();
     this.placeholderTexture.dispose();
     this.backTexture?.dispose();
-    for (const { element, image } of this.sleeveTextures.values()) {
-      element.onload = null;
-      element.onerror = null;
-      image.texture?.dispose();
-    }
-    this.sleeveTextures.clear();
+    for (const url of this.sleeveTextures.keys()) this.releaseSleeveTexture(url);
     this.scene.clear();
     this.warmUpObjects = null;
     this.renderer.dispose();

@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readCustomSleeve } from "../customSleeves";
+import { CUSTOM_SLEEVES_CHANGED_EVENT, resolveCustomSleeve } from "../customSleeves";
 import { activateGameSleeve, gameSleeveUrlForSeat, useGameSleeveImage } from "../gameSleeves";
 import { PATTERNS, resolveBack, sleeveAsset, sleeveSvg, type BackPresentation } from "../sleeves";
 
-vi.mock("../customSleeves", () => ({ readCustomSleeve: vi.fn() }));
+vi.mock("../customSleeves", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../customSleeves")>(),
+  resolveCustomSleeve: vi.fn(),
+}));
 
 const key = "phase-local-game-sleeves";
 const ownHash = "a".repeat(64);
@@ -18,7 +21,7 @@ beforeEach(() => {
     createObjectURL: vi.fn().mockReturnValueOnce("blob:own").mockReturnValueOnce("blob:ai"),
     revokeObjectURL: vi.fn(),
   }));
-  vi.mocked(readCustomSleeve).mockReset().mockResolvedValue(new Blob());
+  vi.mocked(resolveCustomSleeve).mockReset().mockImplementation(async ([hash]) => ({ hash, image: new Blob() }));
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -32,15 +35,30 @@ it("binds each seat independently and reopens the captured hashes after a reload
   expect(useGameSleeveImage.getState().urls).toEqual({});
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:own");
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:ai");
-  vi.mocked(readCustomSleeve).mockClear();
+  vi.mocked(resolveCustomSleeve).mockClear();
   vi.mocked(URL.createObjectURL).mockReturnValueOnce("blob:reopened-own").mockReturnValueOnce("blob:reopened-ai");
 
   activateGameSleeve("first");
-  expect(readCustomSleeve).toHaveBeenNthCalledWith(1, [ownHash, profileHash]);
-  expect(readCustomSleeve).toHaveBeenNthCalledWith(2, [aiHash]);
+  expect(resolveCustomSleeve).toHaveBeenNthCalledWith(1, [ownHash, profileHash]);
+  expect(resolveCustomSleeve).toHaveBeenNthCalledWith(2, [aiHash]);
   await vi.waitFor(() => expect(useGameSleeveImage.getState().urls).toEqual({
     0: "blob:reopened-own", 2: "blob:reopened-ai",
   }));
+});
+
+it("refreshes the captured hashes in order when a custom image is removed", async () => {
+  activateGameSleeve("playing", { 0: [ownHash, profileHash] });
+  await vi.waitFor(() => expect(useGameSleeveImage.getState().urls[0]).toBe("blob:own"));
+
+  window.dispatchEvent(new Event(CUSTOM_SLEEVES_CHANGED_EVENT));
+  await Promise.resolve();
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+
+  vi.mocked(resolveCustomSleeve).mockResolvedValueOnce({ hash: profileHash, image: new Blob() });
+  window.dispatchEvent(new Event(CUSTOM_SLEEVES_CHANGED_EVENT));
+  expect(resolveCustomSleeve).toHaveBeenLastCalledWith([ownHash, profileHash]);
+  await vi.waitFor(() => expect(useGameSleeveImage.getState().urls[0]).toBe("blob:ai"));
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:own");
 });
 
 it("opens legacy arrays as viewer-only and preserves them beside new seat maps", async () => {
@@ -59,11 +77,11 @@ it("opens legacy arrays as viewer-only and preserves them beside new seat maps",
 });
 
 it("ignores late image loads from the previous game", async () => {
-  let complete!: (image: Blob) => void;
-  vi.mocked(readCustomSleeve).mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+  let complete!: (resolved: { hash: string; image: Blob }) => void;
+  vi.mocked(resolveCustomSleeve).mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
   activateGameSleeve("old", { 1: [aiHash] });
   activateGameSleeve("current");
-  complete(new Blob());
+  complete({ hash: aiHash, image: new Blob() });
   await Promise.resolve();
   expect(URL.createObjectURL).not.toHaveBeenCalled();
   expect(useGameSleeveImage.getState().urls).toEqual({});

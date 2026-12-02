@@ -602,6 +602,42 @@ describe("CardVfxLayer present contract", () => {
     }
   });
 
+  it("drops revoked local sleeve art from active and subsequent flights", async () => {
+    const { present } = await readyLayer();
+    const gameId = "flight-delete-sleeve";
+    const back = { seat: 0, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } as const;
+    const local = "blob:removed";
+    const imageSrc = vi.spyOn(HTMLImageElement.prototype, "src", "set");
+    const shownBack = () => {
+      const object = last(flightRenders())?.children?.find((child) => child.name === "card-flight")?.object;
+      return (object as Mesh<never, ShaderMaterial>).material.uniforms.uBack.value as Texture;
+    };
+    useGameStore.setState({ gameId });
+    useGameSleeveImage.setState({ gameId, urls: { 0: local } });
+    try {
+      handCard(X);
+      present(spec(X, CAST, { startFace: null, endFace: null, startBack: back, endBack: back }));
+      const element = imageSrc.mock.contexts[imageSrc.mock.calls.findIndex(([src]) => src === local)] as HTMLImageElement;
+      expect(element).toBeInstanceOf(HTMLImageElement);
+      await act(async () => fireEvent.load(element));
+      await frames(1);
+      expect(shownBack().image).toBe(element);
+
+      useGameSleeveImage.setState({ gameId, urls: {} });
+      await frames(1);
+      expect(shownBack().image).toBe(document.querySelector('img[src="back.png"]'));
+      expect(element.getAttribute("src")).toBeNull();
+
+      handCard(Y);
+      imageSrc.mockClear();
+      present(spec(Y, CAST, { startFace: null, endFace: null, startBack: back, endBack: back }));
+      expect(imageSrc.mock.calls.flat()).toContain(sleeveAsset("Panel", "#171e2a"));
+      expect(imageSrc.mock.calls.flat()).not.toContain(local);
+    } finally {
+      useGameSleeveImage.setState({ gameId: null, urls: {} });
+    }
+  });
+
   it("requests and uploads one sleeve texture for a batch with the same pattern and color", async () => {
     const { present } = await readyLayer();
     const imageSrc = vi.spyOn(HTMLImageElement.prototype, "src", "set");

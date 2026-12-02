@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import type { PlayerId } from "../adapter/types";
-import { readCustomSleeve } from "./customSleeves";
+import { CUSTOM_SLEEVES_CHANGED_EVENT, resolveCustomSleeve } from "./customSleeves";
 import { isCustomSleeve } from "./sleeves";
 
 const BINDINGS_KEY = "phase-local-game-sleeves";
@@ -27,6 +27,8 @@ export function gameSleeveUrlForSeat(
 }
 
 let activeRequest: object | undefined;
+let activeBindings: StoredBinding | undefined;
+const activeImages = new Map<PlayerId | undefined, { hash: string; url: string }>();
 
 function isHashes(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((custom: unknown) => isCustomSleeve({ custom }));
@@ -68,22 +70,42 @@ export function activateGameSleeve(gameId: string, selection?: GameSleeveBinding
     }
   }
 
+  if (useGameSleeveImage.getState().gameId === gameId && selection === undefined) return;
+  activeBindings = bindings;
+
   const previous = useGameSleeveImage.getState();
-  if (previous.gameId === gameId && selection === undefined) return;
-  const request = {};
-  activeRequest = request;
   for (const url of [...Object.values(previous.urls), previous.legacyViewerUrl]) {
     if (url) URL.revokeObjectURL(url);
   }
+  activeImages.clear();
   useGameSleeveImage.setState({ gameId, urls: {}, legacyViewerUrl: undefined });
+  refreshGameSleeve();
+}
+
+function refreshGameSleeve(): void {
+  const bindings = activeBindings;
+  const request = {};
+  activeRequest = request;
 
   const load = (hashes: readonly string[], seat?: PlayerId) => {
     if (!hashes.length) return;
-    void readCustomSleeve(hashes).then((image) => {
-      if (!image || activeRequest !== request) return;
-      const url = URL.createObjectURL(image);
+    void resolveCustomSleeve(hashes).then((resolved) => {
+      if (activeRequest !== request) return;
+      const previous = activeImages.get(seat);
+      if (previous?.hash === resolved?.hash) return;
+
+      const url = resolved ? URL.createObjectURL(resolved.image) : undefined;
+      if (resolved && url) activeImages.set(seat, { hash: resolved.hash, url });
+      else activeImages.delete(seat);
+      if (previous) URL.revokeObjectURL(previous.url);
+
       if (seat === undefined) useGameSleeveImage.setState({ legacyViewerUrl: url });
-      else useGameSleeveImage.setState((state) => ({ urls: { ...state.urls, [seat]: url } }));
+      else useGameSleeveImage.setState((state) => {
+        const urls = { ...state.urls };
+        if (url) urls[seat] = url;
+        else delete urls[seat];
+        return { urls };
+      });
     }).catch(() => {});
   };
   if (Array.isArray(bindings)) load(bindings);
@@ -92,4 +114,11 @@ export function activateGameSleeve(gameId: string, selection?: GameSleeveBinding
       if (hashes) load(hashes, Number(seat));
     }
   }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(CUSTOM_SLEEVES_CHANGED_EVENT, () => {
+    const { gameId } = useGameSleeveImage.getState();
+    if (gameId !== null && activeBindings) refreshGameSleeve();
+  });
 }
