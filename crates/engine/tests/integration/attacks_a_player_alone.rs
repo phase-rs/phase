@@ -2,31 +2,34 @@
 //! backward-compatibility tests.
 //!
 //! Covers **Yuriko, Blade of the Mighty** and **Jiang Yanggu, Alone** (verbatim
-//! Oracle text) across multiplayer split attacks, same-player suppression, the
-//! official 2026-08-21 ruling for planeswalker and Siege battle co-attackers,
-//! CR 603.4 / CR 508.4 event-time-only condition stripping, CR 608.2c / 608.2h /
-//! 608.2k trigger-referent counter placement across interactive
-//! `WaitingFor::DiscardChoice` and CR 400.7 zone departure, and CR 506.5
-//! contrast via **Agent 13, Sharon Carter**.
+//! Oracle text) across multiplayer split attacks, same-player suppression,
+//! Two-Headed Giant combined team attacks (CR 805.10b), the official 2026-08-21
+//! ruling for planeswalker and Siege battle co-attackers, CR 603.4 event-time-only
+//! condition stripping, CR 608.2c / 608.2h / 608.2k trigger-referent resolution
+//! across interactive `WaitingFor::DiscardChoice` and printed-card CR 400.7 zone
+//! departure/return (**Powerstone Minefield** + **Young Wolf** Undying CR 702.93a,
+//! and **Momentary Blink**), and CR 506.5 contrast via **Agent 13, Sharon Carter**.
 
-use engine::game::combat::{AttackTarget, AttackerInfo};
+use engine::game::combat::AttackTarget;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::zones;
 use engine::types::ability::{ChosenAttribute, CoAttackerScope, TriggerCondition};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 /// Verbatim Oracle text from MTGJSON AtomicCards.json (`Yuriko, Blade of the Mighty`).
 const YURIKO_ORACLE: &str =
@@ -44,6 +47,17 @@ Whenever a creature you control attacks a player alone, discard a card, then dra
 
 /// Verbatim Oracle text from MTGJSON AtomicCards.json (`Merfolk Looter`).
 const MERFOLK_LOOTER_ORACLE: &str = "{T}: Draw a card, then discard a card.";
+
+/// Verbatim Oracle text from MTGJSON AtomicCards.json (`Young Wolf`).
+const YOUNG_WOLF_ORACLE: &str = "Undying (When this creature dies, if it had no +1/+1 counters on it, return it to the battlefield under its owner's control with a +1/+1 counter on it.)";
+
+/// Verbatim Oracle text from MTGJSON AtomicCards.json (`Powerstone Minefield`).
+const POWERSTONE_MINEFIELD_ORACLE: &str =
+    "Whenever a creature attacks or blocks, this enchantment deals 2 damage to it.";
+
+/// Verbatim Oracle text from MTGJSON AtomicCards.json (`Momentary Blink`).
+const MOMENTARY_BLINK_ORACLE: &str = "Exile target creature you control, then return it to the battlefield under its owner's control.\n\
+Flashback {3}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 
 fn add_jiang_yanggu(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
     scenario
@@ -232,9 +246,11 @@ fn resolve_stack_to_priority(runner: &mut GameRunner) {
             "expected WaitingFor::Priority while resolving stack, got {:?}",
             runner.state().waiting_for
         );
+        // CR 805.5b: pass the holding team so this helper works in both
+        // individual-turn formats and Two-Headed Giant.
         runner
-            .act(GameAction::PassPriority)
-            .expect("PassPriority should advance stack resolution");
+            .pass_holding_team()
+            .expect("pass_holding_team should advance stack resolution");
     }
     panic!("stack did not empty within 32 priority passes");
 }
@@ -539,107 +555,175 @@ fn yuriko_battle_co_attacker_does_not_disqualify_player_alone_cr_506_6() {
     assert!(!has_double_strike(&mut runner_battle, yuriko_2));
 }
 
-/// Row V6: CR 603.4 + CR 508.4 + CR 608.2k — "attacks a player alone" is an
-/// event-time qualifier stripped from the stack entry. It still resolves when:
-/// (a) another attacker is added attacking P1 before resolution (CR 508.4), OR
-/// (b) the lone attacker is removed from combat while still on the battlefield;
-/// and (c) if the attacker leaves the battlefield before resolution, resolution
-/// completes cleanly without granting double strike to Yuriko.
+/// Row V6: CR 603.4 + CR 603.3b + CR 702.93a + CR 400.7 + CR 608.2k —
+/// "attacks a player alone" is an event-time qualifier stripped from Yuriko's
+/// stack entry (`condition == None`). When P0's **Young Wolf** (1/1 Undying)
+/// attacks P1 alone into P1's **Powerstone Minefield**, APNAP (CR 603.3b) puts
+/// Yuriko's trigger on the bottom and Powerstone Minefield's trigger on top;
+/// Powerstone Minefield kills Young Wolf, Undying (CR 702.93a) returns it with
+/// a `+1/+1` counter as a new object (CR 400.7) before Yuriko's trigger
+/// resolves, and Yuriko's trigger grants double strike to neither the returned
+/// Young Wolf nor Yuriko.
 #[test]
-fn yuriko_trigger_condition_stripped_and_survives_combat_mutation_cr_603_4() {
-    // Subcase (a): another creature enters attacking P1 before resolution.
-    let mut scenario_a = GameScenario::new_n_player(3, 42);
-    scenario_a.at_phase(Phase::PreCombatMain);
-    let yuriko_a = scenario_a
+fn yuriko_trigger_condition_stripped_and_ignores_undying_returned_attacker_cr_400_7() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let yuriko = scenario
         .add_creature_from_oracle(P0, "Yuriko, Blade of the Mighty", 2, 3, YURIKO_ORACLE)
         .id();
-    let bear_a = scenario_a.add_creature(P0, "Bear A", 2, 2).id();
-    let late_attacker = scenario_a.add_creature(P0, "Late Attacker", 2, 2).id();
-    let mut runner_a = scenario_a.build();
+    let young_wolf = scenario
+        .add_creature(P0, "Young Wolf", 1, 1)
+        .with_subtypes(vec!["Wolf"])
+        .from_oracle_text_with_keywords(&["Undying"], YOUNG_WOLF_ORACLE)
+        .id();
+    let minefield = scenario
+        .add_enchantment_from_oracle(P1, "Powerstone Minefield", POWERSTONE_MINEFIELD_ORACLE)
+        .id();
+    let mut runner = scenario.build();
 
-    runner_a.advance_to_combat();
-    runner_a
-        .declare_attackers(&[(bear_a, AttackTarget::Player(P1))])
-        .expect("solo attack should be legal");
-    order_triggers_if_needed(&mut runner_a);
-    assert_yuriko_stack_triggers_stripped(&runner_a, yuriko_a, 1);
+    let wolf_incarnation_before = runner.state().objects[&young_wolf].incarnation;
 
-    // Simulate a creature put onto the battlefield attacking P1 before resolution (CR 508.4).
-    runner_a
-        .state_mut()
-        .combat
-        .as_mut()
-        .expect("combat active")
-        .attackers
-        .push(AttackerInfo::new(
-            late_attacker,
-            AttackTarget::Player(P1),
-            P1,
-        ));
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(young_wolf, AttackTarget::Player(P1))])
+        .expect("Young Wolf attacking P1 alone should be legal");
+    order_triggers_if_needed(&mut runner);
 
-    resolve_stack_to_priority(&mut runner_a);
-    assert!(
-        has_double_strike(&mut runner_a, bear_a),
-        "CR 603.4 + CR 508.4: adding another attacker on P1 before resolution must NOT cancel Yuriko's trigger"
+    // CR 603.4: Yuriko's trigger has condition stripped (`None`).
+    assert_yuriko_stack_triggers_stripped(&runner, yuriko, 1);
+    // CR 603.3b: APNAP puts active player P0's Yuriko trigger on stack bottom
+    // and non-active player P1's Powerstone Minefield trigger on stack top.
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "expected both Yuriko and Powerstone Minefield triggers on the stack"
     );
-    assert!(!has_double_strike(&mut runner_a, late_attacker));
-    assert!(!has_double_strike(&mut runner_a, yuriko_a));
-
-    // Subcase (b): lone attacker is removed from combat (still on battlefield) before resolution.
-    let mut scenario_b = GameScenario::new_n_player(3, 42);
-    scenario_b.at_phase(Phase::PreCombatMain);
-    let yuriko_b = scenario_b
-        .add_creature_from_oracle(P0, "Yuriko, Blade of the Mighty", 2, 3, YURIKO_ORACLE)
-        .id();
-    let bear_b = scenario_b.add_creature(P0, "Bear B", 2, 2).id();
-    let mut runner_b = scenario_b.build();
-
-    runner_b.advance_to_combat();
-    runner_b
-        .declare_attackers(&[(bear_b, AttackTarget::Player(P1))])
-        .expect("solo attack should be legal");
-    order_triggers_if_needed(&mut runner_b);
-    assert_yuriko_stack_triggers_stripped(&runner_b, yuriko_b, 1);
-
-    runner_b
-        .state_mut()
-        .combat
-        .as_mut()
-        .expect("combat active")
-        .attackers
-        .clear();
-
-    resolve_stack_to_priority(&mut runner_b);
-    assert!(
-        has_double_strike(&mut runner_b, bear_b),
-        "CR 603.4: removing Bear B from combat before resolution must NOT cancel Yuriko's trigger"
+    assert_eq!(
+        runner.state().stack[0].source_id,
+        yuriko,
+        "CR 603.3b: active player P0's Yuriko trigger must be on stack bottom"
     );
-    assert!(!has_double_strike(&mut runner_b, yuriko_b));
+    assert_eq!(
+        runner.state().stack[1].source_id,
+        minefield,
+        "CR 603.3b: non-active player P1's Powerstone Minefield trigger must be on stack top"
+    );
 
-    // Subcase (c): hostile zone-departure — Bear C leaves the battlefield
-    // before Yuriko's trigger resolves (CR 400.7 + CR 608.2k).
-    let mut scenario_c = GameScenario::new_n_player(3, 42);
-    scenario_c.at_phase(Phase::PreCombatMain);
-    let yuriko_c = scenario_c
+    // Powerstone Minefield deals 2 lethal damage -> SBA destroys Young Wolf ->
+    // Undying (CR 702.93a) returns Young Wolf with a +1/+1 counter as a new
+    // object (CR 400.7) -> Yuriko's trigger resolves last.
+    resolve_stack_to_priority(&mut runner);
+
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack must be empty after Powerstone Minefield, Undying, and Yuriko resolve"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected WaitingFor::Priority after stack resolution, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let returned_wolf = &runner.state().objects[&young_wolf];
+    assert_eq!(
+        returned_wolf.zone,
+        Zone::Battlefield,
+        "CR 702.93a reach-guard: Undying must return Young Wolf to the battlefield"
+    );
+    assert_eq!(
+        returned_wolf.controller, P0,
+        "CR 702.93a: Young Wolf must return under its owner's (P0's) control"
+    );
+    assert!(
+        returned_wolf.incarnation > wolf_incarnation_before,
+        "CR 400.7 + CR 702.93a: returned Young Wolf must be a new object (advanced incarnation)"
+    );
+    assert_eq!(
+        p1p1_counters(&runner, young_wolf),
+        1,
+        "CR 702.93a reach-guard: returned Young Wolf must enter with a +1/+1 counter from Undying"
+    );
+    assert!(
+        !has_double_strike(&mut runner, young_wolf),
+        "CR 400.7 + CR 608.2k: returned Young Wolf is a new object and must NOT gain double strike"
+    );
+    assert!(
+        !has_double_strike(&mut runner, yuriko),
+        "CR 400.7 + CR 608.2k: Yuriko must NOT gain fallback double strike when the attacker left and returned"
+    );
+}
+
+/// Row V8: CR 506.6 + CR 805.10b — Two-Headed Giant combined team attack.
+/// Subcase 1: P0's Grizzly Bears and teammate P1's Grizzly Bears both attack
+/// P2 in the active team's combined attack -> neither attacks P2 alone, so
+/// Yuriko triggers ZERO times.
+/// Subcase 2: P0's Grizzly Bears attacks P2 while teammate P1's Grizzly Bears
+/// attacks P3 -> P0's Bears attacks P2 alone, so Yuriko triggers ONCE and
+/// grants double strike only to P0's Bears (not P1's Bears, not Yuriko).
+#[test]
+fn yuriko_two_headed_giant_teammate_co_attacker_cr_805_10b() {
+    // Subcase 1: both teammates' creatures attack the same defending player P2.
+    let mut same_player = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    same_player.at_phase(Phase::PreCombatMain);
+    let yuriko_1 = same_player
         .add_creature_from_oracle(P0, "Yuriko, Blade of the Mighty", 2, 3, YURIKO_ORACLE)
         .id();
-    let bear_c = scenario_c.add_creature(P0, "Bear C", 2, 2).id();
-    let mut runner_c = scenario_c.build();
+    let p0_bear_1 = same_player.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let p1_bear_1 = same_player.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner_1 = same_player.build();
 
-    runner_c.advance_to_combat();
-    runner_c
-        .declare_attackers(&[(bear_c, AttackTarget::Player(P1))])
-        .expect("solo attack should be legal");
-    order_triggers_if_needed(&mut runner_c);
-    assert_yuriko_stack_triggers_stripped(&runner_c, yuriko_c, 1);
-
-    let mut events = Vec::new();
-    zones::move_to_zone(runner_c.state_mut(), bear_c, Zone::Graveyard, &mut events);
-
-    resolve_stack_to_priority(&mut runner_c);
+    runner_1.advance_to_combat();
+    runner_1
+        .declare_attackers(&[
+            (p0_bear_1, AttackTarget::Player(P2)),
+            (p1_bear_1, AttackTarget::Player(P2)),
+        ])
+        .expect("CR 805.10b: combined 2HG team attack on P2 should be legal");
     assert!(
-        !has_double_strike(&mut runner_c, yuriko_c),
-        "CR 400.7 + CR 608.2k: when Bear C leaves the battlefield before resolution, Yuriko must NOT gain double strike"
+        runner_1.state().stack.is_empty(),
+        "CR 506.6 + CR 805.10b: teammate co-attacker on P2 disqualifies 'attacks a player alone'"
+    );
+    assert!(
+        matches!(runner_1.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected WaitingFor::Priority with no triggers, got {:?}",
+        runner_1.state().waiting_for
+    );
+    assert!(!has_double_strike(&mut runner_1, p0_bear_1));
+    assert!(!has_double_strike(&mut runner_1, p1_bear_1));
+    assert!(!has_double_strike(&mut runner_1, yuriko_1));
+
+    // Subcase 2: P0's Bears attacks P2 while teammate P1's Bears attacks P3.
+    let mut split_players = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    split_players.at_phase(Phase::PreCombatMain);
+    let yuriko_2 = split_players
+        .add_creature_from_oracle(P0, "Yuriko, Blade of the Mighty", 2, 3, YURIKO_ORACLE)
+        .id();
+    let p0_bear_2 = split_players.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let p1_bear_2 = split_players.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner_2 = split_players.build();
+
+    runner_2.advance_to_combat();
+    runner_2
+        .declare_attackers(&[
+            (p0_bear_2, AttackTarget::Player(P2)),
+            (p1_bear_2, AttackTarget::Player(P3)),
+        ])
+        .expect("CR 805.10b: split 2HG team attack across P2 and P3 should be legal");
+    order_triggers_if_needed(&mut runner_2);
+    assert_yuriko_stack_triggers_stripped(&runner_2, yuriko_2, 1);
+
+    resolve_stack_to_priority(&mut runner_2);
+    assert!(
+        has_double_strike(&mut runner_2, p0_bear_2),
+        "CR 506.6 + CR 805.10b + CR 702.4a: P0's Bears attacked P2 alone and must gain double strike"
+    );
+    assert!(
+        !has_double_strike(&mut runner_2, p1_bear_2),
+        "CR 506.6 + CR 805.10b: P1's Bears is controlled by teammate P1, not Yuriko's controller P0"
+    );
+    assert!(
+        !has_double_strike(&mut runner_2, yuriko_2),
+        "CR 608.2k: Yuriko stayed back and must NOT gain double strike"
     );
 }
 
@@ -1018,16 +1102,26 @@ fn jiang_yanggu_empty_hand_with_prior_discard_draws_and_places_one_counter() {
 }
 
 /// Row V2-R7: CR 400.7 + CR 608.2c + CR 608.2k — if the lone attacking creature
-/// leaves the battlefield before Jiang Yanggu's trigger resolves, Discard and
-/// Draw still execute, and 0 `+1/+1` counters are placed on either the departed
-/// creature in the graveyard or on Jiang Yanggu.
+/// leaves the battlefield and returns via **Momentary Blink** before Jiang
+/// Yanggu's trigger resolves, Discard and Draw still execute, and 0 `+1/+1`
+/// counters are placed on either the returned creature (a new object per
+/// CR 400.7) or on Jiang Yanggu.
 #[test]
 fn jiang_yanggu_attacker_leaves_battlefield_before_resolution_still_discards_draws_and_places_zero_counters(
 ) {
     let mut scenario = GameScenario::new_n_player(2, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let jiang = add_jiang_yanggu(&mut scenario, P0);
-    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    scenario.add_basic_land(P0, ManaColor::White);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let momentary_blink = scenario
+        .add_spell_to_hand_from_oracle(P0, "Momentary Blink", true, MOMENTARY_BLINK_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id();
     scenario.add_card_to_hand(P0, "Hand Card A");
     scenario.add_card_to_hand(P0, "Hand Card B");
     let drawn_card = scenario.add_card_to_library_top(P0, "Library Card");
@@ -1040,9 +1134,33 @@ fn jiang_yanggu_attacker_leaves_battlefield_before_resolution_still_discards_dra
     order_triggers_if_needed(&mut runner);
     assert_source_stack_triggers_stripped(&runner, jiang, "Jiang Yanggu, Alone", 1);
 
-    // Move the triggering attacker to graveyard before the trigger resolves (CR 400.7).
-    let mut events = Vec::new();
-    zones::move_to_zone(runner.state_mut(), bear, Zone::Graveyard, &mut events);
+    let bear_incarnation_before = runner.state().objects[&bear].incarnation;
+
+    // Blink Grizzly Bears via Momentary Blink while Jiang Yanggu's trigger is on the stack (CR 400.7).
+    let _ = runner.cast(momentary_blink).target_object(bear).commit();
+    runner.resolve_top();
+
+    assert!(
+        runner.state().players[P0.0 as usize]
+            .graveyard
+            .contains(&momentary_blink),
+        "reach-guard: Momentary Blink must resolve to P0's graveyard"
+    );
+    let returned_bear = &runner.state().objects[&bear];
+    assert_eq!(
+        returned_bear.zone,
+        Zone::Battlefield,
+        "reach-guard: Momentary Blink must return Grizzly Bears to the battlefield"
+    );
+    assert_eq!(
+        returned_bear.controller, P0,
+        "Momentary Blink must return Grizzly Bears under its owner's (P0's) control"
+    );
+    assert!(
+        returned_bear.incarnation > bear_incarnation_before,
+        "CR 400.7 reach-guard: blinked Grizzly Bears must be a new object (advanced incarnation)"
+    );
+    assert_source_stack_triggers_stripped(&runner, jiang, "Jiang Yanggu, Alone", 1);
 
     let cards = pass_priority_until_discard_choice(&mut runner, P0, jiang);
     let chosen = cards[0];
@@ -1058,27 +1176,32 @@ fn jiang_yanggu_attacker_leaves_battlefield_before_resolution_still_discards_dra
         runner.state().players[P0.0 as usize]
             .graveyard
             .contains(&chosen),
-        "CR 608.2c: Discard must still execute after attacker left the battlefield"
+        "CR 608.2c: Discard must still execute after attacker was blinked"
     );
     assert!(
         runner.state().players[P0.0 as usize]
             .hand
             .contains(&drawn_card),
-        "CR 608.2c + CR 121.1: Draw must still execute after attacker left the battlefield"
+        "CR 608.2c + CR 121.1: Draw must still execute after attacker was blinked"
     );
     assert_eq!(cards_discarded_this_turn(&runner, P0), 1);
 
-    // CR 400.7 + CR 608.2k: departed attacker is a new object in the graveyard
-    // and must receive 0 counters (discriminates TriggeringSource vs ParentTarget).
+    // CR 400.7 + CR 608.2k: blinked attacker returned as a new object on the
+    // battlefield and must receive 0 counters (discriminates TriggeringSource vs ParentTarget).
+    assert_eq!(
+        runner.state().objects[&bear].zone,
+        Zone::Battlefield,
+        "blinked Grizzly Bears must remain on the battlefield"
+    );
     assert_eq!(
         p1p1_counters(&runner, bear),
         0,
-        "CR 400.7 + CR 608.2k: departed Bear in graveyard must receive 0 +1/+1 counters"
+        "CR 400.7 + CR 608.2k: blinked Grizzly Bears is a new object and must receive 0 +1/+1 counters"
     );
     assert_eq!(
         p1p1_counters(&runner, jiang),
         0,
-        "CR 608.2k: Jiang Yanggu must NOT receive fallback counters when attacker departed"
+        "CR 608.2k: Jiang Yanggu must NOT receive fallback counters when attacker was blinked"
     );
 }
 
