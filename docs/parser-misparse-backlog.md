@@ -52,6 +52,21 @@ Saw in Half's Metamorph copies each offer their own copy choice before Moonlight
 Mycoloth copies can resolve Devour before redirection; Moonlight-first skips Devour.
 Devour counters belong only to that entrant's event, never the next copy's batch seed.
 
+The per-player target announcement covers the initial instruction of Demonic Junker,
+The Curse of Fenric chapter I, Unexplained Absence, and Vault 13 chapter I.
+Their other instructions still have separate gaps:
+
+- Demonic Junker’s condition needs to identify a creature the triggered ability's controller controlled when this instruction destroyed it.
+- The Curse of Fenric must create each Mutant token for the former controller of the corresponding destroyed creature.
+- Unexplained Absence’s per-permanent cloak clause remains unrecognized.
+- Vault 13: Dweller’s Journey chapter III needs to return exactly two cards exiled with the Saga
+  and put the remaining exiled cards on the bottom of their owners’ libraries. The current parse
+  loses the count and bottom placement and reads the wrong tracked set for the remainder.
+
+The Gaming Explainer’s −3 remains unsupported. Its legacy parse drops the
+“without reminder text” target restriction, so the clause is excluded from
+per-player target announcement.
+
 ## Ranked root causes
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |

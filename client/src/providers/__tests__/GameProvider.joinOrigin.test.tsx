@@ -28,7 +28,7 @@ const {
   useGameStore,
   WebSocketAdapter,
 } = vi.hoisted(() => {
-  const adapters: { serverUrl: string }[] = [];
+  const adapters: { serverUrl: string; deck: unknown }[] = [];
   const tryReconnect = vi.fn(() => true);
   class WebSocketAdapter {
     dispose = vi.fn();
@@ -36,8 +36,8 @@ const {
     initialize = vi.fn(async () => {});
     tryReconnect = tryReconnect;
 
-    constructor(serverUrl: string) {
-      adapters.push({ serverUrl });
+    constructor(serverUrl: string, _mode: string, deck: unknown) {
+      adapters.push({ serverUrl, deck });
     }
   }
   const gameStoreState = {
@@ -217,11 +217,11 @@ vi.mock("../../services/quickDraftPersistence", () => ({ loadDraftRun: vi.fn() }
 
 vi.mock("../../services/serverDetection", () => ({ detectServerUrl }));
 
-import { GameProvider } from "../GameProvider";
+import { GameProvider, type GameProviderProps } from "../GameProvider";
 
-function renderJoin(props: { serverUrl?: string; joinCode?: string }) {
+function renderJoin(props: Pick<GameProviderProps, "serverUrl" | "joinCode" | "launchDeck">) {
   return render(
-    <GameProvider gameId="g1" mode="online" joinCode={props.joinCode} serverUrl={props.serverUrl}>
+    <GameProvider gameId="g1" mode="online" {...props}>
       <div />
     </GameProvider>,
   );
@@ -272,6 +272,30 @@ describe("GameProvider join origin", () => {
     renderJoin({ joinCode: "ABC123" });
 
     await expect(openedServerUrl()).resolves.toBe("ws://test-server");
+  });
+
+  it("submits the confirmed deck and sleeve after async server detection", async () => {
+    let release!: (url: string) => void;
+    detectServerUrl.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    renderJoin({
+      joinCode: "ABC123",
+      launchDeck: {
+        name: "Confirmed",
+        parsedDeck: { main: [{ count: 2, name: "Forest" }], sideboard: [] },
+        bracket: null,
+        combo: { kind: "undeclared" },
+        presentation: { sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } },
+      },
+    });
+    await waitFor(() => expect(detectServerUrl).toHaveBeenCalledOnce());
+    expect(adapters).toHaveLength(0);
+    release("ws://detected.example");
+    await expect(openedServerUrl()).resolves.toBe("ws://detected.example");
+    // The active-deck mock would give the provider an Island with the default back.
+    expect(adapters[0].deck).toMatchObject({
+      main_deck: ["Forest", "Forest"],
+      sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" },
+    });
   });
 
   it("reconnects on the server the session was recorded on", async () => {

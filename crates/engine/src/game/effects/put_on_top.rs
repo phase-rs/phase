@@ -354,10 +354,10 @@ pub fn resolve(
     // `Resolution` timing is excluded because those targets are empty by design
     // until the resolution-time choice is made.
     //
-    // This SUBSUMES `ability_utils::is_per_opponent_target_fanout`, whose three
+    // This SUBSUMES `ability_utils::per_player_target_fanout_population`, whose three
     // conjuncts are a strict superset of these two, so the fanout behaviour is
     // preserved rather than changed. That helper is left in place for its other
-    // callers (`grep -rn is_per_opponent_target_fanout crates/engine/src/`).
+    // callers (`grep -rn per_player_target_fanout_population crates/engine/src/`).
     let announced_target_set =
         ability.multi_target.is_some() && ability.target_choice_timing == TargetChoiceTiming::Stack;
     let expected = if announced_target_set {
