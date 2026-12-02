@@ -9857,7 +9857,23 @@ where
         }),
         // CR 400.7 + CR 608.2h: the bound incarnation's P/T, LKI only while resolving.
         ObjectScope::SpecificObject { object } => {
-            read_specific_object(state, object, ability, &obj_extract, &lki_extract).unwrap_or(0)
+            if ability.is_some_and(|ability| {
+                use crate::types::ability::DamageSource;
+                matches!(
+                    ability.effect,
+                    Effect::DealDamage {
+                        damage_source: Some(DamageSource::Referent { object: Some(pin) }), ..
+                    } | Effect::DamageAll {
+                        damage_source: Some(DamageSource::Referent { object: Some(pin) }), ..
+                    } if pin == object
+                )
+            }) {
+                crate::game::filter::read_pinned_permanent(state, object, obj_extract, lki_extract)
+                    .unwrap_or(0)
+            } else {
+                read_specific_object(state, object, ability, &obj_extract, &lki_extract)
+                    .unwrap_or(0)
+            }
         }
         ObjectScope::RingBearer => object_for_scope(state, scope, ctx, targets)
             .and_then(obj_extract)
@@ -24073,6 +24089,7 @@ mod tests {
             local_target_pins: captured.local_pins,
             keyed_target_incarnations: captured.keyed_target_incarnations,
             declared_player: Some(captured.declared_player),
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         crate::game::effects::roll_die::resume_after_ignore(
@@ -24265,6 +24282,7 @@ mod tests {
             local_target_pins: captured.local_pins,
             keyed_target_incarnations: captured.keyed_target_incarnations,
             declared_player: Some(captured.declared_player),
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         crate::game::effects::roll_die::resume_after_ignore(
@@ -24421,6 +24439,7 @@ mod tests {
                 local_target_pins: captured.local_pins.clone(),
                 keyed_target_incarnations: captured.keyed_target_incarnations.clone(),
                 declared_player: Some(captured.declared_player),
+                chain_tracked_set_id: None,
             };
             let mut events = Vec::new();
             crate::game::effects::roll_die::resume_after_ignore(
@@ -24533,6 +24552,7 @@ mod tests {
                 local_target_pins: captured.local_pins.clone(),
                 keyed_target_incarnations: captured.keyed_target_incarnations.clone(),
                 declared_player: Some(captured.declared_player),
+                chain_tracked_set_id: None,
             };
             let mut events = Vec::new();
             crate::game::effects::roll_die::resume_after_ignore(
@@ -24705,6 +24725,7 @@ mod tests {
             local_target_pins: captured.local_pins,
             keyed_target_incarnations: captured.keyed_target_incarnations,
             declared_player: Some(captured.declared_player),
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         crate::game::effects::roll_die::resume_after_ignore(
@@ -24930,6 +24951,7 @@ mod tests {
             local_target_pins: captured.local_pins,
             keyed_target_incarnations: captured.keyed_target_incarnations,
             declared_player: Some(captured.declared_player),
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         crate::game::effects::roll_die::resume_after_ignore(
@@ -30035,6 +30057,7 @@ mod tests {
             local_target_pins: Vec::new(),
             keyed_target_incarnations: Vec::new(),
             declared_player: None,
+            chain_tracked_set_id: None,
         };
 
         let mut events = Vec::new();

@@ -194,8 +194,8 @@ use self::imperative::{
 };
 use self::search::parse_search_filter;
 use self::search::{
-    classify_search_zone_list, parse_search_destination, parse_search_library_details,
-    parse_seek_details, parse_total_mana_value_comparator,
+    classify_search_zone_list, parse_search_library_details, parse_seek_details,
+    parse_total_mana_value_comparator,
 };
 use self::sequence::SearchResultReferent;
 use self::sequence::{
@@ -1831,6 +1831,83 @@ enum RevealThisWayGate {
     /// that is neither a matching reveal-until nor a plain reveal-top). Fails
     /// closed.
     Unsupported,
+}
+
+/// CR 603.12: The outcome head names the attachment set and the producer's host.
+fn parse_attach_this_way_reflexive_head(input: &str) -> OracleResult<'_, (&str, &str)> {
+    let (input, _) = tag("when ").parse(input)?;
+    let (input, phrase) = take_until(" this way, ").parse(input)?;
+    let (rest, _) = tag(" this way, ").parse(input)?;
+    let (host, attachment) = take_until(" attached to").parse(phrase)?;
+    let (host, _) = tag(" attached to ").parse(host)?;
+    Ok((rest, (attachment, host)))
+}
+
+fn attach_this_way_reflexive_body<'a>(
+    attachment: &str,
+    host: &str,
+    body: &'a str,
+    clauses: &[ClauseIr],
+) -> Option<(&'a str, TargetFilter)> {
+    let (attachment, _) = tag::<_, _, OracleError<'_>>("one or more ")
+        .parse(attachment)
+        .ok()?;
+    let (_, attachment) = all_consuming(terminated(
+        take_until(" become"),
+        tag::<_, _, OracleError<'_>>(" become"),
+    ))
+    .parse(attachment)
+    .ok()?;
+    all_consuming(tag::<_, _, OracleError<'_>>("that creature"))
+        .parse(host)
+        .ok()?;
+    let (TargetFilter::Typed(event_filter), "") = parse_type_phrase_folding(attachment) else {
+        return None;
+    };
+    let producer = clauses.last()?;
+    let Effect::Attach {
+        attachment: TargetFilter::Typed(producer_filter),
+        target: TargetFilter::Typed(host_filter),
+        selection: AttachSelection::Targeted,
+    } = &producer.parsed.effect
+    else {
+        return None;
+    };
+    let implies_type = |required: &TypeFilter| {
+        producer_filter.type_filters.contains(required)
+            // CR 205.3g: Equipment and Fortification are artifact types.
+            || (*required == TypeFilter::Artifact
+                && producer_filter.type_filters.iter().any(|ty| {
+                    matches!(ty, TypeFilter::Subtype(name) if crate::parser::oracle_util::infer_core_type_for_subtype(name) == Some(CoreType::Artifact))
+                }))
+    };
+    if !matches!(producer.disposition, ClauseDisposition::Emit { .. })
+        || !host_filter.type_filters.contains(&TypeFilter::Creature)
+        || producer_filter.type_filters.contains(&TypeFilter::Creature)
+        || event_filter.type_filters.is_empty()
+        || event_filter.controller.is_some()
+        || !event_filter.properties.is_empty()
+        || !event_filter.type_filters.iter().all(implies_type)
+    {
+        return None;
+    }
+    let lower = body.to_ascii_lowercase();
+    let (after_damage, _) = tag::<_, _, OracleError<'_>>("that creature deals damage ")
+        .parse(lower.as_str())
+        .ok()?;
+    let recipient = explicit_self_damage_recipient(after_damage)?;
+    let (recipient, bounds) = strip_optional_target_prefix(recipient);
+    if bounds != Some(MultiTargetSpec::fixed(0, 1)) {
+        return None;
+    }
+    // Parse the printed recipient without the Attach's parent-target context.
+    let (recipient, remainder) = parse_target(recipient);
+    all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+        .parse(remainder.trim())
+        .ok()?;
+    matches!(&recipient, TargetFilter::Typed(filter)
+        if filter.type_filters == [TypeFilter::Creature])
+    .then_some((body, recipient))
 }
 
 /// CR 603.12: nom head for "when you reveal <filter phrase> this way, ";
@@ -7296,8 +7373,30 @@ fn try_parse_damage_prevention_disabled(tp: TextPair) -> Option<ParsedEffectClau
     // Determine expiry: "this turn" → EndOfTurn, otherwise EndOfTurn as default
     let expiry = crate::types::ability::RestrictionExpiry::EndOfTurn;
 
+    // CR 608.2c + CR 615.12: an anaphoric subject ("The damage can't be
+    // prevented." — Combust, Pinpoint Avalanche, Flames of the Blood Hand) names
+    // the damage the preceding instruction deals, not every damage event this
+    // turn. Scope it to the resolving source; the `ObjectId` is a placeholder
+    // bound to that source at resolution, exactly like `source` below. The chain
+    // finalizer (`order_source_damage_prevention_disabled_before_its_damage`)
+    // then orders it ahead of the damage it modifies.
+    let names_preceding_damage = pair(
+        alt((
+            tag::<_, _, OracleError<'_>>("the "),
+            tag("that "),
+            tag("this "),
+        )),
+        tag("damage "),
+    )
+    .parse(tp.lower)
+    .is_ok();
+
     // Determine scope from the subject phrase
-    let scope = if scan_contains_phrase(tp.lower, "creatures you control")
+    let scope = if names_preceding_damage {
+        Some(crate::types::ability::RestrictionScope::SpecificSource(
+            crate::types::identifiers::ObjectId(0),
+        ))
+    } else if scan_contains_phrase(tp.lower, "creatures you control")
         || scan_contains_phrase(tp.lower, "sources you control")
     {
         Some(
@@ -50705,7 +50804,7 @@ pub(crate) fn parse_ability_ir(
     mode: ChainLoweringMode,
     ctx: &mut ParseContext,
 ) -> AbilityIr {
-    parse_ability_ir_with_damage_context(text, kind, mode, ctx, None)
+    parse_ability_ir_with_damage_context(text, kind, mode, ctx, None, None)
 }
 
 fn parse_ability_ir_with_damage_context(
@@ -50714,6 +50813,7 @@ fn parse_ability_ir_with_damage_context(
     mode: ChainLoweringMode,
     ctx: &mut ParseContext,
     damage_context: Option<DamageTargetContext>,
+    initial_pending_tracked_set: Option<PendingTrackedSet>,
 ) -> AbilityIr {
     // CR 608.2c: the resolved-root proof belongs to this body's own effect
     // chain. Hold it back from every recognizer below, which may parse a chain
@@ -50859,7 +50959,14 @@ fn parse_ability_ir_with_damage_context(
     ctx.resolved_chain_root = resolved_chain_root;
     AbilityIr {
         source_text: text.to_string(),
-        body: parse_effect_chain_ir_with_damage_context(text, kind, ctx, 0, damage_context),
+        body: parse_effect_chain_ir_with_damage_context_and_tracked_set(
+            text,
+            kind,
+            ctx,
+            0,
+            damage_context,
+            initial_pending_tracked_set,
+        ),
         shell: AbilityShellIr::default(),
         die_results: vec![],
         root_transforms: vec![],
@@ -50912,6 +51019,30 @@ pub(crate) fn parse_ability_ir_standalone_with_object_pronoun(
     )
 }
 
+/// CR 706.3b + CR 608.2c: [`parse_ability_ir_standalone_with_spell_anaphor`]
+/// seeded with a pending tracked-set provenance produced earlier in the owning
+/// ability (e.g., a destination-less library search before a die-roll table),
+/// so the first clause of a die-result row binds its `TrackedSet` move to the
+/// producer's zone instead of falling back to the impulse-default exile origin.
+pub(crate) fn parse_ability_ir_standalone_with_tracked_set(
+    text: &str,
+    kind: AbilityKind,
+    binding: SpellAnaphorBinding,
+    initial_pending_tracked_set: Option<PendingTrackedSet>,
+) -> AbilityIr {
+    parse_ability_ir_with_damage_context(
+        text,
+        kind,
+        ChainLoweringMode::Standalone,
+        &mut ParseContext {
+            spell_anaphor_binding: binding,
+            ..ParseContext::default()
+        },
+        None,
+        initial_pending_tracked_set,
+    )
+}
+
 /// Parse an explicit ability root in `WithContext` mode.
 ///
 /// Shares the whole-body recognizers and lowering pipeline with
@@ -50952,6 +51083,7 @@ pub(super) fn parse_child_ability_with_parent_target(
         ChainLoweringMode::Standalone,
         &mut child_ctx,
         Some(DamageTargetContext::InheritedTargets),
+        None,
     ))
 }
 
@@ -51001,6 +51133,7 @@ pub(crate) fn parse_effect_chain_with_context_ability_root(
         ChainLoweringMode::WithContext,
         ctx,
         None,
+        None,
     ))
 }
 
@@ -51030,6 +51163,7 @@ fn parse_nested_effect_chain_with_damage_context_and_provenance(
         ChainLoweringMode::WithContext,
         ctx,
         Some(damage_context),
+        None,
     ))
 }
 
@@ -52731,12 +52865,110 @@ pub(crate) fn parse_effect_chain_ir_after_player_choices(
 ///
 /// Withheld permission leaves the pre-existing broad, unbound population fallback;
 /// it is not a strict parse failure.
+/// CR 608.2c + CR 701.20b + CR 701.23a: Returns the tracked-set zone and
+/// producer provenance established by a finalized IR clause when that clause
+/// leaves its selected/revealed/searched cards in their origin zone for a
+/// subsequent "put those cards …" consumer.
+pub(crate) fn pending_tracked_set_from_clause(clause: &ClauseIr) -> Option<PendingTrackedSet> {
+    if clause.parsed.sub_ability.is_some() {
+        return None;
+    }
+    match &clause.parsed.effect {
+        Effect::ChooseFromZone { zone, .. } => Some(PendingTrackedSet {
+            zone: *zone,
+            producer: TrackedSetProducer::Chosen,
+        }),
+        // CR 701.20b + CR 701.20e: revealed/looked-at cards remain in the
+        // library they came from, so "put those cards …" reads them from there.
+        Effect::RevealTop { .. }
+        | Effect::Dig {
+            destination: None,
+            keep_count: None,
+            ..
+        } => Some(PendingTrackedSet {
+            zone: Zone::Library,
+            producer: TrackedSetProducer::Revealed,
+        }),
+        // CR 701.23a + CR 701.20b: a destination-less single-library search
+        // (no split, no intrinsic SearchDestination) leaves the found cards in
+        // the library until a following instruction or die-result branch moves
+        // them (Druid of the Emerald Grove).
+        Effect::SearchLibrary {
+            split: None,
+            source_zones,
+            ..
+        } if !matches!(
+            clause.disposition.intrinsic(),
+            Some(ContinuationAst::SearchDestination { .. })
+        ) && (source_zones.is_empty() || source_zones.as_slice() == [Zone::Library]) =>
+        {
+            Some(PendingTrackedSet {
+                zone: Zone::Library,
+                producer: TrackedSetProducer::Revealed,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// CR 706.3b + CR 608.2c: Returns the pending tracked-set provenance established
+/// immediately before the owning `Effect::RollDie` clause in `clauses`,
+/// skipping any adjacent `SearchRevealResult` continuation ("and reveal them").
+pub(crate) fn pending_tracked_set_before_roll(
+    clauses: &[ClauseIr],
+    terminal_only: bool,
+) -> Option<PendingTrackedSet> {
+    let roll_idx = if terminal_only {
+        clauses
+            .last()
+            .is_some_and(|clause| matches!(clause.parsed.effect, Effect::RollDie { .. }))
+            .then(|| clauses.len() - 1)?
+    } else {
+        clauses.iter().position(|clause| {
+            matches!(
+                &clause.parsed.effect,
+                Effect::RollDie { results, .. } if results.is_empty()
+            )
+        })?
+    };
+    clauses[..roll_idx]
+        .iter()
+        .rev()
+        .find(|clause| {
+            !matches!(
+                clause.disposition,
+                ClauseDisposition::Continue {
+                    continuation: Some(ContinuationAst::SearchRevealResult),
+                }
+            )
+        })
+        .and_then(pending_tracked_set_from_clause)
+}
+
 fn parse_effect_chain_ir_with_damage_context(
     text: &str,
     kind: AbilityKind,
     ctx: &mut ParseContext,
     already_chosen: u8,
     damage_context: Option<DamageTargetContext>,
+) -> EffectChainIr {
+    parse_effect_chain_ir_with_damage_context_and_tracked_set(
+        text,
+        kind,
+        ctx,
+        already_chosen,
+        damage_context,
+        None,
+    )
+}
+
+fn parse_effect_chain_ir_with_damage_context_and_tracked_set(
+    text: &str,
+    kind: AbilityKind,
+    ctx: &mut ParseContext,
+    already_chosen: u8,
+    damage_context: Option<DamageTargetContext>,
+    initial_pending_tracked_set: Option<PendingTrackedSet>,
 ) -> EffectChainIr {
     let enclosing_chain_prior_publishers = ctx.chain_prior_publishers;
     let mut ir = parse_effect_chain_ir_body(
@@ -52745,6 +52977,7 @@ fn parse_effect_chain_ir_with_damage_context(
         ctx,
         already_chosen,
         damage_context,
+        initial_pending_tracked_set,
         sequence::expand_leading_duration_chunks,
     );
     // Nested delayed, reflexive, and continuation bodies may inherit an outer
@@ -52781,6 +53014,7 @@ fn parse_effect_chain_ir_body(
     ctx: &mut ParseContext,
     already_chosen_players: u8,
     enclosing_damage_context: Option<DamageTargetContext>,
+    initial_pending_tracked_set: Option<PendingTrackedSet>,
     expand_chunks: impl FnOnce(Vec<ClauseChunk>, &ParseContext) -> Vec<ClauseChunk>,
 ) -> EffectChainIr {
     let enclosing_chain_prior_publishers = ctx.chain_prior_publishers;
@@ -53054,14 +53288,6 @@ fn parse_effect_chain_ir_body(
     // `chunk_ctx.declared_target_slots` and is refreshed from the chunk after
     // parse (the declaration chunk pushes both slots via `try_parse_two_targets`).
     let mut chain_declared_target_slots: Vec<TargetFilter> = Vec::new();
-    // CR 608.2c + CR 400.7: Chain-spanning source zone of a "choose card(s) in
-    // <zone>" producer, carried to a following "put those cards onto the
-    // battlefield" consumer so the `TrackedSet` move scans the right zone
-    // (Breach the Multiverse: graveyard, not the impulse-default exile). Like
-    // the chosen-player locals, the per-chunk `chunk_ctx` is rebuilt fresh each
-    // iteration, so this loop-local seeds each `chunk_ctx.pending_tracked_set`
-    // and is refreshed from the finalized `ChooseFromZone` clause after parse.
-    let mut chain_pending_tracked_set: Option<PendingTrackedSet> = None;
     // CR 608.2e + CR 109.5: Sticky across chunks of a "For each opponent who
     // doesn't, <body>" decline-consequence sentence. Set true on the chunk that
     // carries the "for each opponent who doesn't" prefix; every chunk while
@@ -53167,6 +53393,29 @@ fn parse_effect_chain_ir_body(
         // creature-target set, reassigned per chunk like the slot registry.
         ctx.plural_demonstrative_object_ref =
             chain_plural_target_antecedent(builder.clauses(), &outer_plural_demonstrative);
+        // CR 608.2c + CR 701.20b + CR 701.23a: Recompute the pending tracked-set
+        // provenance path-independently from the clauses already pushed (or the
+        // caller-provided seed on the first chunk, e.g. a die-result row whose
+        // header ran a destination-less library search). Skipping an adjacent
+        // `SearchRevealResult` continuation ("and reveal them") keeps the
+        // preceding search's library origin visible to the next consumer.
+        let chain_pending_tracked_set = if builder.clauses().is_empty() {
+            initial_pending_tracked_set
+        } else {
+            builder
+                .clauses()
+                .iter()
+                .rev()
+                .find(|clause| {
+                    !matches!(
+                        clause.disposition,
+                        ClauseDisposition::Continue {
+                            continuation: Some(ContinuationAst::SearchRevealResult),
+                        }
+                    )
+                })
+                .and_then(pending_tracked_set_from_clause)
+        };
         // CR 608.2c: only a root chunk with no earlier same-sentence target
         // declaration can open permission. A local or sentence-inherited X
         // definition can introduce such a target, even after its text is stripped.
@@ -54802,6 +55051,30 @@ fn parse_effect_chain_ir_body(
                 (Some(cond), Some(head)) => (difference_expr(cond), head.to_string()),
                 _ => (None, text),
             };
+        // CR 603.12: Prove the Attach producer and the subject before lowering
+        // the grouped outcome head into the generic reflexive creation gate.
+        let attach_reflexive_body = if condition.is_none() {
+            let lower = text.to_ascii_lowercase();
+            if let Ok((rest, (attachment, host))) = parse_attach_this_way_reflexive_head(&lower) {
+                let body = &text[text.len() - rest.len()..];
+                let Some((body, recipient)) =
+                    attach_this_way_reflexive_body(attachment, host, body, builder.clauses())
+                else {
+                    unimplemented_clause(
+                        &mut builder,
+                        "attach_this_way_reflexive",
+                        normalized_text,
+                        chunk.boundary_after,
+                    );
+                    continue 'chunks;
+                };
+                Some((body.to_owned(), recipient))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         // CR 603.12 + CR 701.20a: "When you reveal a <filter> card this way,
         // <body>" after a reveal-until. Owned here, before the generic
         // reflexive connectors, so the head can never fall through unparsed
@@ -54829,7 +55102,15 @@ fn parse_effect_chain_ir_body(
             None
         };
         let (if_you_do, text, deferred_when_you_do_guard, reflexive_guard_route, zone_change_head) =
-            if let Some((remainder, gate_condition)) = reveal_gate {
+            if let Some((remainder, _)) = attach_reflexive_body.as_ref() {
+                (
+                    Some(AbilityCondition::WhenYouDo),
+                    remainder.clone(),
+                    None,
+                    None,
+                    None,
+                )
+            } else if let Some((remainder, gate_condition)) = reveal_gate {
                 // CR 603.12 + CR 701.20a: the reflexive's trigger event is the
                 // preceding reveal's own event, so its creation gate carries
                 // that reveal's guard — the until-hit guard after a
@@ -57531,40 +57812,6 @@ fn parse_effect_chain_ir_body(
             *source_filter = live_source;
             *partner_filter = live_partner;
         }
-        // CR 608.2c + CR 400.7: Carry the source zone of a "choose card(s) in
-        // <zone>" producer forward to the NEXT chunk. The chosen cards stay in
-        // that zone until a downstream "put those cards onto the battlefield"
-        // anaphor moves them, so the consumer's `TrackedSet` move must scan THIS
-        // zone — not the impulse-default exile. Derived from the finalized
-        // `ChooseFromZone` clause's own `zone`, so it covers the whole class
-        // (Breach the Multiverse and any future "choose in <zone> … put those
-        // cards" chain), never a single hardcoded card. Any chunk that is not
-        // itself such a producer clears it, so the binding never leaks past the
-        // immediately-following consumer.
-        chain_pending_tracked_set = match &clause.effect {
-            Effect::ChooseFromZone { zone, .. } => Some(PendingTrackedSet {
-                zone: *zone,
-                producer: TrackedSetProducer::Chosen,
-            }),
-            // CR 701.20b: revealed cards stay in the library they were revealed
-            // from, so "put those cards …" reads them out of the library. A bare
-            // reveal is still a reveal `Dig` with no kept-card destination here;
-            // assembly demotes it to `RevealTop` later.
-            // CR 701.20e: looking at a card follows the same rules as revealing
-            // it, so a bare look-only `Dig` also leaves its cards in the library.
-            // Without this a following "put those cards into your graveyard"
-            // falls back to the impulse exile origin and moves nothing.
-            Effect::RevealTop { .. }
-            | Effect::Dig {
-                destination: None,
-                keep_count: None,
-                ..
-            } => Some(PendingTrackedSet {
-                zone: Zone::Library,
-                producer: TrackedSetProducer::Revealed,
-            }),
-            _ => None,
-        };
         // CR 608.2d + CR 115.7d: The chunk loop intentionally keeps the full
         // `you may choose new targets ...` surface form so the retarget parser
         // can distinguish true ChangeTargets clauses from copy-retarget riders.
@@ -59514,6 +59761,33 @@ fn parse_effect_chain_ir_body(
                     chunk.boundary_after,
                 );
                 continue 'chunks;
+            }
+
+            if let Some((_, recipient)) = attach_reflexive_body {
+                let Effect::DealDamage {
+                    amount:
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::Power { scope },
+                        },
+                    target,
+                    damage_source,
+                    ..
+                } = &mut clause.effect
+                else {
+                    unimplemented_clause(
+                        &mut builder,
+                        "attach_this_way_reflexive_body",
+                        normalized_text,
+                        chunk.boundary_after,
+                    );
+                    continue 'chunks;
+                };
+                // CR 603.3d + CR 120.1: the host deals the damage, and the
+                // reflexive chooses its own recipient when it goes on the stack.
+                *scope = ObjectScope::Demonstrative;
+                *damage_source = Some(DamageSource::Referent { object: None });
+                *target = recipient;
+                clause.multi_target = Some(MultiTargetSpec::fixed(0, 1));
             }
 
             preserve_self_damage_source(&mut clause.effect, &text_lower);

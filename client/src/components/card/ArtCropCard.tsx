@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -21,6 +22,7 @@ import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./c
 
 interface ArtCropCardProps {
   objectId: number;
+  foilHidden?: boolean;
 }
 
 const PT_COLORS: Record<PTColor, string> = {
@@ -29,7 +31,7 @@ const PT_COLORS: Record<PTColor, string> = {
   white: "text-[#111]",
 };
 
-export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardProps) {
+export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: ArtCropCardProps) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const counterDisplay = useCounterDisplay(objectId);
@@ -59,7 +61,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
   const sleeve = useObjectBack(obj?.id);
   const faceDownMarker = faceDownMarkerRef(obj?.face_down ?? false, obj?.face_down_cause);
   const imageIsToken = renderCardBack ? faceDownMarker !== null : isToken;
-  const { src: cardSrc, isLoading: cardLoading, advanceFailedSource } = useCardImage(renderCardBack ? "" : imageLookup.name, {
+  const { src: cardSrc, isLoading: cardLoading, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
     size: imageIsToken ? "normal" : "art_crop",
     faceIndex: imageLookup.faceIndex,
     isToken: renderCardBack ? faceDownMarker !== null : isToken,
@@ -202,7 +204,10 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
               {renderCardBack && (!faceDownMarker || !src) ? (
                 <CardBackFallback sleeve={sleeve} className="absolute inset-0 h-full w-full" />
               ) : src ? (
-                <img
+                <CardFoilImage
+                  ownerFace={ownerFace}
+                  foilHidden={foilHidden}
+                  foilObjectId={objectId}
                   src={src}
                   alt={cardName}
                   draggable={false}

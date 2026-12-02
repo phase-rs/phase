@@ -56,9 +56,9 @@ use crate::types::ability::{
     LingeringCastBudget, MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope,
     PermissionGrantee, PlayerFilter, PlayerRelation, PreventionAmount, PreventionScope,
     PropertyAggregate, PtValue, QuantityExpr, QuantityRef, RepeatForTiming, RestrictionPlayerScope,
-    RoundingMode, SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember,
-    TypeFilter, TypedFilter,
+    RestrictionScope, RoundingMode, SpellStackToGraveyardReplacement, StaticCondition,
+    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode,
+    TokenCreationMember, TypeFilter, TypedFilter,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
@@ -13152,6 +13152,122 @@ fn recurse_fold_deal_damage_then_prevent(def: &mut AbilityDefinition) {
     if let Some(sub) = def.sub_ability.as_mut() {
         fold_deal_damage_then_prevent_into_computed_amount(sub);
     }
+}
+
+/// CR 608.2c + CR 615.12: Order a source-scoped "The damage can't be prevented."
+/// rider (Combust, Pinpoint Avalanche, Flames of the Blood Hand)
+/// ahead of the damage it modifies.
+///
+/// The rider is later text that modifies the earlier instruction (CR 608.2c), so
+/// the damage it names is unpreventable when it is dealt. Lowered in printed
+/// order, the restriction would be installed only after the damage event had
+/// already passed through the prevention shields — an active shield would absorb
+/// the damage the card says can't be prevented. The parser scopes the rider to
+/// the resolving source (`RestrictionScope::SpecificSource`, bound at resolution),
+/// so placing it first disables prevention only for that source's damage and
+/// leaves existing shields intact for every other source (CR 615.12).
+///
+/// The rider moves in front of the whole run of ability-sourced damage
+/// instructions that immediately precede it ("deals 3 damage to target creature
+/// and 3 damage to you. The damage …" names both), keeping each node's own
+/// fields; only the two links at the splice exchange places, so the rider takes
+/// the run head's place in the chain. A rider with no preceding ability-sourced
+/// damage, or one carrying its own condition, is left where it is. Walks the
+/// `sub_ability` spine only, like `fold_deal_damage_then_prevent_into_computed_amount`.
+pub(super) fn order_source_damage_prevention_disabled_before_its_damage(
+    def: &mut AbilityDefinition,
+) {
+    // Each pass moves one rider strictly earlier and leaves it preceded by no
+    // damage node, so the scan terminates after at most one pass per rider.
+    while let Some((run_start, rider_index)) = misordered_damage_prevention_rider(def) {
+        let rider_parent = nth_sub_ability_mut(def, rider_index - 1);
+        let mut rider = rider_parent
+            .sub_ability
+            .take()
+            .expect("the scan located the rider at this index");
+        rider_parent.sub_ability = rider.sub_ability.take();
+
+        if run_start == 0 {
+            std::mem::swap(&mut rider.sub_link, &mut def.sub_link);
+            std::mem::swap(def, &mut *rider);
+            def.sub_ability = Some(rider);
+        } else {
+            let run_parent = nth_sub_ability_mut(def, run_start - 1);
+            let mut run_head = run_parent
+                .sub_ability
+                .take()
+                .expect("the scan located the damage run at this index");
+            std::mem::swap(&mut rider.sub_link, &mut run_head.sub_link);
+            rider.sub_ability = Some(run_head);
+            run_parent.sub_ability = Some(rider);
+        }
+    }
+}
+
+/// The first `(run_start, rider_index)` on the `sub_ability` spine where a
+/// source-scoped damage-prevention-disabled rider directly follows a run of
+/// ability-sourced damage instructions beginning at `run_start`.
+fn misordered_damage_prevention_rider(def: &AbilityDefinition) -> Option<(usize, usize)> {
+    let mut run_start = None;
+    let mut node = Some(def);
+    let mut index = 0;
+    while let Some(current) = node {
+        if let Some(start) = run_start {
+            if is_source_damage_prevention_disabled_rider(current) {
+                return Some((start, index));
+            }
+        }
+        run_start = if deals_damage_from_ability_source(&current.effect) {
+            run_start.or(Some(index))
+        } else {
+            None
+        };
+        node = current.sub_ability.as_deref();
+        index += 1;
+    }
+    None
+}
+
+/// CR 615.12: the unconditional, sentence-linked restriction the anaphoric
+/// "The damage can't be prevented." lowers to.
+fn is_source_damage_prevention_disabled_rider(def: &AbilityDefinition) -> bool {
+    def.sub_link == SubAbilityLink::SequentialSibling
+        && def.condition.is_none()
+        && matches!(
+            def.effect.as_ref(),
+            Effect::AddRestriction {
+                restriction: GameRestriction::DamagePreventionDisabled {
+                    scope: Some(RestrictionScope::SpecificSource(_)),
+                    ..
+                },
+            }
+        )
+}
+
+/// CR 120.2b: a damage instruction whose source is the resolving ability's own
+/// source (no `damage_source` override), so the rider's source scope covers it.
+fn deals_damage_from_ability_source(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::DealDamage {
+            damage_source: None,
+            ..
+        } | Effect::DamageAll {
+            damage_source: None,
+            ..
+        } | Effect::DamageEachPlayer { .. }
+    )
+}
+
+fn nth_sub_ability_mut(def: &mut AbilityDefinition, n: usize) -> &mut AbilityDefinition {
+    let mut node = def;
+    for _ in 0..n {
+        node = node
+            .sub_ability
+            .as_deref_mut()
+            .expect("the scan walked this sub_ability spine");
+    }
+    node
 }
 
 /// CR 601.2h + CR 106.4: Recognize the "the [total ]amount of mana [<payer> ]paid

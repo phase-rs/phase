@@ -23,10 +23,10 @@ use super::oracle_effect::imperative::{
     try_parse_die_result_line, try_parse_roll_die_with_modifier,
 };
 use super::oracle_effect::{
-    capitalize, lower_ability_ir, parse_ability_ir_standalone_with_spell_anaphor,
+    capitalize, lower_ability_ir, parse_ability_ir_standalone_with_tracked_set,
 };
 use super::oracle_ir::ast::parsed_clause;
-use super::oracle_ir::context::SpellAnaphorBinding;
+use super::oracle_ir::context::{PendingTrackedSet, SpellAnaphorBinding};
 use super::oracle_ir::effect_chain::{AbilityIr, AbilityShellIr, DieResultBranchIr, EffectChainIr};
 use super::oracle_nom::bridge::nom_on_lower;
 use super::oracle_nom::condition::parse_inner_condition;
@@ -259,6 +259,7 @@ pub(crate) fn parse_die_result_branches_ir(
     start_line: usize,
     kind: AbilityKind,
     spell_anaphor_binding: SpellAnaphorBinding,
+    pending_tracked_set: Option<PendingTrackedSet>,
 ) -> (Vec<DieResultBranchIr>, usize) {
     let mut branches = Vec::new();
     let mut j = start_line;
@@ -272,13 +273,15 @@ pub(crate) fn parse_die_result_branches_ir(
             let effect_text = strip_die_table_flavor_label(effect_text);
             // CR 608.2c + CR 608.2k: a trigger-owned results table is part of the
             // triggered ability, so its rows carry the handed-down spell-anaphor
-            // binding. The LOWERING MODE stays `Standalone` (CR 706.3b + CR 608.2k)
+            // binding and any pre-roll pending tracked-set provenance (CR 706.3b).
+            // The LOWERING MODE stays `Standalone` (CR 706.3b + CR 608.2k)
             // — `ChainLoweringMode` pins the die-row Standalone/WithContext
             // asymmetry on purpose.
-            let row_ir = parse_ability_ir_standalone_with_spell_anaphor(
+            let row_ir = parse_ability_ir_standalone_with_tracked_set(
                 effect_text,
                 kind,
                 spell_anaphor_binding,
+                pending_tracked_set,
             );
             branches.push(DieResultBranchIr {
                 min,
@@ -313,7 +316,7 @@ pub(super) fn try_parse_die_roll_table(
     let (sides, modifier) = try_parse_roll_die_with_modifier(&lower, None)?;
 
     let (branches, next_line) =
-        parse_die_result_branches_ir(lines, i + 1, kind, SpellAnaphorBinding::ParentTarget);
+        parse_die_result_branches_ir(lines, i + 1, kind, SpellAnaphorBinding::ParentTarget, None);
 
     let ir = AbilityIr {
         source_text: line.to_string(),

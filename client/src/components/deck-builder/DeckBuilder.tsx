@@ -11,6 +11,8 @@ import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
 import { CardGrid } from "./CardGrid";
 import { DeckStack } from "./DeckStack";
+import type { DeckEntry } from "../../services/deckParser";
+import type { DeckCardTarget } from "./deckGrouping";
 import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
 import { StatsPanel } from "./StatsPanel";
@@ -97,6 +99,8 @@ export function DeckBuilder({
     handleIncrementCard,
     canIncrement,
     handleMoveCard,
+    handleChangePrinting,
+    handleResetPrinting,
     handleImport,
     handleDeckNameChange,
     handleFormatChange,
@@ -136,10 +140,10 @@ export function DeckBuilder({
   const deckPanelRef = useRef<HTMLElement>(null);
   const listPickerReturnFocusRef = useRef<HTMLElement | SVGElement | null>(null);
   const openListArtPicker = useCallback(
-    (cardName: string, launcher: HTMLButtonElement) => {
+    (entry: DeckEntry, section: DeckCardTarget["section"], launcher: HTMLButtonElement) => {
       listPickerReturnFocusRef.current = launcher;
       launcher.focus();
-      handleOpenArtPicker(cardName);
+      handleOpenArtPicker(entry.name, { entry, section });
     },
     [handleOpenArtPicker],
   );
@@ -523,7 +527,7 @@ export function DeckBuilder({
                         compatibility={compatibility}
                         cardDataCache={cardDataCache}
                         groupMode={groupMode}
-                        onChooseArt={handleListContextMenu}
+                        onChooseArt={(entry, section, x, y) => handleListContextMenu(entry.name, x, y, { entry, section })}
                         onSetAsCommander={isCommander ? handleSetCommander : undefined}
                         isCommanderEligible={isCommander ? isCommanderEligible : undefined}
                         onOpenArtPicker={openListArtPicker}
@@ -544,6 +548,8 @@ export function DeckBuilder({
                       onRemoveCommander={handleRemoveCommander}
                       onCardHover={onCardHover}
                       format={format}
+                      onChangePrinting={handleChangePrinting}
+                      onResetPrinting={handleResetPrinting}
                       pickerReturnFocusRef={deckPanelRef}
                     />
                   )}
@@ -610,6 +616,11 @@ export function DeckBuilder({
           cardName={listContextMenu.cardName}
           hasOverride={!!artOverrides[resolveOracleIdSync(listContextMenu.cardName) ?? ""]}
           hasAlternates={hasAlternatePrintingsSync(resolveOracleIdSync(listContextMenu.cardName) ?? "")}
+          entry={listContextMenu.target?.entry}
+          oracleId={resolveOracleIdSync(listContextMenu.cardName)}
+          onFinish={listContextMenu.target && ((finish) => {
+            if (listContextMenu.target) handleChangePrinting(listContextMenu.target, finish);
+          })}
           onChooseArt={chooseListArtFromContextMenu}
           onClearOverride={handleListClearOverride}
           onClose={() => setListContextMenu(null)}
@@ -620,6 +631,13 @@ export function DeckBuilder({
         <PrintingPickerModal
           cardName={listPickerCard.cardName}
           oracleId={listPickerCard.oracleId}
+          entry={listPickerCard.target?.entry}
+          onApplyPrinting={listPickerCard.target && ((finish, source) => {
+            if (listPickerCard.target) handleChangePrinting(listPickerCard.target, finish, source);
+          })}
+          onResetPrinting={listPickerCard.target && (() => {
+            if (listPickerCard.target) handleResetPrinting(listPickerCard.target);
+          })}
           onCardHover={onCardHover}
           onClose={() => setListPickerCard(null)}
           returnFocusRef={listPickerReturnFocusRef}

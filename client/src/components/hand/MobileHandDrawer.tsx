@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useCallback, useEffect, useMemo } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -275,7 +276,7 @@ const DrawerCard = memo(function DrawerCard({
   const inspectObject = useUiStore((s) => s.inspectObject);
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
-  const { src, rungs, advanceFailedSource } = useCardImage(cardName, {
+  const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(cardName, {
     size: "normal",
     oracleId,
     faceName,
@@ -331,7 +332,9 @@ const DrawerCard = memo(function DrawerCard({
       {...handlers}
     >
       {src ? (
-        <img
+        <CardFoilImage
+          ownerFace={ownerFace}
+          foilObjectId={objectId}
           src={src}
           {...getCardImageSrcSetProps(src, rungs)}
           alt={cardName}
