@@ -95,6 +95,24 @@ export function isOneOnOne(gameState: GameState | null): boolean {
 }
 
 /**
+ * Whether two seats are teammates — the single client-side team-membership
+ * authority for display (ally tags, teammate chrome). Membership is the
+ * engine's `derived.teammates` projection; `team_based` stays the
+ * presentation gate (only the 2HG family sets it, so Archenemy heroes are
+ * projected but deliberately display no pill). A seat is never its own
+ * teammate; missing state or missing derived data means no teammates.
+ */
+export function isTeammateSeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b) return false;
+  if (!(gameState.format_config?.team_based ?? false)) return false;
+  return gameState.derived?.teammates?.[a]?.includes(b) ?? false;
+}
+
+/**
  * Resolves the display layout without mutating the persisted raw preference.
  * Two-player games always use the focused presentation. For multiplayer,
  * `auto` selects focused on mobile and split elsewhere; explicit choices are

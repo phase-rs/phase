@@ -4931,7 +4931,7 @@ impl<'a> TargetingProtectionSource<'a> {
         }
 
         let read_unpinned = || {
-            let live = state.objects.get(&id);
+            let live = state.targeting_source_object(id);
             let name = if live.is_none() {
                 state.lki_by_incarnation.get(&id).and_then(|history| {
                     history

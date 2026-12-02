@@ -1,6 +1,7 @@
 //! CR 805.5a: a player may act when their TEAM has priority, not only the
-//! team's representative. In Two-Headed Giant the engine parks priority on the
-//! team representative (P0 / P2); the teammate (P1 / P3) must still be able to
+//! team's representative. In Two-Headed Giant the engine opens the team's
+//! window on its representative (P0 / P2) and rotates it across unpassed
+//! members as each passes; any living teammate (P1 / P3 included) may still
 //! play lands, cast spells, and activate abilities on the team's turn.
 
 use engine::ai_support;
@@ -19,7 +20,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
@@ -999,6 +1000,173 @@ fn teammate_cast(runner: &mut GameRunner, caster: PlayerId, spell: ObjectId, tar
     teammate_cast_finish(runner, caster, target);
 }
 
+const SPELLJACK_ORACLE: &str = "Counter target spell. If that spell is countered this way, exile it instead of putting it into its owner's graveyard. You may play it without paying its mana cost for as long as it remains exiled. (If it has X in its mana cost, X is 0.)";
+
+/// CR 112.2 + CR 603.2: the spell's owner stays the same when a teammate
+/// casts it, so Nita triggers when her controller casts the exiled spell.
+#[test]
+fn nita_triggers_for_teammate_owned_spell_and_skips_own_spell() {
+    use engine::game::casting::can_cast_object_now;
+    use engine::types::ability::TargetRef;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    let mut scenario = team_turn_board();
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let nita = scenario.add_real_card(P0, "Nita, Forum Conciliator", Zone::Battlefield, db);
+    let spelljack = scenario
+        .add_spell_to_hand_from_oracle(P0, "Spelljack", true, SPELLJACK_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Blue; 3],
+        })
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red],
+        })
+        .id();
+    let target = scenario.add_vanilla(P2, 0, 8);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 6],
+    );
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+
+    teammate_cast(&mut runner, P1, bolt, TargetRef::Object(target));
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Stack);
+    teammate_cast(&mut runner, P0, spelljack, TargetRef::Object(bolt));
+    assert_eq!(runner.state().objects[&spelljack].zone, Zone::Stack);
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "casting the controller's own Spelljack must leave only the two spells"
+    );
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&spelljack].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+
+    let exiled_bolt = &runner.state().objects[&bolt];
+    assert_eq!(exiled_bolt.zone, Zone::Exile);
+    assert_eq!(exiled_bolt.owner, P1);
+    assert!(can_cast_object_now(runner.state(), P0, bolt));
+    let outcome = runner.cast(bolt).target_object(target).resolve();
+    outcome.assert_zone(&[bolt], Zone::Graveyard);
+    outcome.assert_stack_size(0);
+    outcome.assert_power_toughness(nita, 3, 4);
+}
+
+// CR 108.3 + CR 601.2a: the recast spell keeps its owner and is controlled
+// by the player casting it. Gonti awards the Treasure to that player.
+fn gonti_with_spelljack(mut scenario: GameScenario, caster: PlayerId, owner: PlayerId) {
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(
+            P0,
+            "Gonti, Night Minister",
+            3,
+            4,
+            "Whenever a player casts a spell they don't own, that player creates a Treasure token.\nWhenever a creature deals combat damage to one of your opponents, its controller looks at the top card of that opponent's library and exiles it face down. They may play that card for as long as it remains exiled. Mana of any type can be spent to cast a spell this way.",
+        )
+        .as_legendary()
+        .with_subtypes(vec!["Aetherborn", "Rogue"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Black; 2],
+        });
+    let spelljack = scenario
+        .add_spell_to_hand_from_oracle(caster, "Spelljack", true, SPELLJACK_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Blue; 3],
+        })
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            owner,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red],
+        })
+        .id();
+    let target = scenario.add_vanilla(P0, 0, 8);
+    scenario.with_mana_pool(
+        caster,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 6],
+    );
+    scenario.with_mana_pool(
+        owner,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+
+    teammate_cast(&mut runner, owner, bolt, TargetRef::Object(target));
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    if caster == P1 {
+        runner
+            .pass_holding_team()
+            .expect("pass to Spelljack's caster");
+    }
+    teammate_cast(&mut runner, caster, spelljack, TargetRef::Object(bolt));
+    let own_spell_stack = runner.stack_names();
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&bolt].owner, owner);
+    if caster == P1 {
+        runner
+            .pass_holding_team()
+            .expect("pass to Lightning Bolt's new caster");
+    }
+    teammate_cast(&mut runner, caster, bolt, TargetRef::Object(target));
+    assert_eq!(
+        runner.stack_names(),
+        ["Lightning Bolt", "Gonti, Night Minister"]
+    );
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    let treasures: Vec<_> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.is_token && obj.name == "Treasure")
+        .map(|obj| (obj.owner, obj.controller))
+        .collect();
+    assert_eq!(own_spell_stack, ["Lightning Bolt", "Spelljack"]);
+    assert_eq!(treasures, [(caster, caster)]);
+}
+
+#[test]
+fn gonti_rewards_casting_a_teammates_spell() {
+    gonti_with_spelljack(team_turn_board(), P0, P1);
+}
+
+#[test]
+fn gonti_rewards_opponent_casting_gonti_controllers_spell() {
+    gonti_with_spelljack(GameScenario::new(), P1, P0);
+}
+
 /// VM-S1 (F3/D2.2): a teammate's direct auto-pass stores under the teammate's
 /// own key, and the boundary runner consumes the teammate's own pass. CR
 /// 805.5b: per-seat decision bookkeeping on a shared team turn.
@@ -1099,7 +1267,7 @@ fn teammate_until_stack_empty_preserves_session_and_merges_baseline() {
         },
     )
     .expect("P0 install must be accepted");
-    // Reach pre-P1-install: session live, window P0, passes == {P0}.
+    // Reach pre-P1-install: session live, window P1 (P0 passed), passes == {P0}.
     let session = runner
         .state()
         .stack_resolution_session
@@ -1109,9 +1277,9 @@ fn teammate_until_stack_empty_preserves_session_and_merges_baseline() {
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::Priority { player } if player == P0
+            WaitingFor::Priority { player } if player == P1
         ),
-        "reach: pre-P1-install window P0, got {:?}",
+        "reach: pre-P1-install window P1, got {:?}",
         runner.state().waiting_for
     );
     assert_eq!(passes_set(&runner), BTreeSet::from([P0]));
@@ -1125,8 +1293,8 @@ fn teammate_until_stack_empty_preserves_session_and_merges_baseline() {
         },
     )
     .expect("P1 install must be accepted");
-    // Post: the runner drove P1 from its own preference and stopped at P2's
-    // meaningful action with the session intact.
+    // Post: the install passes immediately for P1 (P1 holds its own window)
+    // and the drive stops at P2's meaningful action with the session intact.
     assert_eq!(runner.state().stack.len(), 2, "nothing resolves on install");
     assert!(
         matches!(
@@ -1340,14 +1508,14 @@ fn runner_continues_across_round_boundary_stops_at_next_team() {
     );
     runner.pass_holding_team().expect("team 0 passes");
     game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority).expect("P2 passes");
-    // Reach pre: {P0,P1,P2} with the window parked on P2.
+    // Reach pre: {P0,P1,P2} with the window rotated to P3, who still owes.
     assert_eq!(passes_set(&runner), BTreeSet::from([P0, P1, P2]));
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::Priority { player } if player == P2
+            WaitingFor::Priority { player } if player == P3
         ),
-        "reach: window P2, got {:?}",
+        "reach: window P3, got {:?}",
         runner.state().waiting_for
     );
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
@@ -1493,7 +1661,7 @@ fn teammate_cancel_removes_only_own_key_session_survives() {
         "reach: the cast clears passes"
     );
     assert_eq!(runner.state().stack.len(), 2);
-    // P0 installs: passes {P0}, session {P0}, window P0 retained.
+    // P0 installs: passes {P0}, session {P0}, window rotates to P1, who owes.
     game_engine::apply(
         runner.state_mut(),
         P0,
@@ -1506,13 +1674,15 @@ fn teammate_cancel_removes_only_own_key_session_survives() {
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::Priority { player } if player == P0
+            WaitingFor::Priority { player } if player == P1
         ),
-        "reach: pre-P1-install window P0, got {:?}",
+        "reach: pre-P1-install window P1, got {:?}",
         runner.state().waiting_for
     );
-    // P1 installs its turn boundary. A boundary preference breaks over
-    // another seat's spell, so P1 then passes manually through the session.
+    // P1 installs its turn boundary. P1 holds its own window, so the install
+    // passes immediately for P1 through the session (no separate manual pass:
+    // a boundary preference breaks over another seat's spell, which is why
+    // the install's own immediate pass — not the runner — records it).
     game_engine::apply(
         runner.state_mut(),
         P1,
@@ -1523,8 +1693,6 @@ fn teammate_cancel_removes_only_own_key_session_survives() {
         },
     )
     .expect("P1 install must be accepted");
-    game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority)
-        .expect("P1 passes manually through the session");
     // Reach pre-cancel: session + P1 + window P2 + passes {P0,P1}.
     assert!(
         runner.state().stack_resolution_session.is_some(),
@@ -1922,9 +2090,9 @@ fn teammate_shared_or_limited_begin_refused_without_mutation() {
         assert!(
             matches!(
                 runner.state().waiting_for,
-                WaitingFor::Priority { player } if player == P0
+                WaitingFor::Priority { player } if player == P1
             ),
-            "window P0, got {:?}",
+            "window P1, got {:?}",
             runner.state().waiting_for
         );
         // Tail: P1's manual pass completes the round; the Bolt resolves.
@@ -2496,9 +2664,9 @@ fn committed_batch_stops_for_teammate_full_control_window() {
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::Priority { player } if player == P0
+            WaitingFor::Priority { player } if player == P1
         ),
-        "priority must return to P0 with the second trigger pending, got {:?}",
+        "priority must reach P1's Full Control window with the second trigger pending, got {:?}",
         runner.state().waiting_for
     );
 
@@ -2752,5 +2920,273 @@ fn teammate_companion_refused_outside_main_phase() {
     assert!(
         matches!(err, game_engine::EngineError::InvalidAction(ref msg) if msg.contains("sorcery speed")),
         "the refusal must come from the timing check, got {err:?}"
+    );
+}
+
+/// CR 805.5b: after the representative passes, the window moves to the
+/// teammate who still owes a decision — it must not park back on the
+/// already-passed representative.
+///
+/// Regression: the window parked on the representative, so single-seat
+/// consumers (human clients key their prompt and auto-pass beat off
+/// `waiting_for.player`) re-passed the recorded pass forever while the
+/// teammate was never prompted — a 2HG Commander game looped priority to
+/// player 1 with `priority_pass_count` climbing (160 in the report) and
+/// could not proceed.
+#[test]
+fn representative_pass_moves_window_to_unpassed_teammate() {
+    let sc = team_turn_board();
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+
+    // The representative passes: the TEAM retains priority, but the window
+    // names the teammate who still owes a decision.
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("representative pass accepted");
+    assert_eq!(passes_set(&runner), BTreeSet::from([P0]));
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "the window must move to the unpassed teammate, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().priority_player, P1);
+
+    // The prompted teammate is offered its pass ...
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, GameAction::PassPriority)),
+        "P1 must be offered its pass while holding the window, got {actions:?}"
+    );
+
+    // ... while a duplicate pass from the already-passed representative
+    // (a client's auto-pass beat firing before it sees the new window)
+    // leaves the window on the teammate.
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("duplicate representative pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "a duplicate pass must not move the window off the teammate, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // The teammate passes: the team is complete, so the opposing team
+    // receives priority.
+    game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority)
+        .expect("teammate pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P2 || player == P3
+        ),
+        "opposing team must receive priority after both teammates pass, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// The reported stuck in-memory window heals on the next pass: `Priority { P0 }`
+/// with `{P0, P2, P3}` recorded and P1 owing must hand the window to P1 —
+/// the seat whose pass can still advance the team — instead of re-parking
+/// on the already-passed P0.
+#[test]
+fn stuck_parked_window_advances_to_teammate_who_owes() {
+    let sc = team_turn_board();
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.state_mut().priority_passes.insert(P0);
+    runner.state_mut().priority_passes.insert(P2);
+    runner.state_mut().priority_passes.insert(P3);
+
+    // The already-passed representative passes again (the client's
+    // auto-pass beat): the window must move to P1, who still owes.
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("representative pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "the stuck window must advance to the teammate who owes, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1's pass completes every living player: the all-passed event fires
+    // (records reset) and the step advances with an empty stack.
+    game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority)
+        .expect("teammate pass accepted");
+    assert!(
+        runner.state().priority_passes.is_empty(),
+        "all four passes must reset the pass records, got {:?}",
+        runner.state().priority_passes
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the game must hold a fresh priority window, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 805.4a + CR 810.2: on a shared Two-Headed Giant team turn the rotated
+/// window evaluates phase-stop scope and SkipLowUse against the window seat's
+/// team turn, not the seat's identity. CR 805.5b: each pass hands the window
+/// to the teammate who still owes. CR 120.3a: Lightning Bolt's 3 damage is
+/// the meaningful action SkipLowUse must skip (Phase C reach reasoning only).
+#[test]
+fn rotated_window_evaluates_phase_stops_and_low_use_on_team_turn() {
+    use engine::types::game_state::PriorityPassingMode;
+    use engine::types::phase::{PhaseStop, PhaseStopScope};
+
+    // Phase A: upkeep, P0 passes, the window rotates to P1, and P1's OwnTurn
+    // upkeep stop holds the rotated window. The Mountain is staged as setup,
+    // not a play (land play is already covered by
+    // `teammate_land_play_accepted_on_team_priority`); with P1's hand empty
+    // the stop is the only hold source.
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    sc.at_phase(Phase::Upkeep);
+    sc.add_basic_land(P1, ManaColor::Red);
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.state_mut().phase_stops.insert(
+        P1,
+        vec![PhaseStop {
+            phase: Phase::Upkeep,
+            scope: PhaseStopScope::OwnTurn,
+        }],
+    );
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("representative pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "rotation must hand the window to P1, got {:?}",
+        runner.state().waiting_for
+    );
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        !ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "P1's OwnTurn upkeep stop must hold the rotated window on the team turn"
+    );
+    // Reach-guard: with the stop removed the empty window recommends
+    // auto-pass (post-fix via the G2 fast path, at BASE via the tail).
+    runner.state_mut().phase_stops.remove(&P1);
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "reach: with no stop the empty rotated window must recommend auto-pass"
+    );
+
+    // Phase B, own team turn: on the same window P1's OpponentsTurns stop
+    // must NOT fire — the window sits on P1's own team turn.
+    runner.state_mut().phase_stops.insert(
+        P1,
+        vec![PhaseStop {
+            phase: Phase::Upkeep,
+            scope: PhaseStopScope::OpponentsTurns,
+        }],
+    );
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "P1's OpponentsTurns stop must not fire on the own team turn"
+    );
+
+    // Phase B, opposing team turn: active P2 with the window driven
+    // P2 -> P3 -> P0 -> P1, so P1 holds a window on the opposing team's
+    // turn and the same OpponentsTurns stop fires.
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    sc.at_phase(Phase::Upkeep);
+    sc.add_basic_land(P1, ManaColor::Red);
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P2;
+    runner.state_mut().priority_player = P2;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P2 };
+    runner.state_mut().phase_stops.insert(
+        P1,
+        vec![PhaseStop {
+            phase: Phase::Upkeep,
+            scope: PhaseStopScope::OpponentsTurns,
+        }],
+    );
+    for (seat, name, next) in [(P2, "P2", P3), (P3, "P3", P0), (P0, "P0", P1)] {
+        game_engine::apply(runner.state_mut(), seat, GameAction::PassPriority)
+            .unwrap_or_else(|err| panic!("{name} passes: {err:?}"));
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player } if player == next
+            ),
+            "after {name} passes the window must name {next:?}, got {:?}",
+            runner.state().waiting_for
+        );
+    }
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        !ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "P1's OpponentsTurns stop must fire on the opposing team's turn"
+    );
+
+    // Phase C: the End step defeats the G2 fast path (Upkeep/Draw only), so a
+    // window with a feasibly castable Bolt isolates SkipLowUse: the mode
+    // skips the meaningful-action window on the own team turn. Why End, not
+    // Upkeep: G2 fast-passes Upkeep/Draw under both modes, which would hide
+    // the rung under test.
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    sc.at_phase(Phase::End);
+    sc.add_basic_land(P1, ManaColor::Red);
+    sc.add_spell_to_hand_from_oracle(
+        P1,
+        "Lightning Bolt",
+        true,
+        "Lightning Bolt deals 3 damage to any target.",
+    );
+    sc.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = sc.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P1, PriorityPassingMode::SkipLowUseWindows);
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("representative pass accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "rotation must hand the window to P1, got {:?}",
+        runner.state().waiting_for
+    );
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "SkipLowUse must skip the End-step window on the own team turn"
+    );
+    // Reach-guard: the same window in Standard mode holds (post-fix via
+    // own-castability, at BASE via #4388), proving the Bolt window is meaningful.
+    runner.state_mut().priority_passing_modes.remove(&P1);
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+    assert!(
+        !ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+        "reach: Standard mode must hold the Bolt window"
     );
 }

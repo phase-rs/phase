@@ -1054,7 +1054,7 @@ pub fn candidate_actions_broad_with_probe(
             crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
                 // CR 805.5a: A player may cast a spell, activate an ability, or
                 // take a special action when their team has priority. The window
-                // is parked on the representative, but every living member needs
+                // names one member at a time, but every living member needs
                 // their own candidates with their own semantic owner. The shared
                 // cast probe belongs to the holder; teammates enumerate without
                 // it (direct castability, same result, no wrong-player reuse).
@@ -4640,11 +4640,13 @@ pub fn retarget_actions(
     )
     .into_iter()
     .filter(|new_targets| {
+        let Some(entry) = state.stack.get(stack_entry_index) else {
+            return false;
+        };
         crate::game::engine::validate_retarget_submission(
             state,
+            entry,
             &crate::game::engine::RetargetProposal {
-                stack_entry_index,
-                stack_entry_id: state.stack.get(stack_entry_index).map(|entry| entry.id),
                 scope,
                 current_targets,
                 slots,
@@ -4683,11 +4685,13 @@ pub(crate) fn retarget_response_exists(
     )
     .iter()
     .any(|new_targets| {
+        let Some(entry) = state.stack.get(stack_entry_index) else {
+            return false;
+        };
         crate::game::engine::validate_retarget_submission(
             state,
+            entry,
             &crate::game::engine::RetargetProposal {
-                stack_entry_index,
-                stack_entry_id: state.stack.get(stack_entry_index).map(|entry| entry.id),
                 scope,
                 current_targets,
                 slots,

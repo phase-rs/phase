@@ -37309,7 +37309,7 @@ fn is_repairable_library_owner(player: &TargetFilter) -> bool {
 /// `inject_subject_target` below. Caster-scoped filters (`Controller`, `You`)
 /// should not rewrite an object filter because they reference the ability
 /// controller, not an acting player target.
-fn player_filter_as_controller_ref(filter: &TargetFilter) -> Option<ControllerRef> {
+pub(super) fn player_filter_as_controller_ref(filter: &TargetFilter) -> Option<ControllerRef> {
     match filter {
         TargetFilter::ScopedPlayer => Some(ControllerRef::ScopedPlayer),
         TargetFilter::TriggeringPlayer => Some(ControllerRef::ScopedPlayer),
@@ -41264,7 +41264,8 @@ fn lower_copy_each_tracked_spell(
             inner: Box::new(members),
         }
     };
-    // CR 707.10: to copy a spell is to put a copy of it onto the stack, so the count is a number of separate copies. They are modelled as `Sequential`, one copy after another, not as a set of simultaneous instances.
+    // CR 707.10: `Sequential` describes the copy choices. The engine
+    // publishes the batch of spell copies together.
     (clause, Some(RepeatCount::sequential(count)))
 }
 
@@ -55116,6 +55117,27 @@ fn parse_effect_chain_ir_body(
             (Some(reflexive), None) => Some(reflexive),
             (None, None) => None,
         };
+        // CR 608.2c + CR 509.1b: the generic effect parser has already peeled
+        // a leading condition before it dispatches the body. If the body is a
+        // bare `it can't attack/block` restriction with no proven parent target,
+        // fail closed here; otherwise the subject parser would lower only the
+        // terminal predicate as an unconditional SelfRef static. A conditional
+        // body with a real chain referent remains eligible for normal parsing.
+        let unbound_conditional_combat = if condition.is_some() {
+            subject::is_unbound_conditional_combat_restriction(&text)
+        } else {
+            conditions::split_leading_conditional(normalized_text)
+                .is_some_and(|(_, body)| subject::is_unbound_conditional_combat_restriction(&body))
+        };
+        if !instead_parent_target_available && unbound_conditional_combat {
+            unimplemented_clause(
+                &mut builder,
+                "unbound_conditional_combat_restriction",
+                normalized_text,
+                chunk.boundary_after,
+            );
+            continue;
+        }
         // CR 608.2c + CR 611.2a: "If you do, it gains <modifications>" after the
         // chain's most recent clause granted the cast is the same
         // gains-modifications rider in its gate form (The Mysterious Sphere's

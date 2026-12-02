@@ -388,7 +388,7 @@ export interface HostResult {
    *
    * Each `DataConnection` is delivered to the host adapter, which is
    * responsible for wrapping it in a `PeerSession` (with its own
-   * `onSessionEnd` callback) and tracking the per-guest lifecycle.
+   * transport-closed and drained session-end callbacks) and tracking its lifecycle.
    */
   onGuestConnected: (handler: (conn: TransportConnection) => void) => () => void;
   /**
