@@ -307,6 +307,7 @@ mod screaming_nemesis_combat_damage_multi_trigger;
 mod self_exile_cast_permission;
 mod seven_of_nine_differently_named_lands;
 mod she_hulk_wallbreaker;
+mod silver_surfer_damaged_player_forced_attack;
 mod sliver_static_grants;
 mod smaug_noncombat_damage_treasure;
 mod sovereign_okinec_ahau;

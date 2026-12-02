@@ -17,14 +17,15 @@ function clamp(value: number, min: number, max: number): number {
 /**
  * Pure resize math: given a band's current {@link CappedTrack}, a pixel delta
  * (positive = grow the band), and the viewport height, return the new track.
- * Both `pct` and `pxCap` are set to agree at the current viewport so the band
- * renders at exactly the dragged height now and still scales with the window.
+ * `scale` converts reference-pixel caps to viewport pixels, matching the row
+ * resolver. Store the inverse conversion so repeated drags never scale twice.
  */
 export function resizeBand(
   current: CappedTrack,
   deltaPx: number,
   viewportH: number,
   snapToDefault?: CappedTrack,
+  scale = 1,
 ): CappedTrack {
   // Degenerate viewport (zero / negative / NaN height — window.innerHeight can be
   // 0 transiently for a collapsed/pre-layout container): no meaningful resize is
@@ -32,17 +33,18 @@ export function resizeBand(
   // persists as null) or a negative pxCap. Return the current track unchanged,
   // mirroring ratioFromPointerX's degenerate-region guard.
   if (!(viewportH > 0)) return current;
-  const currentPx = Math.min((current.pct / 100) * viewportH, current.pxCap);
+  const currentPx = Math.min((current.pct / 100) * viewportH, current.pxCap * scale);
   const maxPx = viewportH * MAX_FRACTION;
   const nextPx = clamp(currentPx + deltaPx, MIN_PX, maxPx);
   // Magnetic snap to the default band height (its effective px at this viewport),
   // returning the default track verbatim so the home value is restored exactly.
   if (snapToDefault) {
-    const defaultPx = Math.min((snapToDefault.pct / 100) * viewportH, snapToDefault.pxCap);
+    const defaultPx = Math.min((snapToDefault.pct / 100) * viewportH, snapToDefault.pxCap * scale);
     if (Math.abs(nextPx - defaultPx) < SNAP_BAND_PX) return { ...snapToDefault };
   }
   const pct = clamp((nextPx / viewportH) * 100, MIN_PCT, MAX_PCT);
-  return { pct: Math.round(pct * 10) / 10, pxCap: Math.round(nextPx) };
+  // Round upward so the percentage cannot truncate the rounded pixel cap.
+  return { pct: Math.ceil(pct * 10) / 10, pxCap: Math.round(nextPx) / scale };
 }
 
 /**

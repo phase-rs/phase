@@ -13941,6 +13941,50 @@ impl PendingCostMoveResume {
         }
     }
 
+    /// CR 603.2c: exact cost occurrences still retained by this typed payment
+    /// owner, including suspended parent mana cursors, awaiting that owner's
+    /// settlement scan. Exhaustive so a new owner has to be classified.
+    pub(crate) fn retained_cost_events(&self) -> Vec<GameEvent> {
+        let mut retained = Vec::new();
+        match self {
+            Self::Cast {
+                deferred_cost_events,
+                ..
+            }
+            | Self::SacrificeForCost {
+                deferred_cost_events,
+                ..
+            }
+            | Self::TurnFaceUpCostMove {
+                deferred_cost_events,
+                ..
+            } => retained.extend(deferred_cost_events.iter().cloned()),
+            Self::ManaAbilityPayment { cursor, .. } => {
+                let mut cursor = cursor;
+                loop {
+                    retained.extend(cursor.deferred_cost_events.iter().cloned());
+                    let Some(parent) = cursor.parent.as_ref() else {
+                        break;
+                    };
+                    cursor = parent.cursor.as_ref();
+                }
+            }
+            Self::WardSacrificePayment { .. }
+            | Self::ReplacementMayCost { .. }
+            | Self::ReplacementMayCostInnerChoice { .. }
+            | Self::Foretell { .. }
+            | Self::CollectEvidencePayment { .. }
+            | Self::UnlessBouncePayment { .. }
+            | Self::ActivationMillPayment { .. }
+            | Self::CounterCostRemovalPayment { .. }
+            | Self::LoyaltyActivation { .. }
+            | Self::CounterAdditionUnlessPayment { .. }
+            | Self::RandomDiscardUnlessPayment(_)
+            | Self::PlayerScopeUnlessSettlement(_) => {}
+        }
+        retained
+    }
+
     /// CR 601.2h + CR 602.2b: the payment slot and completion of a root the
     /// cost payer parked before its caller could attach the paused cast or
     /// activation. `None` for an attached root and for every root that never
