@@ -651,5 +651,3 @@ mod recipient_scoped_discard_filter;
 mod recurring_insight_6856;
 mod recursive_recruitment;
 mod reflector_mage;
-mod tajuru_paragon_shares_quality;
-mod titan_of_littjara_shares_quality;

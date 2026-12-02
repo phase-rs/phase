@@ -10192,7 +10192,7 @@ pub(crate) fn parse_shared_quality_reference<'a>(
         // Tajuru Paragon). The event-context branch reads the firing
         // incarnation live, else its exit LKI (CR 608.2h). CR 608.2c: any
         // declared-target signal keeps the compound-instruction `ParentTarget`
-        // anaphor (Agrus Kos class); a pinned `object_pronoun_ref` likewise
+        // anaphor (Daring Thief class); a pinned `object_pronoun_ref` likewise
         // keeps the resolver's existing answer. `Indeterminate` slot
         // registries fail closed (they record announced slots the walk could
         // not number, so they still indicate a declared target).
