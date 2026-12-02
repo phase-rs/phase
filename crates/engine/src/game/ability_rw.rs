@@ -3041,6 +3041,13 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
             relation: _,
             subject: CombatRelationSubject::ParentTarget | CombatRelationSubject::AnaphoricTarget,
         } => false,
+        // CR 603.2: the unannounced event narrowing — the same shared event
+        // object for every ability in a same-event group, not per-source
+        // member storage — so no per-member divergence to order.
+        FilterProp::CombatRelation {
+            relation: _,
+            subject: CombatRelationSubject::EventParentTarget,
+        } => false,
         FilterProp::Token
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
@@ -7619,15 +7626,22 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
         AbilityCondition::ScopedPlayerMatches { filter } => rw_player_filter(filter),
         AbilityCondition::TriggeringSpellTargetsFilter { filter: _ }
         | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
-        // `destination` reads the moved object's CURRENT zone — the same
-        // event-live read bucket as the ledger lookup itself.
-        | AbilityCondition::ZoneChangedThisWay {
-            filter: _,
-            destination: _,
-        }
         // CR 615.5: reads the prevented event's live damage-source object.
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter: _ }
         | AbilityCondition::CostPaidObjectMatchesFilter { filter: _ } => reads_event_live(),
+        AbilityCondition::ZoneChangedThisWay {
+            filter: _,
+            destination: _,
+            arrival_controller,
+        } => {
+            // The legacy case reads the moved object's current zone. An
+            // entry-controller condition adds its controller reference.
+            let mut profile = reads_event_live();
+            if let Some(controller) = arrival_controller {
+                profile.merge(rw_controller_ref(controller));
+            }
+            profile
+        }
         AbilityCondition::EventOutcomeWon => reads_event_live(),
         // CR 705.2: reads resolution-local `state.resolution_coin_flip` — a live
         // in-resolution signal, same read-bucket as `EventOutcomeWon`.

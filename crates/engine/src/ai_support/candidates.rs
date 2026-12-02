@@ -916,6 +916,18 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
                 )
             })
             .collect(),
+        WaitingFor::ChooseDrawStepOrder {
+            player, candidates, ..
+        } => candidates
+            .iter()
+            .map(|seat| {
+                candidate(
+                    GameAction::ChooseDrawStepPlayer { player: *seat },
+                    TacticalClass::Selection,
+                    Some(*player),
+                )
+            })
+            .collect(),
         // CR 103.5 + 103.5b: For simultaneous mulligan, generate candidates
         // for each pending player. AI search iterates over the cross-product;
         // the engine accepts them in any arrival order. Serum Powder and
@@ -1042,7 +1054,7 @@ pub fn candidate_actions_broad_with_probe(
             crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
                 // CR 805.5a: A player may cast a spell, activate an ability, or
                 // take a special action when their team has priority. The window
-                // is parked on the representative, but every living member needs
+                // names one member at a time, but every living member needs
                 // their own candidates with their own semantic owner. The shared
                 // cast probe belongs to the holder; teammates enumerate without
                 // it (direct castability, same result, no wrong-player reuse).
@@ -3915,6 +3927,7 @@ pub fn candidate_actions_broad_with_probe(
         | WaitingFor::PhysicalContest { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::OrderTriggers { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. } => Vec::new(),

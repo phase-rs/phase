@@ -1,4 +1,3 @@
-use super::player::PlayerId;
 use serde::{Deserialize, Serialize};
 
 /// Represents the phases and steps of a turn (CR 500.1).
@@ -217,7 +216,7 @@ impl TurnSegment {
 }
 
 /// Turn-direction scope for a phase stop (MTGO-style). Determines on whose
-/// turns a stop fires, by comparing the stop's owner against the active player.
+/// turns a stop fires: the scope is evaluated against the owner's team turn.
 ///
 /// CR 102.1: The active player is the player whose turn it is.
 #[derive(
@@ -229,7 +228,9 @@ pub enum PhaseStopScope {
     AllTurns,
     /// Fire only on the stop owner's own turns.
     OwnTurn,
-    /// Fire only on turns where the stop owner is NOT the active player.
+    /// Fire only on the stop owner's opponents' turns (CR 102.3 + CR 800.4j: a
+    /// turn without an active player is no one's turn, so the stop stays
+    /// quiet there).
     OpponentsTurns,
 }
 
@@ -243,18 +244,6 @@ pub enum PhaseStopScope {
 pub struct PhaseStop {
     pub phase: Phase,
     pub scope: PhaseStopScope,
-}
-
-impl PhaseStop {
-    /// CR 102.1: `active_player` is the player whose turn it is. Scope compares
-    /// the stop's `owner` against that to decide whether this stop fires.
-    pub fn applies(&self, owner: PlayerId, active_player: PlayerId) -> bool {
-        match self.scope {
-            PhaseStopScope::AllTurns => true,
-            PhaseStopScope::OwnTurn => owner == active_player,
-            PhaseStopScope::OpponentsTurns => owner != active_player,
-        }
-    }
 }
 
 /// Private serde shim: deserializes either the new scoped object form or the
@@ -499,33 +488,5 @@ mod tests {
                 scope: PhaseStopScope::AllTurns,
             }
         );
-    }
-
-    #[test]
-    fn phase_stop_applies_matrix() {
-        let owner = PlayerId(0);
-        let same = PlayerId(0);
-        let other = PlayerId(1);
-
-        let all = PhaseStop {
-            phase: Phase::Upkeep,
-            scope: PhaseStopScope::AllTurns,
-        };
-        assert!(all.applies(owner, same));
-        assert!(all.applies(owner, other));
-
-        let own = PhaseStop {
-            phase: Phase::Upkeep,
-            scope: PhaseStopScope::OwnTurn,
-        };
-        assert!(own.applies(owner, same));
-        assert!(!own.applies(owner, other));
-
-        let opp = PhaseStop {
-            phase: Phase::Upkeep,
-            scope: PhaseStopScope::OpponentsTurns,
-        };
-        assert!(!opp.applies(owner, same));
-        assert!(opp.applies(owner, other));
     }
 }

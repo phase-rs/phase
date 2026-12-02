@@ -11,7 +11,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -302,6 +302,269 @@ fn unmoored_ego_announces_one_target_and_the_searched_opponent_draws() {
     assert_eq!(
         libraries(&r),
         vec![libs_before[0], libs_before[1], libs_before[2] - 1]
+    );
+}
+
+/// CR 104.3a + CR 104.1 + CR 800.4: In a duel, P0 casts Unmoored Ego targeting
+/// P1 and concedes at its card-name choice prompt. P1 wins immediately,
+/// Unmoored Ego stays on the final stack without any departure zone move, its
+/// paid facts survive, and the prompt and resolution carrier retire cleanly.
+#[test]
+fn unmoored_ego_caster_concession_at_named_choice_keeps_spell_on_stack() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let ego = sc
+        .add_spell_to_hand_from_oracle(P0, "Unmoored Ego", false, UNMOORED_EGO)
+        .with_mana_cost(ManaCost::generic(3))
+        .id();
+    sc.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| {
+                engine::types::mana::ManaUnit::new(
+                    engine::types::mana::ManaType::Colorless,
+                    ObjectId(0),
+                    false,
+                    vec![],
+                )
+            })
+            .collect(),
+    );
+    let mut r = sc.build();
+    r.state_mut().all_card_names = std::sync::Arc::from(["Filler".to_string()]);
+    cast(&mut r, ego);
+    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("target P1");
+    }
+    let paid_before = r.state().stack_paid_facts[&ego].clone();
+    r.act(GameAction::PassPriority).expect("P0 passes");
+    r.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::NamedChoice { .. }),
+        "reach guard: Unmoored Ego is paused on its card-name prompt, got {:?}",
+        r.state().waiting_for
+    );
+
+    let concede_events = r
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concedes during the named choice")
+        .events;
+
+    let state = r.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) }
+    ));
+    assert!(
+        !concede_events
+            .iter()
+            .any(|event| matches!(event, GameEvent::ZoneChanged { .. })),
+        "CR 104.1 + CR 800.4: duel concession must not move objects off the stack: {concede_events:?}"
+    );
+    assert_eq!(state.objects[&ego].zone, Zone::Stack);
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, ego);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(state.stack_paid_facts.get(&ego), Some(&paid_before));
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 1);
+    assert_eq!(views.stack_display_groups[0].representative, ego);
+}
+
+const TWINCAST: &str =
+    "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+const COUNTERSPELL: &str = "Counter target spell.";
+
+fn blue_black_pool(blue: usize, black: usize) -> Vec<engine::types::mana::ManaUnit> {
+    use engine::types::mana::{ManaType, ManaUnit};
+    let unit = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    std::iter::repeat_n(unit(ManaType::Blue), blue)
+        .chain(std::iter::repeat_n(unit(ManaType::Black), black))
+        .collect()
+}
+
+/// Passes priority (keeping a copy's targets) until `done` holds.
+fn pass_until(r: &mut GameRunner, done: impl Fn(&GameRunner) -> bool) {
+    for _ in 0..20 {
+        if done(r) {
+            return;
+        }
+        match r.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                r.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::CopyRetarget { .. } => {
+                r.act(GameAction::KeepAllCopyTargets)
+                    .expect("keep the copy's target");
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        }
+    }
+    panic!("condition not reached");
+}
+
+/// Casts `spell` from its owner's hand targeting the spell `target` on the stack.
+fn cast_at_spell(r: &mut GameRunner, spell: ObjectId, target: ObjectId) {
+    let card_id = r.state().objects[&spell].card_id;
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![target],
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .expect("cast at a spell");
+    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        r.act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(target)],
+        })
+        .expect("target the spell");
+    }
+}
+
+/// CR 707.10 + CR 601.2i + CR 104.1: In a duel, P0 casts Unmoored Ego
+/// targeting P1 and copies it with Twincast, keeping the target; P1 counters
+/// the original with Counterspell, and the copy pauses at "Choose a card
+/// name." The copy was put onto the stack, not cast, so live play holds no
+/// paid snapshot for it even though its stack entry carries the original's
+/// mana amount. A v0.137.0 save taken there restores and, after P0 concedes,
+/// shows the same unpaid copy row as uninterrupted play.
+#[test]
+fn legacy_save_at_resolving_spell_copy_restores_the_copy_unpaid() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let ego = sc
+        .add_spell_to_hand_from_oracle(P0, "Unmoored Ego", false, UNMOORED_EGO)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![
+                engine::types::mana::ManaCostShard::Blue,
+                engine::types::mana::ManaCostShard::Black,
+            ],
+            generic: 1,
+        })
+        .id();
+    let blue_blue = ManaCost::Cost {
+        shards: vec![engine::types::mana::ManaCostShard::Blue; 2],
+        generic: 0,
+    };
+    let twincast = sc
+        .add_spell_to_hand_from_oracle(P0, "Twincast", true, TWINCAST)
+        .with_mana_cost(blue_blue.clone())
+        .id();
+    let counterspell = sc
+        .add_spell_to_hand_from_oracle(P1, "Counterspell", true, COUNTERSPELL)
+        .with_mana_cost(blue_blue)
+        .id();
+    sc.with_mana_pool(P0, blue_black_pool(4, 1));
+    sc.with_mana_pool(P1, blue_black_pool(2, 0));
+    let mut r = sc.build();
+    r.state_mut().all_card_names = std::sync::Arc::from(["Filler".to_string()]);
+
+    cast(&mut r, ego);
+    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("target P1");
+    }
+    assert_eq!(
+        r.state().stack_paid_facts[&ego].actual_mana_spent,
+        3,
+        "reach guard: Unmoored Ego was cast for three mana"
+    );
+    cast_at_spell(&mut r, twincast, ego);
+    pass_until(&mut r, |r| {
+        r.state().objects[&twincast].zone != Zone::Stack && r.state().stack.len() == 2
+    });
+    let copy = r.state().stack[1].id;
+    assert_ne!(copy, ego);
+    assert!(
+        r.state().objects[&copy].is_token,
+        "reach guard: a spell copy"
+    );
+    assert!(
+        !r.state().stack_paid_facts.contains_key(&copy),
+        "CR 707.10: the copy was not cast, so live play holds no paid snapshot"
+    );
+    assert!(matches!(
+        r.state().stack[1].kind,
+        StackEntryKind::Spell {
+            actual_mana_spent: 3,
+            ..
+        }
+    ));
+
+    pass_until(
+        &mut r,
+        |r| matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+    );
+    cast_at_spell(&mut r, counterspell, ego);
+    pass_until(&mut r, |r| {
+        matches!(r.state().waiting_for, WaitingFor::NamedChoice { .. })
+    });
+    let state = r.state();
+    assert_eq!(
+        state.objects[&ego].zone,
+        Zone::Graveyard,
+        "original countered"
+    );
+    assert!(state.stack.is_empty());
+    assert_eq!(
+        state.resolving_stack_entry.as_ref().map(|entry| entry.id),
+        Some(copy),
+        "reach guard: the copy is paused at its card-name prompt"
+    );
+    assert!(matches!(
+        state
+            .resolving_stack_entry
+            .as_ref()
+            .map(|entry| &entry.kind),
+        Some(StackEntryKind::Spell {
+            actual_mana_spent: 3,
+            ..
+        })
+    ));
+
+    let legacy = crate::support::strip_resolving_stack_metadata_as_v0137(state);
+    let mut uninterrupted = r;
+    let mut restored = GameRunner::from_state(
+        legacy
+            .into_game_state()
+            .expect("v0.137.0 save at the copy's prompt restores"),
+    );
+
+    let terminal_copy_row = |runner: &mut GameRunner| {
+        runner
+            .act(GameAction::Concede { player_id: P0 })
+            .expect("P0 concedes at the copy's card-name prompt");
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P1) });
+        assert!(state.resolving_stack_entry.is_none());
+        assert_eq!(
+            state.stack.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+            vec![copy]
+        );
+        let views = engine::game::derived_views::derive_views(state, None);
+        (
+            state.stack_paid_facts.get(&copy).cloned(),
+            views.stack_entry_details[&copy].paid.clone(),
+        )
+    };
+    let live_row = terminal_copy_row(&mut uninterrupted);
+    let restored_row = terminal_copy_row(&mut restored);
+    assert_eq!(
+        live_row,
+        (None, Vec::new()),
+        "the copy row shows no payment"
+    );
+    assert_eq!(
+        restored_row, live_row,
+        "CR 707.10: the restored copy row matches uninterrupted play"
     );
 }
 

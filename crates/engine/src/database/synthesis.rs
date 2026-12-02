@@ -1228,18 +1228,25 @@ pub fn synthesize_station(face: &mut CardFace) {
     );
 }
 
+/// CR 702.73a + CR 604.3: the Changeling characteristic-defining ability —
+/// "This object is every creature type." The single constructor for both the
+/// printed-card synthesis below and a token that carries Changeling when it is
+/// created (`game::effects::token::ensure_changeling_cda`), so the layer pass
+/// and `layers::apply_changeling_keyword_fixup` see the identical ability.
+pub(crate) fn changeling_cda_definition() -> StaticDefinition {
+    StaticDefinition::continuous()
+        .affected(TargetFilter::SelfRef)
+        .modifications(vec![ContinuousModification::AddAllCreatureTypes])
+        .cda()
+}
+
 pub fn synthesize_changeling_cda(face: &mut CardFace) {
     if face
         .keywords
         .iter()
         .any(|k| matches!(k, Keyword::Changeling))
     {
-        face.static_abilities.push(
-            StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
-                .modifications(vec![ContinuousModification::AddAllCreatureTypes])
-                .cda(),
-        );
+        face.static_abilities.push(changeling_cda_definition());
     }
 }
 

@@ -14,6 +14,7 @@ import {
 } from "../../test/factories/gameObjectFactory";
 import {
   buildCopyTargetSlot,
+  buildFormatConfig,
   buildGameState,
   buildGameStateWithoutSeatOrder,
   buildPendingCast,
@@ -46,6 +47,7 @@ import {
   isFaceDownExileCardVisibleToViewer,
   isOneOnOne,
   isSplitBoardActive,
+  isTeammateSeat,
   resolveMultiplayerBoardLayout,
   resolveFocusedOpponent,
   resolvePileSeat,
@@ -155,6 +157,24 @@ describe("getVisibleBoardPlayerIds", () => {
 
   it("keeps 1v1 unchanged even when split is selected", () => {
     expect(getVisibleBoardPlayerIds(makeState([0, 1]), 0, null, "split")).toEqual([0, 1]);
+  });
+
+  it("retains eliminated 1v1 opponent when game is over (issue #11477)", () => {
+    const state = {
+      ...makeState([0, 1], [1]),
+      waiting_for: { type: "GameOver" as const, data: { winner: 0 } },
+    };
+    expect(getVisibleBoardPlayerIds(state, 0, null, "focused")).toEqual([0, 1]);
+  });
+
+  it("keeps multiplayer post-game focus on a live opponent", () => {
+    // P1 left earlier (CR 800.4a emptied its board), then P0 lost to P2.
+    const state = {
+      ...makeState([0, 1, 2], [1, 0]),
+      waiting_for: { type: "GameOver" as const, data: { winner: 2 } },
+    };
+    expect(getVisibleBoardPlayerIds(state, 0, null, "focused")).toEqual([0, 2]);
+    expect(getVisibleBoardPlayerIds(state, 0, null, "split")).toEqual([0, 2]);
   });
 });
 
@@ -1401,6 +1421,7 @@ const PARTITION_FIXTURES: Record<
   LearnChoice: NO_TARGET_REF_LEGAL_SET,
   ClashChooseOpponent: NO_TARGET_REF_LEGAL_SET,
   ChooseStartingPlayer: NO_TARGET_REF_LEGAL_SET,
+  ChooseDrawStepOrder: NO_TARGET_REF_LEGAL_SET,
   ChooseFromZoneOpponentChooser: NO_TARGET_REF_LEGAL_SET,
   ChooseAnnouncingOpponent: NO_TARGET_REF_LEGAL_SET,
   ChooseGiftRecipient: NO_TARGET_REF_LEGAL_SET,
@@ -1728,5 +1749,79 @@ describe("shared pile resolution", () => {
     const exiled = buildGameObject({ id: 301, zone: "Exile", owner: 1 });
     expect(getZoneViewerPile(shared, exiled)).toEqual({ zone: "exile", playerId: 1 });
     expect(getZoneViewerPile(shared, buildGameObject({ id: 1, zone: "Hand", owner: 1 }))).toBeNull();
+  });
+});
+
+describe("isTeammateSeat", () => {
+  const teamGame = (derived?: GameState["derived"]) =>
+    buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+      ...(derived === undefined ? {} : { derived }),
+    });
+
+  it("reads engine-declared teammates, not seat pairs", () => {
+    // Non-pair teammates (0↔2): the engine projection rules, so this is true
+    // where seat arithmetic would say false.
+    const state = teamGame({ teammates: { 0: [2], 2: [0] } });
+    expect(isTeammateSeat(state, 0, 2)).toBe(true);
+    expect(isTeammateSeat(state, 2, 0)).toBe(true);
+    // The undeclared pair seat stays an opponent on the same fixture.
+    expect(isTeammateSeat(state, 0, 1)).toBe(false);
+  });
+
+  it("reports no teammates for a derived-absent pair", () => {
+    // Pair seats absent from the projection are opponents, where seat
+    // arithmetic would call them teammates.
+    const state = teamGame({ teammates: { 0: [2], 1: [], 2: [0] } });
+    expect(isTeammateSeat(state, 0, 1)).toBe(false);
+    // Reach guard: the same reader still answers true for a declared mate.
+    expect(isTeammateSeat(state, 0, 2)).toBe(true);
+  });
+
+  it("characterizes the natural-shape 2HG pair", () => {
+    const state = teamGame({ teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } });
+    expect(isTeammateSeat(state, 0, 1)).toBe(true);
+    expect(isTeammateSeat(state, 1, 0)).toBe(true);
+    expect(isTeammateSeat(state, 2, 3)).toBe(true);
+    expect(isTeammateSeat(state, 0, 2)).toBe(false);
+    expect(isTeammateSeat(state, 1, 3)).toBe(false);
+    expect(isTeammateSeat(state, 0, 3)).toBe(false);
+  });
+
+  it("never pairs a seat with itself", () => {
+    const state = teamGame({ teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } });
+    expect(isTeammateSeat(state, 0, 0)).toBe(false);
+    expect(isTeammateSeat(state, 2, 2)).toBe(false);
+  });
+
+  it("reports no teammates when derived membership is missing", () => {
+    // Pair seats with no projection at all: absent means no teammates, where
+    // seat arithmetic would say true.
+    expect(isTeammateSeat(teamGame(), 0, 1)).toBe(false);
+    // Reach guard: the same seats pair once the projection arrives.
+    const seeded = teamGame({ teammates: { 0: [1], 1: [0] } });
+    expect(isTeammateSeat(seeded, 0, 1)).toBe(true);
+  });
+
+  it("hides projected heroes behind the team_based presentation gate", () => {
+    // Archenemy heroes are projected but deliberately display no pill: only
+    // the 2HG family sets `team_based`. Pinned policy, not changed here.
+    const state = buildGameState({
+      players: buildPlayers([0, 1, 2, 3]),
+      format_config: buildFormatConfig({ format: "Archenemy", team_based: false }),
+      derived: { teammates: { 1: [2, 3], 2: [1, 3], 3: [1, 2] } },
+    });
+    expect(isTeammateSeat(state, 1, 2)).toBe(false);
+    expect(isTeammateSeat(state, 2, 1)).toBe(false);
+  });
+
+  it("has no teammates outside team formats", () => {
+    const duel = buildGameState({
+      players: buildPlayers([0, 1]),
+      format_config: buildFormatConfig({ format: "Commander", team_based: false }),
+    });
+    expect(isTeammateSeat(duel, 0, 1)).toBe(false);
+    expect(isTeammateSeat(null, 0, 1)).toBe(false);
   });
 });
