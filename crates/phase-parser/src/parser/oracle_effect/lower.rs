@@ -12959,7 +12959,7 @@ fn recurse_fold_deal_damage_then_prevent(def: &mut AbilityDefinition) {
 }
 
 /// CR 608.2c + CR 615.12: Order a source-scoped "The damage can't be prevented."
-/// rider (Combust, Pinpoint Avalanche, Flames of the Blood Hand, Volcano Hellion)
+/// rider (Combust, Pinpoint Avalanche, Flames of the Blood Hand)
 /// ahead of the damage it modifies.
 ///
 /// The rider is later text that modifies the earlier instruction (CR 608.2c), so
@@ -13048,7 +13048,7 @@ fn is_source_damage_prevention_disabled_rider(def: &AbilityDefinition) -> bool {
         )
 }
 
-/// CR 120.3: a damage instruction whose source is the resolving ability's own
+/// CR 120.2b: a damage instruction whose source is the resolving ability's own
 /// source (no `damage_source` override), so the rider's source scope covers it.
 fn deals_damage_from_ability_source(effect: &Effect) -> bool {
     matches!(

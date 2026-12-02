@@ -40972,7 +40972,7 @@ fn damage_cant_be_prevented_rider_is_source_scoped_and_precedes_its_damage() {
     for (name, text, amount) in [
         (
             "Combust",
-            "Combust deals 5 damage to target white or blue creature. The damage can't be prevented.",
+            "This spell can't be countered.\nCombust deals 5 damage to target white or blue creature. The damage can't be prevented.",
             5,
         ),
         (
@@ -41013,8 +41013,9 @@ fn damage_cant_be_prevented_rider_is_source_scoped_and_precedes_its_damage() {
         assert!(damage.sub_ability.is_none(), "{name}");
     }
 
-    // A run of ability-sourced damage instructions: the rider precedes the run
-    // head, so every damage instruction it names is unpreventable.
+    // SYNTHETIC: two consecutive damage instructions before one rider. The rider
+    // moves ahead of the whole run. No printed card has this shape; the nearest is
+    // Volcano Hellion, whose single instruction has two recipients.
     let run = parse_effect_chain(
         "~ deals 2 damage to target creature. ~ deals 2 damage to you. The damage can't be prevented.",
         AbilityKind::Spell,
