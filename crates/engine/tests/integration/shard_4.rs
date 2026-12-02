@@ -284,6 +284,7 @@ mod leading_duration_distribution_7923;
 mod leeching_sliver;
 mod legacy_deferred_spell_delivery_restore;
 mod legend_rule_scope;
+mod leonin_bola_granted_ability;
 mod level_up_keywords;
 mod leyline_taps_for_mana_repro;
 mod library_search_this_way;

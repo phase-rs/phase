@@ -2944,7 +2944,7 @@ fn replicate_declaration_is_offerable(
         | AbilityCost::RemoveCounter { .. }
         | AbilityCost::PaySpeed { .. }
         | AbilityCost::ReturnToHand { .. }
-        | AbilityCost::Unattach
+        | AbilityCost::Unattach { .. }
         | AbilityCost::UnattachFrom { .. }
         | AbilityCost::Mill { .. }
         | AbilityCost::Exert
@@ -2994,7 +2994,7 @@ fn remaining_required_cast_energy(
             | AbilityCost::RemoveCounter { .. }
             | AbilityCost::PaySpeed { .. }
             | AbilityCost::ReturnToHand { .. }
-            | AbilityCost::Unattach
+            | AbilityCost::Unattach { .. }
             | AbilityCost::UnattachFrom { .. }
             | AbilityCost::Mill { .. }
             | AbilityCost::Exert
@@ -10375,7 +10375,7 @@ fn validate_x_mana_sacrifice_residual(
             | AbilityCost::PayEnergy { .. }
             | AbilityCost::PaySpeed { .. }
             | AbilityCost::ReturnToHand { .. }
-            | AbilityCost::Unattach
+            | AbilityCost::Unattach { .. }
             | AbilityCost::UnattachFrom { .. }
             | AbilityCost::Mill { .. }
             | AbilityCost::Exert
@@ -15251,7 +15251,7 @@ pub(super) fn bounded_blight_cost_max(
         | AbilityCost::PayEnergy { .. }
         | AbilityCost::PaySpeed { .. }
         | AbilityCost::ReturnToHand { .. }
-        | AbilityCost::Unattach
+        | AbilityCost::Unattach { .. }
         | AbilityCost::UnattachFrom { .. }
         | AbilityCost::Mill { .. }
         | AbilityCost::Exert
@@ -15302,7 +15302,7 @@ pub(super) fn bounded_blight_x_can_be_paid(
         | AbilityCost::PayEnergy { .. }
         | AbilityCost::PaySpeed { .. }
         | AbilityCost::ReturnToHand { .. }
-        | AbilityCost::Unattach
+        | AbilityCost::Unattach { .. }
         | AbilityCost::UnattachFrom { .. }
         | AbilityCost::Mill { .. }
         | AbilityCost::Exert
@@ -23659,7 +23659,7 @@ pub fn ability_cost_has_x(cost: &crate::types::ability::AbilityCost) -> bool {
         | AbilityCost::PayEnergy { .. }
         | AbilityCost::PaySpeed { .. }
         | AbilityCost::ReturnToHand { .. }
-        | AbilityCost::Unattach
+        | AbilityCost::Unattach { .. }
         | AbilityCost::UnattachFrom { .. }
         | AbilityCost::Mill { .. }
         | AbilityCost::Exert
@@ -37044,7 +37044,7 @@ its replicate cost was paid.)\nDraw a card.";
                     from_zone: None,
                 },
             ),
-            ("unattach", AbilityCost::Unattach),
+            ("unattach", AbilityCost::Unattach { target: None }),
             (
                 "unattach from",
                 AbilityCost::UnattachFrom {

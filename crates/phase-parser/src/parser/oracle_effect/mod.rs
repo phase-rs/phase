@@ -38096,6 +38096,20 @@ fn wrap_target_subject_damage(
     mut clause: ParsedEffectClause,
     subject: &SubjectPhraseAst,
 ) -> Option<ParsedEffectClause> {
+    // CR 120.2b + CR 201.5a: a granted body whose subject names its granter
+    // ("It deals 1 damage …" after an "Unattach Razor Boomerang" cost) makes the
+    // granting Equipment, not the host creature, the object that deals the damage.
+    // The granter is not a target, so no target slot is minted.
+    if subject.target.is_none()
+        && matches!(subject.affected, Some(TargetFilter::GrantingObject { .. }))
+    {
+        return bind_damage_clause_source(
+            &mut clause.effect,
+            DamageSource::GrantingObject,
+            ObjectScope::GrantingObject,
+        )
+        .then_some(clause);
+    }
     let subject_target = subject.target.as_ref()?;
     if matches!(subject_target, TargetFilter::TriggeringSource) {
         // CR 603.6 + CR 120.1: "that creature deals damage equal to its
@@ -56381,6 +56395,9 @@ fn parse_effect_chain_ir_body(
             // chunks inside it share the flag — the head "turn this creature face
             // up" clause (Etrata) needs it to lower to TurnFaceUp { SelfRef }.
             in_granted_activated_ability: ctx.in_granted_activated_ability,
+            // CR 608.2k: the cost-named antecedent of a bare "it" belongs to the
+            // whole activated ability, so every chunk of its effect shares it.
+            cost_object_antecedent: ctx.cost_object_antecedent.clone(),
             // CR 107.4 + CR 603.4: the colored-mana-symbol cast qualifier (Namor)
             // is a property of the whole trigger body, not of an individual chunk,
             // so every chunk inside it must share the staged color — the "create

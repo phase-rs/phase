@@ -12719,7 +12719,7 @@ fn ability_cost_reads_filter_population(
             | AbilityCost::CollectEvidence { .. }
             | AbilityCost::PayEnergy { .. }
             | AbilityCost::PaySpeed { .. }
-            | AbilityCost::Unattach
+            | AbilityCost::Unattach { .. }
             | AbilityCost::Mill { .. }
             | AbilityCost::Exert
             | AbilityCost::Blight { .. }
@@ -35058,7 +35058,7 @@ fn unless_cost_is_unpayable(cost: &AbilityCost) -> bool {
         | AbilityCost::PayEnergy { .. }
         | AbilityCost::PaySpeed { .. }
         | AbilityCost::ReturnToHand { .. }
-        | AbilityCost::Unattach
+        | AbilityCost::Unattach { .. }
         | AbilityCost::UnattachFrom { .. }
         | AbilityCost::Mill { .. }
         | AbilityCost::Exert

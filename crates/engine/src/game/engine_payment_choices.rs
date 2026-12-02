@@ -2133,7 +2133,7 @@ pub(super) fn handle_unless_payment(
             }
             AbilityCost::Tap
             | AbilityCost::Untap
-            | AbilityCost::Unattach
+            | AbilityCost::Unattach { .. }
             | AbilityCost::UnattachFrom { .. }
             | AbilityCost::Loyalty { .. }
             | AbilityCost::PaySpeed { .. }
@@ -3363,7 +3363,7 @@ pub(crate) fn fixed_unless_blight_count(cost: &AbilityCost) -> Option<u32> {
         | AbilityCost::PayEnergy { .. }
         | AbilityCost::PaySpeed { .. }
         | AbilityCost::ReturnToHand { .. }
-        | AbilityCost::Unattach
+        | AbilityCost::Unattach { .. }
         | AbilityCost::UnattachFrom { .. }
         | AbilityCost::Mill { .. }
         | AbilityCost::Exert
@@ -3661,7 +3661,7 @@ pub(crate) fn prepare_unless_selection_payment(
         | AbilityCost::PayEnergy { .. }
         | AbilityCost::PaySpeed { .. }
         | AbilityCost::ReturnToHand { .. }
-        | AbilityCost::Unattach
+        | AbilityCost::Unattach { .. }
         | AbilityCost::UnattachFrom { .. }
         | AbilityCost::Mill { .. }
         | AbilityCost::Exert

@@ -97,6 +97,8 @@ enum EffectDamageSource {
     ///   object; the engine's `targeting::extract_source_from_event` authority
     ///   is crate-private, and re-deriving that mapping in the AI layer would
     ///   duplicate engine logic.
+    /// * [`DamageSource::GrantingObject`] — the granter stamped on the
+    ///   resolving definition, which the decision context does not carry.
     Unresolved,
 }
 
@@ -127,11 +129,13 @@ fn effect_damage_source(
             // guessing (first-slot / empty-selection case).
             None => EffectDamageSource::Unresolved,
         },
-        // CR 120.1 (EachTarget) / triggering-event source: the source is not
-        // resolvable from interactive target selection — see the enum doc.
-        Some(DamageSource::EachTarget | DamageSource::TriggeringSource) => {
-            EffectDamageSource::Unresolved
-        }
+        // CR 120.1 (EachTarget) / triggering-event / granter source: the source is
+        // not resolvable from interactive target selection — see the enum doc.
+        Some(
+            DamageSource::EachTarget
+            | DamageSource::TriggeringSource
+            | DamageSource::GrantingObject,
+        ) => EffectDamageSource::Unresolved,
     }
 }
 

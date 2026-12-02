@@ -4180,6 +4180,24 @@ pub(crate) fn damage_context_for_pinned_incarnation(
     )
 }
 
+/// CR 120.2b + CR 201.5a + CR 608.2h: the damage context of the object that granted
+/// the resolving ability — the granter incarnation stamped on its definition, read live
+/// while it is still that incarnation and through its last known information once it
+/// has left (Razor Boomerang still deals its damage after being destroyed in response).
+/// An unstamped definition names no granter, so its own source deals the damage, as an
+/// unstamped `TargetFilter::GrantingObject` reads the ability source.
+fn granting_object_damage_context(state: &GameState, ability: &ResolvedAbility) -> DamageContext {
+    match ability.context.granting_object {
+        Some(granter) => damage_context_for_pinned_incarnation(
+            state,
+            granter.object_id,
+            ability.controller,
+            Some(granter.incarnation),
+        ),
+        None => damage_context_from_ability(state, ability),
+    }
+}
+
 /// CR 120.1 + CR 608.2h: a batch member's damage context — latch-derived when
 /// the trigger latch names the member, otherwise read from the member itself.
 fn member_damage_context(
@@ -4219,6 +4237,7 @@ fn single_damage_source(
                 .and_then(|id| DamageContext::from_source(state, id))
                 .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
         ),
+        Some(DamageSource::GrantingObject) => Some(granting_object_damage_context(state, ability)),
         None => Some(damage_context_from_ability(state, ability)),
         // CR 120.1: multi-source per-power damage is dispatched to
         // `resolve_each_target_power_damage` (each source has its own
@@ -4255,10 +4274,13 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
                 // resolves through `resolve_each_target_power_damage`); a
                 // deserialized prompt carrying one has no single source.
                 Some(DamageSource::EachTarget) => false,
-                Some(DamageSource::Target | DamageSource::TriggeringSource) | None => {
-                    single_damage_source(state, pending_effect, *damage_source)
-                        .is_some_and(|ctx| ctx.has_deathtouch)
-                }
+                Some(
+                    DamageSource::Target
+                    | DamageSource::TriggeringSource
+                    | DamageSource::GrantingObject,
+                )
+                | None => single_damage_source(state, pending_effect, *damage_source)
+                    .is_some_and(|ctx| ctx.has_deathtouch),
             }
         }
         DistributionScope::AnnouncedTargets => false,
@@ -4755,6 +4777,7 @@ fn resolve_all_portions(
             .and_then(crate::game::targeting::extract_source_from_event)
             .and_then(|id| DamageContext::from_source(state, id))
             .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
+        Some(DamageSource::GrantingObject) => granting_object_damage_context(state, ability),
         None => damage_context_from_ability(state, ability),
         // CR 120.1: `EachTarget` (multi-source per-power) is only produced by the
         // parser for the single-recipient `DealDamage` shape; the batch
