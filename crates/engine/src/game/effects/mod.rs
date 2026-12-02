@@ -12144,7 +12144,7 @@ fn effect_fields_read_filter_population(
         } = rider;
         modifications.iter().any(has_modification)
             || cast_filter.as_ref().is_some_and(has_filter)
-            || duration.as_ref().is_some_and(has_duration)
+            || duration.as_deref().is_some_and(has_duration)
     };
     // CR 202.3 + CR 601.2e: the mana-value bound a later cast is checked against.
     let has_cast_constraint =

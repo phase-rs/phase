@@ -37629,7 +37629,7 @@ fn top_of_library_permission_carries_gains_rider() {
         cast_filter: Some(TargetFilter::Typed(
             TypedFilter::default().with_type(TypeFilter::Creature),
         )),
-        duration: Some(Duration::UntilEndOfTurn),
+        duration: Some(Box::new(Duration::UntilEndOfTurn)),
     };
     // Standard form (Thundermane Dragon, verbatim line).
     let standard = parse_static_line(
@@ -37790,7 +37790,7 @@ fn top_of_library_gains_rider_serde_round_trip() {
             cast_filter: Some(TargetFilter::Typed(
                 TypedFilter::default().with_type(TypeFilter::Creature),
             )),
-            duration: Some(Duration::UntilEndOfTurn),
+            duration: Some(Box::new(Duration::UntilEndOfTurn)),
         },
     };
     let encoded = serde_json::to_value(&with_rider).unwrap();

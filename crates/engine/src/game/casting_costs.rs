@@ -17693,7 +17693,8 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 player,
                 rider
                     .duration
-                    .clone()
+                    .as_deref()
+                    .cloned()
                     .unwrap_or(crate::types::ability::Duration::Permanent),
                 crate::types::ability::TargetFilter::SpecificObject { id: object_id },
                 rider.modifications,

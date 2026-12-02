@@ -1693,7 +1693,7 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
                 // permission payload; delegate to the duration stability
                 // authority.
                 && duration
-                    .as_ref()
+                    .as_deref()
                     .is_none_or(duration_is_cast_stable_for_pre_cast)
         }
         CastingPermission::PlayFromExile {

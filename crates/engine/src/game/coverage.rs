@@ -26841,7 +26841,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     StaticMode::TopOfLibraryCastPermission {
                         enters_modifications,
                         ..
-                    } => Some(enters_modifications.duration.clone()),
+                    } => Some(enters_modifications.duration.as_deref().cloned()),
                     _ => None,
                 })
                 .collect()

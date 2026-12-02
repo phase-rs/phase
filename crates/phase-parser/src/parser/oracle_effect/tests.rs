@@ -64794,7 +64794,7 @@ fn cast_this_way_gains_rider_prefix_and_body_grammar() {
                 cast_filter: Some(TargetFilter::Typed(
                     TypedFilter::default().with_type(TypeFilter::Creature)
                 )),
-                duration: Some(Duration::UntilEndOfTurn),
+                duration: Some(Box::new(Duration::UntilEndOfTurn)),
             },
             "the payload must carry the modifications, quality and stated duration for {text:?}"
         );
@@ -64846,7 +64846,7 @@ fn cast_this_way_gains_rider_prefix_and_body_grammar() {
             "if you cast a creature spell this way, it gains haste until end of turn."
         )
         .map(|(_, rider)| rider.duration),
-        Some(Some(Duration::UntilEndOfTurn)),
+        Some(Some(Box::new(Duration::UntilEndOfTurn))),
         "reach guard: the until-end-of-turn twin of the host-bound sentence parses"
     );
     // Reach guard (b): the duration authority DOES read the host-bound tail, so
@@ -65294,7 +65294,7 @@ fn alaundo_rider_stays_inside_unimplemented_trigger() {
             "if you cast a creature spell this way, it gains haste until end of turn"
         )
         .map(|(_, rider)| rider.duration),
-        Some(Some(Duration::UntilEndOfTurn)),
+        Some(Some(Box::new(Duration::UntilEndOfTurn))),
         "the recognizer must carry the rider's stated duration"
     );
 }
@@ -65372,7 +65372,7 @@ fn thundermane_static_route_carries_duration_rider() {
             cast_filter: Some(TargetFilter::Typed(
                 TypedFilter::default().with_type(TypeFilter::Creature)
             )),
-            duration: Some(Duration::UntilEndOfTurn),
+            duration: Some(Box::new(Duration::UntilEndOfTurn)),
         },
         "the static must carry the gains rider with its stated duration"
     );

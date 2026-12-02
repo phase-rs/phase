@@ -6410,7 +6410,7 @@ mod resolution_cast_face_policy_serde_tests {
                 cast_filter: Some(TargetFilter::Typed(
                     TypedFilter::default().with_type(TypeFilter::Creature),
                 )),
-                duration: Some(Duration::UntilEndOfTurn),
+                duration: Some(Box::new(Duration::UntilEndOfTurn)),
             },
         };
         let encoded = serde_json::to_value(&current_effect).unwrap();
@@ -24297,7 +24297,7 @@ pub struct PendingEntersModifications {
     /// duration → the grant lasts until the end of the game (installed as
     /// `Duration::Permanent`). `Some(d)` = "… until end of turn" (Thundermane Dragon).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration: Option<Duration>,
+    pub duration: Option<Box<Duration>>,
 }
 
 impl PendingEntersModifications {

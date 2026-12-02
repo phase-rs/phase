@@ -6412,7 +6412,7 @@ pub(crate) fn parse_cast_this_way_gains_rider(
         crate::types::ability::PendingEntersModifications {
             modifications,
             cast_filter,
-            duration,
+            duration: duration.map(Box::new),
         },
     ))
 }
@@ -55259,7 +55259,7 @@ fn parse_effect_chain_ir_body(
                                     // optional-effect-performed condition itself.
                                     cast_filter: None,
                                     // CR 611.3d: the body's stated duration, if any.
-                                    duration,
+                                    duration: duration.map(Box::new),
                                 },
                             }),
                             chunk.boundary_after,
