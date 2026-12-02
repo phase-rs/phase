@@ -983,7 +983,8 @@ describe("DeckBuilder", () => {
     };
 
     afterEach(() => {
-      if (vi.isMockFunction(engineRuntime.searchCards)) engineRuntime.searchCards.mockRestore();
+      const { searchCards } = engineRuntime;
+      if (vi.isMockFunction(searchCards)) searchCards.mockRestore();
     });
 
     it("validates a sheet-only edit, ignores a late verdict and saves the partial registration", async () => {
