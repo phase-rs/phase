@@ -67,7 +67,7 @@ use super::mana::{
 };
 use super::match_config::{MatchConfig, MatchForfeitResult, MatchPhase, MatchScore};
 use super::object_map::ObjectMap;
-use super::phase::{Phase, PhaseStop, TurnDirection, TurnSegment};
+use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment};
 use super::player::{Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
     AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
@@ -42247,16 +42247,27 @@ impl GameState {
     /// on the current turn. Consulted at every engine-driven auto-pass site so the
     /// user's preference is respected whether or not an auto-pass session is active.
     ///
-    /// CR 102.1 + CR 805.4/CR 805.4a: scope (`AllTurns` / `OwnTurn` /
-    /// `OpponentsTurns`) is resolved against the owner's team turn — seat
-    /// equality on individual turns, active-team membership on shared team
-    /// turns — via `acts_on_active_turn`.
+    /// CR 102.1 + CR 102.3 + CR 805.4a: scope (`AllTurns` / `OwnTurn` /
+    /// `OpponentsTurns`) is matched against `is_turn_player` /
+    /// `is_opponents_turn` — seat equality on individual turns, team
+    /// membership on shared team turns. The two directional scopes are NOT
+    /// complements: CR 800.4j (a turn with no active player continues without
+    /// one) means a departed-active-player turn is no one's turn, so both
+    /// predicates read false and both directional scopes stay quiet.
     pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
-        let on_own_turn = crate::game::restrictions::acts_on_active_turn(self, player);
         self.phase_stops.get(&player).is_some_and(|stops| {
-            stops
-                .iter()
-                .any(|stop| stop.phase == self.phase && stop.applies(on_own_turn))
+            stops.iter().any(|stop| {
+                stop.phase == self.phase
+                    && match stop.scope {
+                        PhaseStopScope::AllTurns => true,
+                        PhaseStopScope::OwnTurn => {
+                            crate::game::players::is_turn_player(self, player)
+                        }
+                        PhaseStopScope::OpponentsTurns => {
+                            crate::game::players::is_opponents_turn(self, player)
+                        }
+                    }
+            })
         })
     }
 

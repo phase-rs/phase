@@ -228,7 +228,9 @@ pub enum PhaseStopScope {
     AllTurns,
     /// Fire only on the stop owner's own turns.
     OwnTurn,
-    /// Fire only on turns where the stop owner is NOT the active player.
+    /// Fire only on the stop owner's opponents' turns (CR 102.3 + CR 800.4j: a
+    /// turn without an active player is no one's turn, so the stop stays
+    /// quiet there).
     OpponentsTurns,
 }
 
@@ -242,20 +244,6 @@ pub enum PhaseStopScope {
 pub struct PhaseStop {
     pub phase: Phase,
     pub scope: PhaseStopScope,
-}
-
-impl PhaseStop {
-    /// CR 102.1: on individual turns the membership bit is seat equality with
-    /// the active player (the player whose turn it is). CR 805.4/CR 805.4a:
-    /// on shared team turns it is membership of the active team, resolved by
-    /// the engine via `acts_on_active_turn`.
-    pub fn applies(&self, owner_acts_on_active_turn: bool) -> bool {
-        match self.scope {
-            PhaseStopScope::AllTurns => true,
-            PhaseStopScope::OwnTurn => owner_acts_on_active_turn,
-            PhaseStopScope::OpponentsTurns => !owner_acts_on_active_turn,
-        }
-    }
 }
 
 /// Private serde shim: deserializes either the new scoped object form or the
@@ -500,29 +488,5 @@ mod tests {
                 scope: PhaseStopScope::AllTurns,
             }
         );
-    }
-
-    #[test]
-    fn phase_stop_applies_matrix() {
-        let all = PhaseStop {
-            phase: Phase::Upkeep,
-            scope: PhaseStopScope::AllTurns,
-        };
-        assert!(all.applies(true));
-        assert!(all.applies(false));
-
-        let own = PhaseStop {
-            phase: Phase::Upkeep,
-            scope: PhaseStopScope::OwnTurn,
-        };
-        assert!(own.applies(true));
-        assert!(!own.applies(false));
-
-        let opp = PhaseStop {
-            phase: Phase::Upkeep,
-            scope: PhaseStopScope::OpponentsTurns,
-        };
-        assert!(!opp.applies(true));
-        assert!(opp.applies(false));
     }
 }

@@ -917,11 +917,11 @@ fn until_end_of_turn_scope_gates_session_owner_auto_pass() {
     // arm of `engine::priority_auto_pass_decision` against the live
     // active_player (CR 102.1).
     let base = |active: PlayerId, scope: PhaseStopScope| {
-        let mut state = GameState {
-            phase: Phase::DeclareBlockers,
-            active_player: active,
-            ..GameState::default()
-        };
+        // Living two-player board: the scope predicates consult liveness, and
+        // a stateless default is not a real board.
+        let mut state = GameState::new_two_player(42);
+        state.phase = Phase::DeclareBlockers;
+        state.active_player = active;
         state.auto_pass.insert(
             PlayerId(0),
             AutoPassMode::UntilTurnBoundary {
@@ -991,11 +991,11 @@ fn phase_stop_hit_scope_resolves_against_active_player() {
     // 3 scopes × 2 turn-directions, resolved against the live active_player
     // (CR 102.1). Owner is PlayerId(0).
     let build = |active: PlayerId, scope: PhaseStopScope| {
-        let mut state = GameState {
-            phase: Phase::DeclareBlockers,
-            active_player: active,
-            ..GameState::default()
-        };
+        // Living two-player board: the scope predicates consult liveness, and
+        // a stateless default is not a real board.
+        let mut state = GameState::new_two_player(42);
+        state.phase = Phase::DeclareBlockers;
+        state.active_player = active;
         state
             .phase_stops
             .insert(PlayerId(0), vec![stop(Phase::DeclareBlockers, scope)]);
@@ -1047,12 +1047,12 @@ fn declare_blockers_opponents_turns_stop_pauses_empty_blocker_submit() {
         must_be_blocked_targets: Default::default(),
         block_capacities: Default::default(),
     };
-    let mut state = GameState {
-        phase: Phase::DeclareBlockers,
-        active_player: PlayerId(1),
-        waiting_for: waiting_for.clone(),
-        ..GameState::default()
-    };
+    // Living two-player board: the scope predicates consult liveness, and a
+    // stateless default is not a real board.
+    let mut state = GameState::new_two_player(42);
+    state.phase = Phase::DeclareBlockers;
+    state.active_player = PlayerId(1);
+    state.waiting_for = waiting_for.clone();
     state.phase_stops.insert(
         PlayerId(0),
         vec![stop(Phase::DeclareBlockers, PhaseStopScope::OpponentsTurns)],
@@ -1095,11 +1095,11 @@ fn declare_blockers_own_turn_stop_does_not_pause_on_opponents_turn() {
     // empty blocker declaration auto-submits and combat advances past the step.
     // Pre-scope code (`stops.contains(&phase)`) would have paused here — this
     // assertion flips if the scope fix is reverted.
-    let mut state = GameState {
-        phase: Phase::DeclareBlockers,
-        active_player: PlayerId(1),
-        ..GameState::default()
-    };
+    // Living two-player board: the scope predicates consult liveness, and a
+    // stateless default is not a real board.
+    let mut state = GameState::new_two_player(42);
+    state.phase = Phase::DeclareBlockers;
+    state.active_player = PlayerId(1);
     // Minimal combat: P1's creature attacks P0, no blockers declared yet.
     let attacker = create_object(
         &mut state,
@@ -1163,12 +1163,12 @@ fn declare_attackers_own_turn_stop_pauses_empty_attacker_submit() {
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
     };
-    let mut state = GameState {
-        phase: Phase::DeclareAttackers,
-        active_player: PlayerId(0),
-        waiting_for: waiting_for.clone(),
-        ..GameState::default()
-    };
+    // Living two-player board: the scope predicates consult liveness, and a
+    // stateless default is not a real board.
+    let mut state = GameState::new_two_player(42);
+    state.phase = Phase::DeclareAttackers;
+    state.active_player = PlayerId(0);
+    state.waiting_for = waiting_for.clone();
     // Reach-guard: with the session armed, the empty-attacker arm would fire
     // (`end_of_turn_active` is true) absent the stop, so the pause is
     // attributable to the phase stop rather than a missing auto-pass session.
@@ -1221,12 +1221,12 @@ fn declare_attackers_opponents_turns_stop_does_not_pause_on_own_turn() {
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
     };
-    let mut state = GameState {
-        phase: Phase::DeclareAttackers,
-        active_player: PlayerId(0),
-        waiting_for: waiting_for.clone(),
-        ..GameState::default()
-    };
+    // Living two-player board: the scope predicates consult liveness, and a
+    // stateless default is not a real board.
+    let mut state = GameState::new_two_player(42);
+    state.phase = Phase::DeclareAttackers;
+    state.active_player = PlayerId(0);
+    state.waiting_for = waiting_for.clone();
     state.auto_pass.insert(
         PlayerId(0),
         AutoPassMode::UntilTurnBoundary {

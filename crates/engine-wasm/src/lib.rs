@@ -7597,9 +7597,9 @@ mod production_restore_owner_regression_tests {
 
     /// CR 805.5b + CR 810.4: an old-writer stuck-team snapshot — `Priority { P0 }`
     /// with `{P0, P2, P3}` recorded and P1 owing — restores through the
-    /// production loader, and P1's pass completes the round so the pending
-    /// printed Bolt resolves for 3 (CR 120.3a: damage ⇒ life loss, shared
-    /// per CR 810.4).
+    /// production loader; P0's re-pass exposes P1 with the spell pending, and
+    /// P1's pass completes the round so the pending printed Bolt resolves
+    /// for 3 (CR 120.3a: damage ⇒ life loss, shared per CR 810.4).
     #[test]
     fn old_writer_stuck_window_restores_and_teammate_pass_resolves_bolt() {
         use engine::game::players::team_life_total;
@@ -7787,12 +7787,58 @@ mod production_restore_owner_regression_tests {
         })
         .expect("a game is installed");
 
-        // CR 805.5a: the teammate may pass on the team's stuck window; CR
-        // 805.5b: every living member has now passed in succession, so the
+        // CR 805.5b: the parked teammate re-passes on the restored window and
+        // rotation exposes P1 — the teammate who still owes — with the Bolt
+        // still pending (CR 117.4: the round is not yet complete, so nothing
+        // resolves).
+        with_installed_state_mut(|state| {
+            apply(state, P0, GameAction::PassPriority)
+                .expect("the parked teammate's re-pass is accepted")
+        })
+        .expect("a game is installed");
+
+        with_installed_state(|state| {
+            assert!(
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::Priority { player } if player == P1
+                ),
+                "rotation must expose P1, got {:?}",
+                state.waiting_for
+            );
+            assert_eq!(
+                state.priority_player, P1,
+                "the cursor must follow the window to P1"
+            );
+            for seat in [P0, P2, P3] {
+                assert!(
+                    state.priority_passes.contains(&seat),
+                    "the pass record for {seat:?} must survive the re-pass"
+                );
+            }
+            assert!(
+                !state.priority_passes.contains(&P1),
+                "P1 must still owe after the re-pass"
+            );
+            let entry = state.stack.back().expect("the Bolt must still be pending");
+            assert_eq!(state.objects[&entry.id].name, "Lightning Bolt");
+            let StackEntryKind::Spell {
+                ability: Some(ability),
+                ..
+            } = &entry.kind
+            else {
+                panic!("the pending Bolt must carry its resolving ability");
+            };
+            assert_eq!(ability.targets, vec![TargetRef::Player(P0)]);
+        })
+        .expect("a game is installed");
+
+        // CR 805.5b: P1 — exposed by the rotation above — passes on the live
+        // window; every living member has now passed in succession, so the
         // pass resolves the top of the stack (CR 117.4).
         let _completion = with_installed_state_mut(|state| {
             apply(state, P1, GameAction::PassPriority)
-                .expect("the teammate's pass is accepted on the stuck window")
+                .expect("P1's pass completes the round on the rotated window")
         })
         .expect("a game is installed");
 

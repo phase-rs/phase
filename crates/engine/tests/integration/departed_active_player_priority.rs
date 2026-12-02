@@ -20,7 +20,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
-use engine::types::phase::Phase;
+use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::{PlayerCounterKind, PlayerId};
 use engine::types::zones::Zone;
 use engine::types::CounterType;
@@ -1330,6 +1330,85 @@ fn festival_is_not_cast_in_an_upkeep_without_an_active_player() {
         }
         assert_eq!(priority_seat(&runner), Some(P1));
         assert_eq!(runner.state().phase, Phase::Upkeep);
+        let castable = engine::ai_support::legal_actions(runner.state())
+            .iter()
+            .any(
+                |a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == festival),
+            );
+        let card_id = runner.state().objects[&festival].card_id;
+        let applies = engine::game::engine::apply(
+            &mut runner.state().clone(),
+            P1,
+            GameAction::CastSpell {
+                object_id: festival,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            },
+        )
+        .is_ok();
+        assert_eq!((castable, applies), (!leaves, !leaves), "leaves={leaves}");
+    }
+}
+
+/// CR 102.3 + CR 800.4j: on an upkeep without an active player no directional phase-stop scope
+/// fires — the turn is no one's turn — while `AllTurns` still does. P1's `OpponentsTurns` stop
+/// and P0's (eliminated) `OwnTurn` stop both fire on the live control and go quiet once P0
+/// leaves (the bool API fired both departed: raw `active_player` still names P0).
+#[test]
+fn departed_active_player_upkeep_quiets_directional_phase_stops() {
+    let db = shared_card_db().expect("card db");
+    for leaves in [false, true] {
+        let mut scenario = free_for_all();
+        scenario.at_phase(Phase::Upkeep);
+        let festival = scenario.add_real_card(P1, "Festival", Zone::Hand, db);
+        scenario.with_mana_pool(P1, mana(&[ManaType::White]));
+        let mut runner = scenario.build();
+        if leaves {
+            concede(&mut runner, P0);
+        } else {
+            pass(&mut runner);
+        }
+        assert_eq!(priority_seat(&runner), Some(P1));
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+
+        // Three owners × three scopes on one board, plus the departed seat's own `OwnTurn` stop.
+        let stop = |scope| PhaseStop {
+            phase: Phase::Upkeep,
+            scope,
+        };
+        runner
+            .state_mut()
+            .phase_stops
+            .insert(P1, vec![stop(PhaseStopScope::OpponentsTurns)]);
+        runner
+            .state_mut()
+            .phase_stops
+            .insert(P2, vec![stop(PhaseStopScope::OwnTurn)]);
+        runner
+            .state_mut()
+            .phase_stops
+            .insert(P3, vec![stop(PhaseStopScope::AllTurns)]);
+        runner
+            .state_mut()
+            .phase_stops
+            .insert(P0, vec![stop(PhaseStopScope::OwnTurn)]);
+
+        let state = runner.state();
+        // Machinery reach-guard: the stop map is read on this phase.
+        assert!(state.phase_stop_hit(P3), "leaves={leaves}");
+        // First discriminator: P1's opponents'-turns stop fires on P0's live turn and quiets once
+        // the turn has no active player.
+        assert_eq!(state.phase_stop_hit(P1), !leaves, "leaves={leaves}");
+        // P2's own-turn stop is quiet on both (never P2's turn): the multi-authority pin against
+        // cross-seat bleed.
+        assert!(!state.phase_stop_hit(P2), "leaves={leaves}");
+        // Second discriminator: the departed seat's own stop fires on the live control and quiets
+        // departed (pre-fix raw `active_player == P0` fired it).
+        assert_eq!(state.phase_stop_hit(P0), !leaves, "leaves={leaves}");
+
+        // Independent `is_opponents_turn` oracle: Festival is castable iff the upkeep has an
+        // active player.
         let castable = engine::ai_support::legal_actions(runner.state())
             .iter()
             .any(
