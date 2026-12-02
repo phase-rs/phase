@@ -1479,6 +1479,7 @@ mod tests {
             LlmProvider::Gemini,
             LlmProvider::Jev,
             LlmProvider::OpenRouter,
+            LlmProvider::Opper,
         ] {
             let config = golden_config(provider, DecisionContext::MessageThread);
             assert!(

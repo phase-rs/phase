@@ -272,6 +272,7 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         requires_api_key: true,
         api_key_url: "https://platform.opper.ai",
         models: OPPER_MODELS,
+        decision_contexts: LlmProvider::Opper.wire().decision_contexts(),
     },
     ProviderCatalogEntry {
         provider: LlmProvider::OpenAiCompatible,
@@ -353,6 +354,7 @@ mod tests {
                 | LlmProvider::Gemini
                 | LlmProvider::DeepSeek
                 | LlmProvider::OpenRouter
+                | LlmProvider::Opper
                 | LlmProvider::OpenAiCompatible
                 | LlmProvider::Jev => serde_json::json!(["selfContained"]),
             };

@@ -142,7 +142,7 @@ describe("llmStore", () => {
   it("requires a key for Opper like the other hosted providers", () => {
     const catalog: LlmProviderCatalogEntry[] = [
       ...CATALOG,
-      { provider: "Opper", value: "Opper", displayName: "Opper", defaultBaseUrl: "https://api.opper.ai/v3/compat", defaultModel: "claude-sonnet-5", requiresApiKey: true, apiKeyUrl: "", models: [] },
+      { provider: "Opper", value: "Opper", displayName: "Opper", defaultBaseUrl: "https://api.opper.ai/v3/compat", defaultModel: "claude-sonnet-5", requiresApiKey: true, apiKeyUrl: "", models: [], decisionContexts: ["selfContained"] },
     ];
     const id = useLlmStore.getState().addProfile({ provider: "Opper", model: "claude-sonnet-5", enabled: true });
     const profile = () => useLlmStore.getState().profiles.find((p) => p.id === id);
