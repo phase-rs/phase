@@ -21,9 +21,11 @@ use crate::parser::oracle_ir::effect_chain::{
     AbsorbKind, ClauseDisposition, ClauseId, ClauseIr, ClausePlacement, EffectChainIr,
     OtherwiseKind, PlayerScopeRewrite, PriorModifier, ReplaceMeaningKind, ReplicateKind,
 };
-use crate::parser::oracle_nom::bridge::nom_on_lower;
+use crate::parser::oracle_nom::bridge::{nom_on_lower, nom_parse_lower};
 use crate::parser::oracle_nom::error::OracleError;
-use crate::parser::oracle_nom::target::chain_text_mentions_chosen_object;
+use crate::parser::oracle_nom::target::{
+    chain_text_mentions_chosen_object, parse_paired_created_object_fight,
+};
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_variant_name, AbilityCondition, AbilityCost,
     AbilityDefinition, AbilityKind, AggregateFunction, CastFromZoneDriver, CastingPermission,
@@ -2062,6 +2064,56 @@ fn declares_published_object_target(effect: &Effect) -> bool {
             .is_some_and(|filter| !filter.is_context_ref() && !matches!(filter, TargetFilter::Any))
 }
 
+/// CR 608.2c + CR 701.7a: Bind a paired created-object consumer ("Each of
+/// those tokens fights a different one of those creatures") to the "For each
+/// <object>, create a token" head that precedes it.
+///
+/// The head must be a bare, single-member per-member token creation: one
+/// token per iteration, no other token specification in the same instruction,
+/// not attached to the iteration's object, no chained body, repeated over an
+/// `ObjectCount` population. The head folds into one instruction creating that
+/// many tokens (`try_fold_token_repeat_into_count`), so the creation is a single
+/// event (CR 701.7a), and neither node loops: the engine freezes "those
+/// creatures" before the creation (CR 608.2h) and pairs the created tokens with
+/// them at the fight (CR 608.2d), so a population the tokens could join is
+/// sound.
+///
+/// Returns `false`, leaving both definitions untouched, when the head is not
+/// that shape; the caller then fails the consumer closed.
+fn bind_created_token_pairing(
+    head: &mut AbilityDefinition,
+    consumer: &mut AbilityDefinition,
+) -> bool {
+    let Some(
+        qty @ QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { .. },
+        },
+    ) = &head.repeat_for
+    else {
+        return false;
+    };
+    let qty = qty.clone();
+    // CR 701.7a: one token specification. A head that also creates other
+    // tokens ("… creature token and a Food token") has no single created set
+    // "those tokens" names.
+    let single_member = matches!(
+        &*head.effect,
+        Effect::Token { additional_members, .. } if additional_members.is_empty()
+    );
+    if !single_member
+        || head.sub_ability.is_some()
+        || !try_fold_token_repeat_into_count(head.effect.as_mut(), &qty)
+    {
+        return false;
+    }
+    head.repeat_for = None;
+    debug_assert!(
+        consumer.repeat_for.is_none(),
+        "the paired fight is not a loop"
+    );
+    true
+}
+
 /// CR 207.2c + CR 608.2c: the "each other `<X>` that shares a color with it"
 /// population of a Radiance fan-out — a mass effect (Untap-all, `DamageAll`)
 /// whose filter is `SharesQuality { Color, ParentTarget }` and excludes "other"
@@ -3994,12 +4046,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 // into one batched CreateToken event — no loop. Conservatively
                 // restricted to a single-clause ability or a copy batch whose
                 // only sibling is its delayed plural sacrifice. Other siblings may
-                // reference the created tokens (a tracked set or "those tokens"
-                // anaphor — e.g. Ezuri's Predation's fight pairing depends on the
-                // per-iteration creation), and we do not yet distinguish such
-                // token-referencing siblings from independent ones (e.g. Moogles'
-                // Valor's "creatures you control gain indestructible"). The
-                // chained-body guard reads `clause_ir.parsed.sub_ability` (the non-TargetOnly path
+                // reference the created tokens (tracked-set or 'those tokens'
+                // anaphor); the paired-fight consumer folds the head
+                // retroactively (bind_created_token_pairing), every other
+                // multi-clause shape keeps the loop. The chained-body guard
+                // reads `clause_ir.parsed.sub_ability` (the non-TargetOnly path
                 // attaches it after this point via `clause_sub`, so
                 // `def.sub_ability` is not yet populated here).
             } else {
@@ -4451,6 +4502,50 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             }
         }
 
+        // CR 608.2c + CR 701.14a: "For each creature your opponents control,
+        // create a token. Each of those tokens fights a different one of those
+        // creatures." (Ezuri's Predation). The fight pairs each created token
+        // with one of the creatures the creation was repeated for. The fight is
+        // one instruction: its subject names the created objects (`LastCreated`)
+        // and its target the counted creatures (`ParentTarget`, filled by the
+        // engine's pre-creation freeze), and neither it nor the folded creation
+        // loops. The creation itself folds into one batched
+        // instruction (CR 701.7a), retroactively, once this consumer is known.
+        // A head this consumer cannot bind fails closed.
+        let paired_created_fight = current_defs
+            .first()
+            .is_some_and(|def| matches!(&*def.effect, Effect::Fight { .. }))
+            && nom_parse_lower(
+                clause_ir
+                    .source
+                    .fragment()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase()
+                    .as_str(),
+                parse_paired_created_object_fight,
+            )
+            .is_some();
+        if paired_created_fight {
+            let consumer = &mut current_defs[0];
+            if let Effect::Fight { subject, target } = &mut *consumer.effect {
+                *subject = TargetFilter::LastCreated;
+                *target = TargetFilter::ParentTarget;
+            }
+            let bound = defs
+                .last_mut()
+                .is_some_and(|head| bind_created_token_pairing(head, consumer));
+            if !bound {
+                current_defs.truncate(1);
+                let consumer = &mut current_defs[0];
+                *consumer.effect = Effect::unimplemented(
+                    "created_token_pairing_unbindable",
+                    clause_ir.source.fragment().unwrap_or_default(),
+                );
+                consumer.sub_ability = None;
+            }
+        }
+
         // CR 603.7: Cross-clause pronoun → mark uses_tracked_set on delayed trigger
         // and bind direct follow-up ParentTarget references to the affected set.
         if !current_defs.is_empty() {
@@ -4557,7 +4652,17 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                             (singular_self_recall, &*current.effect)
                         {
                             rewrite_delayed_singular_recall_to_self(&mut current.effect, origin);
-                        } else {
+                        } else if !matches!(
+                            &*current.effect,
+                            Effect::Fight {
+                                subject: TargetFilter::LastCreated,
+                                ..
+                            }
+                        ) {
+                            // CR 608.2c: a paired created-object fight (bound
+                            // above) keeps `ParentTarget` as the counted
+                            // creatures the engine freezes before the creation
+                            // (CR 608.2h), not the chain's tracked set.
                             if plural_library_recall {
                                 rewrite_plural_library_recall_to_tracked_set(&mut current.effect);
                             }

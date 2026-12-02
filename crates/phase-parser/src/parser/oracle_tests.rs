@@ -38332,6 +38332,245 @@ fn fealty_to_the_realm_full_oracle_shape() {
     );
 }
 
+/// Every node of a definition's `sub_ability` chain, head first.
+fn created_pairing_chain(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(def), |node| node.sub_ability.as_deref()).collect()
+}
+
+fn opponent_creature_count() -> QuantityExpr {
+    QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount {
+            filter: TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::Opponent),
+            ),
+        },
+    }
+}
+
+/// CR 701.7a + CR 701.14a + CR 608.2c (SHAPE): Ezuri's Predation creates its
+/// Beasts in one batched instruction, and the fight is one instruction pairing
+/// the created tokens (`LastCreated`) with the counted creatures
+/// (`ParentTarget`); neither node loops. Runtime semantics are covered by
+/// `tests/integration/ezuri_predation_pairing.rs`.
+#[test]
+fn ezuri_predation_pairs_each_created_token_with_one_counted_creature() {
+    let oracle = "For each creature your opponents control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of those creatures.";
+    let parsed = parse_oracle_text(oracle, "Ezuri's Predation", &[], &["Sorcery".into()], &[]);
+    assert_eq!(parsed.abilities.len(), 1, "{:#?}", parsed.abilities);
+    let chain = created_pairing_chain(&parsed.abilities[0]);
+    assert!(
+        chain
+            .iter()
+            .all(|node| !matches!(&*node.effect, Effect::Unimplemented { .. })),
+        "{chain:#?}"
+    );
+    assert_eq!(chain.len(), 2, "{chain:#?}");
+
+    let head = chain[0];
+    let Effect::Token { count, name, .. } = &*head.effect else {
+        panic!("expected the token head, got {:?}", head.effect);
+    };
+    assert_eq!(name, "Phyrexian Beast");
+    assert!(
+        matches!(&*head.effect, Effect::Token { additional_members, .. } if additional_members.is_empty())
+    );
+    assert_eq!(
+        count,
+        &opponent_creature_count(),
+        "the creation is folded into one batched instruction"
+    );
+    assert_eq!(head.repeat_for, None, "the creation is not a loop");
+
+    let fight = chain[1];
+    assert_eq!(
+        *fight.effect,
+        Effect::Fight {
+            target: TargetFilter::ParentTarget,
+            subject: TargetFilter::LastCreated,
+        }
+    );
+    assert_eq!(fight.repeat_for, None, "the fight is not a loop");
+    assert_eq!(fight.sub_link, SubAbilityLink::SequentialSibling);
+}
+
+/// Fail-closed: a pairing sentence whose head is not a per-member token
+/// creation has no members to pair with, so it stays unsupported.
+#[test]
+fn created_token_pairing_without_a_per_member_head_fails_closed() {
+    let oracle = "Create three 1/1 green Saproling creature tokens. Each of those tokens fights a different one of those creatures.";
+    let parsed = parse_oracle_text(oracle, "Pairing Probe", &[], &["Sorcery".into()], &[]);
+    let chain = created_pairing_chain(&parsed.abilities[0]);
+    assert!(
+        matches!(
+            &*chain[0].effect,
+            Effect::Token {
+                count: QuantityExpr::Fixed { value: 3 },
+                ..
+            }
+        ),
+        "reach: the head parsed as a token creation: {chain:#?}"
+    );
+    assert!(
+        chain.iter().any(|node| matches!(
+            &*node.effect,
+            Effect::Unimplemented { name, .. } if name == "created_token_pairing_unbindable"
+        )),
+        "{chain:#?}"
+    );
+    assert!(
+        !chain
+            .iter()
+            .any(|node| matches!(&*node.effect, Effect::Fight { .. })),
+        "{chain:#?}"
+    );
+}
+
+/// Sibling negative: a for-each token creation followed by an unrelated
+/// sentence keeps its per-iteration loop — only the pairing consumer folds it.
+#[test]
+fn for_each_token_creation_with_an_unrelated_sibling_keeps_its_loop() {
+    let oracle = "For each creature you control, create a 1/1 white Soldier creature token. Creatures you control gain indestructible until end of turn.";
+    let parsed = parse_oracle_text(oracle, "Loop Probe", &[], &["Sorcery".into()], &[]);
+    let chain = created_pairing_chain(&parsed.abilities[0]);
+    let head = chain[0];
+    assert!(
+        matches!(
+            &*head.effect,
+            Effect::Token {
+                count: QuantityExpr::Fixed { value: 1 },
+                ..
+            }
+        ),
+        "{chain:#?}"
+    );
+    assert!(
+        matches!(
+            &head.repeat_for,
+            Some(QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount { .. }
+            })
+        ),
+        "the creation keeps its per-member loop: {chain:#?}"
+    );
+    assert_eq!(chain.len(), 2, "{chain:#?}");
+    let sibling = chain[1];
+    assert!(
+        matches!(
+            &*sibling.effect,
+            Effect::GenericEffect {
+                static_abilities,
+                duration: Some(Duration::UntilEndOfTurn),
+                target: None,
+                ..
+            } if matches!(
+                static_abilities.as_slice(),
+                [sd] if sd.mode == StaticMode::Continuous
+                    && sd.affected
+                        == Some(TargetFilter::Typed(
+                            TypedFilter::creature().controller(ControllerRef::You),
+                        ))
+                    && sd.modifications
+                        == [ContinuousModification::AddKeyword {
+                            keyword: Keyword::Indestructible,
+                        }]
+            )
+        ),
+        "reach: the sibling sentence parsed as its indestructible grant: {chain:#?}"
+    );
+    assert_eq!(sibling.sub_link, SubAbilityLink::SequentialSibling);
+}
+
+/// CR 608.2h + CR 111.2: the engine freezes the counted population before creation, so a population the tokens join binds.
+/// No printed card has this text: the pairing sentence's only printed card is Ezuri's Predation ("For each creature your
+/// opponents control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of
+/// those creatures."). It is also the nearest printed card: under Crafty Cutpurse ("each token that would be created under
+/// an opponent's control this turn is created under your control instead"), its Beasts join the population it counts
+/// (`ezuri_predation_pairing.rs`, V-F1).
+#[test]
+fn created_token_pairing_over_a_population_the_tokens_join_binds() {
+    let oracle = "For each creature you control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of those creatures.";
+    let parsed = parse_oracle_text(oracle, "Pairing Probe", &[], &["Sorcery".into()], &[]);
+    let chain = created_pairing_chain(&parsed.abilities[0]);
+    assert_eq!(chain.len(), 2, "{chain:#?}");
+    assert!(
+        chain
+            .iter()
+            .all(|node| !matches!(&*node.effect, Effect::Unimplemented { .. })),
+        "{chain:#?}"
+    );
+    let head = chain[0];
+    assert!(
+        matches!(
+            &*head.effect,
+            Effect::Token { count, .. } if *count == QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                },
+            }
+        ),
+        "the creation is folded over creatures you control: {chain:#?}"
+    );
+    assert_eq!(head.repeat_for, None, "the creation is not a loop");
+    let fight = chain[1];
+    assert_eq!(
+        *fight.effect,
+        Effect::Fight {
+            target: TargetFilter::ParentTarget,
+            subject: TargetFilter::LastCreated,
+        }
+    );
+    assert_eq!(fight.repeat_for, None, "the fight is not a loop");
+
+    let ezuri = "For each creature your opponents control, create a 4/4 green Phyrexian Beast creature token. Each of those tokens fights a different one of those creatures.";
+    let parsed = parse_oracle_text(ezuri, "Ezuri's Predation", &[], &["Sorcery".into()], &[]);
+    let chain = created_pairing_chain(&parsed.abilities[0]);
+    assert_eq!(chain.len(), 2, "{chain:#?}");
+    assert!(
+        matches!(&*chain[0].effect, Effect::Token { count, .. } if *count == opponent_creature_count()),
+        "reach: the opponent-controlled population binds: {chain:#?}"
+    );
+    assert_eq!(
+        *chain[1].effect,
+        Effect::Fight {
+            target: TargetFilter::ParentTarget,
+            subject: TargetFilter::LastCreated,
+        }
+    );
+    assert_eq!(chain[1].repeat_for, None);
+}
+
+/// CR 701.7a fail-closed: a head that creates more than one token
+/// specification per member has no single created set "those tokens" names, so
+/// the pairing sentence stays unsupported. No printed card has this text; the
+/// nearest printed card is Ezuri's Predation, whose head creates one token
+/// specification ("create a 4/4 green Phyrexian Beast creature token").
+#[test]
+fn created_token_pairing_with_a_multi_member_head_fails_closed() {
+    let oracle = "For each creature your opponents control, create a 4/4 green Phyrexian Beast creature token and a Food token. Each of those tokens fights a different one of those creatures.";
+    let parsed = parse_oracle_text(oracle, "Pairing Probe", &[], &["Sorcery".into()], &[]);
+    let chain = created_pairing_chain(&parsed.abilities[0]);
+    assert!(
+        chain.iter().any(|node| matches!(
+            &*node.effect,
+            Effect::Token { additional_members, .. } if !additional_members.is_empty()
+        )),
+        "reach: the compound head parsed as a multi-member token creation: {chain:#?}"
+    );
+    assert!(
+        chain.iter().any(|node| matches!(
+            &*node.effect,
+            Effect::Unimplemented { name, .. } if name == "created_token_pairing_unbindable"
+        )),
+        "{chain:#?}"
+    );
+    assert!(
+        !chain
+            .iter()
+            .any(|node| matches!(&*node.effect, Effect::Fight { .. })),
+        "{chain:#?}"
+    );
+}
+
 /// CR 607.2a + CR 406.6 + CR 603.3: Tidehollow Sculler / Mesmeric Fiend print two
 /// linked triggered abilities with no "until" wording, so the return is a real
 /// triggered ability (respondable, CR 603.3) and not a CR 610.3 duration. The ETB

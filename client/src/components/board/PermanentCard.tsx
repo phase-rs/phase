@@ -443,6 +443,24 @@ export const PermanentCard = memo(function PermanentCard({
     const choice = getBoardChoiceView(waitingFor, gameObjects);
     return canActForWaitingState ? choice : null;
   }, [canActForWaitingState, gameObjects, waitingFor]);
+  // CR 608.2c + CR 608.2d: the object the current single pick is for, published
+  // by the engine as `decision_subject_id`. The engine forwards a battlefield
+  // subject even face down, because which permanent it is, is public (CR 708.6),
+  // and clears one the viewer can neither identify nor locate (a hidden-zone, face-down exiled or nonexistent object). Display only: the card with
+  // that one engine id is marked, so same-named objects are told apart; nothing is
+  // derived. Gated to the chooser like `boardChoice`, because the prompt naming the
+  // subject is the chooser's. A collapsed pile draws one representative for its
+  // display-identical members (`coveredIds`), so the pile is marked when it covers
+  // the subject.
+  const decisionSubjectId =
+    canActForWaitingState
+    && waitingFor?.type === "ChooseObjectsSelection"
+    && waitingFor.data.max === 1
+      ? waitingFor.data.decision_subject_id ?? null
+      : null;
+  const isDecisionSubject =
+    decisionSubjectId != null
+    && (objectId === decisionSubjectId || (coveredIds?.includes(decisionSubjectId) ?? false));
   const equipTargetChoice = useGameStore((s) =>
     s.waitingFor?.type === "EquipTarget" && s.waitingFor.data.player === playerId
       ? s.waitingFor.data
@@ -1022,6 +1040,13 @@ export const PermanentCard = memo(function PermanentCard({
         <div
           aria-hidden
           className="pointer-events-none absolute inset-0 z-[70] rounded-lg outline outline-2 outline-orange-400 shadow-[0_0_12px_3px_rgba(251,146,60,0.55)]"
+        />
+      )}
+      {isDecisionSubject && (
+        <div
+          aria-hidden
+          data-decision-subject="true"
+          className="pointer-events-none absolute inset-[-4px] z-[60] rounded-xl outline-dashed outline-2 outline-offset-2 outline-yellow-200 shadow-[0_0_14px_4px_rgba(254,240,138,0.55)]"
         />
       )}
       {/* Attachments stagger out to the right of the host with their right

@@ -2,7 +2,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import type { GameState } from "../../../adapter/types.ts";
+import type { GameObject, GameState } from "../../../adapter/types.ts";
 import { buildGameObject, buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
@@ -1930,9 +1930,13 @@ describe("TargetingOverlay", () => {
   // there is nothing to back out of — CR 733.1), and offers Skip only when the
   // engine's `min` admits choosing nothing.
   describe("single-pick object selection", () => {
-    function mountSelection(data: { min: number; max?: number }) {
+    function mountSelection(
+      data: { min: number; max?: number; decision_subject_id?: number },
+      objects: GameObject[] = [],
+    ) {
       const dispatch = vi.fn().mockResolvedValue([]);
       const gameState = createGameState({
+        objects: buildObjectMap(...objects),
         waiting_for: {
           type: "ChooseObjectsSelection",
           data: {
@@ -1988,6 +1992,92 @@ describe("TargetingOverlay", () => {
       const { container } = mountSelection({ min: 1, max: 2 });
 
       expect(container).toBeEmptyDOMElement();
+    });
+
+    // CR 608.2c + CR 608.2d: the engine-published `decision_subject_id` names the
+    // object a single pick is for. Every named subject carries
+    // `display_visible_to_viewer: true`, the projection's shape for a visible object.
+    const grizzlyBears = () =>
+      buildGameObject({ id: 9, name: "Grizzly Bears", controller: 1, owner: 1, display_visible_to_viewer: true });
+    const hillGiant = () =>
+      buildGameObject({ id: 7, name: "Hill Giant", display_visible_to_viewer: true });
+
+    it("names the subject of a single pick from its engine-provided name", () => {
+      const { container, dispatch } = mountSelection(
+        { min: 1, max: 1, decision_subject_id: 9 },
+        [grizzlyBears(), hillGiant()],
+      );
+
+      expect(screen.getByText("Choose one of the highlighted options for Grizzly Bears")).toBeInTheDocument();
+      expect(screen.queryByText("Choose one of the highlighted options")).toBeNull();
+      expect(container.textContent ?? "").not.toMatch(/target/i);
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Choose: You" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Choose: You" }));
+
+      expect(dispatch).toHaveBeenCalledWith({
+        type: "ChooseTarget",
+        data: { target: { Player: 0 } },
+      });
+    });
+
+    it("keeps the up-to-one frame when the pick names its subject", () => {
+      const { dispatch } = mountSelection(
+        { min: 0, max: 1, decision_subject_id: 9 },
+        [grizzlyBears(), hillGiant()],
+      );
+
+      expect(screen.getByText("Choose up to one of the highlighted options for Grizzly Bears")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+
+      expect(dispatch).toHaveBeenCalledWith({
+        type: "ChooseTarget",
+        data: { target: null },
+      });
+    });
+
+    it("falls back to the generic prompt when the subject does not resolve", () => {
+      mountSelection({ min: 1, max: 1, decision_subject_id: 99 }, [hillGiant()]);
+
+      expect(screen.getByText("Choose one of the highlighted options")).toBeInTheDocument();
+    });
+
+    it("ignores the subject on a multi-pick selection, which keeps its modal", () => {
+      const { container } = mountSelection(
+        { min: 1, max: 2, decision_subject_id: 9 },
+        [grizzlyBears(), hillGiant()],
+      );
+
+      expect(container).toBeEmptyDOMElement();
+    });
+
+    it("names one of two same-named subjects exactly once", () => {
+      mountSelection({ min: 1, max: 1, decision_subject_id: 9 }, [
+        buildGameObject({ id: 9, name: "Soldier", controller: 1, owner: 1, is_token: true, display_visible_to_viewer: true }),
+        buildGameObject({ id: 10, name: "Soldier", controller: 1, owner: 1, is_token: true, display_visible_to_viewer: true }),
+      ]);
+
+      expect(screen.getAllByText("Choose one of the highlighted options for Soldier")).toHaveLength(1);
+    });
+
+    // CR 708.5: the engine forwards a face-down battlefield subject (which permanent
+    // it is, is public, CR 708.6) but leaves `display_visible_to_viewer` unset, so the
+    // prompt must not name it. The key-absent case is the production wire shape;
+    // explicit `false` pins the same reading.
+    it.each([
+      ["the display-visibility key absent", {}],
+      ["display_visible_to_viewer false", { display_visible_to_viewer: false }],
+    ] as const)("does not name a face-down subject with %s", (_label, visibility) => {
+      mountSelection({ min: 1, max: 1, decision_subject_id: 9 }, [
+        buildGameObject({ id: 9, name: "Hidden Card", face_down: true, controller: 1, owner: 1, ...visibility }),
+        buildGameObject({ id: 10, name: "Soldier", controller: 1, owner: 1, is_token: true, display_visible_to_viewer: true }),
+      ]);
+
+      expect(screen.getByText("Choose one of the highlighted options")).toBeInTheDocument();
+      expect(screen.queryByText(/Hidden Card/)).toBeNull();
     });
   });
 });

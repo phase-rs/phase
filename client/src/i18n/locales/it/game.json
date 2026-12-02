@@ -930,6 +930,8 @@
     "chooseTokenHost": "Scegli un ospite per la pedina",
     "chooseOneHighlighted": "Scegli una delle opzioni evidenziate",
     "chooseUpToOneHighlighted": "Scegli fino a una delle opzioni evidenziate",
+    "chooseOneHighlightedFor": "Scegli una delle opzioni evidenziate per {{subject}}",
+    "chooseUpToOneHighlightedFor": "Scegli fino a una delle opzioni evidenziate per {{subject}}",
     "tapUntappedCreatures_one": "TAPpa {{count}} creatura STAPpata",
     "tapUntappedCreatures_other": "TAPpa {{count}} creature STAPpate",
     "chooseTargetOf": "Scegli il bersaglio {{current}} di {{total}}",

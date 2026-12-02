@@ -170,6 +170,7 @@ pub fn perform_contraption_upkeep_turn_based_action(
     state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
     state.waiting_for = WaitingFor::ChooseObjectsSelection {
         player,
+        decision_subject_id: None,
         eligible,
         min: 0,
         max: None,

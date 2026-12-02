@@ -6313,6 +6313,9 @@ pub(crate) fn apply_parent_chain_context(
     let child_settled_guards = std::mem::take(&mut child.context.settled_damage_guards);
     // CR 616.1 + CR 101.4: so does a parked batch's outstanding work.
     let child_parked_batch = std::mem::take(&mut child.context.parked_damage_batch);
+    // CR 701.14a + CR 608.2d: so does a Fight instruction's pair record; a child never inherits
+    // its parent's.
+    let child_fight_pairing = std::mem::take(&mut child.context.fight_pairing);
     // CR 616.1 + CR 608.2c: and a node's wait for its paused damage instruction's
     // delivery (`DamageInstructionResult::AwaitingDelivery` / `ContinuationPortion`).
     let child_damage_delivery_owner = child.context.damage_delivery_owner;
@@ -6340,6 +6343,7 @@ pub(crate) fn apply_parent_chain_context(
         child_resolving_controller.or(child.context.resolving_controller);
     child.context.settled_damage_guards = child_settled_guards;
     child.context.parked_damage_batch = child_parked_batch;
+    child.context.fight_pairing = child_fight_pairing;
     child.context.face_down_in_exile |= child_face_down_in_exile;
     child.context.discard_cause = child_discard_cause;
     // CR 608.2c: a phase action's resolved population is a one-hop input to
@@ -30869,7 +30873,54 @@ fn resolve_chain_body(
                 state.park_ability_continuation(PendingContinuation::new(Box::new(parked), state));
                 state.waiting_for = WaitingFor::ChooseObjectsSelection {
                     player: ability.controller,
+                    decision_subject_id: None,
                     eligible: candidates,
+                    min: 1,
+                    max: Some(1),
+                    trigger_event: state.current_trigger_event.clone(),
+                };
+                return Ok(ResolutionProgress::Waiting);
+            }
+        }
+    }
+
+    // CR 608.2h + CR 608.2c: a paired created-object fight's head ("For each creature
+    // your opponents control, create a … token. Each of those tokens fights a different
+    // one of those creatures.") reads "those creatures" once, before the creation, so
+    // the count and the fight's members are one read and a created token can never
+    // be counted. The stamped body no longer matches the gate, so the re-entry
+    // terminates. Re-enter the body, not the chain entry, as the recipient gate does.
+    if let Some(bound) = fight::freeze_paired_fight_head(state, ability) {
+        return resolve_chain_body(state, &bound, events, depth, payment_choice);
+    }
+
+    // CR 608.2d + CR 701.14a: a paired Fight node's controller chooses which created
+    // token fights which counted creature ("You choose which Beast is fighting which
+    // creature an opponent controls."), one anchor at a time, while the instruction is
+    // applied, with no priority in between (CR 117.2e). The anchors are the side with
+    // fewer open (current, unmatched) pins, recomputed at each step; the last pair is
+    // bound without a prompt when exactly one open pin is left on each side; otherwise
+    // the node parks with the prompt naming the anchor. Fight eligibility does not
+    // narrow the choice: CR 701.14b drops an ineligible pair at the batch. The gate is
+    // re-entrant from the record alone, so the resumed node re-runs it; once either side
+    // has no open pin, the node resolves its pairs as one batch (CR 608.2f).
+    if let Some(matching) = fight::fight_matching(state, ability) {
+        match matching {
+            fight::FightMatching::Complete(node) => {
+                if node.context.fight_pairing != ability.context.fight_pairing {
+                    return resolve_chain_body(state, &node, events, depth, payment_choice);
+                }
+            }
+            fight::FightMatching::Choose {
+                parked,
+                anchor,
+                partners,
+            } => {
+                state.park_ability_continuation(PendingContinuation::new(parked, state));
+                state.waiting_for = WaitingFor::ChooseObjectsSelection {
+                    player: ability.controller,
+                    decision_subject_id: Some(anchor),
+                    eligible: partners,
                     min: 1,
                     max: Some(1),
                     trigger_event: state.current_trigger_event.clone(),

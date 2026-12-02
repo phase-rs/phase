@@ -12711,6 +12711,7 @@ mod tests {
     fn choose_objects_projection_preserves_runtime_cardinality() {
         let waiting = WaitingFor::ChooseObjectsSelection {
             player: PlayerId(0),
+            decision_subject_id: None,
             eligible: vec![
                 TargetRef::Object(ObjectId(1)),
                 TargetRef::Object(ObjectId(2)),

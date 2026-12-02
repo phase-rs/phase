@@ -2751,6 +2751,35 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    // CR 400.2 + CR 708.6: which battlefield permanent a pick is for is public,
+    // even when it is face down (face-down permanents stay differentiable), so
+    // a battlefield subject is forwarded and the client names it only when the
+    // object is display-visible (CR 708.5). CR 400.2 + CR 406.3: a hidden-zone,
+    // face-down exiled or nonexistent subject has no public location, so it is
+    // cleared. The authoritative state's latched ID is unchanged.
+    let choose_objects_subject_id = match &filtered.waiting_for {
+        WaitingFor::ChooseObjectsSelection {
+            decision_subject_id,
+            ..
+        } => *decision_subject_id,
+        _ => None,
+    };
+    if choose_objects_subject_id.is_some_and(|id| {
+        !interaction_object_identity_is_visible(&filtered, id)
+            && !filtered
+                .objects
+                .get(&id)
+                .is_some_and(|object| object.zone == Zone::Battlefield)
+    }) {
+        if let WaitingFor::ChooseObjectsSelection {
+            decision_subject_id,
+            ..
+        } = &mut filtered.waiting_for
+        {
+            *decision_subject_id = None;
+        }
+    }
+
     // A target object is hidden from this viewer iff it sits in a private zone whose
     // owner the viewer can't privately view AND it isn't otherwise revealed/peeked.
     // Hoisted above the CR 732.2a/b blocks below because every pin carrier
@@ -7857,6 +7886,7 @@ mod tests {
                 "ChooseObjectsSelection trigger_event",
                 WaitingFor::ChooseObjectsSelection {
                     player: opponent_id,
+                    decision_subject_id: None,
                     eligible: Vec::new(),
                     min: 0,
                     max: None,
@@ -14810,15 +14840,37 @@ mod tests {
     }
 
     #[test]
-    fn optional_decision_subject_identity_is_projected_for_both_prompt_siblings() {
-        for opponent_may in [false, true] {
-            for (zone, face_down, subject_exists, visible) in [
-                (Zone::Exile, false, true, true),
-                (Zone::Library, false, true, false),
-                (Zone::Hand, false, true, false),
-                (Zone::Exile, true, true, false),
-                (Zone::Exile, false, false, false),
+    fn decision_subject_identity_is_projected_for_every_gated_prompt() {
+        #[derive(Clone, Copy, Debug)]
+        enum Prompt {
+            Optional,
+            OpponentMay,
+            ChooseObjects,
+        }
+
+        for prompt in [Prompt::Optional, Prompt::OpponentMay, Prompt::ChooseObjects] {
+            // (zone, face_down, subject_exists, choose_objects_forwarded, siblings_forwarded)
+            for (zone, face_down, subject_exists, choose_objects_forwarded, siblings_forwarded) in [
+                // CR 406.3: a face-up exiled card is public.
+                (Zone::Exile, false, true, true, true),
+                // CR 400.2: library and hand are hidden zones.
+                (Zone::Library, false, true, false, false),
+                (Zone::Hand, false, true, false, false),
+                // CR 406.3: a card exiled face down can't be examined.
+                (Zone::Exile, true, true, false, false),
+                // A nonexistent subject cannot be located.
+                (Zone::Exile, false, false, false, false),
+                // CR 400.2: a face-up permanent is public.
+                (Zone::Battlefield, false, true, true, true),
+                // CR 708.6: which face-down permanent it is, is public; CR 708.5: what
+                // it is, is not. Only the object-pick prompt forwards it; the siblings'
+                // gate is unchanged.
+                (Zone::Battlefield, true, true, true, false),
             ] {
+                let forwarded = match prompt {
+                    Prompt::ChooseObjects => choose_objects_forwarded,
+                    Prompt::Optional | Prompt::OpponentMay => siblings_forwarded,
+                };
                 let mut state = GameState::new_two_player(42);
                 let source = create_object(
                     &mut state,
@@ -14835,43 +14887,95 @@ mod tests {
                         "Private Subject".to_string(),
                         zone,
                     );
-                    state.objects.get_mut(&subject).unwrap().face_down = face_down;
+                    let obj = state.objects.get_mut(&subject).unwrap();
+                    obj.face_down = face_down;
+                    if zone == Zone::Battlefield && face_down {
+                        // A real face-down permanent: Ainok Tracker, a printed morph
+                        // ("Morph {4}{R} (You may cast this card face down as a 2/2
+                        // creature for {3}. …)").
+                        obj.back_face = Some(snapshot_object_face(&GameObject::new(
+                            ObjectId(80_999),
+                            CardId(80_002),
+                            PlayerId(1),
+                            "Ainok Tracker".into(),
+                            Zone::Battlefield,
+                        )));
+                    }
                     subject
                 } else {
                     ObjectId(80_001)
                 };
-                state.waiting_for = if opponent_may {
-                    WaitingFor::OpponentMayChoice {
+                state.waiting_for = match prompt {
+                    Prompt::OpponentMay => WaitingFor::OpponentMayChoice {
                         player: PlayerId(0),
                         decision_subject_id: Some(subject),
                         source_id: source,
                         description: None,
                         remaining: vec![PlayerId(1)],
-                    }
-                } else {
-                    WaitingFor::OptionalEffectChoice {
+                    },
+                    Prompt::Optional => WaitingFor::OptionalEffectChoice {
                         player: PlayerId(0),
                         decision_subject_id: Some(subject),
                         source_id: source,
                         description: None,
                         may_trigger_key: None,
                         same_card_may_trigger_choice_available: false,
-                    }
+                    },
+                    Prompt::ChooseObjects => WaitingFor::ChooseObjectsSelection {
+                        player: PlayerId(0),
+                        decision_subject_id: Some(subject),
+                        eligible: vec![],
+                        min: 1,
+                        max: Some(1),
+                        trigger_event: None,
+                    },
                 };
 
                 let projected = filter_state_for_viewer(&state, PlayerId(0));
-                let projected_subject = match &projected.waiting_for {
-                    WaitingFor::OptionalEffectChoice {
-                        decision_subject_id,
-                        ..
+                if zone == Zone::Battlefield && face_down {
+                    // Reach-guard: the subject really is redacted for P0, so a
+                    // forwarded `ChooseObjects` subject is not forwarded merely for
+                    // being identity-visible.
+                    assert_eq!(
+                        projected.objects[&subject].name, HIDDEN_CARD_NAME,
+                        "{prompt:?}: the face-down subject must be redacted for the observer"
+                    );
+                    assert!(
+                        !projected.objects[&subject].display_visible_to_viewer,
+                        "{prompt:?}: the face-down subject must not be display-visible"
+                    );
+                }
+                let projected_subject = match (prompt, &projected.waiting_for) {
+                    (
+                        Prompt::Optional,
+                        WaitingFor::OptionalEffectChoice {
+                            decision_subject_id,
+                            ..
+                        },
+                    )
+                    | (
+                        Prompt::OpponentMay,
+                        WaitingFor::OpponentMayChoice {
+                            decision_subject_id,
+                            ..
+                        },
+                    )
+                    | (
+                        Prompt::ChooseObjects,
+                        WaitingFor::ChooseObjectsSelection {
+                            decision_subject_id,
+                            ..
+                        },
+                    ) => *decision_subject_id,
+                    (prompt, other) => {
+                        panic!("{prompt:?}: projection changed the prompt variant: {other:?}")
                     }
-                    | WaitingFor::OpponentMayChoice {
-                        decision_subject_id,
-                        ..
-                    } => *decision_subject_id,
-                    other => panic!("projection changed the prompt variant: {other:?}"),
                 };
-                assert_eq!(projected_subject, visible.then_some(subject));
+                assert_eq!(
+                    projected_subject,
+                    forwarded.then_some(subject),
+                    "{prompt:?} at {zone:?} (face_down: {face_down}, exists: {subject_exists})"
+                );
                 assert!(
                     matches!(
                         state.waiting_for,
@@ -14881,6 +14985,9 @@ mod tests {
                         } | WaitingFor::OpponentMayChoice {
                             decision_subject_id: Some(id),
                             ..
+                        } | WaitingFor::ChooseObjectsSelection {
+                            decision_subject_id: Some(id),
+                            ..
                         } if id == subject
                     ),
                     "viewer projection must not mutate authoritative state"
@@ -14888,12 +14995,12 @@ mod tests {
 
                 let wire = serde_json::to_value(&projected.waiting_for)
                     .expect("projected prompt serializes");
-                if visible {
+                if forwarded {
                     assert_eq!(wire["data"]["decision_subject_id"], subject.0);
                 } else {
                     assert!(
                         wire["data"].get("decision_subject_id").is_none(),
-                        "redacted optional subject must not cross the viewer wire: {wire}"
+                        "{prompt:?}: a cleared subject must not cross the viewer wire: {wire}"
                     );
                 }
             }

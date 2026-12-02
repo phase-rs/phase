@@ -930,6 +930,8 @@
     "chooseTokenHost": "Escolha um hospedeiro para a ficha",
     "chooseOneHighlighted": "Escolha uma das opções destacadas",
     "chooseUpToOneHighlighted": "Escolha até uma das opções destacadas",
+    "chooseOneHighlightedFor": "Escolha uma das opções destacadas para {{subject}}",
+    "chooseUpToOneHighlightedFor": "Escolha até uma das opções destacadas para {{subject}}",
     "tapUntappedCreatures_one": "Vire {{count}} criatura desvirada",
     "tapUntappedCreatures_other": "Vire {{count}} criaturas desviradas",
     "chooseTargetOf": "Escolha o alvo {{current}} de {{total}}",

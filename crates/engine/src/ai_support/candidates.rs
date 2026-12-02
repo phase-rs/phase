@@ -7968,6 +7968,7 @@ mod tests {
         ];
         state.waiting_for = WaitingFor::ChooseObjectsSelection {
             player: PlayerId(0),
+            decision_subject_id: None,
             eligible,
             min: 0,
             max: Some(2),
@@ -8001,6 +8002,7 @@ mod tests {
 
         state.waiting_for = WaitingFor::ChooseObjectsSelection {
             player: PlayerId(0),
+            decision_subject_id: None,
             eligible: vec![
                 TargetRef::Object(ObjectId(1)),
                 TargetRef::Object(ObjectId(2)),
@@ -8015,6 +8017,36 @@ mod tests {
             &candidate.action,
             GameAction::SelectTargets { targets } if targets.len() == 2
         )));
+
+        // CR 608.2d: the display subject changes neither the AI's candidates nor who acts.
+        state.waiting_for = WaitingFor::ChooseObjectsSelection {
+            player: PlayerId(1),
+            decision_subject_id: Some(ObjectId(9)),
+            eligible: vec![
+                TargetRef::Object(ObjectId(1)),
+                TargetRef::Object(ObjectId(2)),
+            ],
+            min: 1,
+            max: Some(1),
+            trigger_event: None,
+        };
+        assert_eq!(state.waiting_for.acting_player(), Some(PlayerId(1)));
+        let mut singletons: Vec<Vec<TargetRef>> = candidate_actions(&state)
+            .into_iter()
+            .filter_map(|c| match c.action {
+                GameAction::SelectTargets { targets } => Some(targets),
+                _ => None,
+            })
+            .collect();
+        singletons.sort_by_key(|t| format!("{t:?}"));
+        assert_eq!(
+            singletons,
+            vec![
+                vec![TargetRef::Object(ObjectId(1))],
+                vec![TargetRef::Object(ObjectId(2))]
+            ],
+            "a single pick with a subject offers exactly each eligible object"
+        );
     }
 
     /// CR 732.2a: an AI-controlled priority holder may decline the offered shortcut.
