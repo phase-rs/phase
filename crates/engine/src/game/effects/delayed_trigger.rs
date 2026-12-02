@@ -928,18 +928,46 @@ pub fn resolve(
     delayed_ability.context.outer_declared_players =
         crate::game::targeting::live_declared_players(state, ability);
     delayed_ability.context.creation_illegal_referents = illegal;
-    // CR 400.7 + CR 603.7c: a delayed move of a tracked set's exiled members
-    // ("When that token leaves the battlefield, put the exiled card into your
-    // hand") affects only the objects exiled by the creating effect. A member
-    // that left exile and came back is a new object and is not affected, so pin
-    // each member to the incarnation it has now.
-    let target_pins = if target_pins.is_empty() {
-        tracked_set_id
-            .map(|real_id| tracked_exile_member_pins(state, &delayed_ability, real_id))
-            .unwrap_or_default()
-    } else {
-        target_pins
-    };
+    // CR 400.7 + CR 603.7c: bind the original objects while the creating
+    // resolution still knows their incarnations in the expected zone.
+    let target_pins = tracked_set_id
+        .and_then(|id| {
+            match &mut delayed_ability.effect {
+                Effect::Sacrifice {
+                    target,
+                    count: crate::types::ability::SacrificeSelection::EntireReferent,
+                    ..
+                } if matches!(
+                    condition,
+                    DelayedTriggerCondition::AtNextPhase { .. }
+                        | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
+                ) && matches!(&*target, TargetFilter::TrackedSet { id: bound } if *bound == id) =>
+                {
+                    // CR 603.7c + CR 400.7: capture membership as well as incarnation.
+                    // A later publication can extend the same set in place.
+                    let members = tracked_member_pins(state, id, Zone::Battlefield);
+                    let filters = members
+                        .iter()
+                        .map(|pin| TargetFilter::SpecificObject { id: pin.object_id })
+                        .collect();
+                    *target = TargetFilter::TrackedSetFiltered {
+                        id,
+                        filter: Box::new(identity_filter(filters, TargetFilter::None)),
+                        caused_by: None,
+                    };
+                    Some(members)
+                }
+                Effect::ChangeZoneAll {
+                    origin: None | Some(Zone::Exile),
+                    target: TargetFilter::TrackedSet { id: bound },
+                    ..
+                } if *bound == id && target_pins.is_empty() => {
+                    Some(tracked_member_pins(state, id, Zone::Exile))
+                }
+                _ => None,
+            }
+        })
+        .unwrap_or(target_pins);
     delayed_ability.set_target_incarnations_recursive(target_pins);
     delayed_ability.set_unpinned_targets(snapshot_targets);
     // CR 115.10a: the creation-time referents are not chosen targets; a
@@ -1075,32 +1103,19 @@ pub fn resolve(
     Ok(())
 }
 
-/// CR 400.7 + CR 603.7c: Incarnation pins for the members of the bound tracked
-/// set that currently sit in exile, when the delayed payload moves exactly that
-/// set out of exile. Empty for every other payload shape.
-fn tracked_exile_member_pins(
+/// CR 400.7 + CR 603.7c: capture the bound members in their expected zone.
+fn tracked_member_pins(
     state: &GameState,
-    delayed_ability: &ResolvedAbility,
     real_id: TrackedSetId,
+    zone: Zone,
 ) -> Vec<crate::types::identifiers::ObjectIncarnationRef> {
-    let moves_bound_set_from_exile = matches!(
-        &delayed_ability.effect,
-        Effect::ChangeZoneAll {
-            origin: None | Some(Zone::Exile),
-            target: TargetFilter::TrackedSet { id },
-            ..
-        } if *id == real_id
-    );
-    if !moves_bound_set_from_exile {
-        return Vec::new();
-    }
     state
         .tracked_object_sets
         .get(&real_id)
         .into_iter()
         .flatten()
         .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.zone == Zone::Exile)
+        .filter(|object| object.zone == zone)
         .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
         .collect()
 }
@@ -1887,8 +1902,12 @@ fn parent_targets_filter(parent_targets: &[TargetRef]) -> TargetFilter {
         })
         .collect();
 
+    identity_filter(targets, TargetFilter::Any)
+}
+
+fn identity_filter(targets: Vec<TargetFilter>, empty: TargetFilter) -> TargetFilter {
     match targets.as_slice() {
-        [] => TargetFilter::Any,
+        [] => empty,
         [target] => target.clone(),
         _ => TargetFilter::Or { filters: targets },
     }

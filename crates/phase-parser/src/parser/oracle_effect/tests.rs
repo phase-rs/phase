@@ -112758,25 +112758,106 @@ fn plural_sacrifice_selects_entire_admitted_last_created_cohorts() {
 }
 
 #[test]
-fn plural_sacrifice_keeps_deferred_routes_counted() {
-    use crate::types::ability::SacrificeSelection;
-
-    let tracked = TargetFilter::TrackedSet {
-        id: TrackedSetId(0),
-    };
-    for (name, card_type, target, oracle) in [
-        ("Depthshaker Titan", "Creature", Some(TargetFilter::ParentTarget), "When this creature enters, any number of target noncreature artifacts you control become 3/3 artifact creatures. Sacrifice them at the beginning of the next end step.\nEach artifact creature you control has melee, trample, and haste. (Whenever a creature with melee attacks, it gets +1/+1 until end of turn for each opponent you attacked this combat.)"),
-        ("Tears of Rage", "Instant", Some(tracked), "Cast this spell only during the declare attackers step.\nAttacking creatures you control get +X/+0 until end of turn, where X is the number of attacking creatures. Sacrifice those creatures at the beginning of the next end step."),
-        ("Malik, Grim Manipulator", "Creature", None, "When Malik, Grim Manipulator enters, you and target opponent each secretly choose a creature that player controls. Then those choices are revealed, and that player sacrifices those creatures.\nWhenever an opponent sacrifices a creature, you create a Treasure token."),
-    ] {
-        let sacrifices = parsed_sacrifice_selections(oracle, name, card_type);
-        let one = SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 });
-        if let Some(target) = target {
-            assert_eq!(sacrifices, [(target, one)], "{name}");
-        } else {
-            assert!(!sacrifices.is_empty(), "{name}");
-            assert!(sacrifices.iter().all(|(_, count)| *count == one), "{name}: {sacrifices:?}");
+fn plural_sacrifice_preserves_declared_and_immediate_routes() {
+    let titan = parse_named_face("When this creature enters, any number of target noncreature artifacts you control become 3/3 artifact creatures. Sacrifice them at the beginning of the next end step.\nEach artifact creature you control has melee, trample, and haste. (Whenever a creature with melee attacks, it gets +1/+1 until end of turn for each opponent you attacked this combat.)", "Depthshaker Titan", &["Creature"]);
+    let root = titan.triggers[0].execute.as_deref().unwrap();
+    let mut declared_cleanup = false;
+    let _ = crate::types::ability_visit::visit_ability_def(root, &mut |effect| {
+        if let Effect::CreateDelayedTrigger {
+            effect,
+            uses_tracked_set,
+            ..
+        } = effect
+        {
+            assert!(!uses_tracked_set);
+            declared_cleanup = matches!(
+                effect.effect.as_ref(),
+                Effect::Sacrifice {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            );
         }
+        std::ops::ControlFlow::Continue(())
+    });
+    assert!(declared_cleanup);
+    let malik = parse_named_face("When Malik, Grim Manipulator enters, you and target opponent each secretly choose a creature that player controls. Then those choices are revealed, and that player sacrifices those creatures.\nWhenever an opponent sacrifices a creature, you create a Treasure token.", "Malik, Grim Manipulator", &["Creature"]);
+    let mut immediate_sacrifice = false;
+    let mut unsupported_producer = false;
+    let _ = crate::types::ability_visit::visit_ability_def(
+        malik.triggers[0].execute.as_deref().unwrap(),
+        &mut |effect| {
+            assert!(!matches!(effect, Effect::CreateDelayedTrigger { .. }));
+            immediate_sacrifice |= matches!(effect, Effect::Sacrifice { .. });
+            unsupported_producer |= matches!(effect, Effect::Unimplemented { .. });
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    assert!(immediate_sacrifice && unsupported_producer);
+}
+
+#[test]
+fn plural_sacrifice_requires_an_unambiguous_mass_antecedent() {
+    use crate::types::ability::SacrificeSelection;
+    let window = "Cast this spell only during the declare attackers step.";
+    let pump = "Attacking creatures you control get +X/+0 until end of turn, where X is the number of attacking creatures.";
+    let cleanup = "Sacrifice those creatures at the beginning of the next end step.";
+    let tokens = "Create three 1/1 red Human creature tokens with haste.";
+    for (line, admitted, counted, token_producer) in [
+        (format!("{pump} {cleanup}"), true, false, false),
+        (
+            format!("{pump} Sacrifice one of them at the beginning of the next end step."),
+            false,
+            true,
+            false,
+        ),
+        (format!("{tokens} {pump} {cleanup}"), false, false, true),
+        (format!("{pump} {cleanup} {tokens}"), false, false, true),
+        (
+            format!("{pump} Sacrifice those tokens at the beginning of the next end step."),
+            false,
+            false,
+            false,
+        ),
+    ] {
+        let parsed = parse_named_face(&format!("{window}\n{line}"), "Tears of Rage", &["Instant"]);
+        let mut saw_pump = false;
+        let mut saw_tokens = false;
+        let mut saw_cleanup = false;
+        for root in &parsed.abilities {
+            let _ = crate::types::ability_visit::visit_ability_def(root, &mut |effect| {
+                saw_pump |= matches!(effect, Effect::PumpAll { .. });
+                saw_tokens |= matches!(effect, Effect::Token { .. });
+                if let Effect::CreateDelayedTrigger {
+                    condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                    effect,
+                    uses_tracked_set,
+                } = effect
+                {
+                    let Effect::Sacrifice { target, count, .. } = effect.effect.as_ref() else {
+                        panic!("expected sacrifice in {line}")
+                    };
+                    saw_cleanup = true;
+                    let whole = matches!(
+                        target,
+                        TargetFilter::TrackedSet {
+                            id: TrackedSetId(0)
+                        }
+                    ) && *uses_tracked_set
+                        && *count == SacrificeSelection::EntireReferent;
+                    assert_eq!(whole, admitted, "{line}: {effect:?}");
+                    if counted {
+                        assert!(matches!(
+                            count,
+                            SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 })
+                        ));
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+        }
+        assert!(saw_pump && saw_cleanup, "{line}");
+        assert_eq!(saw_tokens, token_producer, "{line}");
     }
 }
 

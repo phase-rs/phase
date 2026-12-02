@@ -2759,7 +2759,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // subject anaphor binds against the previous clause's defs only.
     let mut previous_clause_start = 0usize;
     let mut this_clause_start = 0usize;
-    for clause_ir in &ir.clauses {
+    for (clause_index, clause_ir) in ir.clauses.iter().enumerate() {
         let _clause = tracing::debug_span!(target: "engine::parser::binding", "clause", clause_id = ?clause_ir.id, fragment = ?clause_ir.source.fragment(), source_span = ?clause_ir.source.span()).entered();
         if defs.len() > this_clause_start {
             previous_clause_start = this_clause_start;
@@ -3974,9 +3974,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     if cleanup.prefix_delayed_condition.is_some()
                         && cleanup.source.fragment().is_some_and(|fragment| {
                             let lower = fragment.to_lowercase();
-                            super::imperative::starts_with_countless_plural_sacrifice(
+                            super::imperative::countless_plural_sacrifice_referent(
                                 super::lower::strip_temporal_prefix(&lower).0,
-                            )
+                            ).is_ok()
                         }));
             if matches!(*def.effect, Effect::TargetOnly { .. }) {
                 if let Some(sub) = def.sub_ability.as_mut() {
@@ -4801,9 +4801,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             } else {
                 &source_text_lower
             };
-            if super::imperative::starts_with_countless_plural_sacrifice(sacrifice_body) {
+            if let Ok((_, referent)) =
+                super::imperative::countless_plural_sacrifice_referent(sacrifice_body)
+            {
+                let terminal = clause_index + 1 == ir.clauses.len()
+                    && current_defs.len() == 1
+                    && ir.repeat_until.is_none()
+                    && clause_ir.disposition.intrinsic().is_none();
                 for current in &mut current_defs {
-                    super::lower::bind_plural_token_sacrifice(current, &defs);
+                    super::lower::bind_plural_sacrifice(
+                        current,
+                        &defs,
+                        referent.as_ref(),
+                        terminal,
+                    );
                 }
             }
         }
