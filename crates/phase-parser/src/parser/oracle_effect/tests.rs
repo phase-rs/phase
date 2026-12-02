@@ -113984,35 +113984,80 @@ fn each_of_them_binding_preserves_adjacent_target_shapes() {
     }
 }
 
-/// CR 701.23a + CR 701.20a: a search that only reveals the found card never
-/// moves it (Grim Reminder). Without a stated destination there is no
-/// `ChangeZone`; with one ("put it into your hand") there still is.
+/// CR 701.23a + CR 701.23e + CR 701.20a + CR 701.20b: a search that only
+/// reveals the found card never moves it (Grim Reminder), whereas a printed
+/// search with an explicit destination (Lay of the Land) delivers the card
+/// from library to hand before shuffling.
 #[test]
 fn search_without_stated_destination_does_not_move_the_card() {
-    fn chain_has_change_zone(def: &AbilityDefinition) -> bool {
-        matches!(&*def.effect, Effect::ChangeZone { .. })
-            || def
-                .sub_ability
-                .as_deref()
-                .is_some_and(chain_has_change_zone)
-    }
-    let reveal_only = parse_effect_chain(
-        "Search your library for a nonland card and reveal it. Then shuffle.",
-        AbilityKind::Spell,
+    let grim_reminder = parse_card(
+        "Search your library for a nonland card and reveal it. Each opponent who cast a spell \
+         this turn with the same name as that card loses 6 life. Then shuffle.\n\
+         {B}{B}: Return this card from your graveyard to your hand. Activate only during your \
+         upkeep.",
+        "Grim Reminder",
+        &[],
+        &["Instant"],
     );
+    let grim_spells: Vec<_> = grim_reminder
+        .abilities
+        .iter()
+        .filter(|a| a.kind == AbilityKind::Spell)
+        .collect();
+    assert_eq!(
+        grim_spells.len(),
+        1,
+        "expected exactly one spell ability on Grim Reminder, got: {grim_spells:?}"
+    );
+    let grim_effects = collect_chain_effects(grim_spells[0]);
     assert!(
         matches!(
-            &*reveal_only.effect,
-            Effect::SearchLibrary { reveal: true, .. }
+            grim_effects.as_slice(),
+            [
+                Effect::SearchLibrary { reveal: true, .. },
+                Effect::Unimplemented { name, .. },
+                Effect::Shuffle {
+                    target: TargetFilter::Controller,
+                },
+            ] if name == "unbound_subject"
         ),
-        "{:?}",
-        reveal_only.effect
+        "expected revealing search -> unbound_subject -> shuffle with no Library->Hand delivery, \
+         got: {grim_effects:?}"
     );
-    assert!(!chain_has_change_zone(&reveal_only), "{reveal_only:?}");
 
-    let tutor = parse_effect_chain(
-        "Search your library for a nonland card, reveal it, put it into your hand, then shuffle.",
-        AbilityKind::Spell,
+    let lay_of_the_land = parse_card(
+        "Search your library for a basic land card, reveal it, put it into your hand, then \
+         shuffle.",
+        "Lay of the Land",
+        &[],
+        &["Sorcery"],
     );
-    assert!(chain_has_change_zone(&tutor), "{tutor:?}");
+    let lay_spells: Vec<_> = lay_of_the_land
+        .abilities
+        .iter()
+        .filter(|a| a.kind == AbilityKind::Spell)
+        .collect();
+    assert_eq!(
+        lay_spells.len(),
+        1,
+        "expected exactly one spell ability on Lay of the Land, got: {lay_spells:?}"
+    );
+    let lay_effects = collect_chain_effects(lay_spells[0]);
+    assert!(
+        matches!(
+            lay_effects.as_slice(),
+            [
+                Effect::SearchLibrary { reveal: true, .. },
+                Effect::ChangeZone {
+                    origin: Some(Zone::Library),
+                    destination: Zone::Hand,
+                    ..
+                },
+                Effect::Shuffle {
+                    target: TargetFilter::Controller,
+                },
+            ]
+        ),
+        "expected revealing search -> Library->Hand ChangeZone -> shuffle, got: {lay_effects:?}"
+    );
 }
