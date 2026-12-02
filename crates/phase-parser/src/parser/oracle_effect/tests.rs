@@ -2188,6 +2188,7 @@ fn molten_psyche_full_oracle_text_has_scoped_shuffle_and_recipient_damage() {
                     player: PlayerScope::ScopedPlayer,
                 },
             },
+            damage_source: None,
         }
     ));
 }
@@ -6641,6 +6642,7 @@ fn effect_damage_to_each_opponent_uses_player_scope() {
         Effect::DamageEachPlayer {
             amount: QuantityExpr::Fixed { value: 1 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         }
     ));
 }
@@ -6736,6 +6738,7 @@ fn dagger_caster_each_opponent_chain_emits_damage_each_player() {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             } => {}
             other => panic!(
                 "primary must be DamageEachPlayer{{Fixed 1, Opponent}} (not empty-Typed DamageAll), got {other:?}"
@@ -6869,6 +6872,7 @@ fn effect_damage_to_each_player_uses_player_scope() {
         Effect::DamageEachPlayer {
             amount: QuantityExpr::Fixed { value: 1 },
             player_filter: PlayerFilter::All,
+            damage_source: None,
         }
     ));
 }
@@ -6918,6 +6922,7 @@ fn effect_damage_to_each_other_opponent_uses_player_scope() {
                     qty: QuantityRef::EventContextAmount,
                 },
                 player_filter: PlayerFilter::OpponentOtherThanTriggering,
+                damage_source: None,
             }
         ),
         "expected DamageEachPlayer{{OpponentOtherThanTriggering}}, got {e:?}"
@@ -39779,6 +39784,7 @@ fn wheel_of_misfortune_lowers_every_clause() {
             Effect::DamageEachPlayer {
                 amount,
                 player_filter,
+                ..
             } => Some((amount.clone(), player_filter.clone())),
             _ => None,
         })
@@ -113957,6 +113963,185 @@ fn nahiri_ultimate_haste_binds_the_found_card() {
         ),
         "{:?}",
         delayed.effect
+    );
+}
+
+/// CR 120.1 + CR 601.2c + CR 208.1: Origin of Thor Chapter III — target creature
+/// dealing power damage to each opponent wraps in `TargetOnly` + `DamageEachPlayer`
+/// with `damage_source: Some(DamageSource::Target)` and `Power { Target }`, and
+/// `one_sided_fight_source_supplies_quantity_creature` prevents a duplicate target slot.
+#[test]
+fn origin_of_thor_chapter_iii_binds_target_damage_each_player_source() {
+    use crate::types::ability::{one_sided_fight_source_supplies_quantity_creature, DamageSource};
+
+    let oracle = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\n\
+I — You may discard a card. If you do, draw two cards.\n\
+II — Whenever you cast a spell this turn, put a +1/+1 counter on target creature you control.\n\
+III — Target creature you control deals damage equal to its power to each opponent.";
+    let parsed = parse_oracle_text(
+        oracle,
+        "Origin of Thor",
+        &[],
+        &["Enchantment".to_string()],
+        &["Saga".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 3, "Origin of Thor has 3 chapters");
+    let ch3 = parsed.triggers[2]
+        .execute
+        .as_deref()
+        .expect("Chapter III body");
+    assert!(
+        !ability_chain_has_unimplemented(ch3),
+        "Origin of Thor Chapter III must have zero Unimplemented: {ch3:#?}"
+    );
+    assert!(
+        matches!(ch3.effect.as_ref(), Effect::TargetOnly { .. }),
+        "Chapter III root must wrap target subject in TargetOnly, got {:?}",
+        ch3.effect
+    );
+    let damage = ch3
+        .sub_ability
+        .as_deref()
+        .expect("Chapter III must chain DamageEachPlayer under TargetOnly");
+    assert!(
+        matches!(
+            damage.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Target,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::Target),
+            }
+        ),
+        "Chapter III damage must carry Target source and Target power, got {:?}",
+        damage.effect
+    );
+    assert!(
+        one_sided_fight_source_supplies_quantity_creature(damage.effect.as_ref()),
+        "Target-sourced DamageEachPlayer reading Power{{Target}} must reuse the single target slot"
+    );
+}
+
+/// CR 608.2c: Targeted-damage `ConditionInstead` spells (Electrostatic Bolt) must
+/// keep `"to it"` bound to `TargetFilter::ParentTarget` (never `TargetFilter::SelfRef`).
+#[test]
+fn electrostatic_bolt_instead_override_preserves_parent_target() {
+    let oracle = "Electrostatic Bolt deals 2 damage to target creature. If it's an artifact creature, Electrostatic Bolt deals 4 damage to it instead.";
+    let parsed = parse_oracle_text(
+        oracle,
+        "Electrostatic Bolt",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let root = parsed
+        .abilities
+        .first()
+        .expect("Electrostatic Bolt spell ability");
+    assert!(
+        !ability_chain_has_unimplemented(root),
+        "Electrostatic Bolt must have zero Unimplemented: {root:#?}"
+    );
+    assert!(
+        matches!(
+            root.effect.as_ref(),
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 2 },
+                damage_source: None,
+                ..
+            }
+        ),
+        "base branch must be DealDamage(2), got {:?}",
+        root.effect
+    );
+    let instead = root
+        .sub_ability
+        .as_deref()
+        .expect("ConditionInstead override branch");
+    assert!(
+        matches!(
+            instead.condition.as_ref(),
+            Some(AbilityCondition::ConditionInstead { .. })
+        ),
+        "override must be ConditionInstead, got {:?}",
+        instead.condition
+    );
+    assert!(
+        matches!(
+            instead.effect.as_ref(),
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: TargetFilter::ParentTarget,
+                damage_source: None,
+                ..
+            }
+        ),
+        "Electrostatic Bolt override must keep target: ParentTarget, got {:?}",
+        instead.effect
+    );
+}
+
+/// CR 120.1 + CR 201.5: Self-sourced `DamageEachPlayer` controls (Voldaren Epicure,
+/// Impact Tremors) parse cleanly with zero Unimplemented and `damage_source: None`.
+#[test]
+fn self_sourced_damage_each_player_controls_keep_none_source() {
+    let epicure = parse_oracle_text(
+        "When this creature enters, it deals 1 damage to each opponent. Create a Blood token. (It's an artifact with \"{1}, {T}, Discard a card, Sacrifice this token: Draw a card.\")",
+        "Voldaren Epicure",
+        &[],
+        &["Creature".to_string()],
+        &["Vampire".to_string()],
+    );
+    let epicure_body = epicure.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Voldaren Epicure ETB body");
+    assert!(
+        !ability_chain_has_unimplemented(epicure_body),
+        "Voldaren Epicure reach-guard: zero Unimplemented: {epicure_body:#?}"
+    );
+    assert!(
+        matches!(
+            epicure_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "Voldaren Epicure must keep damage_source: None, got {:?}",
+        epicure_body.effect
+    );
+
+    let tremors = parse_oracle_text(
+        "Whenever a creature you control enters, this enchantment deals 1 damage to each opponent.",
+        "Impact Tremors",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let tremors_body = tremors.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Impact Tremors ETB body");
+    assert!(
+        !ability_chain_has_unimplemented(tremors_body),
+        "Impact Tremors reach-guard: zero Unimplemented: {tremors_body:#?}"
+    );
+    assert!(
+        matches!(
+            tremors_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "Impact Tremors must keep damage_source: None, got {:?}",
+        tremors_body.effect
     );
 }
 
