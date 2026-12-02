@@ -114654,8 +114654,15 @@ fn each_of_them_binding_preserves_adjacent_target_shapes() {
 
 #[test]
 fn each_player_chosen_graveyard_group_binds_its_mover() {
+    let oracle = "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFor each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types.";
+    for oracle in [oracle.to_owned(), oracle.replace("They're", "They’re")] {
+        assert_afterlife_mover_and_rider(&oracle);
+    }
+}
+
+fn assert_afterlife_mover_and_rider(oracle: &str) {
     let parsed = parse_oracle_text(
-        "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFor each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types.",
+        oracle,
         "Afterlife from the Loam",
         &[],
         &["Sorcery".to_string()],
@@ -114683,10 +114690,128 @@ fn each_player_chosen_graveyard_group_binds_its_mover() {
         ),
         "{mover:#?}"
     );
-    assert!(matches!(
-        mover.sub_ability.as_deref().expect("Zombie rider").effect.as_ref(),
-        Effect::Unimplemented { name, .. } if name == "unrecognized_clause_head"
-    ));
+    assert_plural_entry_rider(
+        mover,
+        &ContinuousModification::AddSubtype {
+            subtype: "Zombie".into(),
+        },
+    );
+}
+
+fn assert_plural_entry_rider(mover: &AbilityDefinition, modification: &ContinuousModification) {
+    assert!(mover.forward_result, "{mover:#?}");
+    let rider = mover
+        .sub_ability
+        .as_deref()
+        .expect("move has an entry rider");
+    assert_eq!(rider.reads_chosen_group, None);
+    assert_eq!(
+        rider.entry_onset,
+        crate::types::ability::ContinuousEffectOnset::WithEntry
+    );
+    assert_eq!(rider.duration, Some(Duration::Permanent));
+    let Effect::GenericEffect {
+        static_abilities,
+        target: None,
+        duration: Some(Duration::Permanent),
+        ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected a permanent untargeted static grant, got {rider:#?}");
+    };
+    let [grant] = static_abilities.as_slice() else {
+        panic!("expected one entry grant, got {static_abilities:#?}");
+    };
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(grant.modifications, std::slice::from_ref(modification));
+}
+
+#[test]
+fn war_in_heaven_chapter_three_forwards_arrivals_to_plural_entry_rider() {
+    let oracle = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — You draw three cards and you lose 3 life.\nII — Mill three cards.\nIII — Choose up to three target creature cards with total mana value 8 or less in your graveyard. Return each of them to the battlefield with a necrodermis counter on it. They're artifacts in addition to their other types.";
+    for oracle in [oracle.to_owned(), oracle.replace("They're", "They’re")] {
+        let parsed = parse_oracle_text(
+            &oracle,
+            "The War in Heaven",
+            &[],
+            &["Enchantment".into()],
+            &["Saga".into()],
+        );
+        let chapter = parsed
+            .triggers
+            .iter()
+            .find(|trigger| trigger.saga_chapter == Some(3))
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("chapter III ability");
+        let mover = std::iter::successors(Some(chapter), |node| node.sub_ability.as_deref())
+            .find(|node| {
+                matches!(
+                    *node.effect,
+                    Effect::ChangeZoneAll {
+                        destination: Zone::Battlefield,
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                )
+            })
+            .unwrap_or_else(|| panic!("missing battlefield move in {chapter:#?}"));
+        assert_plural_entry_rider(
+            mover,
+            &ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
+            },
+        );
+    }
+}
+
+#[test]
+fn summon_the_pack_rider_requires_a_battlefield_move_antecedent() {
+    let mover_text =
+        "Put all creature cards from all graveyards onto the battlefield under your control.";
+    for rider in [
+        "They're Zombies in addition to their other types.",
+        "They’re Zombies in addition to their other types.",
+    ] {
+        // The printed booster-opening producer remains unsupported.
+        let oracle = format!("{mover_text} {rider}");
+        let parsed = parse_card(&oracle, "Summon the Pack", &[], &["Sorcery"]);
+        let mover = &parsed.abilities[0];
+        assert!(
+            matches!(
+                *mover.effect,
+                Effect::ChangeZoneAll {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            ),
+            "{mover:#?}"
+        );
+        assert_plural_entry_rider(
+            mover,
+            &ContinuousModification::AddSubtype {
+                subtype: "Zombie".into(),
+            },
+        );
+
+        let unbound = parse_card(rider, "Summon the Pack", &[], &["Sorcery"]);
+        assert!(matches!(
+            *unbound.abilities[0].effect,
+            Effect::Unimplemented { .. }
+        ));
+    }
+
+    for rider in [
+        "They're Zombies.",
+        "They're a Zombie in addition to their other types.",
+    ] {
+        let oracle = format!("{mover_text} {rider}");
+        let parsed = parse_card(&oracle, "Summon the Pack", &[], &["Sorcery"]);
+        let rider = parsed.abilities[0]
+            .sub_ability
+            .as_deref()
+            .expect("the rejected rider remains visible");
+        assert!(matches!(*rider.effect, Effect::Unimplemented { .. }));
+    }
 }
 
 #[test]
