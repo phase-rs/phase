@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeckPrinting, DeckSection } from "../../adapter/types";
-import { ACTIVE_DECK_KEY, DECK_METADATA_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
+import { ACTIVE_DECK_KEY, DECK_METADATA_KEY, loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { usePreferencesStore, type ArtChainEntry, type CardArtOverride } from "../../stores/preferencesStore";
 import { captureActiveDeckSleeve, captureAiDeckSleeve, captureSeatSleeve, captureSubmissionArtPreferences, captureSubmissionSleeve, submitDeckList, submitParsedDeck, type SubmissionDeck } from "../deckSubmission";
 import { detectAndParseDeck, expandParsedDeck, type ParsedDeck } from "../deckParser";
@@ -9,7 +9,7 @@ import type { PrintingEntry } from "../scryfall";
 import type * as Scryfall from "../scryfall";
 
 const io = vi.hoisted(() => ({
-  face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), supply: vi.fn(), resolveFinishes: vi.fn(),
+  face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), supply: vi.fn(), resolveFinishes: vi.fn(), canonical: vi.fn(),
 }));
 vi.mock("../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => ({
@@ -21,7 +21,7 @@ vi.mock("../../adapter/wasm-adapter", () => ({
 vi.mock("../scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: io.printings,
-  getCanonicalFinishPrinting: async () => undefined,
+  getCanonicalFinishPrinting: io.canonical,
 }));
 vi.mock("../engineRuntime", () => ({ deckSupplyForFormat: io.supply }));
 
@@ -60,8 +60,9 @@ function held<T>() {
 beforeEach(() => {
   vi.resetAllMocks();
   usePreferencesStore.setState({ artChain: [], artOverrides: {}, defaultSleeve: null });
-  io.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
+  io.face.mockImplementation(async (name: string) => ({ name, round_trip_name: name, scryfall_oracle_id: name }));
   io.printings.mockResolvedValue(CATALOG);
+  io.canonical.mockResolvedValue(undefined);
   io.bounds.mockResolvedValue(undefined);
   io.supply.mockResolvedValue("HostPile");
   localStorage.clear();
@@ -159,7 +160,8 @@ describe("finish submission", () => {
     const strategy = { artChain: [{ type: "newest" as const }], artOverrides: {} };
     const witnessDeck = detectAndParseDeck("Deck\n1 Eternal Witness (CMM) 286 *F*");
     const medallionDeck = detectAndParseDeck("Deck\n1 Pearl Medallion (CMM) 612 *E*");
-    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }, { foil: "standard" }]);
+    io.resolveFinishes.mockImplementation(async (inputs: { intent?: string }[]) =>
+      inputs.map(({ intent }) => intent === "etched" ? "etched" : { foil: "standard" }));
     expect((await submitParsedDeck({
       ...witnessDeck, commander: ["Titania, Protector of Argoth"], planar_deck: ["Furnace Layer"],
     }, strategy)).printings).toEqual([
@@ -168,13 +170,11 @@ describe("finish submission", () => {
         printing: { set_code: "sld", collector_number: "2662", finish: { foil: "standard" } } },
       row("planar_deck", "Furnace Layer", 1, furnace),
     ]);
-    io.resolveFinishes.mockResolvedValueOnce(["etched"]);
     expect((await submitParsedDeck({ ...medallionDeck, companion: "Lurrus of the Dream-Den" }, strategy)).printings).toEqual([
       { ...row("main_deck", "Pearl Medallion", 1, medallion),
         printing: { set_code: "cmm", collector_number: "612", finish: "etched" } },
       row("companion", "Lurrus of the Dream-Den", 1, lurrus),
     ]);
-    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }, { foil: "standard" }]);
     expect((await submitParsedDeck({
       ...witnessDeck, commander: ["Garruk, Cursed Huntsman"], signature_spell: ["Assassin's Trophy"],
     }, strategy)).printings).toEqual([
@@ -183,7 +183,9 @@ describe("finish submission", () => {
         printing: { set_code: "peld", collector_number: "191s", finish: { foil: "standard" } } },
       row("signature_spell", "Assassin's Trophy", 1, trophy),
     ]);
-    expect(io.resolveFinishes.mock.calls.map(([inputs]) => inputs.length)).toEqual([2, 1, 2]);
+    expect(io.resolveFinishes.mock.calls.flatMap(([inputs]) => inputs.map(
+      ({ intent }: { intent?: string }) => intent ?? "automatic",
+    )).sort()).toEqual(["automatic", "automatic", "etched", "foil", "foil"]);
   });
 
   it("returns validated art at the original deadline even when the resolver replies late", async () => {
@@ -750,5 +752,323 @@ describe("frozen inputs and bounded preparation (V3)", () => {
     expect(io.face).not.toHaveBeenCalled();
     expect(await pileSeatDeck("Dandan", { type: "SavedDeck", name: "missing" })).toBeNull();
     expect((await pileSeatDeck("Dandan", { type: "SavedDeck", name: "Pile" }))?.printings).toEqual([row("main_deck", "Forest", 5, B)]);
+  });
+});
+
+describe("ordered Commander submission", () => {
+  const rograkh = "Rograkh, Son of Rohgahh";
+  const alias = "ROGRAKH, SON OF ROHGAHH";
+  const ardenn = "Ardenn, Intrepid Archaeologist";
+  const canon = { ...A, id: "a4fab67f-00c2-4125-9262-d21a29411797", set: "cmr", collector_number: "197", finishes: ["nonfoil", "foil"] };
+  const etched = { ...canon, id: "c7e7c27a-47e4-47d1-90b3-88a936839cbc", collector_number: "575", finishes: ["etched"] };
+  const ardennEtched = { ...etched, id: "6eb712a0-b648-460b-8d3d-7d920ed11a8c", collector_number: "549" };
+  const etchedRow = { ...row("commander", rograkh, 1, etched), printing: { set_code: "cmr", collector_number: "575", finish: "etched" } };
+  const ardennRow = { ...row("commander", ardenn, 1, ardennEtched), printing: { set_code: "cmr", collector_number: "549", finish: "etched" } };
+
+  function parsed(first = alias) {
+    return detectAndParseDeck(`Commander\n1 ${first}\n1 ${rograkh} (CMR) 575 *E*\nDeck\n58 Mountain`);
+  }
+
+  beforeEach(() => {
+    io.face.mockImplementation(async (name: string) => {
+      const face = name === alias ? rograkh : name;
+      return { name: face, round_trip_name: face, scryfall_oracle_id: face };
+    });
+    io.printings.mockImplementation(async (name: string) =>
+      name === rograkh ? [canon, etched] : name === ardenn ? [ardennEtched] : [],
+    );
+    io.resolveFinishes.mockImplementation(async (inputs: { finishes?: string[] }[]) =>
+      inputs.map(({ finishes }) => finishes?.includes("nonfoil") ? "nonfoil" : "etched"),
+    );
+  });
+
+  it("submits the ordered saved second-slot edit without transferring its finish to the first", async () => {
+    const title = "Editor partners";
+    const commander = [
+      { name: ardenn, sourcePrinting: { setCode: "cmr", collectorNumber: "549" }, finishIntent: "etched" },
+      { name: rograkh, sourcePrinting: { setCode: "cmr", collectorNumber: "197" }, finishIntent: "foil" },
+    ];
+    localStorage.setItem(STORAGE_KEY_PREFIX + title, JSON.stringify({
+      format: "Commander", main: [{ name: "Mountain", count: 98 }], sideboard: [], commander,
+    }));
+    io.resolveFinishes.mockImplementation(async (inputs: { intent?: string }[]) =>
+      inputs.map(({ intent }) => intent === "foil" ? { foil: "standard" } : intent ?? "nonfoil"));
+    const deck = loadSavedDeck(title)!;
+    const submitted = await submitParsedDeck(deck);
+    expect(submitted.commander).toEqual([ardenn, rograkh]);
+    expect(submitted.printings).toEqual([
+      ardennRow, { ...row("commander", rograkh, 1, canon), printing: { set_code: "cmr", collector_number: "197", finish: { foil: "standard" } } },
+    ]);
+    expect(deck.commander).toEqual(commander);
+  });
+
+  it("keeps Normal beside foil when both copies use CMR 197", async () => {
+    const deck = detectAndParseDeck(`Commander\n1 ${rograkh} (CMR) 197\n1 ${rograkh} (CMR) 197 *F*\nDeck\n58 Mountain`);
+    io.resolveFinishes.mockResolvedValue(["nonfoil", { foil: "standard" }]);
+    const normal = row("commander", rograkh, 1, canon);
+    expect((await submitParsedDeck(deck)).printings).toEqual([
+      normal, { ...normal, printing: { ...normal.printing, finish: { foil: "standard" } } },
+    ]);
+  });
+
+  it("leaves a selected source intact when it has neither catalog art nor a fallback", async () => {
+    io.printings.mockResolvedValue([canon]);
+    const deck = detectAndParseDeck(`Commander\n1 ${rograkh} (CMR) 575 *E*\nDeck\n99 Mountain`);
+    const payload = await submitParsedDeck(deck);
+    expect(payload.commander).toEqual([rograkh]);
+    expect(io.printings).toHaveBeenCalledWith(rograkh);
+    expect(payload.printings).toBeUndefined();
+    expect(deck.commander).toEqual([{
+      name: rograkh, sourcePrinting: { setCode: "cmr", collectorNumber: "575" }, finishIntent: "etched",
+    }]);
+  });
+
+  it("passes the sole available finishes for printed Commander submissions to the codec", async () => {
+    const minstrel = "The Wandering Minstrel";
+    const surge = { ...canon, id: "fe9cd860-1b4e-48ec-be30-e0ec4ca75e26", set: "fin", collector_number: "548",
+      games: ["paper", "mtgo"], finishes: ["foil"], promo_types: ["surgefoil"] };
+    io.printings.mockImplementation(async (name: string) => name === minstrel ? [surge] : [ardennEtched]);
+    io.resolveFinishes.mockResolvedValueOnce([{ foil: "surge" }]).mockResolvedValueOnce(["etched"]);
+    const solo = detectAndParseDeck(`Commander\n1 ${minstrel} (FIN) 548`);
+    const partner = detectAndParseDeck(`Commander\n1 ${ardenn} (CMR) 549`);
+    expect((await submitParsedDeck(solo)).printings).toEqual([{
+      ...row("commander", minstrel, 1, surge), printing: { set_code: "fin", collector_number: "548", finish: { foil: "surge" } },
+    }]);
+    expect((await submitParsedDeck(partner)).printings).toEqual([ardennRow]);
+    expect(io.resolveFinishes).toHaveBeenNthCalledWith(1, [{
+      intent: undefined, games: ["paper", "mtgo"], finishes: ["foil"], promo_types: ["surgefoil"],
+    }]);
+  });
+
+  it("preserves both bound finishes while unrelated canonical art is pending", async () => {
+    vi.useFakeTimers();
+    const canonPending = held<PrintingEntry | undefined>();
+    io.canonical.mockImplementation((name: string) =>
+      name === ardenn ? canonPending.promise : Promise.resolve(undefined),
+    );
+    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }, "etched"]);
+    const deck = detectAndParseDeck(`Commander\n1 ${rograkh} (CMR) 197 *F*\n1 ${rograkh} (CMR) 575 *E*\n1 ${ardenn}\nDeck\n58 Mountain`);
+    const pending = submitParsedDeck(deck);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = row("commander", rograkh, 1, canon);
+    const expected = [
+      { ...first, printing: { ...first.printing, finish: { foil: "standard" } } }, etchedRow,
+    ];
+    expect(io.canonical).toHaveBeenCalledWith(ardenn, [ardennEtched]);
+    expect(io.bounds).toHaveBeenNthCalledWith(1, [first, row("commander", rograkh, 1, etched)]);
+    expect(io.bounds).toHaveBeenNthCalledWith(2, expected);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    expect(result.printings).toEqual(expected);
+    canonPending.resolve(ardennEtched);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result.printings).toEqual(expected);
+    expect(io.bounds).toHaveBeenCalledTimes(2);
+  });
+
+  it("publishes Ardenn's etched finish while Rograkh's face lookup is pending", async () => {
+    vi.useFakeTimers();
+    const face = held<unknown>();
+    const realLookup = io.face.getMockImplementation()!;
+    io.face.mockImplementation((name: string) => name === rograkh ? face.promise : realLookup(name));
+    const deck = detectAndParseDeck(`Commander\n1 ${ardenn} (CMR) 549 *E*\n1 ${rograkh} (CMR) 197 *F*\nDeck\n49 Plains\n49 Mountain`);
+    const pending = submitParsedDeck(deck);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.face).toHaveBeenCalledWith(rograkh);
+    expect(io.bounds).toHaveBeenCalledWith([row("commander", ardenn, 1, ardennEtched)]);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    expect(result.commander).toEqual([ardenn, rograkh]);
+    expect(result.printings).toEqual([ardennRow]);
+    expect(io.bounds).toHaveBeenCalledWith([ardennRow]);
+    const returnedBytes = JSON.stringify(result);
+    face.resolve(await realLookup(rograkh));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.stringify(result)).toBe(returnedBytes);
+  });
+
+  it("publishes both Commander finishes while Mountain's face lookup is pending", async () => {
+    vi.useFakeTimers();
+    const mountain = held<unknown>();
+    const realLookup = io.face.getMockImplementation()!;
+    io.face.mockImplementation((name: string) => name === "Mountain" ? mountain.promise : realLookup(name));
+    io.resolveFinishes.mockImplementation(async (inputs: { intent?: string }[]) =>
+      inputs.map(({ intent }) => intent === "foil" ? { foil: "standard" } : "etched"),
+    );
+    const deck = detectAndParseDeck(`Commander\n1 ${ardenn} (CMR) 549 *E*\n1 ${rograkh} (CMR) 197 *F*\nDeck\n49 Plains\n49 Mountain`);
+    const pending = submitParsedDeck(deck);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.face).toHaveBeenCalledWith("Mountain");
+    expect(io.printings).toHaveBeenCalledWith(ardenn);
+    expect(io.printings).toHaveBeenCalledWith(rograkh);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    const foil = row("commander", rograkh, 1, canon);
+    const expected = [ardennRow, { ...foil, printing: { ...foil.printing, finish: { foil: "standard" } } }];
+    expect(result.commander).toEqual([ardenn, rograkh]);
+    expect(result.printings).toEqual(expected);
+    expect(io.bounds).toHaveBeenCalledWith([row("commander", ardenn, 1, ardennEtched), foil]);
+    expect(io.bounds).toHaveBeenCalledWith(expected);
+    const returnedBytes = JSON.stringify(result);
+    mountain.resolve(await realLookup("Mountain"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.stringify(result)).toBe(returnedBytes);
+  });
+
+  it.each([
+    { section: "main_deck", combinedReady: true },
+    { section: "sideboard", combinedReady: false },
+  ] as const)("preserves the printed $section at expiry during Commander validation", async ({ section, combinedReady }) => {
+    vi.useFakeTimers();
+    const gandalf = "Gandalf the Grey";
+    const gandalfOracle = "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e";
+    const islandOracle = "b2c6aa39-2d2a-459c-a555-fb48ba993373";
+    const gandalfPrinting: PrintingEntry = {
+      ...A, id: "d0ff7dea-1ed2-4987-b42a-6d1d8c493f5a", set: "ltr", collector_number: "322",
+      set_name: "The Lord of the Rings: Tales of Middle-earth", released_at: "2023-06-23",
+      games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"],
+    };
+    const islandPrinting: PrintingEntry = {
+      ...A, id: "0e443748-edf1-4499-9507-3649dd57ee95", set: "j25", collector_number: "86",
+      set_name: "Foundations Jumpstart", released_at: "2024-11-15", games: ["paper"], finishes: ["nonfoil"],
+    };
+    const gandalfCatalog = held<PrintingEntry[]>();
+    const islandCatalog = held<PrintingEntry[]>();
+    const combinedBounds = held<void>();
+    const finishes = held<unknown>();
+    io.face.mockImplementation(async (name: string) => ({
+      name, round_trip_name: name,
+      scryfall_oracle_id: name === gandalf ? gandalfOracle : name === "Island" ? islandOracle : name,
+    }));
+    io.printings.mockImplementation((id: string) => id === gandalfOracle ? gandalfCatalog.promise
+      : id === islandOracle ? islandCatalog.promise : Promise.resolve([]));
+    io.bounds.mockImplementation((rows: DeckPrinting[]) => !combinedReady && rows.length === 2
+      ? combinedBounds.promise
+      : new Promise<void>((resolve) => window.setTimeout(resolve, 70)));
+    io.resolveFinishes.mockReturnValue(finishes.promise);
+
+    const deck = detectAndParseDeck(`Commander\n1 ${gandalf} (LTR) 322\nDeck\n${section === "sideboard"
+      ? "99 Mountain\nSideboard\n" : "98 Mountain\n"}1 Island (J25) 86`);
+    const pending = submitParsedDeck(deck);
+    const gandalfRow = row("commander", gandalf, 1, gandalfPrinting);
+    const islandRow = row(section, "Island", 1, islandPrinting);
+    await vi.advanceTimersByTimeAsync(4860);
+    gandalfCatalog.resolve([gandalfPrinting]);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(io.bounds).toHaveBeenCalledWith([gandalfRow]);
+    islandCatalog.resolve([islandPrinting]);
+    await vi.advanceTimersByTimeAsync(80);
+
+    const result = await pending;
+    expect(result.commander).toEqual([gandalf]);
+    expect(result[section]).toContain("Island");
+    const expected = combinedReady ? [islandRow, gandalfRow] : [islandRow];
+    expect(result.printings).toEqual(expected);
+    expect(io.bounds).toHaveBeenCalledWith([islandRow]);
+    expect(io.bounds).toHaveBeenCalledWith([islandRow, gandalfRow]);
+    combinedBounds.resolve();
+    finishes.resolve(["nonfoil"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result.printings).toEqual(expected);
+  });
+
+  it.each([rograkh, alias])("fills the unannotated first occurrence when both spellings identify Rograkh (%s)", async (first) => {
+    io.canonical.mockImplementation(async (name: string) => name === rograkh ? canon : undefined);
+    const deck = parsed(first);
+    expect(deck.commander?.[0]).toBe(first);
+    const submitted = await submitParsedDeck(deck);
+    expect(submitted.commander).toEqual([first, rograkh]);
+    expect(submitted.printings).toEqual([row("commander", rograkh, 1, canon), etchedRow]);
+  });
+
+  it.each(["missing fill", "unknown identity", "art-only deadline"])("withholds the later annotation after %s", async (mode) => {
+    const realLookup = io.face.getMockImplementation()!;
+    if (mode !== "missing fill") io.face.mockImplementation(async (name) => name === alias ? null : realLookup(name));
+    const pending = held<unknown>();
+    if (mode === "art-only deadline") {
+      vi.useFakeTimers();
+      io.resolveFinishes.mockReturnValue(pending.promise);
+    }
+    const deck = parsed();
+    const submission = submitParsedDeck(deck);
+    if (mode === "art-only deadline") {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(io.resolveFinishes).toHaveBeenCalledWith([expect.objectContaining({ intent: "etched" })]);
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    const payload = await submission;
+    expect(payload.commander).toEqual([alias, rograkh]);
+    expect(io.face).toHaveBeenCalledWith(rograkh);
+    expect(io.printings).toHaveBeenCalledWith(rograkh);
+    expect(io.resolveFinishes).toHaveBeenCalledWith([expect.objectContaining({ intent: "etched" })]);
+    expect(payload.printings).toBeUndefined();
+    expect(deck.commander?.[1]).toMatchObject({ name: rograkh, finishIntent: "etched" });
+    if (mode === "art-only deadline") {
+      pending.resolve(["etched"]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(io.bounds).not.toHaveBeenCalled();
+      expect(payload.printings).toBeUndefined();
+    }
+  });
+
+  it.each(["published", "validating"] as const)("withdraws a newly ambiguous Commander stream while %s", async (stage) => {
+    vi.useFakeTimers();
+    const ambiguous = "The Wandering Minstrel";
+    const face = held<unknown>();
+    const catalog = held<PrintingEntry[]>();
+    const bounds = held<void>();
+    const nextBounds = held<void>();
+    const realLookup = io.face.getMockImplementation()!;
+    const realCatalog = io.printings.getMockImplementation()!;
+    io.face.mockImplementation((name) => name === ambiguous ? face.promise : realLookup(name));
+    io.printings.mockImplementation((id) => id === ambiguous ? catalog.promise : realCatalog(id));
+    io.bounds
+      .mockReturnValueOnce(stage === "validating" ? bounds.promise : Promise.resolve())
+      .mockReturnValueOnce(nextBounds.promise);
+    const deck = detectAndParseDeck(`Commander\n1 ${ardenn} (CMR) 549 *E*\n1 ${rograkh} (CMR) 575 *E*\n1 ${ambiguous}\nDeck\n58 Mountain`);
+    const pending = submitParsedDeck(deck);
+    const unaffected = row("commander", ardenn, 1, ardennEtched);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.bounds).toHaveBeenCalledWith([unaffected, row("commander", rograkh, 1, etched)]);
+    face.resolve({ name: rograkh, round_trip_name: `${rograkh} [different oracle]`, scryfall_oracle_id: ambiguous });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.printings).toHaveBeenCalledWith(ambiguous);
+    if (stage === "validating") bounds.resolve();
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    expect(result.commander).toEqual([ardenn, rograkh, ambiguous]);
+    expect(result.printings).toEqual([unaffected]);
+    bounds.resolve();
+    nextBounds.resolve();
+    catalog.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result.printings).toEqual([unaffected]);
+  });
+
+  it.each(["selected finish", "art only"] as const)("retains the independently validated %s across the fill deadline", async (snapshot) => {
+    vi.useFakeTimers();
+    const canonical = held<PrintingEntry | undefined>();
+    const finishes = held<unknown>();
+    io.canonical.mockImplementation((name: string) => name === rograkh ? canonical.promise : Promise.resolve(undefined));
+    if (snapshot === "art only") io.resolveFinishes.mockReturnValue(finishes.promise);
+    const deck = parsed();
+    deck.commander!.push({
+      name: ardenn, sourcePrinting: { setCode: "cmr", collectorNumber: "549" }, finishIntent: "etched",
+    });
+    const pending = submitParsedDeck(deck);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.bounds).toHaveBeenNthCalledWith(1, [row("commander", ardenn, 1, ardennEtched)]);
+    expect(io.resolveFinishes).toHaveBeenCalledWith([
+      expect.objectContaining({ intent: "etched" }), expect.objectContaining({ intent: "etched" }),
+    ]);
+    if (snapshot === "selected finish") expect(io.bounds).toHaveBeenNthCalledWith(2, [ardennRow]);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    const expected = [snapshot === "selected finish" ? ardennRow : row("commander", ardenn, 1, ardennEtched)];
+    expect(result.printings).toEqual(expected);
+    canonical.resolve(canon);
+    finishes.resolve(["etched", "etched"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result.printings).toEqual(expected);
   });
 });
