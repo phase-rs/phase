@@ -1101,7 +1101,7 @@ pub fn apply_verified_ai_priority_pass(
         ));
     };
     // CR 805.5a: the verified pass belongs to the window's team, which the
-    // representative parks on — a teammate's pass continues the same window,
+    // representative anchors — a teammate's pass continues the same window,
     // so the owner check admits every living team decision owner, not just
     // the holder. CR 805.5b: the authorization is recorded against the
     // semantic owner, never the parked representative — recording the
@@ -9720,11 +9720,15 @@ pub(super) fn settle_resolving_stack_entry_before_trigger_selection(state: &mut 
     settle_finished_resolving_stack_entry(state);
 }
 
-/// CR 608.2n: an instant or sorcery whose final part is still owed is still
-/// resolving; its carrier may settle only after `run_spell_final_part_if_due`,
-/// which owns the event stream, has run that part.
+/// CR 608.2n + CR 104.1: an instant or sorcery whose final part is still owed
+/// is still resolving; its carrier may settle only after
+/// `run_spell_final_part_if_due`, which owns the event stream, has run that
+/// part, and never after the game has ended (`retire_finished_game_resolution`
+/// is the sole terminal settlement authority).
 fn resolving_stack_entry_can_settle(state: &GameState) -> bool {
-    resolution_instructions_are_done(state) && !super::stack::resolving_spell_owes_final_part(state)
+    state.game_end.is_none()
+        && resolution_instructions_are_done(state)
+        && !super::stack::resolving_spell_owes_final_part(state)
 }
 
 /// CR 608.2c + CR 608.2m: An object that has left the stack keeps resolving
@@ -9888,7 +9892,8 @@ pub(super) fn run_spell_final_part_if_due(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    if !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    if state.game_end.is_some()
+        || !matches!(state.waiting_for, WaitingFor::Priority { .. })
         || !super::stack::resolving_spell_owes_final_part(state)
         || !resolution_instructions_are_done(state)
     {
@@ -11013,18 +11018,24 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
         };
     }
 
-    // Shared team turn: the holder consults the live session seam only while
-    // it has not passed. A passed holder already took its cohort beat, so the
-    // runner scans the members' own preferences directly.
-    if !state.priority_passes.contains(&holder) {
+    // Shared team turn: the live session seam speaks for the team's
+    // representative only, and only while the representative has not passed.
+    // A passed representative already took its cohort beat, so the runner
+    // scans the members' own preferences directly. The window itself rotates
+    // across unpassed members (CR 805.5b), but sessions record
+    // representatives — the seat the session drives is always the
+    // representative, never a teammate without its own preference passed on
+    // the representative's consent.
+    let representative = super::topology::priority_pass_representative(state, holder);
+    if !state.priority_passes.contains(&representative) {
         match stack_resolution_session_priority_decision(
             state,
-            holder,
+            representative,
             StackResolutionSessionPassKind::Automatic,
         ) {
             StackResolutionSessionPriorityDecision::Resolve { limit } => {
                 return AutoPassDrive::Drive {
-                    seat: holder,
+                    seat: representative,
                     limit: Some(limit),
                 };
             }
