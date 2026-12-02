@@ -12,9 +12,10 @@ use engine::game::layers::flush_layers;
 use engine::game::planechase::restamp_planar_objects_to_controller;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
+use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaPool, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -181,31 +182,77 @@ fn attack_before_cast_restricts_only_the_controller_casts() {
         .declare_attackers(&[(controller_creature, AttackTarget::Player(P1))])
         .expect("the controller's creature must be declared through combat");
 
-    let mut controller_priority_state = runner.state().clone();
-    controller_priority_state.waiting_for = WaitingFor::Priority { player: P0 };
     // CR 500.5: mana empties when the precombat-main step ends. Restore real
-    // mana in P0's post-declaration priority window so this negative query is
-    // discriminating for Prahv rather than for affordability.
-    controller_priority_state.players[P0.0 as usize].mana_pool =
-        ManaPool::from_units(white_mana(2));
+    // mana in P0's post-declaration priority window so the public cast action
+    // is discriminating for Prahv rather than for affordability.
     assert!(
-        !can_cast_object_now(&controller_priority_state, P0, controller_spell),
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "the real attack must leave priority with the planar controller"
+    );
+    runner.state_mut().players[P0.0 as usize].mana_pool = ManaPool::from_units(white_mana(2));
+    assert!(
+        !can_cast_object_now(runner.state(), P0, controller_spell),
         "the controller must not cast a spell after attacking with creatures"
     );
-    let mut opponent_priority_state = runner.state().clone();
-    opponent_priority_state.waiting_for = WaitingFor::Priority { player: P1 };
-    // CR 500.5: mana empties as the game advances from precombat main to
-    // declare attackers. Model P1's later priority window with real mana in
-    // the pool so the castability assertion tests Prahv, not affordability.
-    opponent_priority_state.players[P1.0 as usize].mana_pool = ManaPool::from_units(white_mana(2));
+    let controller_card_id = runner.state().objects[&controller_spell].card_id;
+    let controller_cast = runner.act(GameAction::CastSpell {
+        object_id: controller_spell,
+        card_id: controller_card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
     assert!(
-        can_cast_object_now(&opponent_priority_state, P1, opponent_spell),
-        "an opponent's otherwise-legal instant must remain castable"
+        controller_cast.is_err(),
+        "the public cast action must reject the controller's prohibited spell"
     );
     assert!(
         runner.state().players[P0.0 as usize]
             .hand
             .contains(&controller_spell),
-        "a blocked castability query must not remove the controller's spell from hand"
+        "a rejected public cast must not remove the controller's spell from hand"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the controller must be able to pass after the rejected cast");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "priority must advance to the opponent after the controller passes"
+    );
+    // CR 500.5: mana empties as the game advances from precombat main to
+    // declare attackers. Model P1's later priority window with real mana in
+    // the pool so the public cast action tests Prahv, not affordability.
+    runner.state_mut().players[P1.0 as usize].mana_pool = ManaPool::from_units(white_mana(2));
+    assert!(
+        can_cast_object_now(runner.state(), P1, opponent_spell),
+        "an opponent's otherwise-legal instant must remain castable"
+    );
+    assert!(
+        runner.state().players[P1.0 as usize]
+            .hand
+            .contains(&opponent_spell),
+        "the opponent's spell must remain available before the public cast"
+    );
+    let opponent_card_id = runner.state().objects[&opponent_spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: opponent_spell,
+            card_id: opponent_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the opponent's otherwise-legal public cast must succeed");
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.id == opponent_spell),
+        "the opponent's public cast must reach the stack"
     );
 }
