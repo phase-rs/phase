@@ -56,6 +56,8 @@ function isRepairableDeckRecord(value: unknown): value is ParsedDeck & Record<st
   if (!isNullableStringArray(value.signature_spell)) return false;
   if (!isNullableStringArray(value.planar_deck)) return false;
   if (!isNullableStringArray(value.scheme_deck)) return false;
+  if (!isNullableStringArray(value.attraction_deck)) return false;
+  if (!isNullableStringArray(value.contraption_deck)) return false;
   if (!isNullableStringArray(value.sticker_sheets)) return false;
   if (value.companion !== undefined && value.companion !== null && typeof value.companion !== "string") return false;
   return true;

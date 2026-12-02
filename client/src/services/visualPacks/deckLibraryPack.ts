@@ -60,6 +60,8 @@ function resolvedDeckMembershipInputs(
       ...expanded.commander,
       ...expanded.planar_deck,
       ...expanded.scheme_deck,
+      ...expanded.attraction_deck,
+      ...expanded.contraption_deck,
       ...expanded.sticker_sheets,
       ...expanded.signature_spell,
       ...expanded.companion,

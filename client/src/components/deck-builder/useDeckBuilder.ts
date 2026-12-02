@@ -174,6 +174,8 @@ export function useDeckBuilder({
     ...deck.sideboard.map((entry) => entry.name),
     ...(deck.planar_deck ?? []),
     ...(deck.scheme_deck ?? []),
+    ...(deck.attraction_deck ?? []),
+    ...(deck.contraption_deck ?? []),
     ...(deck.signature_spell ?? []),
     ...(deck.companion ? [deck.companion] : []),
     ...commanders,
@@ -629,6 +631,9 @@ export function useDeckBuilder({
       sideboard: deduplicateEntries(sideboard ?? []),
       planar_deck: projected.planar_deck ? [...projected.planar_deck] : undefined,
       scheme_deck: projected.scheme_deck ? [...projected.scheme_deck] : undefined,
+      attraction_deck: projected.attraction_deck ? [...projected.attraction_deck] : undefined,
+      contraption_deck: projected.contraption_deck ? [...projected.contraption_deck] : undefined,
+      sticker_sheets: projected.sticker_sheets ? [...projected.sticker_sheets] : undefined,
       signature_spell: projected.signature_spell ? [...projected.signature_spell] : undefined,
       companion: companionInDedicatedSlot,
     });

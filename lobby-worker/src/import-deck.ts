@@ -28,6 +28,9 @@ interface DeckSections {
   main: ImportCard[];
   sideboard: ImportCard[];
   companion: ImportCard[];
+  attractions: ImportCard[];
+  contraptions: ImportCard[];
+  stickers: ImportCard[];
 }
 
 type ErrorCode =
@@ -140,6 +143,9 @@ function buildDeckText(name: string | undefined, sections: DeckSections): string
   pushSection(lines, "[Commander]", sections.commander);
   pushSection(lines, "[Main]", sections.main);
   pushSection(lines, "[Sideboard]", sections.sideboard);
+  pushSection(lines, "[Attraction Deck]", sections.attractions);
+  pushSection(lines, "[Contraption Deck]", sections.contraptions);
+  pushSection(lines, "[Sticker Sheets]", sections.stickers);
   pushSection(lines, "[Companion]", sections.companion);
   return lines.join("\n") + "\n";
 }
@@ -214,12 +220,7 @@ function moxfieldBoardToCards(board: Record<string, MoxfieldEntry> | undefined):
 // An import is only "empty" when no board produced any card. Guarding on just
 // main+commander wrongly rejected sideboard-only or companion-only imports.
 function sectionsEmpty(sections: DeckSections): boolean {
-  return (
-    sections.commander.length === 0 &&
-    sections.main.length === 0 &&
-    sections.sideboard.length === 0 &&
-    sections.companion.length === 0
-  );
+  return Object.values(sections).every((cards: ImportCard[]) => cards.length === 0);
 }
 
 function projectMoxfield(deck: MoxfieldDeck): { text: string; empty: boolean } {
@@ -227,6 +228,7 @@ function projectMoxfield(deck: MoxfieldDeck): { text: string; empty: boolean } {
   // `maybeboard` (and Archidekt's Maybeboard category) are test-deck slots —
   // see classifyArchidektCard for Archidekt exclusion.
   const sections: DeckSections = {
+    attractions: [], contraptions: [], stickers: [],
     commander: moxfieldBoardToCards(moxfieldBoard(deck, "commanders")),
     main: moxfieldBoardToCards(moxfieldBoard(deck, "mainboard")),
     sideboard: moxfieldBoardToCards(moxfieldBoard(deck, "sideboard")),
@@ -287,6 +289,19 @@ function classifyArchidektCard(categories: string[], inclusion: Map<string, bool
     if (name === "sideboard") return "sideboard";
     if (name === "maybeboard") return "skip";
   }
+  for (const raw of categories) {
+    switch (raw.trim().toLowerCase()) {
+      case "attraction":
+      case "attractions":
+      case "attraction deck": return "attractions";
+      case "contraption":
+      case "contraptions":
+      case "contraption deck": return "contraptions";
+      case "stickers":
+      case "sticker sheet":
+      case "sticker sheets": return "stickers";
+    }
+  }
   // Cards whose only categories are excluded from the deck (custom maybeboards)
   // should not enter the main deck.
   if (categories.length > 0 && categories.every((c) => inclusion.get(c.trim().toLowerCase()) === false)) {
@@ -306,7 +321,7 @@ function archidektFinish(modifier: unknown): ImportFinish | undefined {
 function projectArchidekt(deck: ArchidektDeck): { text: string; empty: boolean } {
   const entries = Array.isArray(deck.cards) ? (deck.cards as ArchidektCardEntry[]) : [];
   const inclusion = archidektCategoryInclusion(deck.categories);
-  const sections: DeckSections = { commander: [], main: [], sideboard: [], companion: [] };
+  const sections: DeckSections = { commander: [], main: [], sideboard: [], companion: [], attractions: [], contraptions: [], stickers: [] };
 
   for (const entry of entries) {
     const name = asString(entry?.card?.oracleCard?.name)?.trim();

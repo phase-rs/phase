@@ -950,6 +950,46 @@ describe("DeckBuilder", () => {
     });
   });
 
+  it("saves and reopens a partial supplementary registration and clears it when loading a legacy deck", async () => {
+    const user = userEvent.setup();
+    const registration = {
+      attraction_deck: ["Clown Extruder", "Clown Extruder"], contraption_deck: ["Arms Depot"],
+      sticker_sheets: ["Playable Delusionary Hydra", "Notorious Sliver War"],
+    };
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Registered", JSON.stringify({
+      main: [{ name: "Island", count: 1 }], sideboard: [], ...registration,
+    }));
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Legacy", JSON.stringify({
+      main: [{ name: "Forest", count: 1 }], sideboard: [],
+    }));
+    const builder = (name: string) => <DeckBuilder
+      format="Standard" onFormatChange={vi.fn()} initialDeckName={name}
+      searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+      onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()}
+    />;
+    const { rerender } = render(builder("Registered"));
+    const input = await screen.findByRole("textbox", { name: "Deck name" });
+    const saveAs = async (name: string) => {
+      await user.clear(input);
+      await user.type(input, name);
+      await user.click(screen.getByRole("button", { name: /^(Save|Saved ✓)$/ }));
+      await waitFor(() => expect(localStorage.getItem(STORAGE_KEY_PREFIX + name)).not.toBeNull());
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + name)!);
+    };
+    await waitFor(() => expect(input).toHaveValue("Registered"));
+    expect(await saveAs("Saved registration")).toMatchObject(registration);
+    rerender(builder("Legacy"));
+    await waitFor(() => expect(input).toHaveValue("Legacy"));
+    rerender(builder("Saved registration"));
+    await waitFor(() => expect(input).toHaveValue("Saved registration"));
+    expect(await saveAs("Reopened registration")).toMatchObject(registration);
+    rerender(builder("Legacy"));
+    await waitFor(() => expect(input).toHaveValue("Legacy"));
+    const legacy = await saveAs("Saved legacy");
+    expect(legacy.main).toEqual([{ name: "Forest", count: 1 }]);
+    for (const key of Object.keys(registration)) expect(legacy[key] ?? []).toEqual([]);
+  });
+
   it("persists a signature spell only when saving as Oathbreaker", async () => {
     const user = userEvent.setup();
     localStorage.setItem(

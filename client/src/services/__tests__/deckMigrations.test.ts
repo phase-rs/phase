@@ -78,6 +78,8 @@ describe("migrateSavedDecks — malformed records", () => {
       JSON.stringify(null),
       JSON.stringify({ main: "x", sideboard: [] }),
       JSON.stringify({ main: [], sideboard: [], companion: 5 }),
+      JSON.stringify({ main: [], sideboard: [], attraction_deck: [1] }),
+      JSON.stringify({ main: [], sideboard: [], contraption_deck: "A" }),
     ];
     malformed.forEach((raw, i) => localStorage.setItem(STORAGE_KEY_PREFIX + `Bad${i}`, raw));
     localStorage.setItem(
@@ -95,7 +97,7 @@ describe("migrateSavedDecks — malformed records", () => {
   it("still repairs a legacy deck whose commander and companion were stored as null", () => {
     localStorage.setItem(
       STORAGE_KEY_PREFIX + "Legacy Deck",
-      JSON.stringify({ main: [{ count: 1, name: "Fire// Ice" }], sideboard: [], commander: null, companion: null }),
+      JSON.stringify({ main: [{ count: 1, name: "Fire// Ice" }], sideboard: [], commander: null, companion: null, attraction_deck: null, contraption_deck: null, sticker_sheets: null }),
     );
 
     migrateSavedDecks();
@@ -116,11 +118,14 @@ describe("canonicalizeSavedDeckNames", () => {
           { count: 1, name: "Revival // Revenge" },
         ],
         sideboard: [],
+        attraction_deck: ["clown extruder", "clown extruder"], contraption_deck: ["arms depot"],
+        sticker_sheets: ["arms depot"],
         format: "Modern",
       }),
     );
     mocks.canonicalCardNames.mockImplementation(
       renameTo({
+        "clown extruder": "Clown Extruder", "arms depot": "Arms Depot",
         "Revival/Revenge": "Revival // Revenge",
         "Summon: Choco // Mog": "Summon: Choco/Mog",
         "Revival // Revenge": "Revival // Revenge",
@@ -134,6 +139,9 @@ describe("canonicalizeSavedDeckNames", () => {
       { name: "Revival // Revenge", count: 3 },
       { name: "Summon: Choco/Mog", count: 1 },
     ]);
+    expect(stored.attraction_deck).toEqual(["Clown Extruder", "Clown Extruder"]);
+    expect(stored.contraption_deck).toEqual(["Arms Depot"]);
+    expect(stored.sticker_sheets).toEqual(["arms depot"]);
     expect(stored.format).toBe("Modern");
   });
 
