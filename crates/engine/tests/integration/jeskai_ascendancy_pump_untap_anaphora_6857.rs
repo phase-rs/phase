@@ -16,9 +16,7 @@
 //!     behaviour. If it ever passes trivially the whole file is meaningless.
 //!   * `negative_control_*` — a chain with no consumer at all: the arms must
 //!     invent no publish.
-//!   * `leg1_witness_*` / `leg2_witness_*` — each pins one leg of
-//!     `is_sole_chain_producer`. Deleting that leg from the engine must turn the
-//!     named test RED; a leg whose deletion changes nothing is vacuous.
+//!   * Elvish Elegy and Outlaws' Fury exercise earlier and later publishers.
 //!   * the PRESERVED rows assert the publish did NOT widen a filter or reach a
 //!     grant that declares its own target.
 //!
@@ -409,15 +407,15 @@ fn suicidal_charge_coerces_the_creatures_it_shrank() {
 ///
 /// LEG-1 ROW. The `Mill` already published the milled cards, so the mass pump is
 /// not the antecedent of "from among the milled cards" and must not join the
-/// set. (`leg1_witness_surge_to_victory_*` is the sharper revert probe for the
-/// same leg; this row covers the same leg on a `PumpAll` that follows a `Mill`.
+/// set.
 /// The printed "each creature card in your graveyard perpetually gets +1/+1" is an
-/// honest perpetual gap, so the fixture uses a non-perpetual mass pump.)
+/// honest perpetual gap, so the fixture uses a non-perpetual mass pump.
 #[test]
 fn elvish_elegy_keeps_the_milled_set_free_of_the_mass_pump() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_library_top(P0, &["Lib Elf", "Lib Land", "Lib Bear"]);
+    let milled =
+        ["Lib Bear", "Lib Land", "Lib Elf"].map(|name| scenario.add_card_to_library_top(P0, name));
     let bear = scenario.add_creature(P0, "Pumped Bear", 2, 2).id();
     let spell = scenario
         .add_spell_to_hand_from_oracle(
@@ -438,11 +436,8 @@ fn elvish_elegy_keeps_the_milled_set_free_of_the_mass_pump() {
         "non-vacuity: the mass pump ran over a non-empty population"
     );
     let set = published_set(runner.state());
-    assert_eq!(
-        set.len(),
-        3,
-        "the milled cards, and only those: got {set:?}"
-    );
+    assert!(!set.contains(&bear.0));
+    assert_eq!(set, ids(&milled));
 }
 
 /// Heroic Charge, cast UNKICKED. Its trample grant sits behind the kicked
@@ -673,21 +668,30 @@ fn coveted_falcon_draws_for_each_permanent_handed_over() {
 }
 
 // ===========================================================================
-// LEG WITNESSES — each pins one leg of `is_sole_chain_producer`
+// Surge to Victory and Outlaws' Fury
 // ===========================================================================
 
-/// LEG-1 WITNESS (the sharper of the two: it flips a set's CONTENTS, not just a
-/// boolean). Surge to Victory exiles a card and then mass-pumps; "the exiled
-/// card" names the exile, not the creatures. The `ChangeZone` ancestor already
-/// published, so the mass pump must decline.
-///
-/// Deleting `no_earlier_producer` makes the pumped creature join the set.
+/// Surge uses the exiled spell's mana value for the pump and offers a cast
+/// when the pumped creature deals combat damage to a player. Accepting currently
+/// casts the original on both sides of the capture change. Declining exercises
+/// the offer while leaving its separate spell-copy defect open.
 #[test]
-fn leg1_witness_surge_to_victory_binds_the_exiled_card_not_the_pumped_creatures() {
+fn surge_to_victory_pumps_from_the_exile_and_offers_a_cast_on_combat_damage() {
+    use engine::types::ability::Effect;
+    use engine::types::events::GameEvent;
+    use engine::types::mana::ManaCostShard;
+    use engine::types::zones::Zone;
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature(P0, "Alpha", 2, 2);
-    let graveyard_card = scenario.add_spell_to_graveyard(P0, "Shock", true).id();
+    let alpha = scenario.add_creature(P0, "Alpha", 2, 2).id();
+    let graveyard_card = scenario
+        .add_spell_to_graveyard(P0, "Revitalize", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::White],
+        })
+        .from_oracle_text("You gain 3 life. Draw a card.")
+        .id();
     let spell = scenario
         .add_spell_to_hand_from_oracle(
             P0,
@@ -697,23 +701,62 @@ fn leg1_witness_surge_to_victory_binds_the_exiled_card_not_the_pumped_creatures(
         )
         .with_mana_cost(ManaCost::generic(0))
         .id();
-    let mut runner: GameRunner = scenario.build();
+    let mut runner = scenario.build();
     runner
         .cast(spell)
         .target_objects(&[graveyard_card])
         .resolve();
     evaluate_layers(runner.state_mut());
 
-    assert_eq!(
-        published_set(runner.state()),
-        ids(&[graveyard_card]),
-        "CR 608.2c: the anaphor names the exile, so the pumped creature must stay out"
+    assert_eq!(runner.state().objects[&alpha].power, Some(4));
+    assert_eq!(runner.state().objects[&graveyard_card].zone, Zone::Exile);
+    let [watcher] = runner.state().delayed_triggers.as_slice() else {
+        panic!("expected Surge's damage watcher")
+    };
+    assert!(matches!(
+        watcher.ability.effect,
+        Effect::CopySpell {
+            target: engine::types::ability::TargetFilter::ExiledBySource,
+            ..
+        }
+    ));
+    let cast = watcher.ability.sub_ability.as_ref().unwrap();
+    assert!(
+        cast.optional
+            && matches!(
+                cast.effect,
+                Effect::CastFromZone {
+                    without_paying_mana_cost: true,
+                    ..
+                }
+            )
     );
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(alpha, AttackTarget::Player(P1))])
+        .unwrap();
+    let combat = runner.combat_damage();
+    assert!(combat.events().iter().any(|event| matches!(event, GameEvent::DamageDealt {source_id,target:TargetRef::Player(P1),amount:4,is_combat:true,..} if *source_id == alpha)));
+    let WaitingFor::OptionalEffectChoice {
+        player: P0,
+        source_id,
+        decision_subject_id: Some(subject),
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected Surge's optional cast after combat damage")
+    };
+    assert_eq!(source_id, spell);
     assert_eq!(
-        runner.state().objects[&graveyard_card].zone,
-        engine::types::zones::Zone::Exile,
-        "non-vacuity: the exile really happened"
+        runner.state().objects[&subject].card_id,
+        runner.state().objects[&graveyard_card].card_id
     );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("decline the cast offer");
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&graveyard_card].zone, Zone::Exile);
 }
 
 /// LEG-2 WITNESS. Outlaws' Fury pumps FIRST and exiles afterwards, so the later

@@ -896,18 +896,18 @@ fn build_mobilize_trigger(qty: &QuantityExpr) -> TriggerDefinition {
 
     let sacrifice_at_end_step = AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-            effect: Box::new(AbilityDefinition::new(
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+            AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Sacrifice {
                     target: TargetFilter::LastCreated,
                     count: crate::types::ability::SacrificeSelection::EntireReferent,
                     min_count: 0,
                 },
-            )),
-            uses_tracked_set: false,
-        },
+            ),
+            None,
+        ),
     );
 
     TriggerDefinition::new(TriggerMode::Attacks)
