@@ -7296,8 +7296,30 @@ fn try_parse_damage_prevention_disabled(tp: TextPair) -> Option<ParsedEffectClau
     // Determine expiry: "this turn" → EndOfTurn, otherwise EndOfTurn as default
     let expiry = crate::types::ability::RestrictionExpiry::EndOfTurn;
 
+    // CR 608.2c + CR 615.12: an anaphoric subject ("The damage can't be
+    // prevented." — Combust, Pinpoint Avalanche, Flames of the Blood Hand) names
+    // the damage the preceding instruction deals, not every damage event this
+    // turn. Scope it to the resolving source; the `ObjectId` is a placeholder
+    // bound to that source at resolution, exactly like `source` below. The chain
+    // finalizer (`order_source_damage_prevention_disabled_before_its_damage`)
+    // then orders it ahead of the damage it modifies.
+    let names_preceding_damage = pair(
+        alt((
+            tag::<_, _, OracleError<'_>>("the "),
+            tag("that "),
+            tag("this "),
+        )),
+        tag("damage "),
+    )
+    .parse(tp.lower)
+    .is_ok();
+
     // Determine scope from the subject phrase
-    let scope = if scan_contains_phrase(tp.lower, "creatures you control")
+    let scope = if names_preceding_damage {
+        Some(crate::types::ability::RestrictionScope::SpecificSource(
+            crate::types::identifiers::ObjectId(0),
+        ))
+    } else if scan_contains_phrase(tp.lower, "creatures you control")
         || scan_contains_phrase(tp.lower, "sources you control")
     {
         Some(
