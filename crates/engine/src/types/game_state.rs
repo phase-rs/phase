@@ -19789,34 +19789,44 @@ pub(crate) fn normalize_damage_delivery_owners(state: &mut GameState) -> Result<
 }
 
 /// CR 120.1 + CR 120.2b + CR 608.2k: Recover or reject legacy v0.138.0 persisted
-/// `Effect::DamageEachPlayer { damage_source: None, .. }` abilities that belong
-/// to a non-self damage-dealing trigger.
+/// `Effect::DamageEachPlayer { damage_source: None, .. }` and
+/// `Effect::DamageAll { damage_source: None, .. }` abilities that belong to a
+/// non-self damage-dealing trigger (including registered and stacked delayed
+/// triggers such as Arcbond).
 ///
-/// Saves written by v0.138.0 predate `DamageEachPlayer::damage_source`, so
-/// queued triggers from cards such as Sorcerer Class Level 3, Ingris
-/// Stingerquill, Hawkeye's Bow, Champion of the Path, Pyrotechnic Performer,
-/// Kediss, Super State, Pain for All, and Origin of Thor deserialize with
-/// `damage_source: None`. Leaving `None` would silently misattribute the damage
-/// to the host permanent instead of the spell/creature/target.
+/// Saves written by v0.138.0 predate `DamageEachPlayer::damage_source` and
+/// `DamageSource::EventTarget`, so queued/registered triggers from cards such
+/// as Sorcerer Class Level 3, Ingris Stingerquill, Hawkeye's Bow, Champion of
+/// the Path, Pyrotechnic Performer, Kediss, Super State, Pain for All, Origin
+/// of Thor, and Arcbond deserialize with `damage_source: None`. Leaving `None`
+/// would silently misattribute the damage to the host permanent/spell instead
+/// of the triggering spell/creature/target/recipient.
 ///
-/// For each `DamageEachPlayer { damage_source: None, .. }` node in a queued,
-/// suspended, or departed ability chain:
+/// For each `DamageEachPlayer` or `DamageAll` node with `damage_source: None`
+/// in a queued, suspended, departed, or registered delayed ability chain:
 /// 1. Look up the source object's live definitions (`trigger_definitions`,
-///    `base_trigger_definitions`, `abilities`) for a matching `DamageEachPlayer`
-///    clause carrying an explicit `damage_source: Some(expected)`.
+///    `base_trigger_definitions`, `abilities`, including `CreateDelayedTrigger`
+///    payloads) for a matching clause carrying an explicit `damage_source: Some(expected)`.
 /// 2. If the saved object itself is from v0.138.0 (its definitions also omit
-///    `damage_source`), fall back to the closed pre-v0.139 non-self card table
+///    `damage_source`), fall back to the closed pre-v0.139 non-self card tables
 ///    keyed by source name.
-/// 3. If an expected non-self `DamageSource` is found, verify the restored
-///    carrier holds the required event/target authority and recover
-///    `damage_source = Some(expected)`; if authority is absent, fail restore
-///    explicitly instead of misattributing damage to the host.
-/// 4. Legitimately self-sourced `DamageEachPlayer` abilities (Impact Tremors,
-///    Voldaren Epicure, Purphoros, etc.) stay `damage_source: None`.
+/// 3. For fired/queued/suspended carriers, verify the restored carrier holds
+///    the required event/target authority (stamping unambiguous legacy
+///    incarnations) and recover `damage_source = Some(expected)`; if authority
+///    is absent or ambiguous, fail restore explicitly instead of misattributing
+///    damage to the host. For unfired registered `state.delayed_triggers` and
+///    in-flight `Effect::CreateDelayedTrigger` templates, recover
+///    `damage_source = Some(expected)` so subsequent firings carry the right
+///    dealer when `triggers.rs` clones the payload onto the stack.
+/// 4. Legitimately self-sourced `DamageEachPlayer` / `DamageAll` abilities
+///    (Impact Tremors, Voldaren Epicure, Purphoros, Pyroclasm, etc.) stay
+///    `damage_source: None`.
 pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
     state: &mut GameState,
 ) -> Result<(), String> {
-    use crate::types::ability::{AbilityDefinition, DamageSource, PlayerFilter, QuantityExpr};
+    use crate::types::ability::{
+        AbilityDefinition, DamageSource, PlayerFilter, QuantityExpr, TargetFilter,
+    };
     use crate::types::Effect;
 
     if state.viewer_projection.is_some() {
@@ -19838,90 +19848,298 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         }
     }
 
+    fn legacy_named_damage_all_source(source_name: &str) -> Option<DamageSource> {
+        match source_name {
+            "Arcbond" => Some(DamageSource::EventTarget),
+            _ => None,
+        }
+    }
+
     struct SourceMeta {
         name: String,
-        explicit_clauses: Vec<(QuantityExpr, PlayerFilter, DamageSource)>,
+        explicit_damage_each_player: Vec<(QuantityExpr, PlayerFilter, DamageSource)>,
+        explicit_damage_all: Vec<(
+            QuantityExpr,
+            TargetFilter,
+            Option<PlayerFilter>,
+            DamageSource,
+        )>,
     }
 
     fn collect_all_explicit_clauses(
         def: &AbilityDefinition,
-        out: &mut Vec<(QuantityExpr, PlayerFilter, DamageSource)>,
+        out_each_player: &mut Vec<(QuantityExpr, PlayerFilter, DamageSource)>,
+        out_all: &mut Vec<(
+            QuantityExpr,
+            TargetFilter,
+            Option<PlayerFilter>,
+            DamageSource,
+        )>,
     ) {
-        if let Effect::DamageEachPlayer {
-            amount,
-            player_filter,
-            damage_source: Some(src),
-        } = def.effect.as_ref()
-        {
-            out.push((amount.clone(), player_filter.clone(), *src));
+        match def.effect.as_ref() {
+            Effect::DamageEachPlayer {
+                amount,
+                player_filter,
+                damage_source: Some(src),
+            } => {
+                out_each_player.push((amount.clone(), player_filter.clone(), *src));
+            }
+            Effect::DamageAll {
+                amount,
+                target,
+                player_filter,
+                damage_source: Some(src),
+            } => {
+                out_all.push((amount.clone(), target.clone(), player_filter.clone(), *src));
+            }
+            Effect::CreateDelayedTrigger { effect, .. } => {
+                collect_all_explicit_clauses(effect, out_each_player, out_all);
+            }
+            _ => {}
         }
         if let Some(sub) = def.sub_ability.as_deref() {
-            collect_all_explicit_clauses(sub, out);
+            collect_all_explicit_clauses(sub, out_each_player, out_all);
         }
         if let Some(els) = def.else_ability.as_deref() {
-            collect_all_explicit_clauses(els, out);
+            collect_all_explicit_clauses(els, out_each_player, out_all);
         }
     }
 
     let mut source_meta: HashMap<ObjectId, SourceMeta> = HashMap::new();
     for (&id, obj) in state.objects.iter() {
-        let mut explicit_clauses = Vec::new();
+        let mut explicit_damage_each_player = Vec::new();
+        let mut explicit_damage_all = Vec::new();
         for entry in obj.trigger_definitions.iter_all() {
             if let Some(exec) = entry.definition.execute.as_deref() {
-                collect_all_explicit_clauses(exec, &mut explicit_clauses);
+                collect_all_explicit_clauses(
+                    exec,
+                    &mut explicit_damage_each_player,
+                    &mut explicit_damage_all,
+                );
             }
         }
         for def in obj.base_trigger_definitions.iter() {
             if let Some(exec) = def.execute.as_deref() {
-                collect_all_explicit_clauses(exec, &mut explicit_clauses);
+                collect_all_explicit_clauses(
+                    exec,
+                    &mut explicit_damage_each_player,
+                    &mut explicit_damage_all,
+                );
             }
         }
         for def in obj.abilities.iter() {
-            collect_all_explicit_clauses(def, &mut explicit_clauses);
+            collect_all_explicit_clauses(
+                def,
+                &mut explicit_damage_each_player,
+                &mut explicit_damage_all,
+            );
         }
         source_meta.insert(
             id,
             SourceMeta {
                 name: obj.name.clone(),
-                explicit_clauses,
+                explicit_damage_each_player,
+                explicit_damage_all,
             },
         );
     }
     for (&id, lki) in state.lki_cache.iter() {
         source_meta.entry(id).or_insert_with(|| SourceMeta {
             name: lki.name.clone(),
-            explicit_clauses: Vec::new(),
+            explicit_damage_each_player: Vec::new(),
+            explicit_damage_all: Vec::new(),
         });
     }
 
-    let lookup_expected = |ability: &ResolvedAbility,
-                           amount: &QuantityExpr,
-                           player_filter: &PlayerFilter|
-     -> (String, Option<DamageSource>) {
-        let meta = source_meta.get(&ability.source_id);
-        let source_name = meta
+    let lookup_source_name = |source_id: ObjectId,
+                              trigger_source: Option<&TriggerSourceContext>,
+                              fallback_source_name: Option<&str>|
+     -> String {
+        source_meta
+            .get(&source_id)
             .map(|m| m.name.clone())
+            .or_else(|| trigger_source.map(|src| src.lki.name.clone()))
             .or_else(|| {
-                ability
-                    .trigger_source
-                    .as_ref()
-                    .map(|src| src.lki.name.clone())
+                fallback_source_name
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
             })
-            .unwrap_or_default();
-        if let Some(meta) = meta {
-            let mut matched = Vec::new();
-            for (def_amount, def_pf, src) in &meta.explicit_clauses {
-                if def_amount == amount && def_pf == player_filter && !matched.contains(src) {
-                    matched.push(*src);
+            .unwrap_or_default()
+    };
+
+    let lookup_expected_effect = |source_id: ObjectId,
+                                  trigger_source: Option<&TriggerSourceContext>,
+                                  fallback_source_name: Option<&str>,
+                                  effect: &Effect|
+     -> Option<(String, DamageSource)> {
+        let meta = source_meta.get(&source_id);
+        let source_name = lookup_source_name(source_id, trigger_source, fallback_source_name);
+        match effect {
+            Effect::DamageEachPlayer {
+                amount,
+                player_filter,
+                damage_source: None,
+            } => {
+                if let Some(meta) = meta {
+                    let mut matched = Vec::new();
+                    for (def_amount, def_pf, src) in &meta.explicit_damage_each_player {
+                        if def_amount == amount && def_pf == player_filter && !matched.contains(src)
+                        {
+                            matched.push(*src);
+                        }
+                    }
+                    if matched.len() == 1 {
+                        return Some((source_name, matched[0]));
+                    }
+                }
+                legacy_named_damage_each_player_source(&source_name)
+                    .map(|expected| (source_name, expected))
+            }
+            Effect::DamageAll {
+                amount,
+                target,
+                player_filter,
+                damage_source: None,
+            } => {
+                if let Some(meta) = meta {
+                    let mut matched = Vec::new();
+                    for (def_amount, def_target, def_pf, src) in &meta.explicit_damage_all {
+                        if def_amount == amount
+                            && def_target == target
+                            && def_pf == player_filter
+                            && !matched.contains(src)
+                        {
+                            matched.push(*src);
+                        }
+                    }
+                    if matched.len() == 1 {
+                        return Some((source_name, matched[0]));
+                    }
+                }
+                legacy_named_damage_all_source(&source_name).map(|expected| (source_name, expected))
+            }
+            _ => None,
+        }
+    };
+
+    fn apply_recovered_damage_source(
+        effect: &mut Effect,
+        source_name: &str,
+        expected: DamageSource,
+    ) {
+        match effect {
+            Effect::DamageEachPlayer {
+                amount,
+                damage_source,
+                ..
+            } => {
+                *damage_source = Some(expected);
+                // CR 608.2h + CR 120.2b: v0.138.0 saves for Champion of the Path and
+                // Pyrotechnic Performer serialized both `damage_source: None` and
+                // `Power { scope: Source }`. Upgrade the stale self-power scope to
+                // `EventSource` alongside `damage_source` so restored triggers read
+                // the triggering creature's power rather than the host's.
+                if matches!(
+                    source_name,
+                    "Champion of the Path" | "Pyrotechnic Performer"
+                ) {
+                    if let QuantityExpr::Ref {
+                        qty:
+                            crate::types::ability::QuantityRef::Power {
+                                scope: scope @ crate::types::ability::ObjectScope::Source,
+                            },
+                    } = amount
+                    {
+                        *scope = crate::types::ability::ObjectScope::EventSource;
+                    }
                 }
             }
-            if matched.len() == 1 {
-                return (source_name, Some(matched[0]));
+            Effect::DamageAll { damage_source, .. } => {
+                *damage_source = Some(expected);
             }
+            _ => {}
         }
-        let expected = legacy_named_damage_each_player_source(&source_name);
-        (source_name, expected)
-    };
+    }
+
+    fn recover_unfired_definition(
+        def: &mut AbilityDefinition,
+        source_id: ObjectId,
+        fallback_source_name: Option<&str>,
+        lookup_expected: &impl Fn(
+            ObjectId,
+            Option<&TriggerSourceContext>,
+            Option<&str>,
+            &Effect,
+        ) -> Option<(String, DamageSource)>,
+    ) -> Result<(), String> {
+        if let Some((source_name, expected)) =
+            lookup_expected(source_id, None, fallback_source_name, def.effect.as_ref())
+        {
+            if expected == DamageSource::EachTarget {
+                return Err(format!(
+                    "legacy persisted delayed trigger template from '{source_name}' \
+                     cannot carry DamageSource::EachTarget"
+                ));
+            }
+            apply_recovered_damage_source(def.effect.as_mut(), &source_name, expected);
+        }
+        if let Effect::CreateDelayedTrigger { effect, .. } = def.effect.as_mut() {
+            recover_unfired_definition(effect, source_id, fallback_source_name, lookup_expected)?;
+        }
+        if let Some(sub) = def.sub_ability.as_deref_mut() {
+            recover_unfired_definition(sub, source_id, fallback_source_name, lookup_expected)?;
+        }
+        if let Some(els) = def.else_ability.as_deref_mut() {
+            recover_unfired_definition(els, source_id, fallback_source_name, lookup_expected)?;
+        }
+        Ok(())
+    }
+
+    fn recover_unfired_resolved_chain(
+        node: &mut ResolvedAbility,
+        fallback_source_id: ObjectId,
+        lookup_expected: &impl Fn(
+            ObjectId,
+            Option<&TriggerSourceContext>,
+            Option<&str>,
+            &Effect,
+        ) -> Option<(String, DamageSource)>,
+    ) -> Result<(), String> {
+        let lookup = lookup_expected(
+            node.source_id,
+            node.trigger_source.as_ref(),
+            None,
+            &node.effect,
+        )
+        .or_else(|| {
+            (fallback_source_id != node.source_id)
+                .then(|| {
+                    lookup_expected(
+                        fallback_source_id,
+                        node.trigger_source.as_ref(),
+                        None,
+                        &node.effect,
+                    )
+                })
+                .flatten()
+        });
+        if let Some((source_name, expected)) = lookup {
+            if expected == DamageSource::EachTarget {
+                return Err(format!(
+                    "legacy persisted delayed trigger from '{source_name}' \
+                     cannot carry DamageSource::EachTarget"
+                ));
+            }
+            apply_recovered_damage_source(&mut node.effect, &source_name, expected);
+        }
+        if let Effect::CreateDelayedTrigger { effect, .. } = &mut node.effect {
+            recover_unfired_definition(effect, node.source_id, None, lookup_expected)?;
+        }
+        for (_, child) in node.child_links_mut() {
+            recover_unfired_resolved_chain(child, fallback_source_id, lookup_expected)?;
+        }
+        Ok(())
+    }
 
     struct LiveIncarnationAuthority<'a> {
         live_objects: HashMap<ObjectId, (Zone, u64)>,
@@ -19954,13 +20172,15 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
     fn recover_chain(
         node: &mut ResolvedAbility,
         mut trigger_event: Option<&mut GameEvent>,
+        fallback_source_name: Option<&str>,
         parent_has_object_target: bool,
         authority: &LiveIncarnationAuthority<'_>,
         lookup_expected: &impl Fn(
-            &ResolvedAbility,
-            &QuantityExpr,
-            &PlayerFilter,
-        ) -> (String, Option<DamageSource>),
+            ObjectId,
+            Option<&TriggerSourceContext>,
+            Option<&str>,
+            &Effect,
+        ) -> Option<(String, DamageSource)>,
     ) -> Result<(), String> {
         let has_object_target = parent_has_object_target
             || node
@@ -19969,17 +20189,12 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                 .any(|t| matches!(t, TargetRef::Object(_)))
             || node.context.target_damage_source.is_some();
 
-        let expected_update = match &node.effect {
-            Effect::DamageEachPlayer {
-                amount,
-                player_filter,
-                damage_source: None,
-            } => {
-                let (source_name, expected) = lookup_expected(node, amount, player_filter);
-                expected.map(|src| (source_name, src))
-            }
-            _ => None,
-        };
+        let expected_update = lookup_expected(
+            node.source_id,
+            node.trigger_source.as_ref(),
+            fallback_source_name,
+            &node.effect,
+        );
 
         if let Some((source_name, expected)) = expected_update {
             let authorized = match expected {
@@ -20116,50 +20331,34 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                 DamageSource::Target => has_object_target,
                 DamageSource::EachTarget => {
                     return Err(
-                        "legacy persisted DamageEachPlayer cannot carry DamageSource::EachTarget"
+                        "legacy persisted damage trigger cannot carry DamageSource::EachTarget"
                             .to_string(),
                     );
                 }
             };
             if !authorized {
                 return Err(format!(
-                    "legacy persisted DamageEachPlayer trigger from '{source_name}' lacks \
+                    "legacy persisted damage trigger from '{source_name}' lacks \
                      damage_source authority to recover DamageSource::{expected:?}"
                 ));
             }
-            if let Effect::DamageEachPlayer {
-                amount,
-                damage_source,
-                ..
-            } = &mut node.effect
-            {
-                *damage_source = Some(expected);
-                // CR 608.2h + CR 120.2b: v0.138.0 saves for Champion of the Path and
-                // Pyrotechnic Performer serialized both `damage_source: None` and
-                // `Power { scope: Source }`. Upgrade the stale self-power scope to
-                // `EventSource` alongside `damage_source` so restored triggers read
-                // the triggering creature's power rather than the host's.
-                if matches!(
-                    source_name.as_str(),
-                    "Champion of the Path" | "Pyrotechnic Performer"
-                ) {
-                    if let QuantityExpr::Ref {
-                        qty:
-                            crate::types::ability::QuantityRef::Power {
-                                scope: scope @ crate::types::ability::ObjectScope::Source,
-                            },
-                    } = amount
-                    {
-                        *scope = crate::types::ability::ObjectScope::EventSource;
-                    }
-                }
-            }
+            apply_recovered_damage_source(&mut node.effect, &source_name, expected);
+        }
+
+        if let Effect::CreateDelayedTrigger { effect, .. } = &mut node.effect {
+            recover_unfired_definition(
+                effect,
+                node.source_id,
+                fallback_source_name,
+                lookup_expected,
+            )?;
         }
 
         for (_, child) in node.child_links_mut() {
             recover_chain(
                 child,
                 trigger_event.as_deref_mut(),
+                fallback_source_name,
                 has_object_target,
                 authority,
                 lookup_expected,
@@ -20172,19 +20371,22 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         entry: &mut StackEntry,
         authority: &LiveIncarnationAuthority<'_>,
         lookup_expected: &impl Fn(
-            &ResolvedAbility,
-            &QuantityExpr,
-            &PlayerFilter,
-        ) -> (String, Option<DamageSource>),
+            ObjectId,
+            Option<&TriggerSourceContext>,
+            Option<&str>,
+            &Effect,
+        ) -> Option<(String, DamageSource)>,
     ) -> Result<(), String> {
         match &mut entry.kind {
             StackEntryKind::TriggeredAbility {
                 ability,
                 trigger_event,
+                source_name,
                 ..
             } => recover_chain(
                 ability,
                 trigger_event.as_mut(),
+                Some(source_name.as_str()),
                 false,
                 authority,
                 lookup_expected,
@@ -20192,9 +20394,9 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
             StackEntryKind::Spell {
                 ability: Some(ability),
                 ..
-            } => recover_chain(ability, None, false, authority, lookup_expected),
+            } => recover_chain(ability, None, None, false, authority, lookup_expected),
             StackEntryKind::ActivatedAbility { ability, .. } => {
-                recover_chain(ability, None, false, authority, lookup_expected)
+                recover_chain(ability, None, None, false, authority, lookup_expected)
             }
             StackEntryKind::Spell { ability: None, .. }
             | StackEntryKind::KeywordAction { .. }
@@ -20207,35 +20409,44 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         .iter_mut()
         .chain(state.resolving_stack_entry.iter_mut())
     {
-        recover_stack_entry(entry, &authority, &lookup_expected)?;
+        recover_stack_entry(entry, &authority, &lookup_expected_effect)?;
     }
     for (_, entry) in state.departed_triggered_abilities.iter_mut() {
-        recover_stack_entry(entry, &authority, &lookup_expected)?;
+        recover_stack_entry(entry, &authority, &lookup_expected_effect)?;
     }
     for (_, entry) in state.departed_activated_abilities.iter_mut() {
-        recover_stack_entry(entry, &authority, &lookup_expected)?;
+        recover_stack_entry(entry, &authority, &lookup_expected_effect)?;
     }
     for (_, records) in state.departed_stack_spells.iter_mut() {
         for (_, record) in records.iter_mut() {
-            recover_stack_entry(&mut record.entry, &authority, &lookup_expected)?;
+            recover_stack_entry(&mut record.entry, &authority, &lookup_expected_effect)?;
         }
+    }
+    for delayed in &mut state.delayed_triggers {
+        recover_unfired_resolved_chain(
+            &mut delayed.ability,
+            delayed.source_id,
+            &lookup_expected_effect,
+        )?;
     }
     if let Some(pending) = state.pending_trigger.as_deref_mut() {
         recover_chain(
             &mut pending.ability,
             pending.trigger_event.as_mut(),
+            None,
             false,
             &authority,
-            &lookup_expected,
+            &lookup_expected_effect,
         )?;
     }
     for context in &mut state.deferred_triggers {
         recover_chain(
             &mut context.pending.ability,
             context.pending.trigger_event.as_mut(),
+            None,
             false,
             &authority,
-            &lookup_expected,
+            &lookup_expected_effect,
         )?;
     }
     if let Some(order) = state.pending_trigger_order.as_mut() {
@@ -20244,9 +20455,10 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                 recover_chain(
                     &mut context.pending.ability,
                     context.pending.trigger_event.as_mut(),
+                    None,
                     false,
                     &authority,
-                    &lookup_expected,
+                    &lookup_expected_effect,
                 )?;
             }
         }
@@ -20256,26 +20468,41 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         recover_chain(
             &mut frame.pending.chain,
             ambient_event.as_mut(),
+            None,
             false,
             &authority,
-            &lookup_expected,
+            &lookup_expected_effect,
         )?;
     }
     if let Some(search) = state.pending_scoped_library_search.as_mut() {
         recover_chain(
             &mut search.ability,
             ambient_event.as_mut(),
+            None,
             false,
             &authority,
-            &lookup_expected,
+            &lookup_expected_effect,
         )?;
         if let Some(after_scope) = search.after_scope.as_deref_mut() {
             recover_chain(
                 after_scope,
                 ambient_event.as_mut(),
+                None,
                 false,
                 &authority,
-                &lookup_expected,
+                &lookup_expected_effect,
+            )?;
+        }
+    }
+    // CR 601.2c + CR 603.7b: Recover unfired `CreateDelayedTrigger` payloads
+    // carried by in-flight `PendingCast` carriers (e.g., Arcbond paused at
+    // `WaitingFor::TargetSelection` or `WaitingFor::ManaPayment`).
+    for owner in PendingCastOwner::ALL {
+        if let Some(pending) = state.pending_cast_at_mut(owner) {
+            recover_unfired_resolved_chain(
+                &mut pending.ability,
+                pending.object_id,
+                &lookup_expected_effect,
             )?;
         }
     }
@@ -80065,6 +80292,174 @@ mod legacy_damage_each_player_source_restore_tests {
             .expect_err("raw GameState decode must refuse unstamped TurnedFaceUp after Cloudshift");
         assert!(
             raw_err.to_string().contains("incarnation authority"),
+            "unexpected error: {raw_err}"
+        );
+    }
+
+    #[test]
+    fn v0138_arcbond_ambiguous_blinked_damage_save_is_refused() {
+        use crate::types::ability::{
+            FilterProp, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
+        };
+        use crate::types::card_type::CoreType;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 144);
+        let arcbond = create_object(
+            &mut state,
+            CardId(40),
+            PlayerId(0),
+            "Arcbond".to_string(),
+            Zone::Graveyard,
+        );
+        let shock = create_object(
+            &mut state,
+            CardId(41),
+            PlayerId(0),
+            "Shock".to_string(),
+            Zone::Graveyard,
+        );
+        let nighthawk = create_object(
+            &mut state,
+            CardId(42),
+            PlayerId(0),
+            "Vampire Nighthawk".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&nighthawk).unwrap();
+            obj.power = Some(2);
+            obj.toughness = Some(3);
+            obj.base_power = Some(2);
+            obj.base_toughness = Some(3);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        let first_inc = state.objects[&nighthawk].incarnation;
+
+        // First Shock hit on incarnation 1.
+        state.damage_dealt_this_turn.push_back(DamageRecord {
+            source_id: shock,
+            source_controller: PlayerId(0),
+            target: TargetRef::Object(nighthawk),
+            target_controller: PlayerId(0),
+            target_incarnation: Some(first_inc),
+            source_incarnation: None,
+            amount: 2,
+            is_combat: false,
+            source_name: "Shock".to_string(),
+            source_core_types: vec![CoreType::Instant],
+            source_subtypes: vec![],
+            source_supertypes: vec![],
+            source_keywords: vec![],
+            source_power: None,
+            source_toughness: None,
+            source_colors: vec![],
+            source_mana_value: 1,
+            source_controller_snapshot: PlayerId(0),
+            source_owner: PlayerId(0),
+            source_zone: Zone::Stack,
+            excess: 0,
+        });
+
+        // Cloudshift Nighthawk to incarnation 2, then record an identical Shock hit.
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, nighthawk, Zone::Exile, &mut events);
+        crate::game::zones::move_to_zone(&mut state, nighthawk, Zone::Battlefield, &mut events);
+        let second_inc = state.objects[&nighthawk].incarnation;
+        assert_ne!(second_inc, first_inc);
+        state.damage_dealt_this_turn.push_back(DamageRecord {
+            source_id: shock,
+            source_controller: PlayerId(0),
+            target: TargetRef::Object(nighthawk),
+            target_controller: PlayerId(0),
+            target_incarnation: Some(second_inc),
+            source_incarnation: None,
+            amount: 2,
+            is_combat: false,
+            source_name: "Shock".to_string(),
+            source_core_types: vec![CoreType::Instant],
+            source_subtypes: vec![],
+            source_supertypes: vec![],
+            source_keywords: vec![],
+            source_power: None,
+            source_toughness: None,
+            source_colors: vec![],
+            source_mana_value: 1,
+            source_controller_snapshot: PlayerId(0),
+            source_owner: PlayerId(0),
+            source_zone: Zone::Stack,
+            excess: 0,
+        });
+
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        let legacy_arcbond = ResolvedAbility::new(
+            Effect::DamageAll {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                target: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    controller: None,
+                    properties: vec![FilterProp::Another],
+                }),
+                player_filter: Some(PlayerFilter::All),
+                damage_source: None,
+            },
+            vec![],
+            arcbond,
+            PlayerId(0),
+        );
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: arcbond,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: arcbond,
+                ability: Box::new(legacy_arcbond),
+                condition: None,
+                trigger_event: Some(GameEvent::DamageDealt {
+                    source_id: shock,
+                    target: TargetRef::Object(nighthawk),
+                    amount: 2,
+                    is_combat: false,
+                    excess: 0,
+                    source_incarnation: None,
+                    target_incarnation: Some(first_inc),
+                }),
+                description: None,
+                source_name: "Arcbond".to_string(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+            .stack_trigger_firings
+            .insert(entry_id, TriggerFiring::Ordinary);
+
+        let mut raw = serde_json::to_value(&state).expect("ambiguous Arcbond fixture serializes");
+        let ev_data = raw["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+            .as_object_mut()
+            .expect("trigger_event data object");
+        assert!(
+            ev_data.remove("target_incarnation").is_some(),
+            "reach-guard: stripped target_incarnation to match v0.138.0 wire shape"
+        );
+
+        let persisted_err = GameStateDecode::decode_persisted_resolution_state(
+            raw.clone(),
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect_err("persisted decode must refuse ambiguous unstamped Arcbond DamageDealt");
+        assert!(
+            persisted_err.contains("target_incarnation authority"),
+            "unexpected error: {persisted_err}"
+        );
+        let raw_err = serde_json::from_value::<GameState>(raw)
+            .expect_err("raw GameState decode must refuse ambiguous unstamped Arcbond DamageDealt");
+        assert!(
+            raw_err.to_string().contains("target_incarnation authority"),
             "unexpected error: {raw_err}"
         );
     }

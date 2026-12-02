@@ -3033,3 +3033,380 @@ fn arcbond_flickered_creature_is_new_object_and_takes_damage_from_departed_incar
         "CR 400.7 + CR 702.15c: P0 takes 2 and gains +8 lifelink from departed Nighthawk LKI (Bears + returned Nighthawk + P0 + P1)"
     );
 }
+
+/// CR 120.1 + CR 120.2b + CR 603.7b + CR 702.15b: Released v0.138.0 saves
+/// exported with Arcbond's delayed trigger pending on the stack (and still
+/// registered in `delayed_triggers` for the rest of the turn) omit
+/// `damage_source` on `DamageAll` and `target_incarnation` on `DamageDealt`.
+/// Restoring through `TrustedGameStateEnvelope` must recover
+/// `DamageSource::EventTarget` on BOTH the stacked copy and the registered
+/// delayed trigger so Vampire Nighthawk survives the first firing at 2 marked
+/// damage while granting P0 +4 lifelink life, and a second firing later in the
+/// same turn also attributes damage to Nighthawk.
+#[test]
+fn v0138_arcbond_trusted_save_restores_stacked_and_delayed_damage_source() {
+    use engine::types::ability::DamageSource;
+    use engine::types::game_state::{StackEntryKind, TrustedGameStateEnvelope};
+
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let nighthawk = s.add_real_card(P0, "Vampire Nighthawk", Zone::Battlefield, db);
+    let arcbond = s.add_real_card(P0, "Arcbond", Zone::Hand, db);
+    let shock_1 = s.add_real_card(P0, "Shock", Zone::Hand, db);
+    let shock_2 = s.add_real_card(P0, "Shock", Zone::Hand, db);
+    s.with_mana_pool(
+        P0,
+        mana_units(&[
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+        ]),
+    );
+
+    let mut runner = s.build();
+    let nighthawk_inc = runner.state().objects[&nighthawk].incarnation;
+
+    // 1. Resolve Arcbond targeting Vampire Nighthawk.
+    runner.cast(arcbond).target_object(nighthawk).resolve();
+    assert_settled(&runner, "Arcbond resolution");
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "reach-guard: Arcbond registered one non-one-shot delayed trigger"
+    );
+
+    // 2. Resolve Shock #1 targeting Nighthawk, stopping with Arcbond's delayed
+    // trigger pending on the stack while P0 holds priority.
+    runner.cast(shock_1).target_object(nighthawk).commit();
+    resolve_top_entry_collecting_events(&mut runner);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach-guard: Arcbond's delayed trigger is pending on the stack"
+    );
+    assert_eq!(
+        runner.state().objects[&nighthawk].damage_marked,
+        2,
+        "reach-guard: Shock marked 2 damage on Nighthawk"
+    );
+
+    // 3. Export through the released writer (`TrustedGameStateEnvelope`) and
+    // strip the v0.139 fields (`damage_source` on stacked + delayed + card
+    // definitions, and `target_incarnation` on `DamageDealt`) to reproduce the
+    // exact v0.138.0 wire snapshot.
+    let envelope = TrustedGameStateEnvelope::capture(runner.state().clone());
+    let mut raw = serde_json::to_value(&envelope).expect("trusted envelope serializes");
+
+    let stack_effect = raw["state"]["stack"][0]["kind"]["data"]["ability"]["effect"]
+        .as_object_mut()
+        .expect("stacked Arcbond ability effect must be a JSON object");
+    assert!(
+        stack_effect.remove("damage_source").is_some(),
+        "reach-guard: live stacked Arcbond DamageAll carried damage_source before stripping"
+    );
+
+    let trigger_event_data = raw["state"]["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+        .as_object_mut()
+        .expect("stacked Arcbond trigger_event must be a JSON object");
+    assert!(
+        trigger_event_data.remove("target_incarnation").is_some(),
+        "reach-guard: live DamageDealt carried target_incarnation before stripping"
+    );
+
+    let delayed_effect = raw["state"]["delayed_triggers"][0]["ability"]["effect"]
+        .as_object_mut()
+        .expect("registered delayed trigger effect must be a JSON object");
+    assert!(
+        delayed_effect.remove("damage_source").is_some(),
+        "reach-guard: live registered delayed Arcbond carried damage_source before stripping"
+    );
+
+    let arcbond_key = arcbond.0.to_string();
+    let card_delayed_effect = raw["state"]["objects"][&arcbond_key]["abilities"][0]["sub_ability"]
+        ["effect"]["effect"]["effect"]
+        .as_object_mut()
+        .expect("Arcbond card object ability definition must be a JSON object");
+    assert!(
+        card_delayed_effect.remove("damage_source").is_some(),
+        "reach-guard: live Arcbond card definition carried damage_source before stripping"
+    );
+
+    // 4. Restore through the shared trusted-envelope path.
+    let restored: TrustedGameStateEnvelope =
+        serde_json::from_value(raw).expect("v0.138.0 Arcbond trusted save must restore cleanly");
+    let restored_state = restored.into_game_state();
+
+    match &restored_state.stack[0].kind {
+        StackEntryKind::TriggeredAbility {
+            ability,
+            trigger_event:
+                Some(GameEvent::DamageDealt {
+                    target_incarnation, ..
+                }),
+            ..
+        } => {
+            assert!(
+                matches!(
+                    ability.effect,
+                    engine::types::ability::Effect::DamageAll {
+                        damage_source: Some(DamageSource::EventTarget),
+                        ..
+                    }
+                ),
+                "restored stacked Arcbond must recover DamageSource::EventTarget"
+            );
+            assert_eq!(
+                *target_incarnation,
+                Some(nighthawk_inc),
+                "restored DamageDealt must stamp Nighthawk's exact incarnation"
+            );
+        }
+        other => panic!("expected restored TriggeredAbility with DamageDealt, got {other:?}"),
+    }
+    assert!(
+        matches!(
+            restored_state.delayed_triggers[0].ability.effect,
+            engine::types::ability::Effect::DamageAll {
+                damage_source: Some(DamageSource::EventTarget),
+                ..
+            }
+        ),
+        "restored registered delayed Arcbond must also recover DamageSource::EventTarget"
+    );
+
+    // 5. Resolve the first firing from the restored state.
+    let mut restored_runner = GameRunner::from_state(restored_state);
+    let first_events = resolve_top_entry_collecting_events(&mut restored_runner);
+    let first_hits: Vec<(ObjectId, TargetRef, u32)> = first_events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } => Some((*source_id, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        first_hits.len(),
+        2,
+        "first Arcbond firing must hit only P0 and P1 (excluding Nighthawk itself): {first_hits:?}"
+    );
+    assert!(
+        first_hits
+            .iter()
+            .all(|(src, _, amt)| *src == nighthawk && *amt == 2),
+        "all first-firing hits must attribute to Nighthawk for 2 damage: {first_hits:?}"
+    );
+    assert_eq!(
+        restored_runner.state().objects[&nighthawk].zone,
+        Zone::Battlefield,
+        "CR 120.2b: Nighthawk must survive on the battlefield after the first Arcbond firing"
+    );
+    assert_eq!(
+        restored_runner.state().objects[&nighthawk].damage_marked,
+        2,
+        "Nighthawk must stay at 2 marked damage (must not damage itself)"
+    );
+    assert_eq!(
+        restored_runner.life(P0),
+        22,
+        "CR 702.15b: P0 takes 2 and gains +4 lifelink from the two player hits"
+    );
+    assert_eq!(restored_runner.life(P1), 18, "P1 takes 2 damage");
+
+    // 6. Cast Shock #2 targeting Nighthawk to exercise the restored registered
+    // `delayed_triggers` payload firing a second time in the same turn.
+    restored_runner
+        .cast(shock_2)
+        .target_object(nighthawk)
+        .commit();
+    resolve_top_entry_collecting_events(&mut restored_runner);
+    assert_eq!(
+        restored_runner.state().objects[&nighthawk].zone,
+        Zone::Graveyard,
+        "reach-guard: second Shock marks lethal 4 damage on 2/3 Nighthawk"
+    );
+    assert_eq!(
+        restored_runner.state().stack.len(),
+        1,
+        "reach-guard: restored registered delayed trigger fired again for Shock #2"
+    );
+    let second_events = resolve_top_entry_collecting_events(&mut restored_runner);
+    let second_hits: Vec<(ObjectId, TargetRef, u32)> = second_events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } => Some((*source_id, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        second_hits.len(),
+        2,
+        "second Arcbond firing must hit P0 and P1: {second_hits:?}"
+    );
+    assert!(
+        second_hits
+            .iter()
+            .all(|(src, _, amt)| *src == nighthawk && *amt == 2),
+        "second firing from restored delayed trigger must attribute to Nighthawk LKI: {second_hits:?}"
+    );
+    assert_eq!(
+        restored_runner.life(P0),
+        24,
+        "CR 702.15c: P0 takes 2 and gains +4 lifelink from departed Nighthawk LKI on second firing"
+    );
+    assert_eq!(restored_runner.life(P1), 16, "P1 takes 2 more damage");
+}
+
+/// CR 601.2c + CR 603.7b + CR 120.2b: Released v0.138.0 saves exported while
+/// casting Arcbond at `WaitingFor::TargetSelection` carry the unrecovered
+/// `CreateDelayedTrigger` payload inside `PendingCast::ability` (while the
+/// stack entry still holds `ability: None`). Restoring through
+/// `TrustedGameStateEnvelope` must recover `DamageSource::EventTarget` inside
+/// `PendingCast::ability` so completing the cast and hitting Vampire Nighthawk
+/// with Shock leaves Nighthawk alive at 2 marked damage and grants P0 +6 life.
+#[test]
+fn v0138_arcbond_pending_cast_save_restores_delayed_damage_source() {
+    use engine::types::actions::GameAction;
+    use engine::types::game_state::{TrustedGameStateEnvelope, WaitingFor};
+
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let nighthawk = s.add_real_card(P0, "Vampire Nighthawk", Zone::Battlefield, db);
+    // Second legal creature target prevents single-target auto-selection so
+    // `CastSpell` pauses at `WaitingFor::TargetSelection`.
+    let bears = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let arcbond = s.add_real_card(P0, "Arcbond", Zone::Hand, db);
+    let shock = s.add_real_card(P0, "Shock", Zone::Hand, db);
+    s.with_mana_pool(
+        P0,
+        mana_units(&[ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Red]),
+    );
+
+    let mut runner = s.build();
+    let arcbond_card_id = runner.state().objects[&arcbond].card_id;
+
+    // 1. Initiate casting Arcbond; pause at `WaitingFor::TargetSelection` where
+    // `PendingCast` holds the `CreateDelayedTrigger` chain.
+    runner
+        .act(GameAction::CastSpell {
+            object_id: arcbond,
+            card_id: arcbond_card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("initiating Arcbond cast pauses for target selection");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "reach-guard: Arcbond cast must pause at WaitingFor::TargetSelection, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // 2. Capture via `TrustedGameStateEnvelope` and strip `damage_source` from
+    // `waiting_for.pending_cast` and the Arcbond card object to reproduce the
+    // v0.138.0 mid-cast save shape.
+    let envelope = TrustedGameStateEnvelope::capture(runner.state().clone());
+    let mut raw = serde_json::to_value(&envelope).expect("mid-cast trusted envelope serializes");
+
+    let pending_delayed_effect = raw["state"]["waiting_for"]["data"]["pending_cast"]["ability"]
+        ["sub_ability"]["effect"]["effect"]["effect"]
+        .as_object_mut()
+        .expect("PendingCast Arcbond CreateDelayedTrigger inner DamageAll must be a JSON object");
+    assert!(
+        pending_delayed_effect.remove("damage_source").is_some(),
+        "reach-guard: live PendingCast Arcbond carried damage_source before stripping"
+    );
+
+    let arcbond_key = arcbond.0.to_string();
+    let card_delayed_effect = raw["state"]["objects"][&arcbond_key]["abilities"][0]["sub_ability"]
+        ["effect"]["effect"]["effect"]
+        .as_object_mut()
+        .expect("Arcbond card object ability definition must be a JSON object");
+    assert!(
+        card_delayed_effect.remove("damage_source").is_some(),
+        "reach-guard: live Arcbond card definition carried damage_source before stripping"
+    );
+
+    // 3. Restore, select Vampire Nighthawk as Arcbond's target, resolve Arcbond,
+    // and cast & resolve Shock on Nighthawk.
+    let restored: TrustedGameStateEnvelope =
+        serde_json::from_value(raw).expect("v0.138.0 mid-cast Arcbond save must restore cleanly");
+    let mut restored_runner = GameRunner::from_state(restored.into_game_state());
+    restored_runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(nighthawk)],
+        })
+        .expect("selecting Nighthawk for restored Arcbond cast");
+    restored_runner.advance_until_stack_empty();
+    assert_settled(&restored_runner, "restored Arcbond resolution");
+
+    restored_runner
+        .cast(shock)
+        .target_object(nighthawk)
+        .commit();
+    resolve_top_entry_collecting_events(&mut restored_runner);
+    assert_eq!(
+        restored_runner.state().stack.len(),
+        1,
+        "reach-guard: Arcbond delayed trigger fired from restored PendingCast"
+    );
+    let events = resolve_top_entry_collecting_events(&mut restored_runner);
+    let arcbond_hits: Vec<(ObjectId, TargetRef, u32)> = events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } => Some((*source_id, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        arcbond_hits.len(),
+        3,
+        "restored mid-cast Arcbond must hit Bears, P0, and P1 (excluding Nighthawk): {arcbond_hits:?}"
+    );
+    assert!(
+        arcbond_hits
+            .iter()
+            .all(|(src, _, amt)| *src == nighthawk && *amt == 2),
+        "all hits must attribute to Nighthawk: {arcbond_hits:?}"
+    );
+    assert_eq!(
+        restored_runner.state().objects[&nighthawk].zone,
+        Zone::Battlefield,
+        "Nighthawk must survive at 2 marked damage"
+    );
+    assert_eq!(restored_runner.state().objects[&nighthawk].damage_marked, 2);
+    assert_eq!(
+        restored_runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "Grizzly Bears dies to 2 damage from Nighthawk"
+    );
+    assert_eq!(
+        restored_runner.life(P0),
+        24,
+        "P0 takes 2 and gains +6 lifelink from Nighthawk (Bears + P0 + P1)"
+    );
+    assert_eq!(restored_runner.life(P1), 18);
+}
