@@ -200,12 +200,17 @@ it("delivers assigned art through fresh setup, live updates and reconnect", asyn
   }
 }, 30_000);
 
-const guestPrintingCases = (["positional outer", "positional inner", "named"] as const).flatMap((shape) => [
-  { shape, admission: "fresh join", rejectFirst: false },
-  { shape, admission: "replacement after refusal", rejectFirst: true },
+const guestPrintingCases = ([
+  { shape: "positional outer and inner", positionalRow: true, positionalPrinting: true },
+  { shape: "positional outer and named inner", positionalRow: true, positionalPrinting: false },
+  { shape: "named outer and positional inner", positionalRow: false, positionalPrinting: true },
+  { shape: "named outer and inner", positionalRow: false, positionalPrinting: false },
+] as const).flatMap((encoding) => [
+  { ...encoding, admission: "fresh join", rejectFirst: false },
+  { ...encoding, admission: "replacement after refusal", rejectFirst: true },
 ]);
 
-it.each(guestPrintingCases)("checks $shape guest printings on $admission", async ({ shape, rejectFirst }) => {
+it.each(guestPrintingCases)("checks $shape guest printings on $admission", async ({ positionalRow, positionalPrinting, rejectFirst }) => {
   vi.stubGlobal("Worker", class {
     constructor() { throw new Error("force the production main-thread fallback"); }
   });
@@ -230,9 +235,10 @@ it.each(guestPrintingCases)("checks $shape guest printings on $admission", async
   const guestDeck = (finish: unknown) => {
     const pair = ["m21", "273", finish];
     const named = { set_code: "m21", collector_number: "273", finish };
-    const row = shape === "positional outer"
-      ? ["main_deck", "Forest", 7, pair]
-      : { section: "main_deck", name: "Forest", count: 7, printing: shape === "positional inner" ? pair : named };
+    const printing = positionalPrinting ? pair : named;
+    const row = positionalRow
+      ? ["main_deck", "Forest", 7, printing]
+      : { section: "main_deck", name: "Forest", count: 7, printing };
     return { player: { ...opponent, main_deck: Array<string>(7).fill("Forest"), printings: [row] } };
   };
   try {

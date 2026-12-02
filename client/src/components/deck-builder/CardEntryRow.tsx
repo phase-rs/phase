@@ -3,11 +3,10 @@ import { useTranslation } from "react-i18next";
 
 import type { DeckEntry } from "../../services/deckParser";
 import type { ParsedItem, UnsupportedCard } from "../../services/deckCompatibility";
-import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
+import { hasAlternatePrintingsSync } from "../../services/scryfall";
 import { OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress";
-import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
-import { useDeckCardMenuTrigger } from "./deckGrouping";
+import { useDeckCardMenuTrigger, useDeckEntryPrinting } from "./deckGrouping";
 import { UnsupportedGapList } from "./UnsupportedGapList";
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -174,10 +173,9 @@ export function CardEntryRow({
   // Absent predicate = no known ceiling yet, so don't block a legal add.
   const incrementAllowed = canIncrement?.(entry.name) ?? true;
   const [expanded, setExpanded] = useState(false);
-  const printingsLoaded = usePrintingsLoaded();
-  const oracleId = printingsLoaded ? resolveOracleIdSync(entry.name) : null;
+  const { oracleId, scryfallId } = useDeckEntryPrinting(entry);
   const hasAlternates = oracleId ? hasAlternatePrintingsSync(oracleId) : false;
-  const hoverInfo = { name: entry.name, sourcePrinting: entry.sourcePrinting };
+  const hoverInfo = { name: entry.name, scryfallId, sourcePrinting: entry.sourcePrinting };
   // Same-name rows differ only by printing, so their controls name it too.
   const controlName = printingLabel ? `${entry.name} (${printingLabel})` : entry.name;
   // Labelled "→ {target}" pill when the destination name is known (deck

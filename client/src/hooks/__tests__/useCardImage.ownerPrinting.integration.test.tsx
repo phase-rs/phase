@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, renderHook, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import init, {
@@ -10,6 +11,7 @@ import init, {
 } from "@wasm/engine";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
 import type { CardPrinting, GameAction, GameObject, GameState } from "../../adapter/types";
+import { DeckList } from "../../components/deck-builder/DeckList";
 import { DeckStack } from "../../components/deck-builder/DeckStack";
 import { useDeckBuilder } from "../../components/deck-builder/useDeckBuilder";
 import { installFifoWebLocks, resetSavedDeckLibraryForTests, uninstallWebLocks } from "../../test/helpers/webLocks";
@@ -17,6 +19,7 @@ import { DeckCardContextMenu } from "../../components/deck-builder/DeckCardConte
 import { restoreGameState } from "../../game/dispatch";
 import { PrintingPickerModal } from "../../components/deck-builder/PrintingPickerModal";
 import { CardImage } from "../../components/card/CardImage";
+import { CardPreview, type CardHoverInfo } from "../../components/card/CardPreview";
 import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { addOneCopy, parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
@@ -660,7 +663,7 @@ it.each(["menu", "picker"] as const)("submits one default-art Eternal Witness fo
   }
 }, 60_000);
 
-it("reopens and starts with the two different Pearl Medallion printings chosen in the stack", async () => {
+it("previews both saved Pearl Medallion printings in stack and list view and starts with both", async () => {
   const name = "Pearl Medallion";
   const deckName = "Two Medallion printings";
   const pin = { scryfallId: normalMedallionPrinting.id, setCode: "cmm", collectorNumber: "401" };
@@ -701,7 +704,7 @@ it("reopens and starts with the two different Pearl Medallion printings chosen i
     await act(async () => expect(await result.current.handleSave()).toBe("saved"));
     act(() => result.current.handleImport({ main: [], sideboard: [] }));
     await act(async () => expect(await result.current.handleLoad(deckName)).toBe(true));
-    render(stack());
+    const reopenedStack = render(stack());
     function tileImage(removeLabel: RegExp) {
       const tile = screen.getByRole("button", { name: removeLabel }).closest('[aria-haspopup="menu"]');
       expect(tile).toBeInstanceOf(HTMLElement);
@@ -714,7 +717,30 @@ it("reopens and starts with the two different Pearl Medallion printings chosen i
     });
     fireEvent.click(tileImage(editedLabel));
     expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ name, scryfallId: medallionPrinting.id }));
+    reopenedStack.unmount();
+
+    function ListWithPreview() {
+      const [hovered, setHovered] = useState<CardHoverInfo | null>(null);
+      return <>
+        <DeckList deck={result.current.deck} cardDataCache={result.current.cardDataCache}
+          groupMode="type" onRemoveCard={vi.fn()} onIncrementCard={vi.fn()}
+          canIncrementCard={() => true} onMoveCard={vi.fn()} onImport={vi.fn()} onCardHover={setHovered} />
+        <CardPreview cardName={hovered?.name ?? null} scryfallId={hovered?.scryfallId}
+          sourcePrinting={hovered?.sourcePrinting} />
+      </>;
+    }
+    const list = render(<ListWithPreview />);
+    for (const [removeLabel, image] of [
+      [/^Remove one Pearl Medallion$/, "/medallion-401.jpg"],
+      [editedLabel, "/medallion-612.jpg"],
+    ] as const) {
+      const row = screen.getByRole("button", { name: removeLabel }).closest("[data-card-name]");
+      expect(row).toBeInstanceOf(HTMLElement);
+      fireEvent.click(within(row as HTMLElement).getByText(name));
+      await waitFor(() => expect(screen.getByRole("img", { name })).toHaveAttribute("src", image));
+    }
     expect(usePreferencesStore.getState().artOverrides).toEqual({ [medallionOracle]: pin });
+    list.unmount();
 
     const submitted = await submitParsedDeck(result.current.deck);
     const standard = { set_code: "cmm", collector_number: "401" };

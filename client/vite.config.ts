@@ -267,7 +267,7 @@ export default defineConfig(({ mode }) => {
   const dataJsonPattern =
     /(?:^https:\/\/data\.phase-rs\.dev\/(?:staging\/)?|\/)(scryfall-data|scryfall-printings(?:-singletons)?|scryfall-token-images|scryfall-sets|card-names|card-data-meta|set-list|decks|draft-pools|coverage-data|coverage-summary)\.json$/;
   const singletonRoute = /^https?:\/\//i.test(singletonUrl)
-    ? `^${singletonUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$|`
+    ? `^${new URL(singletonUrl).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$|`
     : "";
   const offlineShellMarkerFilename = `offline-shell-${buildHash}.json`;
 

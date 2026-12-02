@@ -76,9 +76,11 @@ describe("build manifest", () => {
   });
 });
 
-it("emits an offline runtime route for the singleton printing catalog", async () => {
+it.each([
+  "https://data.example.test/releases/fall-2026",
+  "https://DATA.Example.test:443/releases/fall-2026",
+])("emits an offline runtime route for the singleton printing catalog at %s", async (dataBase) => {
   const outDir = await mkdtemp(path.join(tmpdir(), "phase-worker-test-"));
-  const dataBase = "https://data.example.test/releases/fall-2026";
   vi.stubEnv("DATA_BASE_URL", dataBase);
   try {
     const config = await resolveConfig({
@@ -96,9 +98,10 @@ it("emits an offline runtime route for the singleton printing catalog", async ()
     expect(pattern.test("https://phase.rs/scryfall-printings.json")).toBe(true);
     expect(pattern.test("https://phase.rs/scryfall-printings-singletons.json")).toBe(true);
     // Workbox only accepts cross-origin RegExp matches that start at index zero.
-    expect(pattern.exec(singleton)?.index).toBe(0);
-    expect(pattern.exec(singleton.replace("data.example.test", "dataXexample.test"))?.index).toBeGreaterThan(0);
-    expect(pattern.exec(singleton.replace("fall-2026", "fall-2026-sibling"))?.index).toBeGreaterThan(0);
+    const requestUrl = new URL(singleton).href;
+    expect(pattern.exec(requestUrl)?.index).toBe(0);
+    expect(pattern.exec(requestUrl.replace("data.example.test", "dataXexample.test"))?.index).toBeGreaterThan(0);
+    expect(pattern.exec(requestUrl.replace("fall-2026", "fall-2026-sibling"))?.index).toBeGreaterThan(0);
     for (const prefix of ["https://data.phase-rs.dev", "https://data.phase-rs.dev/staging"]) {
       for (const catalog of ["scryfall-printings-singletons", "scryfall-printings", "scryfall-data"]) {
         expect(pattern.exec(`${prefix}/${catalog}.json`)?.index).toBe(0);

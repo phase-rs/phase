@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useCardImage } from "../../hooks/useCardImage";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
-import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
-import { hasAlternatePrintingsSync, loadScryfallData, resolveOracleIdSync } from "../../services/scryfall";
+import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
 import { deckEntryKey, type DeckEntry, type ParsedDeck } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -12,7 +11,7 @@ import type { GameFormat } from "../../adapter/types";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
-import { groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, useFinishPrinting, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
+import { groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, useDeckEntryPrinting, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
 import { isMaybeboardPolicy, useSideboardPolicy } from "./useSideboardPolicy";
 
 interface DeckStackProps {
@@ -185,29 +184,15 @@ function DeckStackCard({
   onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
 }) {
   const { t } = useTranslation("deck-builder");
-  const printingsLoaded = usePrintingsLoaded();
-  const oracleId = printingsLoaded ? resolveOracleIdSync(item.name) : null;
-  const explicitEntry = item.sourcePrinting?.selection === "explicit" ? item : undefined;
-  const resolveExplicitOracle = explicitEntry !== undefined && oracleId === null;
-  const [loadedIdentity, setLoadedIdentity] = useState<{ name: string; oracleId: string | null }>();
-  useEffect(() => {
-    if (!resolveExplicitOracle) return;
-    let active = true;
-    void loadScryfallData().then(() => {
-      if (active) setLoadedIdentity({ name: item.name, oracleId: resolveOracleIdSync(item.name) });
-    });
-    return () => { active = false; };
-  }, [item.name, resolveExplicitOracle]);
-  const explicitOracleId = oracleId ?? (loadedIdentity?.name === item.name ? loadedIdentity.oracleId : null);
-  const { art } = useFinishPrinting(explicitEntry, explicitOracleId);
+  const { oracleId, scryfallId } = useDeckEntryPrinting(item);
   const { src, isLoading, rungs, advanceFailedSource } = useCardImage(item.name, {
-    size: "normal", sourcePrinting: item.sourcePrinting, scryfallId: art?.id,
+    size: "normal", sourcePrinting: item.sourcePrinting, scryfallId,
   });
   const hasAlternates = oracleId ? hasAlternatePrintingsSync(oracleId) : false;
   const isCommander = item.section === "commander";
   const hoverInfo = {
     name: item.name,
-    scryfallId: art?.id ?? item.scryfallId,
+    scryfallId: scryfallId ?? item.scryfallId,
     sourcePrinting: item.sourcePrinting,
   };
   const showAddButton = item.section === "main";

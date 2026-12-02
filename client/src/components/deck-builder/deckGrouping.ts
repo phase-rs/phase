@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useLongPress } from "../../hooks/useLongPress";
+import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
 import { hasAutomaticBasicLandArt, selectSubmissionPrinting } from "../../services/artSelection";
-import { getCardPrintings, getCanonicalFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "../../services/scryfall";
+import { getCardPrintings, getCanonicalFinishPrinting, loadScryfallData, resolveOracleIdSync, type FinishPrintingEntry, type PrintingEntry } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import type { DeckEntry, FinishIntent } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
@@ -238,6 +239,25 @@ export function useFinishPrinting(
     ready: !needsPrinting || art != null || automaticArt || (art === null && resolvedCanonical !== undefined),
     printing: art ?? (canonicalPrintings ? resolvedCanonical?.printing : undefined),
   };
+}
+
+export function useDeckEntryPrinting(entry: DeckEntry) {
+  const printingsLoaded = usePrintingsLoaded();
+  const oracleId = printingsLoaded ? resolveOracleIdSync(entry.name) : null;
+  const explicitEntry = entry.sourcePrinting?.selection === "explicit" ? entry : undefined;
+  const resolveExplicitOracle = explicitEntry !== undefined && oracleId === null;
+  const [loadedIdentity, setLoadedIdentity] = useState<{ name: string; oracleId: string | null }>();
+  useEffect(() => {
+    if (!resolveExplicitOracle) return;
+    let active = true;
+    void loadScryfallData().then(() => {
+      if (active) setLoadedIdentity({ name: entry.name, oracleId: resolveOracleIdSync(entry.name) });
+    });
+    return () => { active = false; };
+  }, [entry.name, resolveExplicitOracle]);
+  const explicitOracleId = oracleId ?? (loadedIdentity?.name === entry.name ? loadedIdentity.oracleId : null);
+  const { art } = useFinishPrinting(explicitEntry, explicitOracleId);
+  return { oracleId, scryfallId: art?.id };
 }
 
 export function useDeckCardMenuTrigger(open?: (x: number, y: number) => void) {
