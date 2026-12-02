@@ -1,4 +1,5 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -143,6 +144,75 @@ fn counter_mode_uses_target_spells_controllers_graveyard() {
 }
 
 #[test]
+fn flashback_does_not_count_drown_in_its_own_graveyard() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    for other_card in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let drown = scenario
+            .add_spell_to_graveyard(P0, "Drown in the Loch", true)
+            .from_oracle_text(ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Black],
+                generic: 0,
+            })
+            .id();
+        if other_card {
+            scenario.add_land_to_graveyard(P0, "Swamp");
+        }
+        let snapcaster = scenario.add_real_card(P0, "Snapcaster Mage", Zone::Hand, db);
+        let ornithopter = scenario.add_real_card(P0, "Ornithopter", Zone::Hand, db);
+        let ritual = scenario.add_real_card(P0, "Dark Ritual", Zone::Hand, db);
+        let pact = scenario.add_real_card(P0, "Pact of Negation", Zone::Hand, db);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Blue);
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        let mut runner = scenario.build();
+        runner.cast(snapcaster).target_object(drown).resolve();
+        assert_eq!(zone(&runner, snapcaster), Zone::Battlefield);
+        assert_eq!(zone(&runner, drown), Zone::Graveyard);
+        assert!(runner.state().stack.is_empty());
+
+        // Two zero-mana-value spells keep target selection interactive at cap
+        // zero, where the engine would automatically choose a sole legal target.
+        runner.cast(ornithopter).commit();
+        runner.cast(ritual).commit();
+        runner.cast(pact).target_object(ritual).commit();
+        pass_to_p0(&mut runner);
+        assert_eq!(
+            runner.state().graveyard_of(P0).len(),
+            1 + usize::from(other_card)
+        );
+        assert_eq!(zone(&runner, ritual), Zone::Stack);
+        let targets = begin_drown(&mut runner, drown, 0);
+        assert!(targets.contains(&TargetRef::Object(pact)));
+        assert!(targets.contains(&TargetRef::Object(ornithopter)));
+        assert_eq!(
+            targets.contains(&TargetRef::Object(ritual)),
+            other_card,
+            "Dark Ritual is legal only if a card other than Drown remains in the graveyard"
+        );
+
+        if !other_card {
+            assert!(
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(ritual)),
+                    })
+                    .is_err(),
+                "the reducer also rejects Dark Ritual at cap zero"
+            );
+        }
+        let chosen = if other_card { ritual } else { pact };
+        choose_target(&mut runner, drown, chosen);
+        runner.resolve_top();
+        assert_eq!(zone(&runner, drown), Zone::Exile);
+        assert_eq!(zone(&runner, chosen), Zone::Graveyard);
+    }
+}
+
+#[test]
 fn destroy_mode_uses_a_stolen_creatures_controller() {
     let (mut scenario, drown) = scenario(&["A", "B"]);
     let stolen = scenario
@@ -184,9 +254,9 @@ fn counter_mode_rechecks_after_graveyard_exile() {
         .add_spell_to_hand(P1, "MV 3", true)
         .with_mana_cost(ManaCost::generic(3))
         .id();
-    let purge = scenario
-        .add_spell_to_hand_from_oracle(P0, "Purge", true, "Exile target card from a graveyard.")
-        .id();
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let purge = scenario.add_real_card(P0, "Coffin Purge", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::Black);
     for _ in 0..3 {
         scenario.add_basic_land(P1, ManaColor::Green);
     }
@@ -302,6 +372,9 @@ fn destroy_mode_values_x_at_zero_on_the_battlefield() {
     ));
 }
 
+// Synthetic spell: isolates the candidate-relative cap of the second target
+// from the selected first target's controller in a nested card count. Drown in
+// the Loch's destroy mode is the closest printed cap.
 #[test]
 fn target_slot_and_nested_population_use_their_own_threshold_referents() {
     use engine::types::ability::{

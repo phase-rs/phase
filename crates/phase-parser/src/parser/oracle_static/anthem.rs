@@ -1527,16 +1527,7 @@ pub(crate) fn parse_dynamic_pt_in_text(
         // CR 301.5f + CR 303.4m + CR 613.4c: The attachment's host supplies the
         // recipient when its controller is named in the P/T binding.
         let attachment_quantity = affected
-            .and_then(|filter| match filter {
-                TargetFilter::Typed(typed) => Some(typed),
-                _ => None,
-            })
-            .filter(|typed| {
-                typed
-                    .properties
-                    .iter()
-                    .any(|prop| matches!(prop, FilterProp::EnchantedBy | FilterProp::EquippedBy))
-            })
+            .filter(|filter| filter.contains_source_attachment_host())
             .and_then(|_| {
                 let lower = wx.trim().to_lowercase();
                 crate::parser::oracle_nom::quantity::parse_recipient_controller_graveyard_count(

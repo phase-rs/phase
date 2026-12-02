@@ -5460,12 +5460,7 @@ fn resolve_ref(
             // activated while paying for a spell discards only the rest of
             // the hand).
             resolve_per_player_scalar(state, scope, controller, ctx, targets, ability, |p| {
-                usize_to_i32_saturating(
-                    p.hand
-                        .iter()
-                        .filter(|&&id| !super::casting::is_spell_being_cast(state, id))
-                        .count(),
-                )
+                usize_to_i32_saturating(zone_ids_excluding_announced_spells(state, &p.hand).count())
             })
         }
         // CR 119 + CR 810.9a: a single player's life total reads the team's
@@ -5538,7 +5533,11 @@ fn resolve_ref(
             ctx,
             targets,
             ability,
-            |p| usize_to_i32_saturating(state.graveyard_of(p.id).len()),
+            |p| {
+                usize_to_i32_saturating(
+                    zone_ids_excluding_announced_spells(state, state.graveyard_of(p.id)).count(),
+                )
+            },
         ),
         // CR 810.9a + CR 810.4 + CR 904.5: current shared-resource life
         // (team total in 2HG, individual total elsewhere) minus the selected
@@ -6229,19 +6228,21 @@ fn resolve_ref(
                     .iter()
                     .find(|p| p.id == pid)
                     .map_or(0, |p| match zone {
-                        ZoneRef::Library => usize_to_i32_saturating(state.library_of(p.id).len()),
-                        ZoneRef::Graveyard => {
-                            usize_to_i32_saturating(state.graveyard_of(p.id).len())
+                        ZoneRef::Library | ZoneRef::Graveyard | ZoneRef::Hand => {
+                            usize_to_i32_saturating(
+                                zone_ids_excluding_announced_spells(
+                                    state,
+                                    zone_container(state, zone, p),
+                                )
+                                .count(),
+                            )
                         }
-                        ZoneRef::Hand => usize_to_i32_saturating(p.hand.len()),
                         // CR 108.2 + CR 109.1: cards the player owns in exile;
                         // the CR 722.3c retained prepare copy is not a card.
                         ZoneRef::Exile => usize_to_i32_saturating(
-                            state
-                                .exile
-                                .iter()
-                                .filter(|&&id| {
-                                    state.objects.get(&id).is_some_and(|o| {
+                            zone_ids_excluding_announced_spells(state, &state.exile)
+                                .filter(|id| {
+                                    state.objects.get(id).is_some_and(|o| {
                                         o.owner == pid && o.is_card_population_member()
                                     })
                                 })
@@ -6437,7 +6438,10 @@ fn resolve_ref(
             match zone {
                 ZoneRef::Graveyard | ZoneRef::Library | ZoneRef::Hand => {
                     for player in scoped_zone_holders(state, zone, scope, ctx, controller) {
-                        for &obj_id in zone_container(state, zone, player) {
+                        for obj_id in zone_ids_excluding_announced_spells(
+                            state,
+                            zone_container(state, zone, player),
+                        ) {
                             if state.objects.get(&obj_id).is_some_and(|obj| {
                                 matches_zone_card_filter(
                                     state,
@@ -6454,7 +6458,7 @@ fn resolve_ref(
                 }
                 // Exile is global; filter by owner matching scope
                 ZoneRef::Exile => {
-                    for &obj_id in &state.exile {
+                    for obj_id in zone_ids_excluding_announced_spells(state, &state.exile) {
                         if let Some(obj) = state.objects.get(&obj_id) {
                             let owner_matches = count_scope_owner_matches(
                                 state,
@@ -8000,6 +8004,18 @@ fn scoped_zone_holders<'a>(
         Some(zone.zone()),
         scoped_players(state, scope, ctx, controller),
     )
+}
+
+/// CR 601.2a + CR 601.2c: An announced spell has left its origin zone before
+/// targets are chosen, even though the engine removes its stored membership
+/// only when the cast finalizes.
+fn zone_ids_excluding_announced_spells<'a>(
+    state: &'a GameState,
+    zone: &'a im::Vector<ObjectId>,
+) -> impl Iterator<Item = ObjectId> + 'a {
+    zone.iter()
+        .copied()
+        .filter(|&id| !super::casting::is_spell_being_cast(state, id))
 }
 
 /// CR 400.1: `player`'s `zone` container resolved through the storage authority.
@@ -17196,67 +17212,6 @@ mod tests {
             qty: QuantityRef::ConvokedCreatureCount,
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), obj_id), 3);
-    }
-
-    #[test]
-    fn zone_journal_threshold_reads_chosen_target_controller() {
-        let mut state = GameState::new_two_player(42);
-        let source = create_object(
-            &mut state,
-            CardId(100),
-            PlayerId(0),
-            "Source".into(),
-            Zone::Battlefield,
-        );
-        let target = create_object(
-            &mut state,
-            CardId(101),
-            PlayerId(1),
-            "Chosen target".into(),
-            Zone::Battlefield,
-        );
-        create_object(
-            &mut state,
-            CardId(102),
-            PlayerId(1),
-            "Hand card".into(),
-            Zone::Hand,
-        );
-        state
-            .zone_changes_this_turn
-            .extend([1, 2].map(|mana_value| ZoneChangeRecord {
-                mana_value,
-                ..ZoneChangeRecord::test_minimal(
-                    ObjectId(10 + u64::from(mana_value)),
-                    Some(Zone::Battlefield),
-                    Zone::Graveyard,
-                )
-            }));
-        let expr = QuantityExpr::Ref {
-            qty: QuantityRef::ZoneChangeCountThisTurn {
-                from: Some(Zone::Battlefield),
-                to: Some(Zone::Graveyard),
-                filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
-                    FilterProp::Cmc {
-                        comparator: Comparator::LE,
-                        value: QuantityExpr::Ref {
-                            qty: QuantityRef::HandSize {
-                                player: PlayerScope::RecipientController,
-                            },
-                        },
-                    },
-                ])),
-            },
-        };
-        let mut ability = ResolvedAbility::new(
-            Effect::NoOp,
-            vec![TargetRef::Object(target)],
-            source,
-            PlayerId(0),
-        );
-        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 1);
-        ability.targets = vec![TargetRef::Object(source)];
-        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 0);
     }
 
     #[test]

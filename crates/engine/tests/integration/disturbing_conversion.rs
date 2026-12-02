@@ -1,4 +1,5 @@
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -13,7 +14,7 @@ fn attached_power_penalty_tracks_the_hosts_graveyard() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_graveyard(P0, &["A", "B", "C", "D", "E"]);
-    scenario.with_library_top(P0, &["F", "G"]);
+    scenario.with_library_top(P0, &["F", "G", "H"]);
     scenario.with_library_top(P1, &["A", "B", "C", "D"]);
     let host = scenario.add_creature(P1, "Host", 6, 6).id();
     let decoy = scenario.add_creature(P1, "Other", 6, 6).id();
@@ -25,9 +26,9 @@ fn attached_power_penalty_tracks_the_hosts_graveyard() {
             generic: 1,
         })
         .id();
-    let mill = scenario
-        .add_spell_to_hand_from_oracle(P0, "Mill", true, "Target player mills two cards.")
-        .id();
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mill = scenario.add_real_card(P0, "Thought Scour", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::Blue);
     scenario.add_basic_land(P0, ManaColor::Blue);
     scenario.add_basic_land(P0, ManaColor::Blue);
     let mut runner = scenario.build();
@@ -91,6 +92,7 @@ fn attached_power_penalty_tracks_the_hosts_graveyard() {
     let grow = runner.cast(mill).target_player(P1).resolve();
     grow.assert_zone_count(P1, Zone::Graveyard, 4);
     grow.assert_power_toughness(host, 2, 6);
+    grow.assert_zone_count(P0, Zone::Hand, 1);
     assert!(grow.state().stack.is_empty());
     assert!(matches!(
         grow.final_waiting_for(),
