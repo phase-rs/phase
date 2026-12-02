@@ -1147,8 +1147,7 @@ pub(super) fn mark_phase_transition_awaiting_post_replacement(state: &mut GameSt
 /// CR 614.6: Resume the typed APNAP phase owner only after the
 /// interactive substitute that suspended it has terminally left the resolution
 /// stack. Merely having a pending phase cursor is insufficient: ordinary
-/// empty-mana replacement choices and loop-collapse prompts have distinct
-/// owners and resume paths.
+/// empty-mana replacement choices have their own owner and resume path.
 pub(super) fn resume_phase_transition_after_post_replacement(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,

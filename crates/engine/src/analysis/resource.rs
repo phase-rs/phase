@@ -6688,8 +6688,7 @@ enum CounterGrowthDisposition {
 /// (`classify_generic_counter_growth`) — it is NOT the display partition. Sharing one
 /// partition between the cover and the ∞ display channel made every non-`Generic` beneficial
 /// counter loop (+1/+1, loyalty, defense) collapse correctly while rendering no `∞` pill at
-/// all; the display and batched-collapse channels use
-/// `counter_is_beneficial_materializable` instead. Kept in lockstep with
+/// all; the display channel uses `counter_is_beneficial_materializable` instead. Kept in lockstep with
 /// `CounterType::is_monotone_loop_resource`, which governs the projection: monotone
 /// P/T / loyalty / defense counters are projected away, the non-`Generic` preserved counters
 /// gate SBAs/durations and so must compare strict-equal, and only `Generic` is a pure
@@ -6764,11 +6763,10 @@ fn classify_generic_counter_growth(
 }
 
 /// CR 122.1 + CR 732.2a: the wildcard-free partition of `CounterType`s whose per-cycle
-/// growth is a BENEFICIAL persistent artifact materializable N×δ at the CR 500.5 boundary
-/// (the batched-collapse path). SEPARATE from `generic_counter_is_growable` (the cover
-/// partition, unchanged): the cover only equalizes `Generic` markers, but +1/+1 / loyalty
-/// / defense counters are projected out by `project_out_resources` and are equally
-/// materializable. A new `CounterType` variant will not compile until classified here.
+/// growth across a delivered take the `∞` display announces as BENEFICIAL. SEPARATE from
+/// `generic_counter_is_growable` (the cover partition, unchanged): the cover only equalizes
+/// `Generic` markers, but +1/+1 / loyalty / defense counters are projected out by
+/// `project_out_resources` and are equally beneficial. A new `CounterType` variant will not compile until classified here.
 pub(crate) fn counter_is_beneficial_materializable(ct: &CounterType) -> bool {
     match ct {
         // CR 122.1: pure markers (charge / burden / oil / quest) — beneficial, monotone.
@@ -6801,10 +6799,8 @@ pub(crate) fn counter_is_beneficial_materializable(ct: &CounterType) -> bool {
 
 /// CR 122.1 + CR 732.2a: THE per-object counter derivation of an accepted period — the
 /// `(ObjectId, CounterType, delta)` triples whose BENEFICIAL-materializable counters strictly
-/// grew across it (`current` vs `prior`), feeding BOTH the batched-collapse δ stash AND (projected
-/// to `(object, counter)`) the `∞` DISPLAY channel. ONE derivation, two consumers, so the pills
-/// and the growth that lands cannot disagree; a SECOND Generic-only diff on the display channel
-/// would collapse beneficial non-`Generic` loops without ever rendering `∞`.
+/// grew across it (`current` vs `prior`), feeding (projected to `(object, counter)`) the `∞`
+/// display a delivered take writes (`engine::write_unbounded_display`).
 /// Partitioned by `counter_is_beneficial_materializable` (`Generic(_)` / +1/+1 / loyalty /
 /// defense), deliberately WIDER than the ω-cover's `generic_counter_is_growable`. Iterates the
 /// CURRENT side (strict growth ⇒ the grown counter is present in `current`); only SHARED objects
@@ -8952,7 +8948,7 @@ pub fn functioning_comparator_seats_for_tests(
 }
 
 /// CR 614.1d / CR 614.12 / CR 119.3: is any battlefield/command-functioning replacement watching
-/// ANY of `repl_events` in a way that could apply to the event the collapse would batch?
+/// ANY of `repl_events` in a way that could apply to the event?
 /// Slice-taking so one board walk answers the whole set.
 ///
 /// [`life_growth_is_observed`]'s `GainLife` is not an entry question, so the entry rules below do
@@ -8971,12 +8967,9 @@ pub fn functioning_comparator_seats_for_tests(
 /// Dreams example spelling out the negative. So a `valid_card: SelfRef` replacement ("~ enters
 /// tapped") applies ONLY to the object carrying it and can never observe a DIFFERENT, newly
 /// created permanent entering. Without the exclusion this predicate is TRUE on every realistic
-/// board — not conservatism but a firewall that has stopped discriminating. A self-replacement
-/// carried BY a minted token still applies to that token, identically on both routes, so
-/// excluding the board's own self-replacements cannot make the batched arm diverge from the
-/// replay. Every other `valid_card` shape stays fail-closed (counted as an observer), because
-/// deciding whether an arbitrary filter matches a permanent that does not exist yet is not
-/// decidable here.
+/// board — not conservatism but a firewall that has stopped discriminating. Every other
+/// `valid_card` shape stays fail-closed (counted as an observer), because deciding whether an
+/// arbitrary filter matches a permanent that does not exist yet is not decidable here.
 pub(crate) fn board_has_active_replacement_among(
     state: &GameState,
     repl_events: &[ReplacementEvent],
@@ -8994,14 +8987,13 @@ pub(crate) fn board_has_active_replacement_among(
         // self-scoped `valid_card` can only ever match that host. A floating def has NO host: it
         // lives under sentinel `ObjectId(0)`, which has no entry in `state.objects` at all. The
         // exclusion's premise is unsatisfiable here, and an unsatisfiable premise licenses
-        // nothing. So: fail-closed. Over-veto costs the O(N) discrete driver (PERFORMANCE ONLY);
-        // under-veto is an elision-vs-performance fidelity break.
+        // nothing. So: fail-closed.
         || live_floating_replacement_defs(state).any(|(_idx, def)| repl_events.contains(&def.event))
 }
 
 /// CR 732.2a + CR 119.3: is the growing LIFE axis OBSERVED — does any live trigger,
 /// replacement, or projected-life-total reader react to a life gain each cycle? An
-/// OVER-approximation (true ⇒ drive). Returns true iff ANY:
+/// OVER-approximation (true ⇒ the relieved-mill cover refuses). Returns true iff ANY:
 /// - a player-level projected life-total read off-stack
 ///   ([`fire_time_conditions_read_projected_resource`]) or on-stack
 ///   ([`stack_entry_reads_projected_resource`]).
@@ -9010,27 +9002,14 @@ pub(crate) fn board_has_active_replacement_among(
 /// - an active battlefield/command `GainLife` replacement (Rhox's doubler), MINUS the
 ///   self-scoped ones — see below.
 ///
-/// The batched N×δ life collapse is sound ONLY when this is false. `apply_life_gain` re-runs the
-/// replacement pipeline, and that ONE fact breaks the two halves DIFFERENTLY:
-/// - **TRIGGER half — SINGLE-FIRE.** A lump gain fires a `LifeChanged` observer ONCE where N
-///   live cycles fire it N× (CR 603.2c).
-/// - **REPLACEMENT half — DOUBLE-APPLY.** δ was captured from a live cycle that already ran the
-///   doubler, so pushing δ×N back through the pipeline multiplies it a SECOND time. No real card
-///   models life doubling through `quantity_modification` — the real doublers multiply inside an
-///   `execute` body instead — and the conclusion is if anything stronger on that shape: an
-///   `execute` rider fires once per EVENT, so one lump gain runs it 1× where N cycles run it N×.
-///   Same failure mode as the token mint's, NOT the counter axis's bypass.
-///
 /// CR 119.3: THE REPLACEMENT HALF EXCLUDES `valid_card: SelfRef`, via
 /// [`board_has_active_replacement_among`], because such a definition is STRUCTURALLY INERT on
 /// this event — not merely unlikely. A life gain's subject is a PLAYER, so
 /// `ProposedEvent::LifeGain`'s `affected_object_id()` returns `None`, and
 /// `replacement_valid_card_matches` therefore reaches its `.unwrap_or(false)` tail: NO
 /// `valid_card` filter of any shape can match a life gain when the definition is SelfRef-scoped.
-/// The exclusion does NOT rest on the hazard analysis above — a definition that can never MATCH
-/// can neither single-fire nor double-apply, so it stands on `affected_object_id()` being `None`.
 /// FRAGILITY IT DEPENDS ON: if that arm ever returns `Some(..)`, a SelfRef `GainLife` definition
-/// becomes matchable and this exclusion becomes unsound; the counter axis is the worked example.
+/// becomes matchable and this exclusion becomes unsound.
 ///
 /// AND THE REACH IS NARROWER STILL: conjunct 1
 /// ([`fire_time_conditions_read_projected_resource`]) already returns `true` for any replacement

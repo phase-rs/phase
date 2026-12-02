@@ -306,7 +306,7 @@ fn drive_plus1_token_engine_to_declared_offer() -> (GameRunner, ObjectId) {
     );
 
     // (2) REACH-GUARD: a real offer surfaced, so the accept below drives production's
-    // `materialize_object_growth_shortcut` rather than a grafted stash.
+    // `write_unbounded_display` rather than a grafted stash.
     assert!(
         offered,
         "reach-guard: the +1/+1 growth loop must raise a natural CR 732.2a offer, got {:?}",
@@ -553,7 +553,7 @@ fn plus_one_counter_growth_registers_a_target_the_bearer_does_not_yet_carry() {
 ///
 /// WHY A DIRECTLY-CONSTRUCTED STATE IS HONEST HERE. Reachability is STRUCTURAL, not scenario-
 /// dependent: `register_unbounded_counter_targets` is the store's single write authority and it
-/// keys strictly by the winning controller (`game::engine::materialize_object_growth_shortcut`
+/// keys strictly by the winning controller (`game::engine::write_unbounded_display`
 /// passes `proposal.proposer`), so "two seats hold the same pair" is reached by two accepted
 /// proposals in either order and carries no per-seat state beyond the key. Driving two full
 /// concurrent loop accepts would exercise the offer machinery, not this projection. The

@@ -1109,8 +1109,7 @@ fn kiki_jiki_is_refused_at_its_first_span_then_offered_and_taken() {
     );
 }
 
-/// CR 732.1b: Sprout Swarm's Saprolings carry no keyword and no delayed trigger, so the take of
-/// its period stands on the ∞ mark.
+/// CR 732.2a: a delivered take of Sprout Swarm's period shows its Tokens axis as ∞.
 #[test]
 fn a_take_of_a_period_growing_bare_tokens_stands_on_the_mark() {
     let Some((mut runner, sprout, _, _)) = sprout_swarm_board() else {

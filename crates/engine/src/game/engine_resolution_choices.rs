@@ -11199,8 +11199,8 @@ fn resume_free_cast_window_after_land_play(
 /// * a "pay any amount of energy / life" or mana payment (CR 107.14, CR 119.4) announces the
 ///   amount paid — for mana, both an unannounced-X cost (`ManaAmountComposition::ConcretizeX`)
 ///   and a per-unit "pay any amount of {R}" cost (`ManaAmountComposition::PerUnit`,
-///   CR 107.1c). A mana ability's own amount prompt (`pending_mana_ability`) and a
-///   loop-collapse count are not resolution-time payments of an effect.
+///   CR 107.1c). A mana ability's own amount prompt (`pending_mana_ability`) is not a
+///   resolution-time payment of an effect.
 pub(crate) fn paused_payment_x_announcement(
     paying: &ResolvedAbility,
     waiting_for: &WaitingFor,

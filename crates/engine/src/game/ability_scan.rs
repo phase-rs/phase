@@ -13536,8 +13536,9 @@ mod tests {
     /// CR 614.1d + CR 732.2a: the `UnlessControlsSubtype` arm reports the census its
     /// evaluator runs — the live-board `sibling` axis and nothing else, so the verdict is the
     /// narrow literal and not `Axes::CONSERVATIVE`. Asserted on the raw axes in both scan
-    /// modes and through the two production accessors the firewall consults; the `event`
-    /// conjunct goes direct because neither accessor exposes that axis.
+    /// modes and through the production accessor the firewall consults
+    /// (`replacement_condition_reads_projected_resource`, read by `resource.rs`); the `event`
+    /// conjunct goes direct because that accessor does not expose it.
     ///
     /// REVERT / MUTATION PROBE: restore `=> Axes::NONE` ⇒ the `sibling` assertions FAIL;
     /// replace the arm with `=> Axes::CONSERVATIVE` ⇒ the `projected` and `event` assertions

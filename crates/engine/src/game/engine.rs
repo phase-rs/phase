@@ -7069,16 +7069,14 @@ fn try_offer_object_growth_shortcut(
             .map(|certified| &certified.per_victim),
     );
     // CR 732.2a: an UNBOUNDED object-growth offer is not repeated a CR 704-limited number of
-    // times — it is materialized once as an unbounded axis — so it MEASURES no repetition
-    // threshold and passes the absence, leaving the constructor to derive a capacity at the
-    // engine's own budget.
+    // times, so it MEASURES no repetition threshold and passes the absence, leaving the
+    // constructor to derive a capacity at the engine's own budget.
     //
     // CR 732.2a + CR 732.2c: the count this offer STATES is the count the table binds. There is
     // no declare-time picker (the frontend echoes `iteration_count` verbatim), and once the last
-    // player accepts, "the shortcut is taken" at that count, which then caps the CR 500.5
-    // collapse prompt. An offer that measures no threshold must therefore STATE the capacity it
-    // publishes as its ceiling; stating less silently caps the controller's collapse choice. The
-    // assignment below states it: `build_shortcut_schema` only ever NARROWS a suggestion
+    // player accepts, "the shortcut is taken" at that count, and the take performs it. An offer
+    // that measures no threshold must therefore STATE the capacity it publishes as its ceiling;
+    // stating less silently shortens the take. The assignment below states it: `build_shortcut_schema` only ever NARROWS a suggestion
     // to the capacity. This mirrors `bounded_offer_tail`, which states its own measured
     // threshold as its suggestion.
     //
@@ -12848,8 +12846,8 @@ fn untap_completion_waiting_for(
 /// Settles a transition the turn interpreter deferred at an untap step's
 /// turn-ending leave or at the cleanup step's entry, and retries it once. Its
 /// callers are the untap-choice answers (see [`untap_completion_waiting_for`])
-/// and, through [`auto_advance_settling_deferral`], the loop-collapse and
-/// cleanup-discard answers in `engine_resolution_choices` and the resume a
+/// and, through [`auto_advance_settling_deferral`], the cleanup-discard answer
+/// in `engine_resolution_choices` and the resume a
 /// completed phase entry owes
 /// (`turns::resume_deferred_step_triggers`). A carrier it cannot settle keeps the
 /// provisional Priority window at the step where the transition deferred. In

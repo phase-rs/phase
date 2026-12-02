@@ -852,9 +852,8 @@ fn p0_saproling_ids(state: &GameState) -> BTreeSet<ObjectId> {
 
 /// Drive the REAL production path — `apply(.., PassPriority)` for the actual priority
 /// holder each beat — until the current phase/step ends and the `enter_phase → drain`
-/// boundary runs. Returns as soon as the boundary surfaces a non-Priority prompt (e.g.
-/// the LoopCollapse `PayAmountChoice`) OR the phase advances back to a Priority window
-/// (the mana-negative case). Bounded so a wedged state fails loudly instead of hanging.
+/// boundary runs. Returns as soon as the boundary surfaces a non-Priority prompt OR the
+/// phase advances back to a Priority window (the mana-negative case). Bounded so a wedged state fails loudly instead of hanging.
 fn drive_priority_to_next_boundary(state: &mut GameState) {
     let start_phase = state.phase;
     for _ in 0..64 {
@@ -987,7 +986,7 @@ fn low3_activate_and_settle(runner: &mut GameRunner, source: ObjectId, ability_i
 /// P0 two short of the cap the total ends at `i32::MAX` and the gained-this-turn counter still moves
 /// by the full gain.
 #[test]
-fn batched_life_collapse_holds_life_at_the_cap() {
+fn a_take_holds_life_at_the_cap() {
     const COUNT: u32 = 2;
     let gained = |state: &GameState| {
         state
@@ -998,7 +997,7 @@ fn batched_life_collapse_holds_life_at_the_cap() {
             .life_gained_this_turn
     };
 
-    let mut free = low3_life_engine_offered(Low3BoardEtbTrigger::Absent);
+    let mut free = low3_life_engine_offered();
     let (life_before, gained_before) = (life_of(free.state(), P0), gained(free.state()));
     low3_accept(&mut free, COUNT);
     let gain = life_of(free.state(), P0) - life_before;
@@ -1012,7 +1011,7 @@ fn batched_life_collapse_holds_life_at_the_cap() {
         "the gained-this-turn counter moves by the gain"
     );
 
-    let mut capped = low3_life_engine_offered(Low3BoardEtbTrigger::Absent);
+    let mut capped = low3_life_engine_offered();
     capped
         .state_mut()
         .players
@@ -1039,52 +1038,8 @@ fn batched_life_collapse_holds_life_at_the_cap() {
     );
 }
 
-/// Which FUNCTIONING board trigger (if any) [`low3_life_engine_offered`] installs before the loop
-/// is driven — the one-object difference between this rig's arms.
-///
-/// `Present` is the hostile arm for the `token_profile.is_some()` conjunct of `life_etb_sourced`
-/// (engine.rs): it makes `board_has_functioning_etb_trigger` TRUE while the loop stays mana-only,
-/// so the conjunct is the ONLY thing still holding the route on the batched arm.
-///
-/// `CastPresent` is the hostile arm for `cast_sourced`, the one route disjunct with NO axis-shaped
-/// conjunct. It makes `board_has_functioning_cast_trigger` TRUE, which flips this same mana+life
-/// loop onto the `Replay` route, so the take performs the period. One arm rather than a parallel
-/// enum: the question is "which board graft", and the arms are leaf-level variants of it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Low3BoardEtbTrigger {
-    Absent,
-    Present,
-    CastPresent,
-}
-
-/// A minimal functioning battlefield-entry life trigger (the Prosperous Innkeeper shape, built
-/// directly because this fixture is synthetic and loads no card pool). Its EFFECT is deliberately
-/// `GainLife`: that is the production shape that double-pays when a `Tokens` collapse mints real
-/// CR 603.6a entries, and it is NOT a life OBSERVER — `life_growth_is_observed` keys on
-/// `TriggerEventKey::LifeChanged` / `ReplacementEvent::GainLife`, never on `EnterBattlefield` — so
-/// installing it cannot flip `life_observed` and mask what this arm is measuring.
-fn low3_board_etb_life_trigger() -> TriggerDefinition {
-    use engine::types::ability::{AbilityDefinition, AbilityKind, QuantityExpr, TargetFilter};
-    use engine::types::triggers::TriggerMode;
-
-    let mut def = TriggerDefinition::new(TriggerMode::ChangesZone);
-    def.destination = Some(Zone::Battlefield);
-    def.trigger_zones = vec![Zone::Battlefield];
-    def.execute = Some(Box::new(AbilityDefinition::new(
-        AbilityKind::Spell,
-        Effect::GainLife {
-            amount: QuantityExpr::Fixed { value: 1 },
-            player: TargetFilter::Controller,
-        },
-    )));
-    def.description =
-        Some("Whenever another creature you control enters, you gain 1 life.".to_string());
-    def
-}
-
-/// Build the LOW-3 mana+life engine, optionally graft a functioning board ETB trigger, and drive one
-/// certified period to the surfaced offer.
-fn low3_life_engine_offered(etb: Low3BoardEtbTrigger) -> GameRunner {
+/// Build the LOW-3 mana+life engine and drive one certified period to the surfaced offer.
+fn low3_life_engine_offered() -> GameRunner {
     use engine::game::mana_abilities::is_mana_ability;
     use engine::types::ability::TapStateChange;
 
@@ -1101,58 +1056,6 @@ fn low3_life_engine_offered(etb: Low3BoardEtbTrigger) -> GameRunner {
         .id();
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-    if etb == Low3BoardEtbTrigger::Present {
-        // Grafted BEFORE the drive so the board is identical every cycle (a permanent that never
-        // changes cannot perturb the modulo-resources loop cover), and so the predicate the accept
-        // reads is the one this board really has. Nothing enters the battlefield during the
-        // mana+life period, so the trigger never actually fires — `board_has_functioning_etb_trigger`
-        // is a board-shape question, not a fired-this-cycle one.
-        let host = create_life_gainer(runner.state_mut(), P0, "Grafted Innkeeper");
-        graft_trigger(runner.state_mut(), host, low3_board_etb_life_trigger());
-        // Reach-guard: the graft must survive the layer rebuild and be ACTIVE (CR 113.6) on a
-        // battlefield permanent. Without this the arm would pass VACUOUSLY — a dropped graft leaves
-        // `board_has_functioning_etb_trigger` false, which is the `Absent` arm wearing a new name.
-        let state = runner.state();
-        let host_obj = &state.objects[&host];
-        assert!(
-            engine::game::functioning_abilities::active_trigger_definitions(state, host_obj).any(
-                |active| active.definition.destination == Some(Zone::Battlefield)
-                    && active.definition.mode == engine::types::triggers::TriggerMode::ChangesZone
-            ),
-            "reach-guard: the grafted battlefield-entry trigger must be ACTIVE on the host"
-        );
-    }
-    if etb == Low3BoardEtbTrigger::CastPresent {
-        // Same timing discipline as the `Present` arm: grafted BEFORE the drive so the board is
-        // identical every cycle and the predicate the accept reads is the one this board has.
-        // A BARE `TriggerMode::SpellCast` def, no `valid_card` and no `execute`:
-        // `board_has_functioning_cast_trigger` keys on `TriggerEventKey::SpellCast(_)` with the
-        // payload DISCARDED, so the bare mode is exactly what it must see. Nothing is cast during
-        // the mana+life period, so it never fires — the predicate is a board-shape question.
-        let host = create_life_gainer(runner.state_mut(), P0, "Grafted Cast Probe");
-        graft_trigger(
-            runner.state_mut(),
-            host,
-            TriggerDefinition::new(engine::types::triggers::TriggerMode::SpellCast),
-        );
-        // REACH-GUARD (ATTRIBUTION): the graft must survive the layer rebuild and be ACTIVE (CR
-        // 113.6). This is what attributes the `Replay` route to `cast_sourced` specifically — the
-        // shipped `low3_unobserved_life_growth_accept_registers_batched_life` shows this same rig
-        // routes BATCHED without the graft, so with the graft active, `cast_sourced` is the only
-        // disjunct that changed. Without this guard, a future change flipping the rig to `Replay`
-        // through `counter_observed` / `life_observed` / `life_etb_sourced` would leave the rows
-        // below green while they silently stopped testing the cast route.
-        let state = runner.state();
-        let host_obj = &state.objects[&host];
-        assert!(
-            engine::game::functioning_abilities::active_trigger_definitions(state, host_obj)
-                .any(|active| active.definition.mode
-                    == engine::types::triggers::TriggerMode::SpellCast),
-            "reach-guard: the grafted cast trigger must be ACTIVE on the host — a dropped graft \
-             leaves `board_has_functioning_cast_trigger` false, which is the `Absent` arm wearing \
-             a new name"
-        );
-    }
 
     // Derive the ability indices off the layer-built object (robust to parser ordering).
     let (mana_idx, life_idx, untap_idx) = {
@@ -1229,7 +1132,7 @@ fn debug_infinite_mana_take_pool_walk_is_flat_per_cycle() {
     use engine::types::actions::DebugAction;
 
     crate::loop_shortcut::assert_take_pool_walk_is_flat(32, |n| {
-        let mut runner = low3_life_engine_offered(Low3BoardEtbTrigger::CastPresent);
+        let mut runner = low3_life_engine_offered();
         runner.state_mut().debug_mode = true;
         runner
             .act(GameAction::Debug(DebugAction::SetInfiniteMana {
@@ -1366,15 +1269,8 @@ fn take_at(state: &mut GameState, n: u32) -> usize {
 
 /// MIXED-CAUSE (CR 732.2a): TWO ETB life gainers on P0's board ⇒ a batched route would carry
 /// `per_cycle_delta == 2`. The take must perform the period for the WHOLE axis.
-///
-/// This is why the fix is a ROUTE decision and not a registration-cancelling suppressor: a
-/// suppressor keyed on "an ETB source exists" would drop the whole `Life` registration and
-/// under-apply. Here it would pay N instead of 2N.
-///
-/// REVERT-PROBE (discriminating): drop the `life_etb_sourced` conjunct ⇒ the take registers
-/// `["Tokens", "Life(PlayerId(0),2)"]` instead of performing.
 #[test]
-fn mixed_cause_life_axis_routes_to_replay() {
+fn mixed_cause_life_axis_is_paid_in_full_once() {
     const N: u32 = 5;
     let mut state = offer_state();
     strip_life_conditional_cost_static(&mut state);
@@ -1395,7 +1291,7 @@ fn mixed_cause_life_axis_routes_to_replay() {
     assert_eq!(
         life_of(&state, P0) - life_before,
         N as i32 * 2,
-        "per_cycle_delta == 2 is paid in full ONCE (a suppressor ⇒ N, the batched route ⇒ 4N)"
+        "per_cycle_delta == 2 is paid in full ONCE (a suppressor ⇒ N)"
     );
 }
 
@@ -1403,9 +1299,6 @@ fn mixed_cause_life_axis_routes_to_replay() {
 /// alongside P0's own. P0's accept must still materialize P0's FULL delta — a board-level
 /// boolean suppressor ("some ETB life-gainer exists ⇒ drop the life axis") would name the wrong
 /// beneficiary and silently zero P0's gain.
-///
-/// REVERT-PROBE (discriminating, RUN): replace the route flip with a board-level suppressor of
-/// the `Life` registration ⇒ P0's Δlife collapses to 0 while P1's stays N.
 #[test]
 fn opponents_etb_life_gainer_does_not_suppress_your_axis() {
     const N: u32 = 5;
@@ -1449,13 +1342,11 @@ fn opponents_etb_life_gainer_does_not_suppress_your_axis() {
 
 /// R4-C1 COMBINED GATE (4a + 4b together; per-commit green is explicitly insufficient).
 ///
-/// The same ETB life gainer as `batched_and_replay_routes_converge_on_the_same_life_total`, but
-/// with `batched: true` — the "Whenever ONE OR MORE creatures you control enter, you gain 1 life"
-/// shape (CR 603.2c). Collapsing at N now produces N SEPARATE same-turn token batches (one per
-/// replayed cycle), so the total is right only if BOTH fixes hold:
+/// The Innkeeper ETB life gainer (`innkeeper_etb_life_trigger`) with `batched: true` — the
+/// "Whenever ONE OR MORE creatures you control enter, you gain 1 life" shape (CR 603.2c).
+/// Collapsing at N now produces N SEPARATE same-turn token batches (one per replayed cycle), so
+/// the total is right only if BOTH fixes hold:
 ///
-/// * 4a (route): the ETB-sourced axis must be performed at the take. Reverting it registers the
-///   batched `Life` instead.
 /// * 4b (index): each replayed cycle's entry must carry its OWN zone-change index. Reverting it
 ///   leaves every entry on the `0` placeholder, so `batched_zone_change_already_collected` keys
 ///   all N batches to `(def, 0)` and only the FIRST fires ⇒ the trigger-count assertion fails.
@@ -1481,7 +1372,7 @@ fn combined_batched_etb_gainer_fires_once_per_replayed_cycle() {
     assert_eq!(
         life_of(&state, P0) - life_before,
         N as i32,
-        "each replayed cycle is its OWN batch and fires once (revert 4b ⇒ 1, revert 4a ⇒ more)"
+        "each replayed cycle is its OWN batch and fires once (revert 4b ⇒ 1)"
     );
 }
 
@@ -1489,18 +1380,8 @@ fn combined_batched_etb_gainer_fires_once_per_replayed_cycle() {
 /// shape — an ETB *damage* trigger on a permanent with LIFELINK. The life axis is just as
 /// ETB-sourced as Soul Warden's, but it never passes through `Effect::GainLife`: it reaches
 /// `apply_life_gain` from `effects/deal_damage.rs`'s CR 702.15b lifelink leg.
-///
-/// This is the fixture that forced the route predicate to be AXIS-shaped rather than
-/// EFFECT-shaped. An earlier form asked whether the trigger's effect chain contained an
-/// `Effect::GainLife`; life reaches `apply_life_gain` from FOUR resolvers (`life.rs`,
-/// `double.rs`, `exchange_life.rs`, `deal_damage.rs`), so that test answers NO here, the loop
-/// keeps the batched `[Tokens, Life]` pair, and the 596-vs-646 double-apply reproduces.
-///
-/// REVERT-PROBE (discriminating, RUN): re-add the `Effect::GainLife` chain test as a conjunct of
-/// `board_has_functioning_etb_trigger` ⇒ this board's route flips back to
-/// `["Tokens", "Life(PlayerId(0),3)"]` and the assertion below fails on the labels.
 #[test]
-fn lifelink_etb_damage_life_axis_routes_to_replay() {
+fn lifelink_etb_damage_life_is_paid_once() {
     const N: u32 = 5;
     // 3 opponents in this 4p pod × 1 damage each, all dealt by one lifelink source per entry.
     const LIFELINK_PER_CYCLE: i32 = 3;
@@ -1553,7 +1434,7 @@ fn lifelink_etb_damage_life_axis_routes_to_replay() {
     assert_eq!(
         life_of(&state, P0) - p0_before,
         N as i32 * LIFELINK_PER_CYCLE,
-        "the CR 702.15b lifelink gain is paid ONCE (batched route ⇒ double)"
+        "the CR 702.15b lifelink gain is paid ONCE (a second payment ⇒ double)"
     );
 }
 

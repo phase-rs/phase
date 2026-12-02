@@ -32815,12 +32815,10 @@ declare_game_state! {
 
     /// Per-controller set of resource axes a detected/forced unbounded loop pumps,
     /// the engine-authoritative source for the `∞` HUD projection (`derive_views`)
-    /// and the byte-preserved infinite-mana refill/keep gates. The infinite-mana
+    /// and the byte-preserved infinite-mana refill gate. The infinite-mana
     /// debug toggle (`DebugAction::SetInfiniteMana`) is one producer: it records
     /// the six `ResourceAxis::Mana(_)` axes (`INFINITE_MANA_AXES`) for the player,
-    /// which the `mana_payment::refill_infinite_mana` top-up and the
-    /// `turns` end-of-step keep gate read (CR 500.5 suppressed for that player
-    /// only — a debug-only departure from the rules). Written ONLY through
+    /// which the `mana_payment::refill_infinite_mana` top-up reads. Written ONLY through
     /// `mark_unbounded_loop` (the sole write authority) and cleared through
     /// `clear_unbounded_loop` (whole-player) and `clear_unbounded_loop_keeping_mana` (a producer's).
     ///
@@ -49746,9 +49744,7 @@ impl GameState {
     }
 
     /// CR 732.2a: clear every unbounded-resource axis recorded for `controller`.
-    /// Whole-player clear: with the infinite-mana toggle as the only PR-6 producer
-    /// this matches today's all-or-nothing disable; an axis-scoped clear can be
-    /// added when multiple producers coexist on one controller.
+    /// Whole-player clear.
     pub fn clear_unbounded_loop(&mut self, controller: PlayerId) {
         self.unbounded_resources.remove(&controller);
         self.unbounded_loop_pile.remove(&controller);

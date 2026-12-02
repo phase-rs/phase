@@ -567,7 +567,7 @@ describe("CardPreview blocked abilities", () => {
 // THIRD counter render site (after PermanentCard's pill and ArtCropCard's badge).
 // An accepted counter-growth ∞ loop annotates the pumped row in
 // `derived.counter_display` and deliberately leaves the object's real count
-// finite (engine.rs `materialize_object_growth_shortcut`: "the object's real
+// finite (engine.rs `write_unbounded_display`: "the object's real
 // counter count is NOT mutated ... this only marks the pill to render ∞"), so a
 // site that reads `obj.counters` alone shows a stale pre-shortcut number.
 //

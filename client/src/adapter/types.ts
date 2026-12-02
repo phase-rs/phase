@@ -4423,9 +4423,7 @@ export type UnboundedFamily =
  * One `∞` badge, keyed per seat and per display family. Mirrors
  * `engine::game::derived_views::UnboundedFamilyView`.
  *
- * THE FE NEVER RE-DERIVES THIS, and could not: the engine folds it on the loop's PRODUCING
- * CONTROLLER key, before attribution rewrites `player`, and the controller does not survive onto
- * the wire.
+ * THE FE NEVER RE-DERIVES THIS.
  */
 export interface UnboundedFamilyView {
   player: PlayerId;

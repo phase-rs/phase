@@ -336,7 +336,7 @@ const BANKED_ENERGY: u32 = 30;
 /// The 2p recorded-road board: P0 controls Automated Assembly Line with `BANKED_ENERGY` energy
 /// banked. `include_hulk` parks the REAL Blaster Hulk in P0's hand — the only variable between
 /// the bounded runs below. Each Module refunds one energy on entry. Interactive mode, so the
-/// recorded road (and the `take_route` it feeds) runs.
+/// recorded road runs.
 fn setup_energy_activation_loop(include_hulk: bool, module_count: usize) -> (GameState, ObjectId) {
     let mut scenario = GameScenario::new_n_player(2, 7);
     scenario.at_phase(Phase::PreCombatMain);
@@ -6892,8 +6892,8 @@ fn stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store() {
         );
     }
 
-    // The ROW survives: the rest of the pile still backs the axis. This is the `Some(true)`
-    // arm of `derived_views::object_growth_backing` — a partial departure is not a revocation.
+    // The ROW survives: the rest of the pile still backs the axis. A partial departure is not a
+    // revocation.
     let axes: Vec<ResourceAxis> = engine::game::derived_views::derive_views(&state, None)
         .unbounded_resources
         .iter()

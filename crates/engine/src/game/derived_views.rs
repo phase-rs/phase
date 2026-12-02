@@ -269,11 +269,6 @@ pub enum UnboundedFamily {
 }
 
 /// One `∞` HUD badge: a display family some loop pumps, on the seat it is attributed to.
-///
-/// Folded here, at the producing controller key, rather than by joining the row channel
-/// downstream: the rows key on [`attribution_player`], which names a victim-attributed axis's
-/// VICTIM, so the controller is not recoverable after attribution (see `CLAUDE.md` on display-layer
-/// computation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnboundedFamilyView {
     pub player: PlayerId,
