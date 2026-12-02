@@ -79,6 +79,18 @@ describe("EngineLostModal global activation boundary", () => {
     expect(screen.getByRole("button", { name: focused })).toHaveFocus();
   });
 
+  // Continue waiting leaves with the slow prompt, so Reload takes focus.
+  it("moves focus to Reload when a slow prompt turns into a lost one", async () => {
+    await mountModal(() => notifyEngineSlow("submitAction-slow"));
+    expect(screen.getByRole("button", { name: "Continue waiting" })).toHaveFocus();
+
+    act(() => notifyEngineLost("submitAction"));
+    await act(() => new Promise<number>(requestAnimationFrame));
+
+    expect(screen.getByRole("dialog", { name: "Engine connection lost" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reload" })).toHaveFocus();
+  });
+
   it.each(["{Enter}", " "])("continues waiting from the initially focused button on %s", async (key) => {
     const user = userEvent.setup();
     await mountModal(() => notifyEngineSlow("submitAction-slow"));

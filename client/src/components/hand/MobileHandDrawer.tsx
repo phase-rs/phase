@@ -82,6 +82,18 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     }
   }, [waitingForType, setOpen]);
 
+  // FocusScope owns Escape while focus is in the drawer. The sticky card
+  // preview renders outside it, so Escape from the preview's buttons still
+  // needs this listener to close the drawer.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen, setOpen]);
+
   const playableObjectIds = useMemo(() => {
     return new Set(Object.keys(legalActionsByObject ?? {}).map(Number));
   }, [legalActionsByObject]);

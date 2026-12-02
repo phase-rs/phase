@@ -123,6 +123,18 @@ describe("MobileHandDrawer global activation boundary", () => {
     expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
+  // The sticky card preview renders outside the drawer; Escape from its
+  // controls still closes the drawer.
+  it("closes on Escape with focus outside the drawer", async () => {
+    const user = userEvent.setup();
+    await mountDrawer();
+    screen.getByRole("button", { name: "Outside shortcuts" }).focus();
+
+    await user.keyboard("{Escape}");
+
+    expect(useUiStore.getState().mobileHandOpen).toBe(false);
+  });
+
   it.each([
     { key: "Enter", action: SET_AUTO_PASS },
     { key: " ", action: PASS_PRIORITY },
