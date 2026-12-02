@@ -12133,7 +12133,7 @@ fn effect_fields_read_filter_population(
     // apply to the spell cast under the permission, and its printed
     // spell-quality predicate is matched against that spell at cast
     // finalization (CR 601.2a), so both positions are read later; its stated
-    // duration (CR 611.3d) is read when the grant is installed and expires.
+    // duration (CR 611.2a) is read when the grant is installed and expires.
     // Destructured without `..`: a new rider field is a compile error here
     // until it is classified.
     let has_pending_enters = |rider: &crate::types::ability::PendingEntersModifications| {

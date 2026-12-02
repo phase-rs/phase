@@ -6369,7 +6369,7 @@ fn rider_remainder_is_complete(remainder: &str) -> bool {
 ///
 /// Invoked at the top of `parse_effect_clause`, BEFORE the clause shell peels a
 /// trailing duration: the rider's stated duration belongs to the rider payload
-/// (`PendingEntersModifications::duration`, CR 611.3d), so the recognizer reads
+/// (`PendingEntersModifications::duration`, CR 611.2a), so the recognizer reads
 /// it itself rather than let the peel hide it and the shell re-apply it to the
 /// clause.
 ///
@@ -11783,7 +11783,7 @@ fn parse_effect_clause_with_damage_context_inner(
     // — the gains-modifications cast-permission rider (Strago and Relm; The
     // Mysterious Sphere). Attaches as the `CastFromZone`/`CastCopyOfCard`
     // sub-ability, consumed as permission metadata. Like the temporary-attack
-    // recognizer above, it OWNS ITS DURATION (CR 611.3d: the rider payload
+    // recognizer above, it OWNS ITS DURATION (CR 611.2a: the rider payload
     // carries its stated duration, `PendingEntersModifications::duration`), so
     // it must dispatch BEFORE the clause shell peels a trailing duration off
     // the clause — otherwise the duration would be stripped from the rider and
@@ -55258,7 +55258,7 @@ fn parse_effect_chain_ir_body(
                                     // printed spell-quality condition; the gate is the
                                     // optional-effect-performed condition itself.
                                     cast_filter: None,
-                                    // CR 611.3d: the body's stated duration, if any.
+                                    // CR 611.2a: the body's stated duration, if any.
                                     duration: duration.map(Box::new),
                                 },
                             }),
