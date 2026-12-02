@@ -1152,21 +1152,6 @@ use engine::analysis::resource::ResourceAxis;
 use engine::game::engine::apply;
 use engine::game::scenario::GameRunner;
 use engine::types::actions::GameAction;
-use engine::types::game_state::PersistentAxisMaterialization;
-
-/// Everything P0's accept registered. The stash is the observable of the route from outside the
-/// engine crate: the batched route registers its items, a performed take registers nothing.
-fn registered(state: &GameState) -> &[PersistentAxisMaterialization] {
-    state
-        .pending_unbounded_materialization
-        .get(&P0)
-        .map_or(&[], Vec::as_slice)
-}
-
-/// Whether P0's take performed the period rather than standing on the batched mark.
-fn took_the_replay(state: &GameState) -> bool {
-    registered(state).is_empty()
-}
 
 /// The board driven by one real buyback+convoke recast to its CR 732.2a offer.
 pub(crate) fn offer_state(state: GameState) -> GameState {
@@ -1209,52 +1194,6 @@ fn library_sizes(state: &GameState) -> Vec<(PlayerId, usize)> {
         .iter()
         .map(|p| (p.id, p.library.len()))
         .collect()
-}
-
-/// **Adding the mill flips the accepted route to the concrete replay, on a board whose
-/// batched payload is NOT empty.** Written as ONE test so the arms are inseparable: the
-/// Altar arm alone is satisfiable by a blanket route change, the Altar-free arm alone by
-/// never wiring the mill conjunct at all.
-///
-/// ALTAR-FREE (the discriminator): the untouched combo board grows only Saprolings, so its
-/// accept keeps the O(1) batched mint. ALTAR: the same board plus one real Altar of the Brood
-/// publishes a `LibraryDelta` axis for which no batched item exists, and the accept switches
-/// to the replay — while STILL registering a token axis on the batched arm, which is what
-/// makes this the non-empty-`batched` population rather than the pure-mill one.
-///
-/// REVERT PROBE: delete the `unbatchable_deferred` disjunct at the `game::engine` route seam
-/// ⇒ the Altar arm falls back to the batched mint and reds; the Altar-free arm stays green.
-#[test]
-fn the_mill_flips_a_non_empty_batched_period_onto_the_replay() {
-    let mut altar_free = offer_state(load_realistic_dump());
-    declare_and_accept_all(&mut altar_free, 2);
-    assert!(
-        !took_the_replay(&altar_free),
-        "the Altar-free board's only growth is batchable, so its accept keeps the batched mint"
-    );
-    assert!(
-        registered(&altar_free)
-            .iter()
-            .any(|m| matches!(m, PersistentAxisMaterialization::Tokens(_))),
-        "reach-guard: the batched payload carries a token axis, so the Altar arm below \
-         differs from this one by the MILL and not by an empty payload"
-    );
-
-    let mut milling = offer_state(mill_base());
-    let before = library_sizes(&milling);
-    declare_and_accept_all(&mut milling, 2);
-    assert!(
-        took_the_replay(&milling),
-        "CR 732.2c: the accepted proposal promises a library decline no batched item can \
-         deliver, so the same period — token growth included — must route to the replay"
-    );
-    assert!(
-        library_sizes(&milling)
-            .iter()
-            .zip(&before)
-            .any(|((id, after), (_, before))| *id != P0 && after < before),
-        "reach-guard: the take milled an opponent"
-    );
 }
 
 /// **An accepted mill take MOVES cards and leaves no mark.** The first row in this module that
@@ -1344,11 +1283,6 @@ fn an_interposer_free_mill_collapse_declines_in_proportion_to_the_accepted_count
         let mut state = offer_state(pinned_mill_base());
         let before = library_sizes(&state);
         declare_and_accept_all(&mut state, n);
-        assert!(
-            took_the_replay(&state),
-            "reach-guard: the accepted period must take the REPLAY, or a decline of zero is \
-             the batched mint's silence rather than a delivered count"
-        );
         let after = library_sizes(&state);
         for (id, size) in &after {
             if *id != P0 {
@@ -1498,11 +1432,6 @@ fn collapse_with_interposer(
          abort below is the undetermined choice, not a replayed one"
     );
     declare_and_accept_all(&mut state, n);
-    assert!(
-        took_the_replay(&state),
-        "reach-guard: the accepted period took the REPLAY, so a short decline below is a \
-         truncation rather than the batched mint never milling at all"
-    );
     (state, interposer, before)
 }
 
@@ -1511,7 +1440,7 @@ fn truncated_by_interposer(n: u32, depth: usize) -> (GameState, ObjectId, Vec<(P
     collapse_with_interposer(n, depth, graft_narcomoeba)
 }
 
-/// The uniform CR 732.2a terminal-beat assertion every `LoopCollapse` collapse row shares: some
+/// The uniform CR 732.2a terminal-beat assertion the take rows share: some
 /// seat's production legal-action surface is non-empty at the beat the submit arm returned, that
 /// seat's FIRST candidate is accepted through `apply()`, and the game is at `Priority` afterwards.
 ///
@@ -1933,11 +1862,6 @@ fn the_interposers_window_reaches_the_milled_player_and_the_offer_re_arms() {
     // ── Negative arm: the identical driver, on a board with no interposer ──
     let mut clean = offer_state(pinned_mill_base());
     declare_and_accept_all(&mut clean, N);
-    assert!(
-        took_the_replay(&clean),
-        "reach-guard: the interposer-free accept takes the SAME replay route, so the arms differ \
-         only by the graft"
-    );
     let mut runner = GameRunner::from_state(clean);
     cast_one_sprout(&mut runner, "the interposer-free period");
     let end = step_to_decision(&mut runner, "the interposer-free period");

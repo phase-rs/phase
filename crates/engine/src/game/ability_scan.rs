@@ -7869,22 +7869,6 @@ pub(crate) fn trigger_condition_reads_sibling_mutable(condition: &TriggerConditi
         .is_read()
 }
 
-/// Axis 2 on a condition-gated static's `condition` (CR 604.1 / CR 613.1).
-pub(crate) fn static_condition_reads_sibling_mutable(condition: &StaticCondition) -> bool {
-    scan_static_condition(condition, ScanMode::Conservative)
-        .sibling
-        .is_read()
-}
-
-/// Axis 2 on a replacement effect's `condition` (CR 614.1).
-pub(crate) fn replacement_condition_reads_sibling_mutable(
-    condition: &ReplacementCondition,
-) -> bool {
-    scan_replacement_condition(condition, ScanMode::Conservative)
-        .sibling
-        .is_read()
-}
-
 /// Axis 1 on a replacement effect's `condition` (CR 614.1): the verdict varies by event, so
 /// it can't be settled once for a simultaneous batch (Divine Presence reads each proposal).
 ///
@@ -7935,13 +7919,6 @@ fn census_quantity_reads_event(quantity: &QuantityExpr) -> bool {
         } => typed_filter_axes(filter, ScanMode::Conservative).event,
         other => scan_quantity_expr(other, ScanMode::Conservative).event,
     }
-}
-
-/// Axis 2 on a transient `Duration::ForAsLongAs` condition (CR 604.1).
-pub(crate) fn duration_reads_sibling_mutable(duration: &Duration) -> bool {
-    scan_duration(duration, ScanMode::Conservative)
-        .sibling
-        .is_read()
 }
 
 /// Axis 2 on any cost surface: EXHAUSTIVE `AbilityCost` match,
@@ -9037,26 +9014,6 @@ pub(crate) fn delayed_trigger_sibling_reads(
         .sibling
 }
 
-/// CR 603.7 + CR 732.2a: does a stored delayed trigger's firing condition or body read the
-/// growing class?
-pub(crate) fn delayed_trigger_reads_growing_class_for_loop(
-    trigger: &crate::types::game_state::DelayedTrigger,
-) -> bool {
-    let crate::types::game_state::DelayedTrigger {
-        condition,
-        ability,
-        // A player, an object id, a flag, and an install identity.
-        controller: _,
-        source_id: _,
-        one_shot: _,
-        provenance: _,
-        kind: _,
-    } = trigger;
-    scan_delayed_trigger_condition(condition, ScanMode::LoopFirewall)
-        .or(resolved_ability_axes(ability, ScanMode::LoopFirewall))
-        .reads_growing_class()
-}
-
 // CR 732.2a: the history each live definition reads, for the history cover. Every entry point
 // scans in `LoopFirewall` mode over a destructure with no `..`, so an unscanned field is a
 // compile error.
@@ -9613,25 +9570,6 @@ pub(crate) fn transient_effect_history(
 /// [`Axes::reads_growing_class`].
 pub(crate) fn ability_definition_reads_growing_class_for_loop(def: &AbilityDefinition) -> bool {
     ability_definition_axes(def, ScanMode::LoopFirewall).reads_growing_class()
-}
-
-/// CR 613.1 + CR 732.2a: does a live continuous modification READ a mutable board
-/// aggregate (axis-2 `sibling`)? Consumed by
-/// `analysis::resource::fire_time_conditions_read_growing_class`'s live
-/// continuous-modification descent.
-pub(crate) fn continuous_modification_reads_sibling_mutable(m: &ContinuousModification) -> bool {
-    scan_continuous_modification(m, ScanMode::LoopFirewall)
-        .sibling
-        .is_read()
-}
-
-/// CR 106.1 / CR 119 / CR 122.1 + CR 732.2a: does a live continuous modification
-/// READ a projected player resource (axis-3 `projected`)? Load-bearing: the
-/// projected-resource firewall has NO modification scan, so that descent is
-/// the sole guard against a projected-reading modification (a
-/// `SetDynamicPower{Ref(LifeTotal)}` anthem).
-pub(crate) fn continuous_modification_reads_projected_resource(m: &ContinuousModification) -> bool {
-    scan_continuous_modification(m, ScanMode::LoopFirewall).projected
 }
 
 /// CR 732.2a: the census discipline for `scan_effect`'s effect-TARGET filter reads.
@@ -13609,33 +13547,11 @@ mod tests {
         }
 
         assert!(
-            replacement_condition_reads_sibling_mutable(&dragonskull),
-            "the accessor block (3) actually consults must carry the census verdict, not only \
-             the private walk"
-        );
-        assert!(
             !replacement_condition_reads_projected_resource(&dragonskull),
             "the projected accessor must stay false — a board census is not a player-resource \
              read"
         );
 
-        // Each axis owes a fixture that moves it, and the sibling axis one that leaves it
-        // false; without them these conjuncts are satisfied by a scanner that answers the
-        // same way for every condition.
-        assert!(
-            replacement_condition_reads_sibling_mutable(
-                &ReplacementCondition::UnlessControlsMatching {
-                    filter: TargetFilter::Typed(TypedFilter::creature())
-                }
-            ),
-            "positive control: the cluster sibling that delegates its census reports the \
-             sibling axis"
-        );
-        assert!(
-            !replacement_condition_reads_sibling_mutable(&ReplacementCondition::UnlessYourTurn),
-            "negative control: a turn-order condition censuses nothing, so this accessor can \
-             still answer false"
-        );
         assert!(
             replacement_condition_reads_projected_resource(
                 &ReplacementCondition::UnlessPlayerLifeAtMost { amount: 5 }
@@ -13655,11 +13571,6 @@ mod tests {
              and not a dead axis"
         );
 
-        assert!(
-            replacement_condition_reads_sibling_mutable(&subtype(&[])),
-            "an empty subtype list makes the census ANSWER vacuously false while the walk still \
-             happens, so relaxing the axis by inspecting the payload is wrong"
-        );
         let leq = scan_replacement_condition(
             &ReplacementCondition::UnlessControlsOtherLeq {
                 count: 2,
@@ -13672,14 +13583,6 @@ mod tests {
             leq.sibling.is_read() && leq.projected && leq.event,
             "untouched cluster sibling: a red here says the edit reached this arm too, i.e. the \
              whole `UnlessControls*` cluster was retuned rather than the one arm this row pins"
-        );
-        assert!(
-            replacement_condition_reads_sibling_mutable(&ReplacementCondition::And {
-                conditions: vec![dragonskull, ReplacementCondition::UnlessYourTurn],
-            }),
-            "the And recursion ors the axes, so a compound inherits the subtype arm's census \
-             verdict; paired with the UnlessYourTurn negative control above, the true here is \
-             attributable to that arm"
         );
     }
 
@@ -16023,90 +15926,6 @@ mod tests {
             (true, true, true),
             "CR 732.2a: the real body is an entry replacement the scan cannot classify, \
              so it fails closed even under the loop firewall"
-        );
-    }
-
-    /// The arm is reached through the SECOND carrier — a granted trigger whose `execute`
-    /// carries the delayed node — and a PROJECTED-ONLY verdict survives to the entry point
-    /// that can see it.
-    ///
-    /// The two continuous-modification entry points read ONE axis each and the disjunction
-    /// is their caller's, so a `{sibling: false, projected: true}` verdict is invisible to
-    /// one of them by construction. The condition is the inert `AtNextPhase`, which makes
-    /// the whole verdict the body leg's.
-    ///
-    /// REVERT-PROBE: restore `Effect::CreateDelayedTrigger { .. } => Axes::CONSERVATIVE` ⇒
-    /// the `sibling == false` assertion **FAILS**, because the blanket sets all three axes;
-    /// delete `acc = acc.or(ability_definition_axes(effect, mode))` (drop the body leg) ⇒
-    /// the `projected == true` assertion **FAILS**.
-    #[test]
-    fn grant_trigger_carrying_a_delayed_body_is_descended_per_axis() {
-        use crate::types::phase::Phase;
-
-        let projected_half = PtValue::Quantity(QuantityExpr::Ref {
-            qty: QuantityRef::LifeTotal {
-                player: PlayerScope::Controller,
-            },
-        });
-        let projected_body = AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::Pump {
-                power: projected_half.clone(),
-                toughness: projected_half,
-                target: TargetFilter::SelfRef,
-            },
-        );
-
-        // AXIS ISOLATION, as a reach-guard: if the body stops being projected-ONLY the split
-        // this row is about stops being under test.
-        let body_axes = ability_definition_axes(&projected_body, ScanMode::LoopFirewall);
-        assert_eq!(
-            (
-                body_axes.event,
-                body_axes.sibling.is_read(),
-                body_axes.projected
-            ),
-            (false, false, true),
-            "AXIS ISOLATION: the delayed body must be projected-ONLY. The `sibling: false` \
-             half is what makes it invisible to a `.sibling.is_read()`-only consult"
-        );
-
-        let carrier = |body: AbilityDefinition| {
-            grant_trigger(TriggerDefinition {
-                execute: Some(Box::new(AbilityDefinition::new(
-                    AbilityKind::Spell,
-                    delayed_node(
-                        DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-                        body,
-                    ),
-                ))),
-                ..bello_granted_trigger()
-            })
-        };
-
-        let m = carrier(projected_body);
-        assert!(
-            !continuous_modification_reads_sibling_mutable(&m),
-            "CR 732.2a: the delayed body reads a projected player resource and no board \
-             aggregate, so the `.sibling.is_read()` entry point must report the relief this descent \
-             delivers on the granted-trigger carrier"
-        );
-        assert!(
-            continuous_modification_reads_projected_resource(&m),
-            "CR 608.2h + CR 732.2a: the veto is still reachable, through the OTHER \
-             single-axis entry point. Without this half, the assertion above would be \
-             satisfied by an arm that classified everything inert"
-        );
-
-        // NON-DEGENERACY CONTROL: the same carrier with a read-free delayed body must relieve
-        // BOTH entry points, so the `projected` verdict above is the body's and not the
-        // carrier's or the trigger's.
-        let inert = carrier(inert_delayed_body());
-        assert!(
-            !continuous_modification_reads_sibling_mutable(&inert)
-                && !continuous_modification_reads_projected_resource(&inert),
-            "control: with a read-free delayed body the identical carrier reads neither \
-             axis, so the `projected` reading above is attributable to the body"
         );
     }
 

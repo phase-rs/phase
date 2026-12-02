@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
-import type { LoopCollapseAxis, WaitingFor } from "../../../adapter/types";
+import type { WaitingFor } from "../../../adapter/types";
 import {
   buildGameState,
   buildPayAmountChoiceWaitingFor,
@@ -10,90 +10,22 @@ import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { PayAmountChoiceUI } from "../PayAmountChoiceUI.tsx";
 
-// CR 732.2a: the LoopCollapse prompt must name the axis the loop collapses. The
-// counter/life labels are iteration-framed (×N), never a raw token count.
-function loopCollapseWaitingFor(axis: LoopCollapseAxis, min = 0): WaitingFor {
+function countersWaitingFor(): WaitingFor {
   return buildPayAmountChoiceWaitingFor({
     data: {
       player: 0,
-      resource: { type: "LoopCollapse", data: { axis } },
-      // The box initializes `raw` to `String(min)`, so `min` pins the rendered count.
-      min,
+      resource: { type: "Counters" },
+      min: 0,
       max: 1000,
       source_id: 0,
     },
   });
 }
 
-// player 0 == local PLAYER_ID, and turn_decision_controller/active_player are the
-// local seat, so `useCanActForWaitingState` returns true and the prompt renders
-// (else it renders null and every text query passes VACUOUSLY).
-function renderWithAxis(axis: LoopCollapseAxis, min = 0) {
-  const waitingFor = loopCollapseWaitingFor(axis, min);
-  setGameStoreForTest({
-    gameState: buildGameState({
-      waiting_for: waitingFor,
-      active_player: 0,
-      turn_decision_controller: 0,
-    }),
-    waitingFor,
-  });
-  return render(<PayAmountChoiceUI />);
-}
-
-describe("PayAmountChoiceUI — LoopCollapse axis label", () => {
-  beforeEach(() => {
-    useGameStore.getState().reset();
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
-
-  it("labels a Counters loop with iteration framing, never a raw token count", () => {
-    renderWithAxis("Counters");
-    // Positive reach-guard: the prompt actually rendered (canAct true) — the commit
-    // button is iteration-framed ("Add counters N×"), not a raw resource count.
-    expect(
-      screen.getByRole("button", { name: /add counters/i }),
-    ).toBeInTheDocument();
-    // Negative (the pre-fix bug): a counter loop must NOT say "tokens".
-    expect(screen.queryByText(/tokens/i)).not.toBeInTheDocument();
-  });
-
-  it("labels a Tokens loop with token framing", () => {
-    renderWithAxis("Tokens");
-    expect(
-      screen.getByRole("button", { name: /create .* tokens/i }),
-    ).toBeInTheDocument();
-  });
-
-  // LOW-5 (i18next plural): the Tokens label must agree in number with the count. The old
-  // hardcoded "Create {{value}} tokens" rendered "Create 1 tokens" at value=1; the `_one`/`_other`
-  // keys keyed on `count` fix the singular.
-  it("renders the SINGULAR token label at value=1", () => {
-    renderWithAxis("Tokens", 1);
-    // Revert-flip: restore the hardcoded plural key ⇒ "Create 1 tokens" ⇒ this /token$/ fails.
-    expect(
-      screen.getByRole("button", { name: /create 1 token$/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /create 1 tokens/i }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("renders the PLURAL token label at value=2 (matched-pair reach-guard)", () => {
-    renderWithAxis("Tokens", 2);
-    expect(
-      screen.getByRole("button", { name: /create 2 tokens$/i }),
-    ).toBeInTheDocument();
-  });
-});
-
 const BOX = "Choose amount to pay";
 
 /**
- * Seed exactly as `renderWithAxis` does — player 0 == the local seat, with
+ * Seed player 0 == the local seat, with
  * `active_player`/`turn_decision_controller` on that seat — so
  * `useCanActForWaitingState` is true and no query below passes VACUOUSLY.
  */
@@ -148,14 +80,14 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   });
 
   it("T1/reach: a valid entry enables commit and dispatches exactly what was typed", () => {
-    const { dispatch } = renderPrompt(loopCollapseWaitingFor("Tokens"));
+    const { dispatch } = renderPrompt(countersWaitingFor());
 
     // Positive control for every negative below: the harness reaches a rendered,
     // enabled, dispatch-firing control.
     expect(screen.getByLabelText(BOX)).toBeInTheDocument();
     type("377");
 
-    const commit = screen.getByRole("button", { name: /create 377 tokens/i });
+    const commit = screen.getByRole("button", { name: /pay 377 counters/i });
     expect(commit).not.toBeDisabled();
     fireEvent.click(commit);
     expect(dispatch).toHaveBeenCalledWith({
@@ -165,12 +97,12 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   });
 
   it("T2/above-max: an entry over the engine max cannot be committed", () => {
-    const { dispatch } = renderPrompt(loopCollapseWaitingFor("Tokens"));
+    const { dispatch } = renderPrompt(countersWaitingFor());
     type("1001");
 
     expect(screen.getByLabelText(BOX)).toHaveValue("1001");
-    // Name pinned to the neutral verb: "Create 0 tokens" here would state an amount the player
-    // never typed, and `/create/i` would match it.
+    // Name pinned to the neutral verb: "Pay 0 counters" here would state an amount the player
+    // never typed, and `/pay/i` would match it.
     expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
     // DOMINATED by the assertion above — labelled, per this file's convention, so it is not
     // mistaken for a probe of `handleCommit`'s null-guard. MEASURED: deleting
@@ -212,7 +144,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   it.each(["", " 7 ", "1.5", "1e3", "+2", "0x10"])(
     "T4/non-numeric: %j never reaches the engine",
     (raw) => {
-      const { dispatch } = renderPrompt(loopCollapseWaitingFor("Tokens"));
+      const { dispatch } = renderPrompt(countersWaitingFor());
       type(raw);
 
       expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
@@ -222,7 +154,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   );
 
   it("T5/cleared: clearing a valid entry cannot submit the 0 the player never typed", () => {
-    const { dispatch } = renderPrompt(loopCollapseWaitingFor("Tokens"));
+    const { dispatch } = renderPrompt(countersWaitingFor());
     type("377");
     type("");
 
@@ -267,15 +199,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     expect(screen.getByLabelText(BOX)).toHaveValue("0");
   });
 
-  // The seat axis, which `source_id` alone does NOT cover. The reachable case is the LoopCollapse
-  // arm in `game/turns.rs` — the same prompt `loopCollapseWaitingFor` models here — which mints one
-  // prompt per controller in APNAP order with `min: 0`, `accumulated: 0`, `source_id: ObjectId(0)`
-  // and `pending_mana_ability: None` written as LITERALS. Only `max` and the collapse axis derive
-  // from state, so two controllers with equal counts on the same axis differ in `player` alone.
-  // (An earlier version cited an equal-life case on `effects/pay.rs` instead. That test does show
-  // consecutive prompts with a constant source and `player` 0 then 1 — but `max` and `accumulated`
-  // move there too, so `[min, max]` alone would already have fired and it proves nothing about
-  // `source_id` being insufficient. Same correction as in the component.)
+  // The seat axis, which `source_id` alone does NOT cover.
   it("T11/successor-seat: a same-source prompt for a DIFFERENT seat resets the entry", () => {
     const promptFor = (player: number) =>
       buildPayAmountChoiceWaitingFor({
@@ -320,7 +244,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   });
 
   it("T6a/enter-valid: Enter submits a valid entry", () => {
-    const { dispatch } = renderPrompt(loopCollapseWaitingFor("Tokens"));
+    const { dispatch } = renderPrompt(countersWaitingFor());
     type("42");
     fireEvent.keyDown(screen.getByLabelText(BOX), { key: "Enter" });
 
@@ -331,7 +255,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   });
 
   it("T6b/enter-invalid: Enter does NOT coerce an out-of-range entry", () => {
-    const { dispatch } = renderPrompt(loopCollapseWaitingFor("Tokens"));
+    const { dispatch } = renderPrompt(countersWaitingFor());
     type("1001");
     fireEvent.keyDown(screen.getByLabelText(BOX), { key: "Enter" });
 
@@ -339,13 +263,13 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
   });
 
   it("T7/engine-bound: the window comes from the engine, not a client constant", () => {
-    // Hostile multi-authority fixture: max=7, not the LoopCollapse 1000. Runnable proof
+    // Hostile multi-authority fixture: max=7, not the 1000 the other rows use. Runnable proof
     // that no client-side ceiling exists.
     const { dispatch } = renderPrompt(
       buildPayAmountChoiceWaitingFor({
         data: {
           player: 0,
-          resource: { type: "LoopCollapse", data: { axis: "Tokens" } },
+          resource: { type: "Counters" },
           min: 0,
           max: 7,
           source_id: 0,
@@ -357,7 +281,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
 
     type("7");
-    const commit = screen.getByRole("button", { name: /create 7 tokens/i });
+    const commit = screen.getByRole("button", { name: /pay 7 counters/i });
     expect(commit).not.toBeDisabled();
     fireEvent.click(commit);
     expect(dispatch).toHaveBeenCalledWith({
@@ -373,7 +297,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
       buildPayAmountChoiceWaitingFor({
         data: {
           player: 1,
-          resource: { type: "LoopCollapse", data: { axis: "Tokens" } },
+          resource: { type: "Counters" },
           min: 0,
           max: 1000,
           source_id: 0,
@@ -385,16 +309,16 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     // PINNED POSITIVE, same test: the emptiness above is satisfiable by a constant
     // `return null`, so the identical prompt on the LOCAL seat must render the box.
     cleanup();
-    renderPrompt(loopCollapseWaitingFor("Tokens"));
+    renderPrompt(countersWaitingFor());
     expect(screen.getByLabelText(BOX)).toBeInTheDocument();
   });
 
   it("T9/zero: 0 is a legal amount and commits (the truthiness-bug class)", () => {
-    const { dispatch } = renderPrompt(loopCollapseWaitingFor("Tokens"));
+    const { dispatch } = renderPrompt(countersWaitingFor());
 
     // `raw` is "0" at mount (min = 0), so this asserts the mounted state directly.
     expect(screen.getByLabelText(BOX)).toHaveValue("0");
-    const commit = screen.getByRole("button", { name: /create 0 tokens/i });
+    const commit = screen.getByRole("button", { name: /pay 0 counters/i });
     expect(commit).not.toBeDisabled();
     fireEvent.click(commit);
     expect(dispatch).toHaveBeenCalledWith({

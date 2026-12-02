@@ -3989,7 +3989,7 @@ fn t3_the_published_token_rate_is_delivered_by_the_accepted_drive() {
         .expect("a bounded offer publishes its per-period signature");
     let schema = schema.clone();
 
-    let token_rate = per_cycle.delta.tokens_created;
+    let token_rate = per_cycle.delta.tokens_created_by_any_controller();
     assert!(
         token_rate > 0,
         "the published per-cycle token rate must be strictly positive — a ZERO rate FAILS this \
@@ -6539,7 +6539,7 @@ fn the_published_offer_the_authored_edit_and_the_committed_drive_are_one_chain()
 
     // ── (b) THE RATES, asserted BEFORE anything multiplies by them, so no product below can
     //    meet its clause as `0 == 0 * n`.
-    let token_rate = per_cycle.delta.tokens_created;
+    let token_rate = per_cycle.delta.tokens_created_by_any_controller();
     assert!(
         token_rate > 0,
         "ANTI-VACUITY: a ZERO published token rate FAILS this row rather than satisfying it. \

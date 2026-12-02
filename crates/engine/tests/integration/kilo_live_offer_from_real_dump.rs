@@ -427,12 +427,10 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
         "the accepted ∞-charge loop delivers EXACTLY baseline+N charge counters at the take"
     );
 
-    // (3) Nothing is left for the step end: no stash, no ∞ counter target, and the pill renders
-    // the real count.
+    // (3) No ∞ counter target, and the pill renders the real count.
     assert!(
-        !state.pending_unbounded_materialization.contains_key(&P0)
-            && !state.unbounded_counter_targets.contains_key(&P0),
-        "the performed take leaves no ∞ counter target or stash for P0"
+        !state.unbounded_counter_targets.contains_key(&P0),
+        "the performed take leaves no ∞ counter target for P0"
     );
     assert_eq!(
         derive_views(&state, None).counter_display.get(&PENTAD),

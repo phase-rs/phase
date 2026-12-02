@@ -33,7 +33,7 @@ use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIn
 use crate::types::match_config::MatchType;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::{ProposedEvent, TokenAttackRequest};
+use crate::types::proposed_event::ProposedEvent;
 #[cfg(debug_assertions)]
 use crate::types::resolution::debug_assert_runtime_resolution_invariants;
 use crate::types::resolution::ResolutionFrame;
@@ -3839,9 +3839,23 @@ fn build_cert(
         Some(milled) => delta.without_certified_departure(milled),
         None => delta.clone(),
     };
+    let mut unbounded = delta.unbounded_axes_for(winner);
+    let mut rising = delta.rising_unbounded_axes_for(winner);
+    // CR 601.2i: a period in which `winner` casts a spell reports its casts, read from the pair
+    // since a frame pair leaves the event-fed `casts_this_step` axis at 0.
+    let casts = |frame: &GameState| {
+        frame
+            .spells_cast_this_turn_by_player
+            .get(&winner)
+            .map_or(0, im::Vector::len)
+    };
+    if casts(state) > casts(prior) {
+        unbounded.push(crate::analysis::resource::ResourceAxis::Casts);
+        rising.push(crate::analysis::resource::ResourceAxis::Casts);
+    }
     crate::analysis::loop_check::LoopCertificate {
-        unbounded: delta.unbounded_axes_for(winner),
-        rising: delta.rising_unbounded_axes_for(winner),
+        unbounded,
+        rising,
         win_kind: Some(crate::analysis::loop_check::classify_win_kind(
             winner,
             &win_kind_delta,
@@ -5961,11 +5975,7 @@ pub(super) fn living_priority_seat(state: &GameState) -> PlayerId {
 /// is exactly the case a materialization that eliminated the shortener produces.
 ///
 /// Both blocks that can arrive at a NAMED place call this, so the two cannot answer the rule
-/// differently. A `Fixed` count reaches a third ending-point block, the elision's tail in
-/// `materialize_object_growth_shortcut`, which inlines the trace clear and `living_priority_seat`
-/// instead of calling this. That tail is reached only under
-/// `n != 0 && proposal.shortened_by.is_none()`, where this function returns `living_priority_seat`
-/// anyway, so the inline answer and this one cannot disagree.
+/// differently.
 fn shortcut_ending_point_seat(
     state: &GameState,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
@@ -5981,9 +5991,7 @@ fn shortcut_ending_point_seat(
 /// CR 732.2a: close a `Fixed` materialization at its ending point — "a place where a player has
 /// priority, though it need not be the player proposing the shortcut". Every materialization that
 /// can reach a place a responder named ends here, so the window clear and the seat rule cannot
-/// drift apart between them. The elision's tail in `materialize_object_growth_shortcut` is a
-/// co-equal ending-point block that does not call this: it is reached only where no place was
-/// named, and it inlines the trace clear and `living_priority_seat`.
+/// drift apart between them.
 ///
 /// The trace clear is load-bearing rather than a backstop: without it this same `apply()` re-emits
 /// an offer for the loop it just took, and a later beat is where a genuine re-detection belongs.
@@ -6367,193 +6375,6 @@ pub(crate) fn repetition_verdict(
     }
 }
 
-/// Which drive takes an accepted proposal (CR 732.2c).
-enum TakeRoute {
-    /// The confirmed period, performed now.
-    Replay,
-    /// CR 732.1b: the ∞ mark, whose count its controller names when the step ends.
-    Mark(Box<PeriodGrowth>),
-}
-
-/// CR 732.2c: the one route decision for an accepted proposal. The mark stands only where it
-/// reaches what the replay would: a zero or shortened count is performed as agreed (CR 732.2b),
-/// a period standing on the stack cannot be performed from the step-end collapse's empty stack,
-/// the mark would refill restricted mana without its restriction (CR 106.6), it batches none of
-/// the damage a period marks (CR 120.3e), its mint makes bare tapped copies under the proposer,
-/// without a keyword, delayed trigger, other controller or certified departure the cover admitted
-/// as growth, its batched collapse must not miss what the board observes, and a signed proposal's
-/// departures are seen only as its repetitions cross them (CR 704.3).
-fn take_route(
-    state: &GameState,
-    proposal: &crate::analysis::loop_check::ShortcutProposal,
-    n: u32,
-) -> TakeRoute {
-    // CR 732.2c: a net-decreasing resource bounds the counting replay and is performed here.
-    // Refunded payments can instead leave the reserve unchanged while advancing its paid
-    // journal, so an unbounded certificate still needs the observed-cost check below.
-    if n == 0
-        || proposal.shortened_by.is_some()
-        || !state.stack.is_empty()
-        || proposal.period.growth() == crate::analysis::resource::CoveredGrowth::PerformedOnly
-        || proposal.per_cycle.is_some()
-    {
-        return TakeRoute::Replay;
-    }
-    // Every accept-time derivation below reads this one driven cycle.
-    let frames = drive_one_period_frames(state, &proposal.period, proposal.proposer);
-    if adds_restricted_mana(frames.as_ref(), proposal.proposer) || marks_damage(frames.as_ref()) {
-        return TakeRoute::Replay;
-    }
-    // CR 601.2f + CR 107.14 + CR 732.2c: the mark materializes token/counter/life growth but
-    // advances no per-turn journal, so a period that MOVES a journal a live cost modifier
-    // prices on (Blaster Hulk's `EnergyPaidOrLostThisTurn`) would leave a later cast reading a
-    // cost the period already paid for. Perform the period instead. The authority is the same
-    // period-tied one the recurrence gate uses, so a journal NO live modifier reads stays free
-    // to mark — a drain loop's `life_gained_this_turn` is not a cost input on most boards.
-    if frames.as_ref().is_some_and(|(before, after)| {
-        crate::analysis::resource::cost_modifier_reads_changed_projected_resource(before, after)
-    }) {
-        return TakeRoute::Replay;
-    }
-    // CR 111.1 + CR 732.2c: the mark mints one class of token, so a period that mints several is
-    // performed, or the classes past the first would never be delivered.
-    if frames.as_ref().is_some_and(|(before, after)| {
-        derived_fodder_classes(before, after).is_some_and(|classes| classes.len() > 1)
-    }) {
-        return TakeRoute::Replay;
-    }
-    let growth = PeriodGrowth::derive(frames.as_ref(), proposal.proposer);
-    if growth.collapse_is_replay(state, proposal) {
-        TakeRoute::Replay
-    } else {
-        TakeRoute::Mark(Box::new(growth))
-    }
-}
-
-/// CR 732.2a: one accepted period's growth, derived at accept from one driven cycle: the fodder
-/// its ∞ pile is drawn from, and the batched N×δ items a marked take's CR 500.5 collapse applies.
-struct PeriodGrowth {
-    fodder: Option<PeriodFodder>,
-    batched: Vec<crate::types::game_state::PersistentAxisMaterialization>,
-}
-
-impl PeriodGrowth {
-    fn derive(frames: Option<&(GameState, GameState)>, controller: PlayerId) -> Self {
-        use crate::types::game_state::{PersistentAxisMaterialization, TokenGrowth};
-        let Some((before, after)) = frames else {
-            return Self {
-                fodder: None,
-                batched: Vec::new(),
-            };
-        };
-        let fodder = current_period_fodder(before, after, controller);
-        let mut batched = Vec::new();
-        if let Some(fodder) = &fodder {
-            // CR 707.2: the profile is captured at accept, since the board is not frozen until
-            // the step ends.
-            batched.push(PersistentAxisMaterialization::Tokens(Box::new(
-                TokenGrowth {
-                    profile: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
-                        &fodder.class,
-                    )),
-                    per_cycle_delta: fodder.per_cycle_count,
-                },
-            )));
-        }
-        let growths = current_period_counter_growth(before, after);
-        if !growths.is_empty() {
-            batched.push(PersistentAxisMaterialization::Counters(growths));
-        }
-        batched.extend(current_period_life_growth(before, after).into_iter().map(
-            |(player, per_cycle_delta)| PersistentAxisMaterialization::Life {
-                player,
-                per_cycle_delta,
-            },
-        ));
-        Self { fodder, batched }
-    }
-
-    /// CR 732.2c: whether the batched collapse would land a state other than performing the
-    /// period does, so the take performs it instead. Read off the items it would register.
-    fn collapse_is_replay(
-        &self,
-        state: &GameState,
-        proposal: &crate::analysis::loop_check::ShortcutProposal,
-    ) -> bool {
-        use crate::analysis::resource as res;
-        use crate::types::game_state::PersistentAxisMaterialization as Item;
-        let token_profile = self.batched.iter().find_map(|item| match item {
-            Item::Tokens(growth) => Some(growth),
-            Item::Counters(_) | Item::Life { .. } => None,
-        });
-        let counters = self
-            .batched
-            .iter()
-            .any(|item| matches!(item, Item::Counters(_)));
-        let life = self
-            .batched
-            .iter()
-            .any(|item| matches!(item, Item::Life { .. }));
-        // An axis this collapse would end with no batched item for it is delivered only by
-        // performing the period.
-        let unbatchable_deferred = proposal.unbounded.iter().any(|axis| {
-            axis.unbounded_mark_kind() == res::UnboundedMarkKind::DeferredAccrual
-                && crate::types::game_state::LoopCollapseAxis::from_resource_axis(*axis).is_none()
-        });
-        // CR 122.1 / CR 119.3: a lump counter or life application fires an observer once, not
-        // once per cycle.
-        let counter_observed = counters && res::counter_growth_is_observed(state);
-        let life_observed = life && res::life_growth_is_observed(state);
-        // CR 603.6a: the minted tokens' entries would re-earn the batched life.
-        let life_etb_sourced =
-            life && token_profile.is_some() && res::board_has_functioning_etb_trigger(state);
-        // CR 601.2i: the batched collapse casts nothing, so no cast trigger re-fires.
-        let cast_sourced = res::board_has_functioning_cast_trigger(state);
-        // CR 614.1a: a per-cycle count above one may already carry a replacement's factor, which
-        // the batched mint would apply again.
-        let token_growth_needs_replay = token_profile
-            .is_some_and(|growth| growth.per_cycle_delta > 1)
-            && res::token_growth_is_observed(state);
-        unbatchable_deferred
-            || (!self.batched.is_empty()
-                && (counter_observed
-                    || life_observed
-                    || life_etb_sourced
-                    || cast_sourced
-                    || token_growth_needs_replay))
-    }
-}
-
-/// CR 106.6: whether one driven cycle leaves its controller more mana carrying a spending
-/// restriction than it found.
-fn adds_restricted_mana(frames: Option<&(GameState, GameState)>, controller: PlayerId) -> bool {
-    let restricted = |state: &GameState| {
-        state
-            .players
-            .iter()
-            .find(|player| player.id == controller)
-            .map_or(0, |player| {
-                player
-                    .mana_pool
-                    .units()
-                    .filter(|unit| !unit.restrictions.is_empty())
-                    .count()
-            })
-    };
-    frames.is_some_and(|(before, after)| restricted(after) > restricted(before))
-}
-
-/// CR 120.3e + CR 120.6: whether one driven cycle leaves more damage marked on a battlefield
-/// permanent, whoever controls it, than it found there.
-fn marks_damage(frames: Option<&(GameState, GameState)>) -> bool {
-    frames.is_some_and(|(before, after)| {
-        after.battlefield.iter().any(|id| {
-            let marked = |state: &GameState| state.objects.get(id).map_or(0, |o| o.damage_marked);
-            marked(after) > marked(before)
-        })
-    })
-}
-
 /// PR-7 Phase 4b: CR 732.2a finite materialization of a confirmed `Fixed(N)` loop
 /// shortcut. Drives `n` whole cycles of the constant-depth (or ω-covering) loop,
 /// committing atomically per cycle. If a cycle crosses lethal, the win arrives
@@ -6573,83 +6394,25 @@ fn materialize_fixed_shortcut(
     proposal: &crate::analysis::loop_check::ShortcutProposal,
     n: u32,
 ) -> Result<(), EngineError> {
-    // CR 732.2c: on the mark route, record the count the shortcut was ACCEPTED at. "Once the last player has
-    // either accepted or shortened the shortcut proposal, the shortcut is taken" — its ending
-    // point is fixed at N, so the CR 500.5 boundary collapse prompt may only offer `0..=N`.
-    // Re-asking with a wider range would let the controller take a longer sequence than the
-    // one the table agreed to.
-    //
-    // STASH-GATED, and it must stay that way. A bound with no deferred materialization to
-    // bound is unclearable — all three clears (`take_pending_materialization`,
-    // `clear_collapsed_materializations`, `clear_unbounded_loop`) are keyed on the stash, and
-    // the field is `#[serde(default)]`-persistent — so it would outlive its accept and
-    // silently cap the NEXT accept's agreed count forever (a mana accept at `Fixed(1)`
-    // capping a later, unanimously agreed `Fixed(500)` object-growth collapse at 1). Only the
-    // object-growth route below registers anything, and even it registers CONDITIONALLY: a
-    // mana engine grows no token/counter/life axis and registers nothing at all. So the gate
-    // is a measured STASH-GREW check taken ACROSS the call — testing before it would be
-    // unconditionally false, since that call is what registers. Length-delta rather than
-    // `contains_key`, so a non-registering accept cannot `min`-shrink a bound that an
-    // earlier, larger, genuinely-registering accept owns.
-    //
-    // MINIMUM, not overwrite: `register_pending_materialization` APPENDS, so a controller who
-    // accepts twice before the CR 500.5 boundary owns ONE stash holding both accepts' items,
-    // and the boundary applies ONE submitted amount to every item in it. Overwriting the bound
-    // would let a later `Fixed(1000)` accept re-scale an earlier `Fixed(1)` accept's items
-    // 1000×, materializing growth the table never agreed to. The minimum is the only bound
-    // that no accept in the stash can exceed. Conservative on purpose: the later accept is
-    // UNDER-delivered (its agreed 1000 caps at the earlier 1) rather than the earlier one
-    // being over-delivered — divergence from the table's agreement in the safe direction.
-    //
-    // The exact fix is a per-accept bound, deferred for its WIRE-COMPATIBILITY COST — not
-    // because it is unrepresentable. A bound carried ON each item, or the accept-grouped
-    // `Vec<MaterializationBatch { n, items }>` this is tracked as, survives the boundary's
-    // pause-safety `sort_by_key` fine: the sort moves each payload along with its key. What
-    // it costs is a shape change to `pending_unbounded_materialization`, a SAVED-GAME field,
-    // plus the `cr733/authority_matrix` census fixture that pins its composition. (Only a
-    // PARALLEL per-item bound VECTOR would be positionally unsyncable across that sort; that
-    // is the shape being rejected here, not per-accept binding as such.)
-    match take_route(state, proposal, n) {
-        TakeRoute::Replay => {
-            let derivation = shortcut_consumption_bound(state, proposal, n);
-            let delivered = drive_persistent_axis_collapse(
-                state,
-                &proposal.period,
-                proposal.proposer,
-                proposal.template.as_ref(),
-                n,
-                derivation.predicted(),
-                &mut result.events,
-            )?;
-            // CR 104.2a: a predicted crossing that ended the game ends the take with it.
-            if state.game_end.is_some() {
-                result.waiting_for = state.waiting_for.clone();
-                return Ok(());
-            }
-            end_shortcut_at_priority(state, result, proposal, delivered == n);
-            Ok(())
-        }
-        TakeRoute::Mark(growth) => {
-            let stashed_before = state
-                .pending_unbounded_materialization
-                .get(&proposal.proposer)
-                .map_or(0, Vec::len);
-            materialize_object_growth_shortcut(state, result, proposal, *growth);
-            if state
-                .pending_unbounded_materialization
-                .get(&proposal.proposer)
-                .map_or(0, Vec::len)
-                > stashed_before
-            {
-                state
-                    .pending_materialization_count
-                    .entry(proposal.proposer)
-                    .and_modify(|bound| *bound = (*bound).min(n))
-                    .or_insert(n);
-            }
-            Ok(())
-        }
+    // CR 732.2c: "Once the last player has either accepted or shortened the shortcut proposal,
+    // the shortcut is taken" — the accepted count is performed here.
+    let derivation = shortcut_consumption_bound(state, proposal, n);
+    let delivered = drive_persistent_axis_collapse(
+        state,
+        &proposal.period,
+        proposal.proposer,
+        proposal.template.as_ref(),
+        n,
+        derivation.predicted(),
+        &mut result.events,
+    )?;
+    // CR 104.2a: a predicted crossing that ended the game ends the take with it.
+    if state.game_end.is_some() {
+        result.waiting_for = state.waiting_for.clone();
+        return Ok(());
     }
+    end_shortcut_at_priority(state, result, proposal, delivered == n);
+    Ok(())
 }
 
 /// CR 602.2 + CR 605.3b: the ACCEPTANCE authority for a non-mana activation,
@@ -6958,8 +6721,7 @@ pub(crate) fn clear_frame_bookkeeping(s: &mut GameState) {
 }
 
 /// CR 732.2a: the object-growth producer's certification of its three settle frames — their
-/// normalization, the minted class, and the recurrence cover — with what the cover admitted as
-/// growth; `floors` are the frames' stack floors when the replay derived them, and `executed`
+/// normalization, the minted class, and the recurrence cover; `floors` are the frames' stack floors when the replay derived them, and `executed`
 /// scopes the history read to the sources the replay carried out (`None` reads every definition).
 pub(crate) fn certify_object_growth_frames(
     frames: [&GameState; 3],
@@ -6967,11 +6729,8 @@ pub(crate) fn certify_object_growth_frames(
     caster: PlayerId,
     floors: Option<[usize; 3]>,
     executed: Option<&crate::analysis::resource::ExecutedSources>,
-) -> (
-    crate::analysis::resource::ObjectGrowthVerdict,
-    crate::analysis::resource::CoveredGrowth,
-) {
-    use crate::analysis::resource::{CoveredGrowth, ObjectGrowthVerdict, PairCover};
+) -> crate::analysis::resource::ObjectGrowthVerdict {
+    use crate::analysis::resource::{ObjectGrowthVerdict, PairCover};
     let (first_floors, second_floors) = match floors {
         Some([a, b, c]) => (Some((a, b)), Some((b, c))),
         None => (None, None),
@@ -7013,9 +6772,9 @@ pub(crate) fn certify_object_growth_frames(
                     prior, current, caster, floors, executed,
                 )
             };
-            let (verdict, _) =
+            let verdict =
                 PairCover::of_pairs(covers(&first, first_floors), covers(&second, second_floors));
-            return (rises_held(verdict), CoveredGrowth::PerformedOnly);
+            return rises_held(verdict);
         };
         // CR 111.1: what the period minted beside its remade tokens is judged on the same frames.
         for (fodder, _) in &mut classes {
@@ -7030,14 +6789,7 @@ pub(crate) fn certify_object_growth_frames(
                 caster,
             )
         };
-        let ((first, first_growth), (second, second_growth)) =
-            (refusals(&first), refusals(&second));
-        return (
-            ObjectGrowthVerdict::FodderGrowth([first, second]),
-            first_growth
-                .max(second_growth)
-                .max(CoveredGrowth::PerformedOnly),
-        );
+        return ObjectGrowthVerdict::FodderGrowth([refusals(&first), refusals(&second)]);
     }
     // CR 732.2a board recurrence on BOTH pairs — two disjoint recurrence shapes:
     //  - fodder-growth (one or more classes of members was reproduced each period,
@@ -7052,24 +6804,19 @@ pub(crate) fn certify_object_growth_frames(
                 crate::analysis::resource::project_object_for_loop(fodder);
             }
             let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
-            let (first, first_growth) =
-                crate::analysis::resource::fodder_classes_growth_cover_refusals(
-                    &cs_n,
-                    &cs_n1,
-                    &fodder_classes,
-                    caster,
-                );
-            let (second, second_growth) =
-                crate::analysis::resource::fodder_classes_growth_cover_refusals(
-                    &cs_n1,
-                    &cs_n2,
-                    &fodder_classes,
-                    caster,
-                );
-            (
-                ObjectGrowthVerdict::FodderGrowth([first, second]),
-                first_growth.max(second_growth),
-            )
+            let first = crate::analysis::resource::fodder_classes_growth_cover_refusals(
+                &cs_n,
+                &cs_n1,
+                &fodder_classes,
+                caster,
+            );
+            let second = crate::analysis::resource::fodder_classes_growth_cover_refusals(
+                &cs_n1,
+                &cs_n2,
+                &fodder_classes,
+                caster,
+            );
+            ObjectGrowthVerdict::FodderGrowth([first, second])
         }
         None => {
             let first = crate::analysis::resource::resource_recurrence_covers(
@@ -7086,8 +6833,7 @@ pub(crate) fn certify_object_growth_frames(
                 second_floors,
                 executed,
             );
-            let (verdict, growth) = PairCover::of_pairs(first, second);
-            (rises_held(verdict), growth)
+            rises_held(PairCover::of_pairs(first, second))
         }
     }
 }
@@ -7113,7 +6859,6 @@ pub fn certify_object_growth_frames_for_tests(
         None,
         None,
     )
-    .0
 }
 
 /// CR 111.1: the battlefield objects one period MINTED — created with no prior existence in any
@@ -7207,12 +6952,9 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
 /// its back face: the gate does not ask which source supplies a face. Refusing only leaves the
 /// loop to be played out, since a shortcut is only ever suggested (CR 732.2a).
 ///
-/// THE SET IS THE MINTED MEMBERS, and the criterion is what the collapse can DELIVER rather than
-/// what the frames contain. `PersistentAxisMaterialization::Tokens`' boundary mint reproduces `k`
-/// members of the class per cycle by MINTING them (CR 111.1, with CR 111.3 / CR 707.2 fixing the
-/// values reproduced), so an object that merely MOVED onto the battlefield is not a member of a
-/// class that mint can reproduce, and publishing it as one is a promise the collapse cannot keep
-/// (CR 732.2a). What such an object is instead is the board cover's question, answered by
+/// THE SET IS THE MINTED MEMBERS (CR 111.1, with CR 111.3 / CR 707.2 fixing the values
+/// reproduced): an object that merely MOVED onto the battlefield is not a member of a class the
+/// period reproduces. What such an object is instead is the board cover's question, answered by
 /// `analysis::resource::certify_instructed_library_departure`.
 pub(crate) fn derived_fodder_classes(
     before: &GameState,
@@ -7243,136 +6985,13 @@ pub(crate) fn derived_fodder_classes(
     Some(classes)
 }
 
-/// [`derived_fodder_classes`] when the period minted exactly ONE class.
-fn derived_fodder_class(
-    before: &GameState,
-    after: &GameState,
-) -> Option<(crate::game::game_object::GameObject, u32)> {
-    let classes = derived_fodder_classes(before, after)?;
-    if classes.len() == 1 {
-        classes.into_iter().next()
-    } else {
-        None
-    }
-}
-
-/// The reproduced fodder class of one accepted object-growth period, plus whether that
-/// period's per-cycle cost TAPS a fodder member. CR 702.51a: a convoke/tap-cost period taps a
-/// fodder each cycle → the ∞ pile is genuinely TAPPED; a mana-paid period creates the fodder
-/// untapped (CR 110.5b) and taps nothing → untapped-growth. Both measured on the SAME
-/// clone-drive that derives the class.
-struct PeriodFodder {
-    class: crate::game::game_object::GameObject,
-    /// CR 111.3: the per-cycle count `k` of class members the period reproduces, measured by
-    /// [`derived_fodder_class`] on the same one-period drive. `>= 1`. The boundary mint multiplies
-    /// by it (`PersistentAxisMaterialization::Tokens`' `per_cycle_delta`).
-    per_cycle_count: u32,
-    taps_fodder: bool,
-}
-
-/// CR 732.2a / CR 111.1: seed a `Priority{controller}` window and perform ONE cycle of the
-/// confirmed `period` on THROWAWAY clones, returning the `(before, after)` frames.
-/// The shared seed+drive kernel of the accept-time re-derivations — `current_period_fodder`
-/// (object-growth ∞ pile), `current_period_counter_growth` (beneficial counter δ, feeding both
-/// the batched stash and the ∞ counter pills) and `current_period_life_growth` (life δ) all diff
-/// these two frames. `None` when the cycle does not complete. The `SimulationProbeGuard` is HELD
-/// across the drive so its internal `apply` never recurses into the shortcut hooks.
-///
-/// The accept beat's `waiting_for` is `RespondToShortcut`, NOT `Priority`, so the recast
-/// cannot proceed from `state` as-is — seed a `Priority{controller}` window on the driven
-/// frame.
-///
-/// CR 732.2a: this is the accept-time RE-DERIVATION of the same measurement the offer
-/// published, so it must see what the offer saw — hence the same
-/// `visibility::proposer_hidden_view` base — or the two can disagree for a reason no
-/// player can see.
-///
-/// INV (clone-only): takes `&GameState` (SHARED borrow) ⇒ a live write is TYPE-IMPOSSIBLE.
-/// The `Priority{controller}` seed and the drive both mutate `before`/`after`, which are
-/// THROWAWAY clones (the redacted view → `before.clone()`); live `state.waiting_for` is
-/// never touched, so this cannot corrupt the real accept flow (INV-1).
-fn drive_one_period_frames(
-    state: &GameState,
-    period: &super::period_confirm::ConfirmedPeriod,
-    controller: PlayerId,
-) -> Option<(GameState, GameState)> {
-    let _probe = SimulationProbeGuard::enter();
-    let mut before = crate::game::visibility::proposer_hidden_view(state, controller);
-    priority::reset_priority(&mut before);
-    before.waiting_for = WaitingFor::Priority { player: controller };
-    let mut after = before.clone();
-    let run = super::period_confirm::TakeRun::of(&after, period, controller);
-    (super::period_confirm::perform_cycle(&mut after, period, &run, None, &mut Vec::new())
-        == CycleEnd::CameRound)
-        .then_some((before, after))
-}
-
-fn current_period_fodder(
-    before: &GameState,
-    after: &GameState,
-    controller: PlayerId,
-) -> Option<PeriodFodder> {
-    let (class, per_cycle_count) = derived_fodder_class(before, after)?;
-    // CR 702.51a: the period taps a fodder iff the driven tapped-fodder multiset GREW across the
-    // one-period drive. `select_convoke_taps` sorts fodder (`is_token`) FIRST, so a convoke/
-    // tap-cost period taps a reproduced fodder → this grows; a mana-paid untapped-growth period
-    // taps nothing → this is FALSE. This is exactly the tapped-growth axis the
-    // `board_covers_modulo_fodder` `>=` untapped cover (resource.rs) does not distinguish.
-    let taps_fodder = crate::analysis::resource::tapped_fodder_members(after, controller, &class)
-        .len()
-        > crate::analysis::resource::tapped_fodder_members(before, controller, &class).len();
-    Some(PeriodFodder {
-        class,
-        per_cycle_count,
-        taps_fodder,
-    })
-}
-
-/// CR 122.1 + CR 732.2a: THE SINGLE per-object counter derivation of an accepted period — diff
-/// the one driven iteration's frames (`drive_one_period_frames`) for beneficial-materializable
-/// counters (`grown_beneficial_counter_deltas`), yielding per-cycle δ for the whole beneficial
-/// class (+1/+1 / loyalty / defense / charge). Feeds BOTH consumers: the batched-collapse δ stash,
-/// and (projected to `(object, counter)`) the `∞` DISPLAY counter channel. The display half used
-/// to run a SECOND, `Generic`-only diff of its own, so a +1/+1 or loyalty loop collapsed correctly
-/// and never rendered an `∞` pill; one derivation is what makes that class of disagreement
-/// unrepresentable. The offer certificate's unbounded axis is object-AGNOSTIC, so the concrete
-/// object id / counter type is NOT recoverable from the axis and must be re-derived here, the same
-/// way `current_period_fodder` re-derives the fodder class. Empty when the sequence is empty or
-/// the period grows no beneficial counter (a mana / token / life loop). The batched-collapse
-/// consumer is only reached in the UNOBSERVED route (the firewall gates it); the display
-/// registration is unconditional on both routes.
-fn current_period_counter_growth(
-    before: &GameState,
-    after: &GameState,
-) -> Vec<crate::types::game_state::CounterGrowth> {
-    crate::analysis::resource::grown_beneficial_counter_deltas(before, after)
-        .into_iter()
-        .map(
-            |(object, counter, per_cycle_delta)| crate::types::game_state::CounterGrowth {
-                object,
-                counter,
-                per_cycle_delta,
-            },
-        )
-        .collect()
-}
-
-/// CR 119.3 + CR 732.2a: the per-player life GAIN δ of the accepted period, diffed off the one
-/// driven iteration's frames (`grown_life_deltas`). The batched-collapse δ source for the life
-/// axis. Empty when the period gains no life. Only reached in the UNOBSERVED batched route (the
-/// firewall gates it).
-fn current_period_life_growth(before: &GameState, after: &GameState) -> Vec<(PlayerId, u32)> {
-    crate::analysis::resource::grown_life_deltas(before, after)
-}
-
 /// CR 732.2a: the offer for the first of `spans` the confirmer confirms at this priority frame,
 /// for the CALLER to install (INV-2: OFFER, never auto-resolve). There are no live writes; the
 /// confirmer replays on clones under its own `SimulationProbeGuard`.
 ///
-/// CR 732.1b: the loop is represented rather than performed — the `∞` mark and the
-/// certificate's bound stand for how many times it repeats, and the accept-or-shorten window
-/// (`WaitingFor::RespondToShortcut`) and the finite collapse its controller names at the ending
-/// point (`PayableResource::LoopCollapse`) are how it is broken.
+/// CR 732.1b: the loop is represented rather than performed — the certificate's bound stands for
+/// how many times it repeats, and the accept-or-shorten window (`WaitingFor::RespondToShortcut`)
+/// is how it is broken.
 fn try_offer_object_growth_shortcut(
     state: &mut GameState,
     spans: &[super::play_trace::NamedSpan],
@@ -7581,17 +7200,12 @@ pub(crate) fn period_sign_check(
         &crate::analysis::resource::ResourceVector::snapshot(s_n1),
         &crate::analysis::resource::ResourceVector::snapshot(s_n2),
     );
-    // CR 111.1: `tokens_created` is an EVENT-fed axis (0 under a snapshot diff),
-    // so the period's MINTED count is fed in as the per-cycle tokens-created count — the
-    // unbounded axis — and `progress_for` then sees the progress the certificate names.
-    // The count is the MINTED one, not the raw `battlefield.len()` delta, because the boundary
-    // mint reproduces minted members and an ARRIVAL grows the battlefield without being one:
-    // publishing the raw delta would promise a per-cycle count the collapse cannot reproduce.
-    // Same `minted_battlefield_ids` test the class derivation uses, so the two cannot drift.
-    let minted_growth = minted_battlefield_ids(s_n1, s_n2).len() as i64;
-    if minted_growth > 0 {
-        delta.tokens_created += minted_growth;
-    }
+    // CR 111.1 + CR 111.2: `tokens_created` is an EVENT-fed axis (0 under a snapshot diff),
+    // so the period's MINTED objects are fed in, each under its controller, and `progress_for`
+    // then sees the progress the certificate names. An ARRIVAL grows the battlefield without
+    // being minted. Same `minted_battlefield_ids` test the class derivation uses, so the two
+    // cannot drift.
+    delta.add_minted_by_controller(s_n2, minted_battlefield_ids(s_n1, s_n2));
     // `has_no_loss_axis` is asked about the loss delta only: `progress_for`, `life_falls_for`
     // and `driving_resources_non_decreasing` keep the relieved delta without the departure
     // added back. The CR 732.4 mandatory arms read the same relief, since a mandatory loop
@@ -7673,104 +7287,6 @@ pub(crate) fn counted_offer(
         predicted_winner: ending.map(|(_, winner)| winner),
         other_suggestion: None,
     }
-}
-
-/// CR 732.2a: "materialize" a confirmed UNBOUNDED object-growth
-/// shortcut (fodder/token reproduction, or a multi-activation mana engine). An unbounded loop is
-/// NOT replayed a discrete number of times — that would both CAP the infinite at N and be O(N).
-/// Instead persist the
-/// certificate's unbounded axes for the controller through the SAME single writer the reconcile /
-/// determinate crown uses (`mark_unbounded_loop`; see the reconcile seam above). The offer's
-/// cover admitted the growing class as inert and unobserved, and `board_covers_modulo_fodder`'s
-/// tapped split kept the UNTAPPED remainder finite while the total grows — so the TAPPED
-/// members are the unbounded pile. The board therefore needs NO
-/// mutation: the finite untapped reals stay as-is, and the pre-existing tapped fodder ARE the ∞
-/// pile (the HUD / battlefield render the marked axis as `∞`). For a mana engine the axes are
-/// `Mana(_)`, feeding the existing infinite-mana pool reseed. Every OFFERED growth loop is
-/// certified-unbounded, so `proposal.unbounded` is non-empty (an empty set is a harmless no-op).
-/// Then consume the recast context + hand priority to the living seat so this same `apply()`
-/// does not instantly re-offer; a later manual recast re-arms the context and a later beat
-/// re-detects.
-fn materialize_object_growth_shortcut(
-    state: &mut GameState,
-    result: &mut ActionResult,
-    proposal: &crate::analysis::loop_check::ShortcutProposal,
-    growth: PeriodGrowth,
-) {
-    // CR 732.2a: reuse the single `unbounded_resources` writer (never mutate the map inline). The
-    // proposer is the loop controller (the offer required the whole period to be theirs).
-    state.mark_unbounded_loop(proposal.proposer, &proposal.unbounded, &proposal.rising);
-    // CR 732.2a / CR 110.1: snapshot the ∞ pile — the proposer's tapped fodder-class members —
-    // for `DerivedViews::unbounded_pile`. A mana-engine loop reproduces no token ⇒ no fodder ⇒ no
-    // pile.
-    if let Some(period) = &growth.fodder {
-        let class = &period.class;
-        // CR 702.51a (convoke optional) + CR 732.2a: seed the ∞ pile's tapped anchor AND the
-        // W+1 untapped remainder ONLY when the certified period actually TAPS a fodder each
-        // cycle (`period.taps_fodder`) AND the live board has no tapped fodder yet (a one-shot
-        // bootstrap tapped a creature OUTSIDE the fodder class, e.g. convoking the {B}{G}
-        // cost-reducer for {G}). `board_covers_modulo_fodder`'s `>=` untapped cover
-        // (resource.rs) admits pure untapped-partition growth, so a mana-paid untapped-growth
-        // loop also reaches here with an empty tapped-fodder set — `is_empty()` alone
-        // over-fires; `period.taps_fodder == false` there → no spurious seed. The untapped
-        // seed is CR 702.51a's optional-convoke final cast (pay {G} from mana, make a
-        // Saproling without tapping one → +1 untapped); it is excluded from the ∞ pile because
-        // `tapped_fodder_members` filters `o.tapped`.
-        if period.taps_fodder
-            && crate::analysis::resource::tapped_fodder_members(state, proposal.proposer, class)
-                .is_empty()
-        {
-            let profile = crate::game::printed_cards::intrinsic_copiable_values(class);
-            seed_representative_fodder(
-                state,
-                result,
-                proposal.proposer,
-                &profile,
-                /*tapped=*/ true,
-            );
-            seed_representative_fodder(
-                state,
-                result,
-                proposal.proposer,
-                &profile,
-                /*tapped=*/ false,
-            );
-        }
-        // Re-read AFTER the mint so the pile names the freshly-seeded tapped anchor (if any);
-        // `register_unbounded_loop_pile` is a no-op on the still-empty set for the untapped
-        // (non-seeded) case. The untapped
-        // remainder seed is EXCLUDED here (`tapped_fodder_members` filters `o.tapped`).
-        let pile =
-            crate::analysis::resource::tapped_fodder_members(state, proposal.proposer, class);
-        state.register_unbounded_loop_pile(proposal.proposer, pile);
-    }
-    // CR 122.1: the ∞ counter pills are the batched `Counters` item, projected. DISPLAY-ONLY: no
-    // object's real counter count is mutated.
-    state.register_unbounded_counter_targets(
-        proposal.proposer,
-        growth
-            .batched
-            .iter()
-            .filter_map(|item| match item {
-                crate::types::game_state::PersistentAxisMaterialization::Counters(growths) => {
-                    Some(growths)
-                }
-                crate::types::game_state::PersistentAxisMaterialization::Tokens(_)
-                | crate::types::game_state::PersistentAxisMaterialization::Life { .. } => None,
-            })
-            .flatten()
-            .map(|g| (g.object, g.counter.clone()))
-            .collect(),
-    );
-    for item in growth.batched {
-        state.register_pending_materialization(proposal.proposer, item);
-    }
-    state.play_trace = None;
-    priority::reset_priority(state);
-    state.set_waiting_for(WaitingFor::Priority {
-        player: living_priority_seat(state),
-    });
-    result.waiting_for = state.waiting_for.clone();
 }
 
 /// CR 732.1b: the shortcut's result is the board; the record keeps the first and last repetition,
@@ -7987,59 +7503,6 @@ fn append_take_end_digest(state: &GameState, delivered: u32) {
         .open(path)
         .and_then(|mut file| file.write_all(line.as_bytes()))
         .expect("the take end digest file is writable");
-}
-
-/// CR 732.2a / CR 111.1 / CR 110.5b / CR 707.2: when an accepted convoke/tap-cost object-growth
-/// loop was DEMONSTRATED by tapping a creature OUTSIDE the reproduced fodder class (e.g. convoking
-/// the {B}{G} cost-reducer for {G}), no tapped fodder member exists on the live board yet. Mint
-/// ONE representative fodder token from the sustainable period's captured copiable profile — the
-/// SAME copy-token mint the boundary collapse uses (single token authority) — so Part-1's
-/// `unbounded_loop_pile`/`∞` badge has a live anchor (`tapped: true`) and CR 702.51a's mana-paid
-/// capping cast's untapped remainder is realized (`tapped: false`). CR 111.1: the mint creates a
-/// token. CR 110.5b: a permanent enters untapped unless told otherwise — `tapped` names that
-/// status directly. CR 707.2: copiable values carry name/P-T/color/abilities but NOT tapped
-/// status, so `CopyTokenSpec.tapped` sets it explicitly. The untapped working set is untouched (a
-/// new token is added; no existing fodder is tapped), so the finite remainder is preserved.
-fn seed_representative_fodder(
-    state: &mut GameState,
-    result: &mut ActionResult,
-    owner: PlayerId,
-    profile: &crate::types::ability::CopiableValues,
-    tapped: bool,
-) {
-    let batch = crate::types::game_state::PendingCopyTokenBatch {
-        owner,
-        count: 1,
-        copy: Box::new(crate::types::proposed_event::CopyTokenSpec {
-            blocking_attacker: None,
-            values: Box::new(profile.clone()),
-            display: crate::game::game_object::DisplayIdentity {
-                display_source: crate::game::game_object::DisplaySource::Token,
-                ..Default::default()
-            },
-            extra_keywords: vec![],
-            additional_modifications: vec![],
-            tapped,
-            enters_attacking: false,
-            attack_request: TokenAttackRequest::Unspecified,
-            sacrifice_at: None,
-            source_id: ObjectId(0),
-            controller: owner,
-            // Source-less fodder mint from a captured profile; empty mods are stamp-proof.
-            donor: None,
-            // CR 732.2a + CR 707.8a: `derived_fodder_class` admits no class with a member
-            // that is double-faced by `transform::stored_double_face`, so no minted member
-            // has an other face for CR 707.8a to carry.
-            double_faced: None,
-        }),
-    };
-    crate::game::effects::token_copy::drive_copy_token_batches(
-        state,
-        VecDeque::from([batch]),
-        EffectKind::CopyTokenOf,
-        ObjectId(0),
-        &mut result.events,
-    );
 }
 
 /// Immutable data from a `WaitingFor::LoopShortcut` offer, grouped for declaration handling.
@@ -8471,9 +7934,8 @@ fn declare_step<'t>(
     // vector: `Fixed(u32)` scalar-encodes up to ~4.3e9 cycles in ~10 bytes, sailing through
     // the WS frame cap (`phase-server`'s `MAX_WS_MESSAGE_BYTES`, 64 KB) → one GameState clone +
     // drive per cycle. Both confirmation paths
-    // (solitaire-immediate below, APNAP Accept) consume this one proposal, and both drive
-    // helpers (materialize_fixed_shortcut / materialize_object_growth_shortcut) read `n` from
-    // it. The drive helpers do NOT re-check; `apply_confirmed_shortcut` re-asks
+    // (solitaire-immediate below, APNAP Accept) consume this one proposal, and the drive
+    // helper (materialize_fixed_shortcut) reads `n` from it. The drive helper does NOT re-check; `apply_confirmed_shortcut` re-asks
     // `shortcut_count_is_drivable` at consumption, which a restored proposal reaches without
     // this handler.
     // Exhaustive (no wildcard) so a future `IterationCount` variant — e.g. the reserved
@@ -8842,8 +8304,7 @@ fn shorten_run_to(
 }
 
 /// CR 732.2b + CR 732.2c: extends `run` until it decides `place`. Each repetition is performed
-/// as the take to that place performs it (`drive_persistent_axis_collapse`, which every shortened
-/// take reaches since `take_route` replays a shortened count), so the state it reaches is the
+/// as the take to that place performs it (`drive_persistent_axis_collapse`), so the state it reaches is the
 /// state that take reaches: a place is refused only when the take there arms CR 732.2c's latch
 /// for `run.seat` and they have no meaningful priority action; a place no take reaches is admitted.
 fn extend_shorten_run(
@@ -11090,8 +10551,6 @@ fn advance_stack_resolution_session_after_priority_pass(
 // would force ~4.3e9 GameState clones — a byte cap cannot see it, only this count cap can.
 // 1_000 is generous vs any honest Fixed count (~10x KCI-style loops); worst-case bounded
 // cost is 1_000 cycles x <=10_000 beats = 1e7.
-// `pub(crate)`: also the CR 732.2a boundary-collapse `PayableResource::LoopCollapse`
-// prompt max (turns.rs), reusing the one existing loop-count safety bound.
 pub(crate) const MAX_SHORTCUT_CYCLES: u32 = 1_000;
 
 fn auto_pass_loop_max_iterations(state: &GameState) -> usize {
@@ -28675,14 +28134,14 @@ mod cost_move_drain_priority_boundary_tests {
     }
 }
 
-/// CR 111.1 vs CR 400.7: the mint / arrival split that `derived_fodder_class` publishes a class
+/// CR 111.1 vs CR 400.7: the mint / arrival split that `derived_fodder_classes` publishes classes
 /// from. `zones::move_to_zone` carries the existing `ObjectId`, so an ARRIVED object is keyed in
 /// BOTH frames' `objects` while a MINTED one is keyed only in `after`'s — the single fact the
 /// boundary mint's promise rests on, and the one an `after.battlefield − before.battlefield`
 /// difference alone cannot see.
 #[cfg(test)]
 mod minted_battlefield_set_tests {
-    use super::{derived_fodder_class, minted_battlefield_ids};
+    use super::{derived_fodder_classes, minted_battlefield_ids};
     use crate::game::game_object::GameObject;
     use crate::types::game_state::GameState;
     use crate::types::identifiers::{CardId, ObjectId};
@@ -28800,15 +28259,13 @@ mod minted_battlefield_set_tests {
         assert_eq!(minted_battlefield_ids(&before, &moved), vec![twin]);
     }
 
-    /// **`derived_fodder_class` reports `k` over the MINTED members only.**
+    /// **`derived_fodder_classes` reports `k` over the MINTED members only.**
     ///
-    /// CR 732.2a: `PersistentAxisMaterialization::Tokens` reproduces `k` members per cycle by
-    /// MINTING them, so counting an id-preserving arrival into `k` publishes a per-cycle delta the
-    /// collapse cannot deliver. The arrival here is content-identical to the minted member, so an
+    /// The arrival here is content-identical to the minted member, so an
     /// implementation counting battlefield-difference would find a homogeneous class of TWO and
     /// return `k == 2`.
     #[test]
-    fn derived_fodder_class_counts_minted_members_and_not_arrivals() {
+    fn derived_fodder_classes_count_minted_members_and_not_arrivals() {
         let mut before = GameState::new_two_player(7);
         put(&mut before, 700, "Saproling", Zone::Battlefield);
         let arrival = put(&mut before, 900, "Saproling", Zone::Library);
@@ -28817,10 +28274,13 @@ mod minted_battlefield_set_tests {
         put(&mut after, 701, "Saproling", Zone::Battlefield);
         arrive(&mut after, arrival);
 
-        let (class, k) = derived_fodder_class(&before, &after).expect("one minted class");
+        let classes = derived_fodder_classes(&before, &after).expect("a minted class");
+        let [(class, k)] = classes.as_slice() else {
+            panic!("one minted class, got {classes:?}");
+        };
         assert_eq!(class.name, "Saproling");
         assert_eq!(
-            k, 1,
+            *k, 1,
             "the arrival is not a member of a class the mint reproduces"
         );
 
@@ -28832,8 +28292,11 @@ mod minted_battlefield_set_tests {
             .players
             .iter_mut()
             .for_each(|p| p.library.retain(|x| *x != arrival));
-        let (_, k2) = derived_fodder_class(&minted_both, &after).expect("one minted class");
-        assert_eq!(k2, 2, "two MINTED members of one class report k = 2");
+        let classes = derived_fodder_classes(&minted_both, &after).expect("a minted class");
+        assert!(
+            matches!(classes.as_slice(), [(_, 2)]),
+            "two MINTED members of one class report k = 2; got {classes:?}"
+        );
     }
 }
 

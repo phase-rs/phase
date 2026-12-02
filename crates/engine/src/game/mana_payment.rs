@@ -98,8 +98,15 @@ fn static_source_reads_unspent_mana(state: &GameState) -> bool {
     found
 }
 
-/// Debug/loop-detector: top every player whose `GameState::unbounded_resources`
-/// entry contains at least one `ResourceAxis::Mana(_)` axis back up to
+/// Whether `player`'s mana pool is exempt from the CR 500.5 / CR 106.4 step-end empty: the
+/// debug infinite-mana toggle or the Horde's "infinite mana" rule, never a loop's mark.
+pub(crate) fn keeps_infinite_mana(state: &GameState, player: PlayerId) -> bool {
+    state.debug_infinite_mana.contains(&player)
+        || super::horde::has_horde_infinite_mana(state, player)
+}
+
+/// Debug/Horde: top every player for whom [`keeps_infinite_mana`] holds and whose
+/// `GameState::unbounded_resources` entry contains at least one `ResourceAxis::Mana(_)` axis back up to
 /// `INFINITE_MANA_PER_TYPE` unrestricted, non-expiring units of each mana type
 /// that entry records — and ONLY those types (CR 106.1b + CR 106.4).
 ///
@@ -119,19 +126,15 @@ fn static_source_reads_unspent_mana(state: &GameState) -> bool {
 /// "the Horde has infinite mana"). It is not a rules-legal effect a normal player
 /// can invoke; it is driven either by that debug action or by the Horde ruleset.
 pub fn refill_infinite_mana(state: &mut GameState) {
-    // Flagged = players whose unbounded-resource set names at least one Mana axis,
+    // Flagged = exempt players whose unbounded-resource set names at least one Mana axis,
     // paired with the exact mana type(s) that set records.
     //
-    // CR 106.1b + CR 106.4: refill only the mana type(s) the loop's abilities
-    // actually produce — colorless ≠ colored, colors are not interchangeable.
-    // The debug toggle records all six `INFINITE_MANA_AXES`, so its color list is
-    // all six and its top-up stays byte-identical to the prior behavior. A combo
-    // loop detector that records a SUBSET (e.g. `[Mana(Colorless)]`) refills only
-    // that subset — colored mana no ability in the loop produced is never
-    // fabricated, and cannot be illegally spent on colored pips.
+    // CR 106.1b + CR 106.4: refill only the recorded mana type(s) — colorless ≠ colored,
+    // colors are not interchangeable.
     let flagged: Vec<(PlayerId, Vec<ManaType>)> = state
         .unbounded_resources
         .iter()
+        .filter(|(pid, _)| keeps_infinite_mana(state, **pid))
         .filter_map(|(pid, axes)| {
             let colors: Vec<ManaType> = axes
                 .iter()
@@ -10553,12 +10556,17 @@ mod tests {
         refill_infinite_mana(&mut state);
         assert!(state.players[0].mana_pool.is_empty());
 
-        // Flag P0 → seeded to the cap for each of the six types; P1 untouched.
+        // A loop's Mana marks alone refill nothing: the pool holds what the repetitions added.
         state.mark_unbounded_loop(
             state.players[0].id,
             &INFINITE_MANA_AXES,
             &INFINITE_MANA_AXES,
         );
+        refill_infinite_mana(&mut state);
+        assert!(state.players[0].mana_pool.is_empty());
+
+        // Flag P0 → seeded to the cap for each of the six types; P1 untouched.
+        state.debug_infinite_mana.insert(state.players[0].id);
         refill_infinite_mana(&mut state);
         for color in INFINITE_MANA_TYPES {
             let n = state.players[0]
@@ -10674,6 +10682,7 @@ mod tests {
             &[ResourceAxis::TokensCreated],
             &[ResourceAxis::TokensCreated],
         );
+        state.debug_infinite_mana.extend([p0, p1]);
 
         refill_infinite_mana(&mut state);
 
@@ -10692,10 +10701,8 @@ mod tests {
         );
     }
 
-    /// PLAN test 2 — subset-axis refill. A player whose only recorded mana axis is
-    /// `Mana(Colorless)` (the Basalt Monolith + Power Artifact infinite-COLORLESS
-    /// loop's stored certificate) must be topped up with COLORLESS ONLY — never the
-    /// five colors no ability in that loop produces (CR 106.1b + CR 106.4).
+    /// PLAN test 2 — subset-axis refill. An exempt player whose only recorded mana axis is
+    /// `Mana(Colorless)` must be topped up with COLORLESS ONLY (CR 106.1b + CR 106.4).
     ///
     /// REVERT-PROBE: restoring the pre-fix body (iterate `INFINITE_MANA_TYPES`
     /// instead of the recorded `colors`) seeds all six colors → the
@@ -10705,12 +10712,12 @@ mod tests {
         let mut state = GameState::new_two_player(0);
         let p0 = state.players[0].id;
 
-        // Record ONLY the colorless mana axis (the combo detector's real certificate).
         state.mark_unbounded_loop(
             p0,
             &[ResourceAxis::Mana(ManaType::Colorless)],
             &[ResourceAxis::Mana(ManaType::Colorless)],
         );
+        state.debug_infinite_mana.insert(p0);
         refill_infinite_mana(&mut state);
 
         let count_of = |color: ManaType| {
@@ -10753,6 +10760,7 @@ mod tests {
         let p0 = state.players[0].id;
 
         state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        state.debug_infinite_mana.insert(p0);
         refill_infinite_mana(&mut state);
 
         for color in INFINITE_MANA_TYPES {

@@ -1101,7 +1101,7 @@ mod tests {
         let end = start.clone();
 
         let delta = ResourceVector {
-            tokens_created: 1,
+            tokens_created: std::collections::BTreeMap::from([(pid(0), 1)]),
             ..Default::default()
         };
 
@@ -1241,7 +1241,7 @@ mod tests {
 
         let mut delta = ResourceVector::default();
         delta.mana[1] = -1; // net spent 1 blue
-        delta.tokens_created = 1; // ...to make a token
+        delta.tokens_created.insert(pid(0), 1); // ...to make a token
 
         assert!(
             detect_loop(&start, &end, &delta, pid(0), false).is_none(),
@@ -2233,7 +2233,7 @@ mod tests {
 
         // gates 2+3 pass on tokens_created ⇒ gate 1 is the sole determinant.
         let delta = ResourceVector {
-            tokens_created: 1,
+            tokens_created: std::collections::BTreeMap::from([(pid(0), 1)]),
             ..Default::default()
         };
 

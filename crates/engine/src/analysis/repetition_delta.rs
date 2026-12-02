@@ -630,8 +630,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         unbounded_rising,
         unbounded_loop_pile,
         unbounded_counter_targets,
-        pending_unbounded_materialization,
-        pending_materialization_count,
         unimplemented_oracle_ids,
         pending_trigger_abandons,
         loop_detection,
@@ -944,8 +942,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         current_combat_attacker_restriction, current_combat_attacker_restriction_source, seat_order,
         format_config, eliminated_players, commander_damage, debug_mode, debug_permitted,
         debug_infinite_mana, unbounded_resources, unbounded_rising, unbounded_loop_pile,
-        unbounded_counter_targets, pending_unbounded_materialization, pending_materialization_count,
-        unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, match_config,
+        unbounded_counter_targets, unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, match_config,
         match_phase, match_score, match_forfeit_result, game_number, current_starting_player,
         next_game_chooser, deck_pools, outside_game_cards_brought_in, sideboard_submitted,
         pending_attack_trigger_events, pending_permanent_type_slot, pending_miracle_offers,
@@ -8086,8 +8083,7 @@ fn predict_amounts(
                 && matches!(
                     crate::game::engine::certify_object_growth_frames(
                         frames, normalize, holder, None, None
-                    )
-                    .0,
+                    ),
                     ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead))
                 )
             {
@@ -12211,7 +12207,7 @@ pub fn growth_read_verdict_for_tests(
     normalize: impl Fn(&GameState) -> GameState,
     holder: PlayerId,
 ) -> ObjectGrowthVerdict {
-    crate::game::engine::certify_object_growth_frames(frames, normalize, holder, None, None).0
+    crate::game::engine::certify_object_growth_frames(frames, normalize, holder, None, None)
 }
 
 #[cfg(test)]

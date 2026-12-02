@@ -17,7 +17,6 @@ use engine::analysis::resource::{
     loop_detect_cost, loop_states_equal_modulo_resources, reset_loop_detect_cost, BoardDelta,
     ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis,
 };
-use engine::game::derived_views::{FamilyCollapseState, UnboundedFamily};
 use engine::game::engine::{apply, shorten_refusal, EngineError, ShortcutEvidence, ShortenRefusal};
 use engine::game::perf_counters::{
     take_cost_records, take_cost_snapshot, TakeCostCounters, TakeCostRecord,
@@ -3194,20 +3193,10 @@ fn object_named_in_zone(
         .map(|o| o.id)
 }
 
-/// P2 ⭐ (updated 2026-07-18, user directive): ACCEPTING an unbounded object-growth (fodder /
-/// token) shortcut MARKS the certificate's ∞ axes via the shared `mark_unbounded_loop` writer
-/// and materializes ZERO discrete tokens — the ∞ status IS the applied result (contrast the
-/// old O(N) drive, which capped the infinite at N and cost ≈0.4 s/token / 212 s for 500). The
-/// finite tokens are minted later, at the CR 500.4 phase/turn boundary, when the player names a
-/// finite count for each ∞ status; accept itself only flags the status. Declaring `Fixed(5)`
-/// yet getting 0 tokens is itself discriminating — it proves the count is ignored (no drive).
-///
-/// DISCRIMINATING (revert-probe verified): deleting the `mark_unbounded_loop` call in
-/// `materialize_object_growth_shortcut` leaves `unbounded_resources` empty ⇒ the ∞-status
-/// assertion FLIPS to fail ("must mark unbounded_resources"); a re-introduced N-iteration drive
-/// would break the board-invariance assertion (it would add ≥1 Saproling).
+/// CR 732.2c: accepting an unbounded object-growth shortcut performs its declared count at the
+/// take and marks the certificate's unbounded axes for the controller.
 #[test]
-fn object_growth_51st_accept_marks_unbounded_and_mints_no_tokens() {
+fn object_growth_51st_accept_mints_its_count_and_marks_unbounded() {
     let (mut runner, sprout, fodder) = sprout_swarm_scenario(4);
     let outcome = runner
         .cast(sprout)
@@ -3228,23 +3217,23 @@ fn object_growth_51st_accept_marks_unbounded_and_mints_no_tokens() {
     );
     let at_offer = saproling_count(runner.state());
 
-    // P0 (LoopShortcut.proposer — inferred submitter) declares a Fixed(5) shortcut. The count
-    // is ignored for an unbounded loop (the ∞ mark is count-independent); Fixed(5) here is a
-    // discriminator that a re-introduced drive would turn into +5 tokens.
     runner
         .act(GameAction::DeclareShortcut {
             count: IterationCount::Fixed(5),
             template: None,
         })
         .expect("declare shortcut");
-    // The lone opponent (P1 — inferred RespondToShortcut submitter) accepts ⇒ mark ∞.
     runner
         .act(GameAction::RespondToShortcut {
             response: ShortcutResponse::Accept,
         })
         .expect("respond accept");
 
-    // (1) ∞ status APPLIED — the revert-probe target.
+    assert_eq!(
+        saproling_count(runner.state()),
+        at_offer + 5,
+        "CR 732.2c: the take performs its five repetitions"
+    );
     let axes = runner
         .state()
         .unbounded_resources
@@ -3253,12 +3242,6 @@ fn object_growth_51st_accept_marks_unbounded_and_mints_no_tokens() {
     assert!(
         axes.contains(&ResourceAxis::TokensCreated),
         "the marked axis must be TokensCreated, got {axes:?}"
-    );
-    // (2) ZERO tokens minted at accept — the finite count is named later, at the phase boundary.
-    assert_eq!(
-        saproling_count(runner.state()),
-        at_offer,
-        "accepting an unbounded loop must not drive discrete iterations"
     );
     assert!(
         object_named_in_zone(
@@ -3270,7 +3253,6 @@ fn object_growth_51st_accept_marks_unbounded_and_mints_no_tokens() {
         .is_some(),
         "CR 702.27a: Sprout Swarm must still be in P0's hand after accept"
     );
-    // (3) priority handed back to a living seat — the protocol closed cleanly.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "priority handed back after accept, got {:?}",
@@ -6779,8 +6761,7 @@ fn r6a_offer_state() -> GameState {
     outcome.state().clone()
 }
 
-/// The real 4p Sprout board whose take batches: its accept stashes a `Tokens` collapse for the
-/// CR 500.5 boundary, where the Witherbloom board above now performs at the take.
+/// The real 4p Sprout board at its offer.
 fn batched_offer_state() -> GameState {
     crate::combo_infinite_pile::offer_state()
 }
@@ -6806,245 +6787,6 @@ fn r6a_declare_and_accept_all(state: &mut GameState, proposer: PlayerId, n: u32)
         )
         .expect("each living opponent accepts");
     }
-}
-
-/// Pass priority through the real production path until the CR 500.5 step/phase
-/// boundary surfaces a non-`Priority` prompt (the `LoopCollapse` pay-amount) or the
-/// phase advances with no prompt. Bounded so a wedge fails loudly.
-fn r6a_drive_to_boundary(state: &mut GameState) {
-    let start_phase = state.phase;
-    for _ in 0..64 {
-        let WaitingFor::Priority { player } = state.waiting_for.clone() else {
-            return;
-        };
-        apply(state, player, GameAction::PassPriority)
-            .expect("pass priority toward the next phase boundary");
-        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) || state.phase != start_phase {
-            return;
-        }
-    }
-    panic!("r6a_drive_to_boundary: no phase boundary within 64 passes");
-}
-
-/// R6a-1 (PRIMARY), INVERTED to option (B). Accepting the batched Sprout loop writes
-/// `unbounded_resources = {P0: [TokensCreated]}` plus a non-empty ∞ pile, and
-/// registers a finite collapse. The COUNT is fixed at accept (`pending_materialization_count`,
-/// which bounds the boundary prompt per CR 732.2c); what this engine defers is APPLYING it, until
-/// the CR 500.5 boundary (`game::turns`), while the game advances to the proposal's ending point
-/// (CR 732.2c; `types::game_state`'s `scheduled_collapse_axes` doc has the full reading). This test
-/// pins what the engine DOES during that window: the marks are still live, so the
-/// projection KEEPS every `∞` surface. CR 732.2c bounds the collapse; it never licensed hiding a
-/// mark the store still carries, which is what the BASE gate used it for.
-///
-/// NEVER HIDE — and never filter the store either. The store must still carry the mark
-/// (the boundary reads it until it applies the growth), so this row asserts store AND wire.
-///
-/// NON-VACUITY: every wire assertion here is a NON-emptiness paired with the store's own
-/// non-emptiness at (1), so a projection that returned nothing fails immediately.
-///
-/// ASSERTION ORDER inside the viewer loop is PILE FIRST, then rows: RP-1 (pile guard) and
-/// RP-1d (row guard) each panic on their own line, so whichever comes first hides the other.
-/// Pile-first buys RP-1d an in-test rows→pile control; the rows control RP-1 loses here is
-/// supplied out-of-loop by `unregistered_axis_still_renders_its_infinity_badge`, whose
-/// pre-clear rows assertion is green under RP-1 and red under RP-1d.
-///
-/// REVERT-PROBES (RUN):
-/// ⓐ RP-1 — restore `if collapse_scheduled(controller, &TokensCreated) { continue; }` in
-///    `derive_views`' pile loop ⇒ the PILE assertion below FAILS; the rows assertion is
-///    unreached here and is controlled out-of-loop (above).
-/// ⓑ RP-1d — restore `if collapse_scheduled(controller, &axis) { continue; }` in the resource
-///    row loop ⇒ the ROWS assertion below FAILS while the PILE assertion above it passes.
-#[test]
-fn scheduled_collapse_still_renders_the_unbounded_badge() {
-    let mut state = batched_offer_state();
-
-    // (0) reach-guard: the real cast reached the CR 732.2a offer.
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the buyback+convoke recast must surface P0's offer, got {:?}",
-        state.waiting_for
-    );
-
-    // BASELINE, captured BEFORE the accept so the unmaterialized claim below is falsifiable.
-    let saprolings = |s: &GameState| {
-        s.battlefield
-            .iter()
-            .filter(|id| {
-                s.objects
-                    .get(id)
-                    .is_some_and(|o| o.controller == P0 && o.name == "Saproling")
-            })
-            .count()
-    };
-    let saprolings_before = saprolings(&state);
-
-    r6a_declare_and_accept_all(&mut state, P0, 200);
-
-    // (1) POSITIVE CONTROL — the accept really marked the ∞ axes in the STORE. Without
-    // this the emptiness in (3) would be vacuous.
-    let marked = state
-        .unbounded_resources
-        .get(&P0)
-        .expect("accept must mark P0's ∞ axes in the store")
-        .clone();
-    assert!(
-        marked.contains(&ResourceAxis::TokensCreated),
-        "the accept marks TokensCreated ∞, got {marked:?}"
-    );
-    assert!(
-        !state.unbounded_loop_pile.is_empty(),
-        "the object-growth accept writes a non-empty ∞ pile (store still populated)"
-    );
-    assert_eq!(
-        state.pending_unbounded_materialization.len(),
-        1,
-        "exactly one controller has a scheduled collapse"
-    );
-    // The growth is UNMATERIALIZED: the accepted count has not been applied, so P0's Saprolings
-    // are EXACTLY what they were before the accept; a premature materialization of the accepted
-    // 200 mints moves this number.
-    assert_eq!(
-        saprolings(&state),
-        saprolings_before,
-        "the ∞-badged token axis must be UNMATERIALIZED at this point"
-    );
-
-    // (2) FAIL-CLOSED CONTROL, in the SAME state: every ∞ axis the accept scheduled is
-    // covered by the shared authority. An axis it does not name keeps its badge (R6a-2/-3).
-    let scheduled = state.scheduled_collapse_axes(
-        state
-            .pending_unbounded_materialization
-            .get(&P0)
-            .expect("stash present"),
-    );
-    assert!(
-        marked.iter().all(|a| scheduled.contains(a)),
-        "every marked axis on this board is scheduled; marked={marked:?} scheduled={scheduled:?}"
-    );
-
-    // (3) DISCRIMINATOR — on the WIRE, for EVERY viewer (and the spectator view), the ∞ pile and
-    // both ∞ rows still project. No ∞ surface consults the collapse schedule, so the HUD can never
-    // show a card group's ∞ while hiding its resource badge. The pile's own positive row is
-    // `combo_infinite_pile::real_4p_object_growth_accept_writes_infinite_pile`, so a regression on
-    // ONE surface stays visible even though this row covers pile + rows at once.
-    for viewer in [None, Some(P0), Some(P1), Some(P2), Some(PlayerId(3))] {
-        let views = engine::game::derived_views::derive_views(&state, viewer);
-        assert!(
-            !views.unbounded_pile.is_empty(),
-            "the scheduled collapse still projects the ∞ pile (viewer {viewer:?})"
-        );
-        let axes: Vec<ResourceAxis> = views.unbounded_resources.iter().map(|r| r.axis).collect();
-        assert!(
-            axes.contains(&ResourceAxis::TokensCreated),
-            "...and the ∞ row beside it (viewer {viewer:?}), got {axes:?}"
-        );
-    }
-
-    // (3b) A TRIPWIRE, NOT A SECOND PRODUCER. Multiplayer broadcasts (`phase-server`) and the
-    // WASM `wrap_filtered` getter go through `derive_filtered_views`, which CALLS
-    // `derive_views(filtered_state, viewer)` and then overrides only
-    // `unique_authorized_submitter` and `blocker_assignment_pairs`. It WRAPS; it does not
-    // bypass. So `derive_views` alone decides what the broadcast path shows — there is no other
-    // producer of these three fields, and this row costs zero production code.
-    //
-    // What it DOES guard is the INPUT: `filter_state_for_viewer` is a clone-and-redact with
-    // ZERO `unbounded` references today, so a filtered viewer sees the same ∞ surfaces the
-    // hot-seat viewer does. If a future redaction ever dropped the ∞ stores from the filtered
-    // clone, the broadcast path alone would go dark — remote players would lose the ∞ pile and
-    // rows while the local viewer kept them. That asymmetry is the regression this row catches.
-    // EXACT MEMBERSHIP, not non-emptiness. A non-empty check passes a PARTIAL projection that
-    // drops one of the two axes or loses pile members, which is precisely the regression described
-    // above. These rows pin the SET and the FULL membership, both compared against the store so the
-    // expectation cannot drift away from what the accept actually wrote.
-    let expected_axes: std::collections::BTreeSet<ResourceAxis> = marked.iter().copied().collect();
-    // CR 110.1: the projection emits only pile members still ON THE BATTLEFIELD, so the oracle
-    // must model that filter. A legitimately stale STORED id (the store is deliberately
-    // unfiltered) is the projection being RIGHT, not a regression — without this filter the
-    // equality below would indict the correct behaviour. On this fixture every stored member is
-    // still on the battlefield here, so the filter is a no-op TODAY: it is latent correctness,
-    // and `stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store` below is the case
-    // that actually makes the stale/live distinction bite.
-    let expected_pile: std::collections::BTreeSet<ObjectId> = state
-        .unbounded_loop_pile
-        .values()
-        .flat_map(|ids| ids.iter().copied())
-        .filter(|id| state.battlefield.contains(id))
-        .collect();
-    assert!(
-        !expected_axes.is_empty() && !expected_pile.is_empty(),
-        "control: the expectations themselves must be non-trivial, got {expected_axes:?} / \
-         {} pile members",
-        expected_pile.len()
-    );
-    for viewer in [P0, P1, P2, PlayerId(3)] {
-        let filtered = engine::game::visibility::filter_state_for_viewer(&state, viewer);
-        let views =
-            engine::game::derived_views::derive_filtered_views(&state, &filtered, Some(viewer));
-        let got_axes: std::collections::BTreeSet<ResourceAxis> =
-            views.unbounded_resources.iter().map(|r| r.axis).collect();
-        assert_eq!(
-            got_axes, expected_axes,
-            "the viewer-FILTERED broadcast path must project EVERY marked ∞ axis, not merely some \
-             (viewer {viewer:?})"
-        );
-        let got_pile: std::collections::BTreeSet<ObjectId> =
-            views.unbounded_pile.iter().copied().collect();
-        assert_eq!(
-            got_pile, expected_pile,
-            "the viewer-FILTERED broadcast path must project the FULL ∞ pile membership \
-             (viewer {viewer:?})"
-        );
-
-        // NOTE ON WHAT COVERS "flagging must not FILTER rows": the `got_axes == expected_axes`
-        // assertion above is exact-set equality against every marked axis, so it already fails if
-        // the scheduled flag ever suppressed a row. A separate "a TokensCreated row exists" pin
-        // used to sit here and was strictly subsumed by it — no mutation could red the pin without
-        // first reding the equality — so it is gone rather than left as decoration. (Rows CAN be
-        // dropped, by `object_growth_backing`, for a TOKEN axis whose whole registered pile left
-        // the battlefield; this fixture keeps its backing intact, pinned by `expected_pile`.)
-        //
-        // R2 — the SCHEDULE survives the viewer-filtered broadcast path. Read off
-        // `unbounded_families`, the channel that replaced the per-row `scheduled` flag; what
-        // matters here is that a scheduled family reaches every viewer.
-        let scheduled_families: Vec<UnboundedFamily> = views
-            .unbounded_families
-            .iter()
-            .filter(|f| matches!(f.state, FamilyCollapseState::Scheduled { .. }))
-            .map(|f| f.family)
-            .collect();
-        assert!(
-            scheduled_families.contains(&UnboundedFamily::Tokens),
-            "R2/filtered: the filtered broadcast path reports the scheduled family (viewer \
-             {viewer:?}), got {:?}",
-            views.unbounded_families
-        );
-        // R1 — the channel survives serialize→deserialize, and a POPULATED channel is EMITTED.
-        // `unbounded_families` is `skip_serializing_if = "Vec::is_empty"`, so the emission half is
-        // what catches a state that is computed correctly and then silently dropped on the wire.
-        let json = serde_json::to_string(&views).expect("serialize");
-        let back: engine::game::derived_views::DerivedViews =
-            serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(
-            back.unbounded_families, views.unbounded_families,
-            "R1/roundtrip: the family collapse states survive serialize→deserialize (viewer \
-             {viewer:?})"
-        );
-        assert!(
-            json.contains("\"unbounded_families\"") && json.contains("\"Scheduled\""),
-            "R1/emitted: a populated family channel is EMITTED, not skipped (viewer {viewer:?})"
-        );
-    }
-
-    // (4) THE STORE IS UNTOUCHED — the projection read, it did not mutate.
-    assert_eq!(
-        state.unbounded_resources.get(&P0),
-        Some(&marked),
-        "the ∞ store must survive the projection (the boundary still reads it)"
-    );
-    assert!(
-        !state.unbounded_loop_pile.is_empty(),
-        "the ∞ pile must survive the projection too"
-    );
 }
 
 /// MED-2 (CR 732.2a + CR 110.1): a pile member that has LEFT the battlefield is omitted from
@@ -7161,188 +6903,6 @@ fn stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store() {
         axes.contains(&ResourceAxis::TokensCreated),
         "one stale member leaves live backing behind, so the ∞ row persists, got {axes:?}"
     );
-}
-
-/// R6a-3 (FAIL-CLOSED), under option (B). ONE rig, TWO arms that fail on DIFFERENT wrong
-/// implementations — the pair is what pins "the ∞ rows do not depend on the collapse schedule at
-/// all", which is strictly stronger than either arm alone.
-///
-/// 1. PRE-CLEAR arm (stash PRESENT) — kills any STASH-KEYED hide filter. This is also the
-///    load-bearing rows control for the sibling test above: it is green under the pile-guard probe
-///    (RP-1) and red under the row-guard probe (RP-1d), i.e. it discriminates in BOTH directions,
-///    which is what lets that test assert pile-first.
-/// 2. POST-CLEAR arm (stash DROPPED, marks kept) — kills any LABELLABILITY-KEYED hide filter.
-///    `LoopCollapseAxis::from_resource_axis` maps `TokensCreated` / `Counter(..)` / `Life(..)` to
-///    a label, so "hide every axis that has a collapse label" is a one-liner that passes arm 1's
-///    sibling rows and still hides an axis nothing will ever collapse. Arm 2 is the only row in
-///    this file that reds it.
-///
-/// REVERT-PROBE (RP-1d, RUN): restore `if collapse_scheduled(controller, &axis) { continue; }` in
-/// `derive_views`' resource-row loop ⇒ arm 1 FAILS (stash present ⇒ rows hidden) while arm 2 stays
-/// green (stash cleared ⇒ nothing scheduled ⇒ rows project). That asymmetry is why both arms
-/// exist.
-///
-/// REVERT-PROBE (RP-4, RUN): hide rows matching
-/// `matches!(axis, ResourceAxis::TokensCreated | ResourceAxis::Counter(..) | ResourceAxis::Life(_))`
-/// — a *transcription* of the three `Some` arms of `LoopCollapseAxis::from_resource_axis`
-/// (`types/game_state.rs`), inlined because that fn is declared as a bare module-private
-/// `fn` and `game::derived_views` is a sibling module, so calling it is
-/// `error[E0624]: associated function from_resource_axis is private`. Do not widen its
-/// visibility. ⇒ BOTH arms FAIL, and arm 2 is the one that is unreachable by any stash-keyed
-/// probe, because the stash is already gone when it runs.
-#[test]
-fn unregistered_axis_still_renders_its_infinity_badge() {
-    let mut state = batched_offer_state();
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: at the offer, got {:?}",
-        state.waiting_for
-    );
-    r6a_declare_and_accept_all(&mut state, P0, 200);
-
-    // Both arms need the STORE marks present; arm 1 additionally needs the registration present.
-    let marked = state
-        .unbounded_resources
-        .get(&P0)
-        .expect("accept marked the ∞ axes")
-        .clone();
-    assert!(
-        marked.contains(&ResourceAxis::TokensCreated),
-        "reach-guard: the labellable token axis is marked, got {marked:?}"
-    );
-    assert_eq!(
-        state.pending_unbounded_materialization.len(),
-        1,
-        "reach-guard for arm 1: the registration is present, so a stash-keyed filter would fire"
-    );
-
-    // ARM 1, BEFORE the drop: while the collapse is merely SCHEDULED the ∞ rows stay projected.
-    let scheduled_rows =
-        engine::game::derived_views::derive_views(&state, None).unbounded_resources;
-    let scheduled_axes: Vec<ResourceAxis> = scheduled_rows.iter().map(|r| r.axis).collect();
-    assert!(
-        scheduled_axes.contains(&ResourceAxis::TokensCreated),
-        "a merely-SCHEDULED collapse still projects the ∞ row, got {scheduled_axes:?}"
-    );
-
-    // R3 PRE-CLEAR positive control — without it the post-clear "every family Unscheduled" below
-    // is VACUOUS: a mutant that never reports a schedule at all satisfies the post-clear
-    // assertion, so the pair only discriminates because this arm proves a schedule CAN be reported
-    // on this same state.
-    {
-        let v = engine::game::derived_views::derive_views(&state, None);
-        let j = serde_json::to_string(&v).unwrap();
-        assert!(
-            v.unbounded_families
-                .iter()
-                .any(|f| matches!(f.state, FamilyCollapseState::Scheduled { .. }))
-                && j.contains("\"Scheduled\""),
-            "R3/pre-clear: a registered materialization SCHEDULES a family AND emits it, got {:?}",
-            v.unbounded_families
-        );
-    }
-
-    // ARM 2: drop the registrations, keep the marks — an ∞ axis that is collapsible-LABELLED but
-    // has nothing scheduled to collapse it.
-    state.pending_unbounded_materialization.clear();
-
-    // R3 — with nothing scheduled EVERY family is `Unscheduled`, which is deliberately NOT the
-    // same as "the channel disappears": the ∞ badges are still on screen, they just promise
-    // nothing. The rows must therefore still be there, and the `Scheduled` encoding must be gone
-    // from the wire entirely.
-    {
-        let v = engine::game::derived_views::derive_views(&state, None);
-        let j = serde_json::to_string(&v).unwrap();
-        assert!(
-            !v.unbounded_families.is_empty()
-                && v.unbounded_families
-                    .iter()
-                    .all(|f| f.state == FamilyCollapseState::Unscheduled),
-            "R3/post-clear: with nothing scheduled every family is Unscheduled — and the channel \
-             is still populated, so this is not vacuous; got {:?}",
-            v.unbounded_families
-        );
-        assert!(
-            !j.contains("\"Scheduled\""),
-            "R3/post-clear: no Scheduled state reaches the wire, got {j}"
-        );
-        let back: engine::game::derived_views::DerivedViews = serde_json::from_str(&j).unwrap();
-        assert_eq!(
-            back.unbounded_families, v.unbounded_families,
-            "R3/default: the Unscheduled channel round-trips unchanged"
-        );
-        assert!(
-            !back.unbounded_resources.is_empty(),
-            "R3/default reach: …and it still carries the rows, so the line above is not vacuous"
-        );
-    }
-
-    let rows = engine::game::derived_views::derive_views(&state, None).unbounded_resources;
-    let axes: Vec<ResourceAxis> = rows.iter().map(|r| r.axis).collect();
-    assert!(
-        axes.contains(&ResourceAxis::TokensCreated),
-        "FAIL-CLOSED: a collapsible-LABELLED axis with NO registered materialization is \
-         still unbounded and must keep its ∞ badge, got {axes:?}"
-    );
-}
-
-/// R4-C4b (CR 732.2c). "Once the last player has either accepted or shortened the shortcut
-/// proposal, the shortcut is taken" — its ending point is fixed at the accepted N, so the
-/// CR 500.5 boundary collapse prompt may not offer a WIDER range than the table agreed to.
-/// BASE re-asked with `max = MAX_SHORTCUT_CYCLES` (1000), letting a controller who proposed
-/// 7 cycles walk away with 1000.
-///
-/// REVERT-PROBE (RUN): restore `max: crate::game::engine::MAX_SHORTCUT_CYCLES` ⇒ `max`
-/// reads 1000 ⇒ FAILS. `min: 0` is asserted unchanged (a collapse-to-nothing stays legal).
-#[test]
-fn accepted_fixed_count_bounds_the_boundary_collapse_prompt() {
-    let mut state = batched_offer_state();
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: at the offer, got {:?}",
-        state.waiting_for
-    );
-    r6a_declare_and_accept_all(&mut state, P0, 7);
-    assert!(
-        state.pending_unbounded_materialization.contains_key(&P0),
-        "reach-guard: the accept scheduled a collapse, so the boundary WILL prompt"
-    );
-
-    r6a_drive_to_boundary(&mut state);
-
-    match &state.waiting_for {
-        WaitingFor::PayAmountChoice {
-            player,
-            resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-            min,
-            max,
-            ..
-        } => {
-            assert_eq!(*player, P0, "the loop controller is prompted");
-            assert_eq!(
-                *max, 7,
-                "CR 732.2c: the accepted Fixed(7) bounds the collapse prompt (BASE: 1000)"
-            );
-            assert_eq!(*min, 0, "a collapse-to-nothing stays legal");
-        }
-        other => {
-            panic!("the CR 500.5 boundary must prompt P0 for the collapse count, got {other:?}")
-        }
-    }
-
-    // REJECTION DISCRIMINATOR — the bound is ENFORCED by the reducer, not merely advertised
-    // in the prompt. This is the control a widened-`max` BASE cannot pass: with
-    // `max = MAX_SHORTCUT_CYCLES` a submit of 8 is ACCEPTED, so this assertion is what makes
-    // the range assertion above load-bearing rather than cosmetic.
-    let over = apply(&mut state, P0, GameAction::SubmitPayAmount { amount: 8 });
-    assert!(
-        matches!(&over, Err(EngineError::InvalidAction(msg)) if msg.contains("[0, 7]")),
-        "CR 732.2c: collapsing PAST the accepted count must be rejected, got {over:?}"
-    );
-
-    // The bound is honored end-to-end: submitting exactly N is still accepted.
-    apply(&mut state, P0, GameAction::SubmitPayAmount { amount: 7 })
-        .expect("collapsing at exactly the accepted count is legal");
 }
 
 // ===========================================================================
@@ -7627,171 +7187,10 @@ fn treasure_sacrifice_take_history_work_is_flat_per_cycle() {
     );
 }
 
-/// R6a FIX-2 (CR 732.2c). MEASURED DEFECT in the first cut of the collapse bound: the stash
-/// `register_pending_materialization` APPENDS ("two accepts by the same controller, coexist"),
-/// but the bound was written with a bare `insert`, i.e. it OVERWROTE. A controller who accepts
-/// `Fixed(1)` and then, in the SAME phase, accepts `Fixed(1000)` therefore ends up with a
-/// two-item stash bounded at 1000 — and since the boundary applies ONE submitted amount to
-/// EVERY item, the first accept's loop would materialize 1000 times though the table agreed to
-/// exactly one.
-///
-/// SHIPPED SEMANTICS, PINNED HERE EXPLICITLY: the bound is the MINIMUM of the accepted counts.
-/// The second accept's agreed 1000 is UNDER-delivered down to 1. That is still a divergence
-/// from what the table agreed to — but it is the safe polarity: no accept in the stash can ever
-/// be over-materialized, which is the CR 732.2c violation ("the shortcut is taken" at the count
-/// the last player accepted, not at some later, larger one). The exact per-accept bound needs
-/// the flat stash to become accept-grouped and is deliberately NOT smuggled in here; the
-/// boundary's pause-safety `sort_by_key` reorders that flat list, so a positional parallel
-/// bound vector is not a valid shortcut to it.
-///
-/// REVERT-PROBE (RUN): restore `pending_materialization_count.insert(proposal.proposer, n)` in
-/// `materialize_fixed_shortcut` ⇒ the bound reads 1000, the prompt offers `max == 1000`, and the
-/// out-of-range submit is ACCEPTED ⇒ assertions (4), (5) and (6) FAIL.
-#[test]
-fn two_accepts_in_one_phase_bound_the_collapse_to_the_smallest_accepted_count() {
-    let mut state = batched_offer_state();
-
-    // (1) reach-guard: the first real cast reached the CR 732.2a offer.
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the first buyback+convoke recast must surface P0's offer, got {:?}",
-        state.waiting_for
-    );
-    let phase_at_first_accept = state.phase;
-    r6a_declare_and_accept_all(&mut state, P0, 1);
-    assert_eq!(
-        state.pending_materialization_count.get(&P0).copied(),
-        Some(1),
-        "the first accept records its own Fixed(1) bound"
-    );
-
-    // (2) The buyback returned Sprout Swarm to hand and priority came back, so a SECOND real
-    // cast is available in the SAME phase — this is what makes the append reachable at all.
-    let fodder = *state
-        .battlefield
-        .iter()
-        .find(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|o| o.controller == P0 && !o.tapped && o.name.contains("Saproling"))
-        })
-        .expect("an untapped P0 Saproling remains to convoke the second cast");
-    let sprout = state
-        .objects
-        .values()
-        .find(|o| o.name == "Sprout Swarm" && o.zone == engine::types::zones::Zone::Hand)
-        .map(|o| o.id)
-        .expect("the buyback returned Sprout Swarm to P0's hand");
-    let mut state = GameRunner::from_state(state)
-        .cast(sprout)
-        .accept_optional()
-        .convoke_with(&[fodder])
-        .commit()
-        .resolve()
-        .state()
-        .clone();
-
-    // (3) reach-guard: the second cast really produced a second offer, in the same phase.
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the second recast must surface a second offer, got {:?}",
-        state.waiting_for
-    );
-    assert_eq!(
-        state.phase, phase_at_first_accept,
-        "both accepts land in ONE phase, so they share ONE stash and ONE boundary prompt"
-    );
-    r6a_declare_and_accept_all(&mut state, P0, 1000);
-
-    // (4) THE PREMISE + THE FIX. The stash APPENDED (two items, one boundary amount for both),
-    // and the bound is the MINIMUM — not the latest write.
-    assert_eq!(
-        state
-            .pending_unbounded_materialization
-            .get(&P0)
-            .map(Vec::len),
-        Some(2),
-        "premise: the two accepts coexist in ONE stash, so ONE amount will scale BOTH"
-    );
-    assert_eq!(
-        state.pending_materialization_count.get(&P0).copied(),
-        Some(1),
-        "CR 732.2c: min(1, 1000) — the later Fixed(1000) may NOT re-scale the Fixed(1) accept \
-         (BASE overwrite: 1000)"
-    );
-
-    let p0_permanents = |s: &GameState| {
-        s.battlefield
-            .iter()
-            .filter(|id| s.objects.get(id).is_some_and(|o| o.controller == P0))
-            .count()
-    };
-    let permanents_before = p0_permanents(&state);
-
-    r6a_drive_to_boundary(&mut state);
-
-    // (5) The prompt advertises the minimum.
-    let WaitingFor::PayAmountChoice {
-        player,
-        resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-        max,
-        ..
-    } = &state.waiting_for
-    else {
-        panic!(
-            "the CR 500.5 boundary must prompt P0 for the collapse count, got {:?}",
-            state.waiting_for
-        )
-    };
-    assert_eq!(*player, P0, "the loop controller is prompted");
-    assert_eq!(
-        *max, 1,
-        "CR 732.2c: the prompt is bounded by the SMALLEST accepted count (BASE: 1000)"
-    );
-
-    // (6) And the reducer ENFORCES it — the second accept's agreed 1000 is unreachable.
-    let over = apply(&mut state, P0, GameAction::SubmitPayAmount { amount: 1000 });
-    assert!(
-        matches!(&over, Err(EngineError::InvalidAction(msg)) if msg.contains("[0, 1]")),
-        "CR 732.2c: the later accept's 1000 cannot be collapsed at, got {over:?}"
-    );
-
-    // (7) WHAT B'S 1000 ACTUALLY BECOMES: exactly 1. Each of the two stashed collapses mints
-    // ONCE — one new token per collapse — so the first accept keeps precisely the single cycle the
-    // table agreed to, and the second is capped down to the same.
-    //
-    // NOT the BASE discriminator, and deliberately not claimed as one: this submits
-    // `amount: 1`, which the BASE overwrite ALSO materializes as Δ2. A bare-`insert` revert
-    // probe was RUN and fails only at assertion (5) (`left: Some(1000)`). What BASE gets
-    // wrong is that it ADVERTISES `max: 1000` and PERMITS a 1000× submit — assertions (4),
-    // (5) and (6) are the rows that catch that. This row exists to pin the post-collapse
-    // board, i.e. that the enforced bound is also the delivered one.
-    apply(&mut state, P0, GameAction::SubmitPayAmount { amount: 1 })
-        .expect("collapsing at the minimum accepted count is legal");
-    assert_eq!(
-        p0_permanents(&state) - permanents_before,
-        2,
-        "one materialized cycle per stashed accept, never 1000"
-    );
-}
-
-/// CR 732.2c: a count of ZERO performs nothing and TAKES the shortcut — on either response.
-/// "The game advances to the last proposed ending point, with all game choices contained in the
-/// shortcut proposal having been taken": a place of zero names the sequence's start, so arriving
-/// there means performing no iteration. The board is unchanged, nothing is stashed, the CR 500.5
-/// boundary mints no collapse prompt, the trace offers the period no more, and the beat that follows
-/// is a priority window rather than a fresh offer of the shortcut just taken.
-///
-/// One rule, both responses, so neither is the only one it is bought on: the `Accept` leg drives
-/// a real cast, a real `Fixed(0)` declaration and real APNAP accepts on the sprout board; the
-/// `Shorten` leg names place 0 on the mana engine, the subclass that stashes nothing at all.
-///
-/// The `Fixed(1)` control is the instrument: on the same rig an accept at one still registers a
-/// stash and still mints the prompt, so the zero leg's absences are a property of the count and
-/// not of a fixture that never materializes. The consumed period and the priority beat are
-/// assertions rather than remarks — route the zero back through the per-cycle drive and every
-/// other assertion still passes while this same `apply()` re-offers the shortcut it just took.
+/// CR 732.2c: a count of ZERO performs nothing and TAKES the shortcut, on either response: the
+/// board is unchanged, the trace offers the period no more, and a priority window follows. The
+/// `Fixed(1)` control on the same rig performs its repetition at the accept, so the zero leg's
+/// unchanged board is a property of the count.
 #[test]
 fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() {
     let board = |s: &GameState| {
@@ -7804,52 +7203,30 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
         )
     };
 
-    // ── The control: the same rig at ONE registers and prompts.
+    // ── The control: the same rig at ONE performs its repetition at the accept.
     let mut one = batched_offer_state();
+    let one_at_offer = board(&one);
     r6a_declare_and_accept_all(&mut one, P0, 1);
-    assert_eq!(
-        one.pending_unbounded_materialization
-            .get(&P0)
-            .map_or(0, Vec::len),
-        1,
-        "control: an accept at a NON-ZERO count still registers a deferred collapse"
-    );
-    r6a_drive_to_boundary(&mut one);
-    assert!(
-        matches!(
-            one.waiting_for,
-            WaitingFor::PayAmountChoice {
-                resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-                ..
-            }
-        ),
-        "control: that accept reaches the CR 500.5 boundary prompt, got {:?}",
-        one.waiting_for
+    assert_ne!(
+        board(&one),
+        one_at_offer,
+        "control: CR 732.2c an accept at a NON-ZERO count performs at the take"
     );
 
-    // ── The Accept leg, on the subclass that registers.
+    // ── The Accept leg.
     let mut zero = batched_offer_state();
     assert!(
-        matches!(zero.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: at the offer, got {:?}",
+        matches!(&zero.waiting_for, WaitingFor::LoopShortcut { proposer, period, .. } if *proposer == P0 && !period.is_empty()),
+        "reach-guard: at the offer with a confirmed period, got {:?}",
         zero.waiting_for
     );
     let at_offer = board(&zero);
-    assert!(
-        matches!(&zero.waiting_for, WaitingFor::LoopShortcut { period, .. } if !period.is_empty()),
-        "reach-guard: the offer's routing signal — its confirmed period — is live going in"
-    );
     r6a_declare_and_accept_all(&mut zero, P0, 0);
 
     assert_eq!(
         board(&zero),
         at_offer,
         "CR 732.2c: a sequence performed zero times leaves the board where it found it"
-    );
-    assert!(
-        zero.pending_unbounded_materialization.is_empty()
-            && zero.pending_materialization_count.is_empty(),
-        "nothing was performed, so nothing may be stashed and no bound may be written"
     );
     assert!(
         no_offered_span(&zero),
@@ -7862,20 +7239,8 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
          just answered; got {:?}",
         zero.waiting_for
     );
-    r6a_drive_to_boundary(&mut zero);
-    assert!(
-        !matches!(
-            zero.waiting_for,
-            WaitingFor::PayAmountChoice {
-                resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-                ..
-            }
-        ),
-        "nothing was stashed, so the boundary mints no collapse prompt; got {:?}",
-        zero.waiting_for
-    );
 
-    // ── The Shorten leg, on the subclass that registers nothing.
+    // ── The Shorten leg, on the mana engine.
     let Some(db) = super::support::shared_card_db() else {
         return;
     };
@@ -7927,8 +7292,8 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
         "CR 732.2c: zero periods were performed, so the pool did not move"
     );
     assert!(
-        after.unbounded_resources.is_empty() && after.pending_unbounded_materialization.is_empty(),
-        "a sequence performed zero times grants no unbounded advance and stashes nothing"
+        after.unbounded_resources.is_empty(),
+        "a sequence performed zero times grants no unbounded advance"
     );
     assert!(
         no_offered_span(after),
@@ -8058,18 +7423,12 @@ fn diverge_with_relic(state: &mut GameState, shortener: PlayerId, relic: ObjectI
     );
 }
 
-/// CR 732.2c on the object-growth subclass that REGISTERS: a shortened proposal is PERFORMED,
-/// not elided. The elision defers the growth to a CR 500.5 boundary collapse under a ceiling the
-/// accept wrote; a responder who named a place accepted no unbounded advance, so the named
-/// number of periods is delivered instead — the growth the elision would have deferred, standing
-/// on the board.
-///
-/// The Accept control is the instrument, and the stash and the prompt are the discriminators
-/// because they are exactly what the elision produces and performance does not. The two
-/// shortening lengths separate performing the named number from performing one. P1 holds Relic of
-/// Progenitus, so each place it names is one where it has a different game choice (CR 732.2b).
+/// CR 732.2c: a shortened proposal performs the named number of periods, and the accepted
+/// control performs its own count at the take, so the two shortening lengths separate performing
+/// the named number from performing the proposal. P1 holds Relic of Progenitus, so each place it
+/// names is one where it has a different game choice (CR 732.2b).
 #[test]
-fn a_relic_holders_shortened_sprout_loop_is_performed_while_an_accepted_one_is_stashed() {
+fn a_relic_holders_shortened_sprout_loop_performs_the_named_count() {
     let Some((offer, relic)) = relic_offer_state() else {
         return;
     };
@@ -8084,33 +7443,13 @@ fn a_relic_holders_shortened_sprout_loop_is_performed_while_an_accepted_one_is_s
     };
     let at_offer = board(&offer);
 
-    // Control: ACCEPTED at a non-zero count — the growth is deferred, not delivered.
+    // Control: ACCEPTED at two — the take performs both periods.
     let mut accepted = offer.clone();
     r6a_declare_and_accept_all(&mut accepted, P0, 2);
     assert_eq!(
         board(&accepted),
-        at_offer,
-        "control: the elision defers the growth, so the accept itself moves no board"
-    );
-    assert_eq!(
-        accepted
-            .pending_unbounded_materialization
-            .get(&P0)
-            .map_or(0, Vec::len),
-        1,
-        "control: the accept registers the deferred collapse"
-    );
-    r6a_drive_to_boundary(&mut accepted);
-    assert!(
-        matches!(
-            accepted.waiting_for,
-            WaitingFor::PayAmountChoice {
-                resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-                ..
-            }
-        ),
-        "control: the stash mints the CR 500.5 collapse prompt, got {:?}",
-        accepted.waiting_for
+        (at_offer.0 + 2, at_offer.1),
+        "control: CR 732.2c the accept performs its two periods at the take"
     );
 
     for place in [1u32, 2] {
@@ -8154,11 +7493,6 @@ fn a_relic_holders_shortened_sprout_loop_is_performed_while_an_accepted_one_is_s
             "CR 732.2c at place {place}: that many real periods stand on the board"
         );
         assert!(
-            state.pending_unbounded_materialization.is_empty()
-                && state.pending_materialization_count.is_empty(),
-            "performance defers nothing, so there is no stash and no ceiling to write"
-        );
-        assert!(
             no_offered_span(&state),
             "the trace offers the period no more after the taking"
         );
@@ -8174,19 +7508,6 @@ fn a_relic_holders_shortened_sprout_loop_is_performed_while_an_accepted_one_is_s
             "CR 732.2c: the shortener owes a different choice than a pass; got {pass:?}"
         );
         diverge_with_relic(&mut state, shortener, relic);
-
-        r6a_drive_to_boundary(&mut state);
-        assert!(
-            !matches!(
-                state.waiting_for,
-                WaitingFor::PayAmountChoice {
-                    resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-                    ..
-                }
-            ),
-            "nothing was stashed, so the boundary mints no collapse prompt; got {:?}",
-            state.waiting_for
-        );
     }
 }
 
@@ -8343,86 +7664,6 @@ fn a_refused_place_inside_the_published_range_leaves_the_window_to_accept() {
         },
     )
     .expect("P1 accepts in the window the refusal left");
-}
-
-/// The `LoopCollapse` clamp, on the ingress that outlives the swallow above: a DECODE, not a
-/// mint. After a zero-count shortcut performs nothing and stashes nothing, no live path writes a
-/// zero into `pending_materialization_count` — but a save written BEFORE that carries one, and
-/// the production restore admits it. The restored state then drives to the CR 500.5 boundary,
-/// mints the prompt at a zero-width range, and the production candidate generator answers it.
-///
-/// The stash is the reach-guard: the boundary picks the prompt's controller by walking
-/// `pending_unbounded_materialization` for a non-empty entry and only then reads the count, so a
-/// save carrying the bound alone mints no prompt and this row would assert nothing. The live
-/// control is the same drive at a bound of ONE, which is what separates a restored zero from an
-/// absent bound — an absent bound is not a zero at this prompt, it is the engine-wide ceiling.
-///
-/// REVERT-PROBE (RUN, MEASURED): restore `GameAction::SubmitPayAmount { amount: 1 }` in
-/// `ai_support::candidates` ⇒ `legal_actions` returns `[]`. The generator validates its
-/// candidates against the reducer, so the illegal `amount: 1` is not merely rejected on submit —
-/// it is dropped, leaving the AI with NO legal action at this prompt.
-#[test]
-fn the_collapse_candidate_is_clamped_to_a_bound_restored_from_an_older_save() {
-    // A save written before the swallow: a registered stash AND the bound its accept wrote.
-    let saved = |bound: u32| {
-        let mut state = batched_offer_state();
-        r6a_declare_and_accept_all(&mut state, P0, 1);
-        assert_eq!(
-            state
-                .pending_unbounded_materialization
-                .get(&P0)
-                .map_or(0, Vec::len),
-            1,
-            "reach-guard: the save must carry the pending-materialization STASH, or the boundary \
-             selects no controller and mints no prompt at all"
-        );
-        state.pending_materialization_count.insert(P0, bound);
-        let payload = serde_json::to_value(&state).expect("the saved board serializes");
-        serde_json::from_value::<engine::types::game_state::PersistedGameState>(payload)
-            .expect("it decodes through the production restore chokepoint")
-            .into_game_state()
-            .expect("persisted test snapshot satisfies the checked restore contract")
-    };
-
-    for bound in [0u32, 1] {
-        let mut state = saved(bound);
-        assert_eq!(
-            state.pending_materialization_count.get(&P0).copied(),
-            Some(bound),
-            "the restored bound survives the decode — without this the row measures something else"
-        );
-        r6a_drive_to_boundary(&mut state);
-
-        let WaitingFor::PayAmountChoice {
-            player,
-            resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-            min,
-            max,
-            ..
-        } = &state.waiting_for
-        else {
-            panic!(
-                "bound={bound}: the restored stash must reach the boundary prompt, got {:?}",
-                state.waiting_for
-            )
-        };
-        assert_eq!(
-            (*player, *min, *max),
-            (P0, 0, bound),
-            "CR 732.2c: the prompt is bounded by the count the save carried"
-        );
-
-        let candidates = engine::ai_support::legal_actions(&state);
-        assert_eq!(
-            candidates,
-            vec![GameAction::SubmitPayAmount {
-                amount: bound.min(1)
-            }],
-            "bound={bound}: the sole collapse candidate is clamped to what the reducer admits"
-        );
-        apply(&mut state, P0, candidates[0].clone())
-            .expect("the generated candidate must be one the reducer accepts");
-    }
 }
 
 // ===========================================================================
@@ -14450,143 +13691,6 @@ fn proposal_shortening_range_and_zero_capacity_fallback() {
     // The full budget, stated explicitly, IS a proof.
     proposal.deliverable_capacity = Some(1_000);
     assert_eq!(proposal.effective_deliverable_capacity(), Some(1_000));
-}
-
-const BOON_REFLECTION: &str = "If you would gain life, you gain twice that much life instead.";
-
-/// CR 119.3 + CR 732.2a: a life total stops at the `i32` limit rather than refusing the change, so
-/// a parked collapse prompt near that limit keeps the count the players agreed to, restore leaves
-/// its maximum as it was, and the submitted count settles with life at the limit.
-#[test]
-fn a_life_stash_near_the_limit_keeps_the_agreed_count_and_saturates() {
-    let controller = P0;
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let mut runner = scenario.build();
-    runner.state_mut().players[controller.0 as usize].life = i32::MAX - 2;
-    runner.state_mut().pending_unbounded_materialization.insert(
-        controller,
-        vec![
-            engine::types::game_state::PersistentAxisMaterialization::Life {
-                player: controller,
-                per_cycle_delta: 1,
-            },
-        ],
-    );
-    runner
-        .state_mut()
-        .pending_materialization_count
-        .insert(controller, 5);
-    runner.state_mut().waiting_for = WaitingFor::PayAmountChoice {
-        player: controller,
-        resource: engine::types::game_state::PayableResource::LoopCollapse {
-            axis: engine::types::game_state::LoopCollapseAxis::Life,
-        },
-        min: 0,
-        max: 5,
-        accumulated: 0,
-        source_id: ObjectId(0),
-        pending_mana_ability: None,
-    };
-
-    engine::types::game_state::normalize_parked_pay_amount_max(runner.state_mut());
-    let WaitingFor::PayAmountChoice { max, .. } = runner.state().waiting_for else {
-        panic!("expected PayAmountChoice");
-    };
-    assert_eq!(max, 5, "life saturates, so no live total narrows the count");
-
-    runner
-        .act(GameAction::SubmitPayAmount { amount: 5 })
-        .expect("the agreed count is admitted and life stops at the limit");
-    assert_eq!(runner.state().players[controller.0 as usize].life, i32::MAX);
-}
-
-/// CR 614.1 + CR 732.2a: a MIXED stash settles the axes the boundary accepts and leaves a
-/// declined axis ∞. Boon Reflection makes the life axis observed (so the boundary declines it),
-/// while the counter axis has no observer and applies; the prompt's maximum is sized from the
-/// boundary's own selection rather than from the declined growth.
-#[test]
-fn a_mixed_stash_settles_its_unobserved_axis_through_public_submit() {
-    use engine::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
-    use engine::types::counter::CounterType;
-    use engine::types::game_state::{CounterGrowth, PersistentAxisMaterialization};
-
-    let controller = P0;
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_enchantment_from_oracle(controller, "Boon Reflection", BOON_REFLECTION);
-    let bear = scenario
-        .add_creature_from_oracle(controller, "Test Bear", 2, 2, "")
-        .id();
-    let mut runner = scenario.build();
-    runner.state_mut().players[controller.0 as usize].life = i32::MAX - 2;
-    let life_before = runner.state().players[controller.0 as usize].life;
-
-    let axes = [
-        ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature),
-        ResourceAxis::Life(controller),
-    ];
-    runner
-        .state_mut()
-        .mark_unbounded_loop(controller, &axes, &axes);
-    runner.state_mut().register_pending_materialization(
-        controller,
-        PersistentAxisMaterialization::Counters(vec![CounterGrowth {
-            object: bear,
-            counter: CounterType::Plus1Plus1,
-            per_cycle_delta: 1,
-        }]),
-    );
-    runner.state_mut().register_pending_materialization(
-        controller,
-        PersistentAxisMaterialization::Life {
-            player: controller,
-            per_cycle_delta: 1,
-        },
-    );
-    runner
-        .state_mut()
-        .pending_materialization_count
-        .insert(controller, 2);
-    runner.state_mut().waiting_for = WaitingFor::PayAmountChoice {
-        player: controller,
-        resource: engine::types::game_state::PayableResource::LoopCollapse {
-            axis: engine::types::game_state::LoopCollapseAxis::Mixed,
-        },
-        min: 0,
-        max: 2,
-        accumulated: 0,
-        source_id: ObjectId(0),
-        pending_mana_ability: None,
-    };
-
-    let submitted = runner.act(GameAction::SubmitPayAmount { amount: 2 });
-    assert!(
-        submitted.is_ok(),
-        "the mixed stash's own maximum must be admitted, got {submitted:?}"
-    );
-    assert_eq!(
-        runner.state().players[controller.0 as usize].life,
-        life_before,
-        "the declined life axis applies nothing"
-    );
-    let counters = runner.state().objects[&bear]
-        .counters
-        .get(&CounterType::Plus1Plus1)
-        .copied()
-        .unwrap_or(0);
-    assert_eq!(
-        counters, 2,
-        "the unobserved counter axis settles its two repetitions"
-    );
-    assert!(
-        runner
-            .state()
-            .unbounded_resources
-            .get(&controller)
-            .is_some_and(|axes| axes.contains(&ResourceAxis::Life(controller))),
-        "the declined life axis stays ∞ for manual play"
-    );
 }
 
 // The poison half of `#10543` has NO offer-level fixture on this board shape, and that is a

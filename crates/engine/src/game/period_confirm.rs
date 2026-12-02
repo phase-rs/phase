@@ -20,8 +20,8 @@ use crate::analysis::loop_check::{LoopCertificate, WinKind};
 use crate::analysis::resource::{
     admitted_only_as_self_multiplying, certify_instructed_library_departure,
     driving_resources_non_decreasing_carried, frame_without, survived_repetitions,
-    CertifiedInstructedDeparture, CleanupPair, CounterClass, CoveredGrowth, ExecutedSources,
-    ObjectClass, ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover, ResourceVector,
+    CertifiedInstructedDeparture, CleanupPair, CounterClass, ExecutedSources, ObjectClass,
+    ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover, ResourceVector,
 };
 use crate::game::engine::{
     announced_target_pins, apply_for_seat_with_mode, certify_object_growth_frames,
@@ -108,9 +108,6 @@ pub(crate) struct PeriodItem {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfirmedPeriod {
     items: Vec<PeriodItem>,
-    /// What the cover that confirmed the period admitted as its growth.
-    #[serde(default)]
-    growth: CoveredGrowth,
     /// How far past its step the period runs before it comes round again.
     #[serde(default)]
     reach: PeriodReach,
@@ -384,10 +381,6 @@ impl ConfirmedPeriod {
     /// Whether no period was confirmed; a confirmed period of passes alone has no items.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && self.performance.is_none()
-    }
-
-    pub fn growth(&self) -> CoveredGrowth {
-        self.growth
     }
 
     /// CR 732.2a: how far `decisions` reaches performed from the offer frame, when the offer or a
@@ -2986,7 +2979,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     } else {
         (&s_n, &s_n1)
     };
-    let (verdict, mut growth) = certify_object_growth_frames(
+    let verdict = certify_object_growth_frames(
         [&s_n, &s_n1, current],
         |state| normalize_period_frame(state, &items, &Written::NONE),
         holder,
@@ -3108,14 +3101,10 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 | ObjectGrowthVerdict::FodderGrowth(_),
             )),
             _,
-        ) if crossing() => {
-            // The cover refused this pair, so only performing the period makes its growth.
-            growth = CoveredGrowth::PerformedOnly;
-            (
-                period_sign_check(prior, current, holder, library_cost),
-                Admission::Crossing,
-            )
-        }
+        ) if crossing() => (
+            period_sign_check(prior, current, holder, library_cost),
+            Admission::Crossing,
+        ),
         (sign, _) => (sign, Admission::Covered),
     };
     let multiplies_itself = derived_fodder_classes(&s_n, &s_n1).is_some_and(|classes| {
@@ -3240,7 +3229,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     };
     let mut performed_reaches = Vec::new();
     let mut recorded = None;
-    let (delta, departure, bounded, growth, counted_by) = match sign {
+    let (delta, departure, bounded, counted_by) = match sign {
         Err(refusal) => return Err(refusal),
         Ok(PeriodSign::Unbounded(_))
             if verdict
@@ -3250,7 +3239,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         }
         Ok(PeriodSign::Unbounded(unbounded)) => {
             let (delta, departure) = *unbounded;
-            (delta, departure, None, growth, CountedBy::Threshold)
+            (delta, departure, None, CountedBy::Threshold)
         }
         // CR 704.5a + CR 732.2a: a loss period may be repeated only up to the threshold crossings
         // the authority measures on its replayed frames, and is offered at the count its
@@ -3377,19 +3366,14 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 Some((parts, reaches, record)) => {
                     (performed_reaches, recorded) = (reaches, record);
                     let delta = ResourceVector::period(prior, current);
-                    let growth = if explained {
-                        CoveredGrowth::PerformedOnly
-                    } else {
-                        growth
-                    };
-                    (delta, None, Some(parts), growth, CountedBy::Threshold)
+                    (delta, None, Some(parts), CountedBy::Threshold)
                 }
                 // CR 732.2a: the unbounded road states no growth.
                 None if grows => return Err(OfferRefusal::GrowingLoss),
                 // No threshold: the unbounded road's.
                 None => {
                     let (delta, departure) = *unbounded;
-                    (delta, departure, None, growth, CountedBy::Threshold)
+                    (delta, departure, None, CountedBy::Threshold)
                 }
             }
         }
@@ -3437,7 +3421,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     Ok(Confirmation {
         period: ConfirmedPeriod {
             items,
-            growth,
             reach: span.reach,
             choices,
             counted_by,
@@ -3475,7 +3458,6 @@ fn counted_confirmation(
     Confirmation {
         period: ConfirmedPeriod {
             items,
-            growth: CoveredGrowth::PerformedOnly,
             reach,
             choices,
             counted_by: CountedBy::Replay { departures },
@@ -3716,8 +3698,7 @@ pub(crate) fn mandatory_period_holds(
             seat,
             Some(floors),
             None,
-        )
-        .0;
+        );
         buried_growth |=
             verdict == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::StackGrowth));
         verdict.certifies()
@@ -3741,7 +3722,6 @@ pub(crate) fn mandatory_period_holds(
             .is_none_or(|&grew| grew <= 0);
     holds.then(|| ConfirmedPeriod {
         items,
-        growth: CoveredGrowth::PerformedOnly,
         reach: span.reach,
         choices,
         counted_by: CountedBy::Threshold,
@@ -3904,13 +3884,14 @@ pub(crate) fn span_option_proof(
     (outcomes, proof)
 }
 
-/// The resources a period from `before` to `after` moved, counting each token it mints.
+/// The resources a period from `before` to `after` moved, counting each object it mints under
+/// its controller (CR 111.2).
 pub(crate) fn period_delta(before: &GameState, after: &GameState) -> ResourceVector {
     let mut delta = ResourceVector::delta(
         &ResourceVector::snapshot(before),
         &ResourceVector::snapshot(after),
     );
-    delta.tokens_created += minted_battlefield_ids(before, after).len() as i64;
+    delta.add_minted_by_controller(after, minted_battlefield_ids(before, after));
     delta
 }
 
@@ -4288,7 +4269,6 @@ pub(crate) fn decision_points(
                     Some(floors),
                     None,
                 )
-                .0
                 .certifies()
             }))
         },

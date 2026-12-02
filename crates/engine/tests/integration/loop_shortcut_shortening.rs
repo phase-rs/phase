@@ -1399,17 +1399,9 @@ fn mana_period_charge(db: &engine::database::card_db::CardDatabase) -> usize {
     charge
 }
 
-/// CR 732.2c on the object-growth subclass that REGISTERS NOTHING: a shortened proposal is
-/// PERFORMED, not elided. The elision's licence is the unbounded advance the table accepted; a
-/// mana engine writes no collapse bound at all, so eliding a shortening here would hand the
-/// responder the very advance they declined, with neither ceiling nor seat.
-///
-/// The Accept control is this row's live instrument: without it both shortening legs would pass
-/// on a rig that marks nothing and grows nothing. The unbounded mark is the discriminator
-/// because it is that materializer's unconditional first act. The 2k leg is the COUNT
-/// discriminator — it separates performing the named number of periods from performing one and
-/// from handing back. Both shortening legs red at base, where the response reaches no
-/// materializer and the pool does not move.
+/// CR 732.2c + CR 106.4: the accepted proposal of five performs its five periods and marks the
+/// Mana axis; a shortened one performs the named number of periods and marks nothing. The 2k leg
+/// separates performing the named number of periods from performing one.
 #[test]
 fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounded() {
     let Some(db) = crate::support::shared_card_db() else {
@@ -1418,10 +1410,15 @@ fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounde
     let charge = mana_period_charge(db);
     let k = 1usize;
 
-    // Control: the same proposal ACCEPTED still takes the elision.
+    // Control: the same proposal ACCEPTED performs its five periods.
     let mut accepted = mana_engine_window(db, 5);
     let accepted_before = colorless(&accepted, P0);
     respond(&mut accepted, ShortcutResponse::Accept).expect("the opponent accepts");
+    assert_eq!(
+        colorless(&accepted, P0) - accepted_before,
+        charge * 5,
+        "control: the pool holds what five periods add, not a refill"
+    );
     assert!(
         accepted
             .unbounded_resources
@@ -1430,11 +1427,6 @@ fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounde
                 .iter()
                 .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(_)))),
         "control: an accepted mana engine marks an unbounded Mana axis"
-    );
-    assert!(
-        colorless(&accepted, P0) - accepted_before > charge * 8,
-        "control: the accepted advance tops the pool to the infinite-mana constant, not to a \
-         finite multiple of the period charge"
     );
 
     for periods in [k, 2 * k] {

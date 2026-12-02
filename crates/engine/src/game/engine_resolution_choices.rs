@@ -17,8 +17,8 @@ use crate::types::game_state::{
     ActionResult, BatchCompletion, CastOfferKind, ChosenDamageSource, ContinuationXAnnouncement,
     CopyChosenSelection, CostResume, GameState, LibraryPlacementContinuation,
     ManaAmountComposition, OutsideGameChoiceSource, PayCostKind, PayableResource,
-    PendingContinuation, PendingPlayerScopeSacrificeCompletion, PersistentAxisMaterialization,
-    WaitingFor, ZoneOpponentChooserPurpose,
+    PendingContinuation, PendingPlayerScopeSacrificeCompletion, WaitingFor,
+    ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::resolved_commands::{
@@ -39,7 +39,6 @@ use super::{
     casting, casting_costs, engine_priority, mana_abilities, payment_transaction, public_state,
     zone_pipeline,
 };
-use crate::types::proposed_event::TokenAttackRequest;
 
 /// CR 608.2c: does the parked zone-choice continuation `chain` treat
 /// the objects NOT picked as "the rest" for its next instruction (a
@@ -2620,152 +2619,6 @@ fn append_vote_ballot_and_advance(
     }
 }
 
-/// CR 732.1a + CR 732.1b — THE BOUNDARY RE-CHECK IS THE SHORTCUT SYSTEM DOING ITS JOB.
-///
-/// CR 732.1a: "The rules for taking shortcuts are largely informal. As long as each player in the
-/// game understands the intent of each other player, any shortcut system they use is acceptable."
-/// This engine IS the table's shortcut system, and CR 732.1b states the job that system performs:
-/// the shortcut rules determine "how many times those actions are repeated without having to
-/// actually perform them, and HOW THE LOOP IS BROKEN". Defining and enforcing where an elided
-/// infinite loop closes is that second clause, not a departure from it.
-///
-/// THE INVARIANT THIS GATE PROTECTS (full statement, with lemmas, at `types::game_state`'s
-/// `scheduled_collapse_axes` doc): ELISION ≡ PERFORMANCE — the engine never advances to a state
-/// that performing the proposal's choices would not produce, which is exactly what CR 732.2c means
-/// by reaching the ending point "with all game choices contained in the shortcut proposal having
-/// been taken". Once an observer appears mid-window, a batched advance would reach a state those
-/// choices would NOT produce, and replaying an observer-laden sequence would execute a proposal
-/// nobody accepted. Declining to manual play is the only CR 732-faithful option left, so THIS GATE
-/// ENFORCES CR 732.2c — the deviation would be either alternative it forecloses.
-///
-/// So this re-check is not the engine second-guessing an accepted proposal. It is the system
-/// establishing, at the point where the elided loop closes, what the table agreed would happen.
-/// When the growth is no longer observed the elision no longer describes the board, the shortcut
-/// does not close there, and the axis stays `∞` for manual play — every player keeps priority and
-/// every choice they would have had. Nobody loses an entitlement they accepted; what they lose is
-/// a shortcut that had stopped matching the game.
-///
-/// Earlier revisions of this doc called the re-check unlicensed. That conceded a rule the code
-/// satisfies. The subsystem's single authority for the full four-position reading is
-/// `types/game_state.rs`'s `scheduled_collapse_axes` doc; see also `game/derived_views.rs`'s
-/// `THE WINDOW'S TIMING IS CR 732.2c'S ADVANCE` block.
-///
-/// CR 732.2a supplies the CONTENT of the re-check, and its antecedent is worth stating exactly so
-/// nobody over-reads it: "at any point in the game, THE PLAYER WITH PRIORITY MAY SUGGEST a shortcut
-/// … that may be legally taken based on the current game state and THE PREDICTABLE RESULTS of the
-/// sequence of choices" — subject = the proposing player, moment = suggestion. It is a legality
-/// condition on a PROPOSAL, so it is not self-executing at the boundary; what re-applies it there is
-/// the shortcut system's CR 732.1a mandate to close the loop the way the table understood it. The
-/// rule says what "predictable results" means; CR 732.1a/1b say who checks and when. The two
-/// firewalls this boundary re-calls are `analysis::resource::counter_growth_is_observed` and
-/// `analysis::resource::life_growth_is_observed` — named by symbol, never by line.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ObservedGrowth {
-    pub(crate) counter: bool,
-    pub(crate) life: bool,
-}
-
-impl ObservedGrowth {
-    /// Evaluated ONCE before the boundary's apply loop, at the same hoist point as the two calls it
-    /// replaces. The firewalls scan the board/stack, not the stash, so they need no sequence.
-    pub(crate) fn at_boundary(state: &GameState) -> Self {
-        Self {
-            counter: crate::analysis::resource::counter_growth_is_observed(state),
-            life: crate::analysis::resource::life_growth_is_observed(state),
-        }
-    }
-}
-
-/// THE boundary's decline gate, the runtime half of [`ObservedGrowth`]: the loop branches on this
-/// instead of per-arm `if *_observed_now`.
-///
-/// # The citation gate for this subsystem
-///
-/// STEP (0) IS NOT ONE OF FOUR — IT RUNS FIRST AND CAN END THE SEARCH. Before citing any rule for
-/// code in this subsystem, read `types/game_state.rs`'s `scheduled_collapse_axes` doc: it is the
-/// SINGLE AUTHORITY for how this subsystem stands under CR 732, and if your question is answered
-/// there, cite it rather than re-deriving a reading beside it.
-///
-/// A WARNING WITH A WORKED EXAMPLE, because this step used to say the opposite. It previously told
-/// you that finding an existing "no CR licenses" admission ENDED the search — that looking for a
-/// rule was itself the category error. That instruction was wrong, and it was self-sealing: the
-/// admissions were written before the reading existed, and the gate then prevented anyone from
-/// checking whether they were true. Five citations were tried and rejected on this branch before
-/// the reading was found, which is what made the admissions look load-bearing. **An admission in
-/// the code is evidence about what a previous author concluded, never evidence about what the
-/// rules say.** Re-verify it against the text like any other claim.
-///
-/// THE CONSTRUCTIVE FORM OF STEP (0): A LICENSE CLAIM MUST NAME ITS INVARIANT. Do not assert that a
-/// rule licenses a site; state the property the site preserves and show the rule is about that
-/// property. Here the invariant is ELISION ≡ PERFORMANCE (`types::game_state`'s
-/// `scheduled_collapse_axes` doc), and CR 732.1a is what covers differences in the SYSTEM'S FORM so
-/// long as that invariant holds. A claim with no named invariant is the same error as an admission
-/// with no verification — both skip the step where someone could check.
-///
-/// The remaining steps always
-/// apply: (1) EXISTENCE — grep the rule number in `docs/MagicCompRules.txt`;
-/// (2) CONTENT, ON BOTH ANTECEDENT AXES — *subject* (who or what the antecedent is about; does it
-/// describe this code's actual matched text or predicate?) and *time* (an antecedent fixes a moment;
-/// a permission granted at proposal time does not travel past acceptance, and a legality condition
-/// on a proposal does not become a continuing-validity condition); (3) NORMATIVE DIRECTION — is this
-/// rule the one the code *applies*, or the one the code *deviates from*? Citing the deviated-from
-/// rule as a license inverts the annotation's meaning.
-///
-/// "NO CR GOVERNS THIS" IS STILL A SAFE, CORRECT, FINAL VERDICT WHERE IT IS TRUE — reaching for the
-/// next closest-sounding rule remains the error. In-tree precedent that survives: `game/filter.rs`'s
-/// `context_free_prop_matches_face` Kleene `AnyOf` arm, which answers an `Option<bool>` question
-/// that is not a rules behavior at all.
-///
-/// THE TWO FAILURE MODES ARE SYMMETRIC, AND THIS SUBSYSTEM HAS NOW COMMITTED BOTH. Citing a
-/// closest-sounding rule as a license inverts an annotation's meaning; conceding a deviation the
-/// code does not actually commit gives away a rule the implementation satisfies, and it is the
-/// harder error to detect because it reads as rigor. Prefer the reading you can defend clause by
-/// clause, and where a clause genuinely does not reach the code, say so — but only after checking.
-///
-/// DO NOT COPY A CITATION SET FROM ONE SITE TO ANOTHER. The parser
-/// (`parse_optional_token_substitution_choice` in `oracle_replacement.rs`)
-/// answers "what does this card's text create?"; this boundary answers "why does this mint pause?"
-/// Same card, different questions, different rules.
-///
-/// CR 614.1 / CR 614.1a TRAVEL TO THE BOUNDARY WHERE CR 608.2d CANNOT, because 614.1 is
-/// EVENT-SCOPED IN THE PERMISSIVE DIRECTION — "replacement effects apply continuously as events
-/// happen—they aren't locked in ahead of time" — and 614.1a is DEFINITIONAL, classifying what a
-/// replacement effect *is*, so it holds wherever such an effect exists. CR 608.2d is SOURCE-SCOPED
-/// — "if an effect OF A SPELL OR ABILITY offers any choices" — and at a source-less mint its
-/// antecedent is false by construction. Definitional and continuously-applying rules are
-/// site-portable; source-scoped rules are site-local.
-///
-/// CITE BY SYMBOL OR BY HEADING TEXT, NEVER BY LINE. No survivor list, no exemption for a cited
-/// file the change happens not to touch.
-///
-/// The rule has now failed twice, each time through its own carve-out. The first form exempted
-/// files the edit itself re-derives; this change then moved `derived_views.rs`'s CR 732 doctrine block
-/// ~120 lines and shipped five citations pointing at unrelated code, which read as "the no-CR
-/// precedent does not exist". The second form exempted a cited file *untouched by the change* and
-/// named three survivors — but that makes staleness depend on WHO edits rather than on whether the
-/// anchor can drift, and every survivor sat in a high-churn file (`replacement.rs` is 9000+ lines)
-/// where the next unrelated edit above it reloads the same gun. A carve-out that keeps needing to
-/// be renegotiated is the class, not an exception to it.
-///
-/// So there are none. Every citation in the enrolled files names a symbol or a greppable heading,
-/// both of which move WITH the code they point at. Every target converted cleanly — no cited
-/// location needed a heading added to it — so no carve-out language was needed either.
-///
-/// ENFORCED, NOT REQUESTED: `subsystem_citations_are_symbol_anchored` discovers its population by
-/// an opt-in marker comment and reds on any surviving line anchor. The rule used to be prose that
-/// only a reviewer could apply, which is how it shipped false twice. Read that test's doc for the
-/// residual hole it deliberately does not claim.
-pub(crate) fn boundary_declines(
-    item: &PersistentAxisMaterialization,
-    observed: ObservedGrowth,
-) -> bool {
-    match item {
-        PersistentAxisMaterialization::Tokens(_) => false,
-        PersistentAxisMaterialization::Counters(_) => observed.counter,
-        PersistentAxisMaterialization::Life { .. } => observed.life,
-    }
-}
-
 pub(super) fn handle_resolution_choice(
     state: &mut GameState,
     waiting_for: WaitingFor,
@@ -4406,9 +4259,7 @@ pub(super) fn handle_resolution_choice(
                     PayableResource::Speed
                     | PayableResource::TapCountX
                     | PayableResource::Mana { .. } => pending.chosen_x = Some(amount),
-                    other @ (PayableResource::Energy
-                    | PayableResource::Life
-                    | PayableResource::LoopCollapse { .. }) => {
+                    other @ (PayableResource::Energy | PayableResource::Life) => {
                         return Err(EngineError::InvalidAction(format!(
                             "Unexpected pay-amount resource {other:?} for mana ability"
                         )));
@@ -4429,321 +4280,6 @@ pub(super) fn handle_resolution_choice(
                 return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
             }
             match resource {
-                PayableResource::LoopCollapse { .. } => {
-                    // CR 732.2a: an accepted unbounded loop shortcut deferred its finite
-                    // count to this phase/step boundary; the controller has now named N.
-                    // Apply each stashed persistent-axis materialization, cash out the
-                    // collapsed ∞ axes, and re-enter the boundary drain so Priority is
-                    // restored in this same action.
-                    //
-                    // This arm deducts NO resource and MUST early-return: the shared
-                    // pay-then-continue tail below is for chained real-resource payments,
-                    // not a boundary collapse. Mirrors the `pending_mana_ability`
-                    // early-return above. `take_` removes the whole stash even on the
-                    // error path so the boundary fixpoint terminates rather than
-                    // re-prompting forever.
-                    let Some(mut items) = state.take_pending_materialization(player) else {
-                        return Err(EngineError::InvalidAction(format!(
-                            "LoopCollapse pay-amount for {player:?} has no pending materialization stash"
-                        )));
-                    };
-                    // CR 732.2a pause-safety: process the ONLY pause-prone axis (`Tokens` — its
-                    // per-cycle fodder mint can raise an ETB replacement `NeedsChoice`, unlike
-                    // the deterministic Counters/Life axes) LAST. A mixed loop
-                    // stashes multiple axes at once (Guide of Souls + Sprout Swarm =
-                    // tokens+life; Witherbloom + Sprout Swarm = tokens+counters). Committing the
-                    // deterministic axes first means a `Tokens` pause leaves the finite
-                    // non-token effects applied exactly once and only the paused `Tokens` axis
-                    // ∞ — order-independent of how the stash was registered. Stable: relative
-                    // order of the non-Tokens axes is preserved.
-                    items.sort_by_key(|i| matches!(i, PersistentAxisMaterialization::Tokens(_)));
-                    // FINDING #4 (accept→boundary observer-drift): the observed-growth
-                    // firewall ran at ACCEPT, but the controller held priority between
-                    // accept and this boundary and could have cast an observer (Heliod /
-                    // Corpsejack) of the growing class. The batched δ single-application is
-                    // sound only while the class stays UNOBSERVED — `apply_life_gain` fires
-                    // a life observer ONCE not N×, and `apply_counter_addition` bypasses the
-                    // doubler pipeline. Re-check NOW (the firewall scans the board/stack, not
-                    // the stash, so it needs no sequence): if an observer appeared, DECLINE
-                    // the batched `Counters`/`Life` apply and leave those ∞ axes marked for
-                    // manual play — unambiguously sound (never a wrong count). `Tokens` (N real
-                    // ETB events) honors observers regardless and always proceeds. Only the ACTUALLY-applied items are
-                    // cleared, so a declined axis stays ∞.
-                    // AXIS-SPECIFIC re-check: an observer of the counter class must not veto a
-                    // batched LIFE gain and vice-versa. Each axis re-runs its own firewall —
-                    // which is why `ObservedGrowth` carries both answers separately.
-                    // CR 732.1a/1b: this re-check is the shortcut system closing the elided loop
-                    // where the table understood it would close. The rules frame lives on
-                    // `ObservedGrowth`; do not re-derive one here.
-                    let observed = ObservedGrowth::at_boundary(state);
-                    let mut collapsed: Vec<PersistentAxisMaterialization> = Vec::new();
-                    for item in &items {
-                        // The ONE decline decision.
-                        if boundary_declines(item, observed) {
-                            continue;
-                        }
-                        match item {
-                            PersistentAxisMaterialization::Tokens(growth) => {
-                                // CR 707.2 + CR 111.3: mint `per_cycle_delta × N` tapped
-                                // copy-tokens of the fodder profile — a source-less mint, so route
-                                // through `drive_copy_token_batches` (`ObjectId(0)` sentinel).
-                                //
-                                // CR 732.2a k-MULTISET INVARIANT: k is the per-cycle count from
-                                // `game::engine::derived_fodder_class`, which is `None` unless
-                                // EVERY new battlefield object of the period is equal under BOTH
-                                // `analysis::resource::fodder_content_eq` and
-                                // `game::printed_cards::intrinsic_copiable_values` — so one
-                                // profile faithfully represents all k. A period whose k already
-                                // absorbed a `CreateToken` replacement's factor is performed at
-                                // the take instead (`token_growth_is_observed`, gated on
-                                // k > 1), so this mint's own `replace_event` below cannot apply it
-                                // twice. Counters/Life carry the same `per_cycle_delta` field.
-                                let batch = crate::types::game_state::PendingCopyTokenBatch {
-                                    owner: player,
-                                    count: growth.per_cycle_delta.saturating_mul(amount),
-                                    copy: Box::new(crate::types::proposed_event::CopyTokenSpec {
-                                        blocking_attacker: None,
-                                        values: growth.profile.clone(),
-                                        display: crate::game::game_object::DisplayIdentity {
-                                            display_source:
-                                                crate::game::game_object::DisplaySource::Token,
-                                            ..Default::default()
-                                        },
-                                        extra_keywords: vec![],
-                                        additional_modifications: vec![],
-                                        tapped: true,
-                                        enters_attacking: false,
-                                        attack_request: TokenAttackRequest::Unspecified,
-                                        sacrifice_at: None,
-                                        source_id: ObjectId(0),
-                                        controller: player,
-                                        // Source-less growth mint from a fodder profile; empty mods are stamp-proof.
-                                        donor: None,
-                                        // CR 732.2a + CR 707.8a: `derived_fodder_class` admits no class with a
-                                        // member that is double-faced by `transform::stored_double_face`, so no
-                                        // minted member has an other face for CR 707.8a to carry.
-                                        double_faced: None,
-                                    }),
-                                };
-                                crate::game::effects::token_copy::drive_copy_token_batches(
-                                    state,
-                                    std::collections::VecDeque::from([batch]),
-                                    EffectKind::CopyTokenOf,
-                                    ObjectId(0),
-                                    events,
-                                );
-                                // DEFENSE-IN-DEPTH AT ACCEPT ONLY. The offer firewall runs at
-                                // CERTIFICATION. It
-                                // cannot bind this mint, which happens later: a replacement
-                                // effect installed AFTER the accept reaches this pause, and
-                                // `med_tokens_boundary_mint_pause_preserves_replacement_choice`
-                                // drives exactly that. Both ingresses come out of `token_copy.rs`'s
-                                // `replace_event` match: its `NeedsChoice` arm, and its `Execute`
-                                // arm's `apply_create_token_after_replacement == false` return.
-                                //
-                                // CR 614.1 + CR 614.1a: an "instead" replacement is a replacement
-                                // effect, and replacement effects "apply continuously as events
-                                // happen—they aren't locked in ahead of time", so one installed
-                                // after accept still watches this mint event. CR 616.1 covers only
-                                // the ≥2-candidate ordering ingress ("if two or more replacement
-                                // and/or prevention effects are attempting to modify …").
-                                //
-                                // CR 732.2c is named here ONLY as the rule this window DEVIATES
-                                // FROM: under it the growth would already have been applied at
-                                // accept and there would be no boundary mint to pause.
-                                //
-                                // So: DO NOT advance the phase / mark the axis collapsed /
-                                // overwrite the replacement `waiting_for`: preserve the paused
-                                // copy-resolution and hand the replacement choice back (game totals
-                                // stay correct because the ∞ marks are not cleared). No
-                                // `debug_assert!` — the defensive test deliberately drives this
-                                // pause, which a debug_assert would panic.
-                                if state.active_copy_token().is_some() {
-                                    // CR 732.2a pause-safe transaction: cash out the axes already
-                                    // applied THIS pass (a mixed stash, Edit 1 puts Tokens last) so
-                                    // no finite-applied Counters/Life axis is left with a stale ∞
-                                    // mark. The still-paused Tokens axis is NOT in `collapsed`, so
-                                    // its ∞ axis/pile is preserved for manual play (the loop has
-                                    // not closed yet, so the capability still stands). Do NOT drain
-                                    // the phase — the mint is mid-flight.
-                                    state.clear_collapsed_materializations(player, &collapsed);
-                                    return Ok(ResolutionChoiceOutcome::WaitingFor(
-                                        state.waiting_for.clone(),
-                                    ));
-                                }
-                            }
-                            PersistentAxisMaterialization::Counters(growths) => {
-                                for g in growths {
-                                    // CR 400.7: a permanent that left the battlefield
-                                    // accept→boundary is skipped (its object id is stale).
-                                    if !state.battlefield.contains(&g.object) {
-                                        continue;
-                                    }
-                                    // CR 122.1 single counter authority; the direct `+=` (no
-                                    // doubler re-run) is EXACT N×δ because the firewall
-                                    // rejected any counter-placement replacement at accept.
-                                    crate::game::effects::counters::apply_counter_addition(
-                                        state,
-                                        player,
-                                        g.object,
-                                        g.counter.clone(),
-                                        g.per_cycle_delta.saturating_mul(amount),
-                                        events,
-                                    );
-                                }
-                            }
-                            PersistentAxisMaterialization::Life {
-                                player: p,
-                                per_cycle_delta,
-                            } => {
-                                // CR 119.3 single life authority; SOUND only because the
-                                // firewall rejected any life-gain replacement/observer
-                                // (`apply_life_gain` re-runs the replacement pipeline, so a
-                                // lump gain would fire an observer ONCE not N×).
-                                // A life total stops at the `i32` limit it moves toward, so
-                                // the gain itself never refuses; the error below is a
-                                // player-counter or energy failure the action's ingress
-                                // window already holds. Accepted trade: saturating additions
-                                // do not commute, so at a limit this batched gain and the same
-                                // cycles performed one at a time can land on different stored
-                                // totals; both are approximations of a total the engine
-                                // cannot represent. The per-cycle amount was measured from
-                                // stored totals, so a cycle measured at the limit also
-                                // under-reports the gained-this-turn count.
-                                // A deferral stays ignored — the firewall excludes life
-                                // replacements, so none can be pending here.
-                                if let Err(effects::life::LifeChangeError::Unrepresentable(
-                                    unrepresentable,
-                                )) = crate::game::effects::life::try_apply_life_gain(
-                                    state,
-                                    *p,
-                                    per_cycle_delta.saturating_mul(amount),
-                                    events,
-                                ) {
-                                    return Err(unrepresentable.into());
-                                }
-                            }
-                        }
-                        // Reaching here means the growth applied.
-                        collapsed.push(item.clone());
-                    }
-                    // CR 732.2a: cash out ONLY the axes actually collapsed (axis-scoped) —
-                    // end their ∞ status + stash + pile, PRESERVING any coexisting axis (a
-                    // debug infinite-mana capability, or a finding-#4-declined axis). The ∞
-                    // display collapses to an ordinary ×N for the collapsed axes.
-                    //
-                    // FINDING #4 DECLINED-AXIS ∞ LIFECYCLE (CR 732.1b — the shortcut system
-                    // determines how the loop is broken; see `ObservedGrowth`): a declined `Counters`/`Life`
-                    // axis (`continue`d above without `collapsed.push`) is absent from `collapsed`,
-                    // so `clear_collapsed_materializations` — which iterates ONLY `collapsed`
-                    // (game_state.rs) — never removes its `unbounded_resources` /
-                    // `unbounded_counter_targets` entry. That ∞ mark is an INTENTIONAL capability
-                    // marker that PERSISTS (the loop machinery still exists, so the capability is
-                    // real), with game totals correct (the declined axis was not applied — no double
-                    // count). It is retired by exactly TWO LIVE paths:
-                    //   (a) a later GENUINE re-detection re-collapsing it — the empty-stack offer
-                    //       hook `try_offer_object_growth_shortcut` (in `game/engine.rs`), which is
-                    //       NOT ∞-gated, so a fresh manual re-loop re-offers and re-registers a
-                    //       stash; and
-                    //   (b) debug toggle-off — `engine_debug.rs`'s `clear_unbounded_loop` call.
-                    // The DISPLAY half of follow-up F2 is covered live at the projection by
-                    // `derived_views::object_growth_backing`, which drops an ∞ row whose entire
-                    // registered display set has left the battlefield without touching the stash.
-                    // That cover now spans BOTH object-backed families — the token axis reads the
-                    // ∞ pile, and the counter axes read the registered `(object, counter)` pairs
-                    // that derive each axis — and it applies ONLY while the collapse is still
-                    // UNACCEPTED. Once a stash exists for the axis, CR 732.2c has already taken the
-                    // shortcut, so the projection's acceptance gate keeps the row even with its
-                    // whole backing gone: the growth still lands here, and a row that vanished
-                    // before it landed would be the display lying about an agreed result.
-                    state.clear_collapsed_materializations(player, &collapsed);
-                    // Re-drain the boundary: it either raises a prompt of its own — the
-                    // next APNAP controller's collapse count, or a CR 616.1 ordering
-                    // choice — or completes the phase entry.
-                    crate::game::turns::drain_pending_phase_transition_progress(state, events);
-                    // The phase cursor says which of those two the re-drain did, and it is
-                    // this arm's own result rather than an invariant of the call below.
-                    // Still standing ⇒ the drain paused with the entry unfinished, so the
-                    // beat belongs to whoever finishes it and the deferred-trigger latch
-                    // stays set for them.
-                    let waiting_for = if state.pending_phase_transition_progress.is_some() {
-                        state.waiting_for.clone()
-                    } else {
-                        // Entry complete. `turns::finish_enter_phase` granted
-                        // `priority_player` but wrote no beat and put none of the phase's
-                        // beginning-of-phase abilities on the stack, and CR 117.3a places
-                        // the grant after BOTH the phase's turn-based actions and those
-                        // abilities. `turns::process_phase_triggers` is what stacks them
-                        // and it runs on no path but `turns::auto_advance`'s phase arms.
-                        //
-                        // So the latch is cleared on the ONE branch below that goes back
-                        // through the interpreter in this action, and only there: an exit
-                        // that deferred to a live prompt has not paid CR 117.3a yet, and
-                        // clearing the latch would retire the debt with nothing having
-                        // stacked. `turns::resume_deferred_step_triggers` collects it at the
-                        // priority boundary the deferred-to prompt returns through.
-                        // CR 732.2a: the taken shortcut's ending point is the first
-                        // priority the turn interpreter grants — the beat below, or the one
-                        // behind the entered phase's CR 703.1 turn-based action (CR 508.1's
-                        // declare-attackers is the reachable instance). CR 732.2c: the
-                        // shortcut is taken with the proposal's game choices having been
-                        // taken; its shortened-proposal sentence binds only IF the proposal
-                        // was shortened, and then the player who now has priority MUST make
-                        // a different game choice than the one originally proposed.
-                        //
-                        // Read before the call, because `auto_advance` overwrites
-                        // `state.waiting_for`. Both shapes below go back through the
-                        // interpreter: the stale collapse prompt this arm answered, and a
-                        // `Priority` an applier wrote on its way through — that one still
-                        // owes the phase's triggers, so it is not the grant CR 117.3a
-                        // describes. Anything else standing here is an applier's LIVE
-                        // prompt — a mint's CR 303.4f host choice is the reachable one,
-                        // because `token_copy`'s pause parks its continuation BELOW the
-                        // child boundary and the `active_copy_token()` guard above reads
-                        // only the top frame. Overwriting it would destroy the choice, so
-                        // this exit defers to it and leaves the latch owed instead.
-                        if matches!(
-                            state.waiting_for,
-                            WaitingFor::PayAmountChoice {
-                                resource: PayableResource::LoopCollapse { .. },
-                                ..
-                            } | WaitingFor::Priority { .. }
-                        ) {
-                            state.deferred_step_trigger_resume = None;
-                            // CR 500.1 + CR 500.8: the run can commit a leave that
-                            // ends the turn, and the next turn begins from a settled
-                            // Priority window (`turns::start_next_turn`). The answered
-                            // collapse prompt is spent, so the active player's
-                            // provisional window replaces it before the run; a
-                            // `Priority` an applier wrote is left as it stands.
-                            if matches!(
-                                state.waiting_for,
-                                WaitingFor::PayAmountChoice {
-                                    resource: PayableResource::LoopCollapse { .. },
-                                    ..
-                                }
-                            ) {
-                                public_state::sync_waiting_for(
-                                    state,
-                                    &WaitingFor::Priority {
-                                        player: state.active_player,
-                                    },
-                                );
-                            }
-                            // CR 502.3 + CR 500.8: the entered step can be an added
-                            // untap step whose leave ends the turn while a resolution
-                            // is live, so the interpreter stops with the untap done
-                            // and the waiting state from before the run standing.
-                            // CR 502.4: that is no window to hand a player in the
-                            // untap step, so the deferral is settled and retried as
-                            // after an untap-choice answer.
-                            super::engine::auto_advance_settling_deferral(state, events)
-                        } else {
-                            state.waiting_for.clone()
-                        }
-                    };
-                    return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
-                }
                 PayableResource::Energy => {
                     // CR 107.14: Remove N energy counters from the player. The bound is the
                     // SHARED representable-payment maximum the prompt mint publishes, so a
@@ -11688,8 +11224,7 @@ pub(crate) fn paused_payment_x_announcement(
             | PayableResource::Mana { .. } => Some(ContinuationXAnnouncement::PaidAmount),
             PayableResource::Counters
             | PayableResource::Speed
-            | PayableResource::TapCountX
-            | PayableResource::LoopCollapse { .. } => None,
+            | PayableResource::TapCountX => None,
         },
         _ => None,
     }
@@ -17186,7 +16721,7 @@ mod tests {
         );
     }
 
-    /// The citation rule on [`boundary_declines`] shipped false twice as prose, each time through a
+    /// The symbol-anchor citation rule shipped false twice as prose, each time through a
     /// carve-out only a reviewer could apply. This is the executable form.
     ///
     /// MEASURED, not feared: at `BASE_SHA` this file already carried five line anchors, and four of
@@ -17293,7 +16828,7 @@ mod tests {
         );
         assert!(
             offenders.is_empty(),
-            "an enrolled file cites by line, which the rule on `boundary_declines` forbids: an unrelated \
+            "an enrolled file cites by line, which the symbol-anchor citation rule forbids: an unrelated \
              edit above the target silently repoints the citation, and four such citations were \
              already stale when this gate was written. Name the symbol or a greppable heading \
              instead.\n{}",

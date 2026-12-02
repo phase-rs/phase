@@ -1452,7 +1452,7 @@ fn a_treasure_remade_after_paying_for_a_cast_is_offered_and_taken(payment: CastP
     let (certificate, schema) = offer(&live);
     assert_eq!(
         certificate.unbounded,
-        [ResourceAxis::Life(PlayerId(1))],
+        [ResourceAxis::Life(PlayerId(1)), ResourceAxis::Casts],
         "{mode:?}"
     );
     assert_eq!(

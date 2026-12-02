@@ -6878,89 +6878,9 @@ pub struct PendingCopyTokenBatch {
     pub count: u32,
 }
 
-/// CR 732.2a: one deferred finite-N materialization of an accepted unbounded loop's
-/// persistent-growth axis, applied at the CR 500.5 step/phase boundary at the
-/// controller-named N. Generalizes the shipped token-only deferred materialization to
-/// the whole persistent-materialization class (tokens, beneficial-growable counters,
-/// life gain). A future persistent axis
-/// is a new leaf variant + one submit arm + one clear arm (exhaustive `match` keeps
-/// every seam honest — a new variant will not compile until classified).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub enum PersistentAxisMaterialization {
-    /// CR 707.2 + CR 111.1: mint `per_cycle_delta × N` tapped copy-tokens of this fodder profile
-    /// (the `TokensCreated` axis). `per_cycle_delta` is the per-cycle fodder count k, which
-    /// `materialize_object_growth_shortcut`'s `derived_fodder_class` proves is a HOMOGENEOUS
-    /// multiset — every member equal under `analysis::resource::fodder_content_eq` AND under
-    /// `game::printed_cards::intrinsic_copiable_values`, so one profile faithfully represents all
-    /// k. A count contributed by a live `CreateToken` replacement is NOT in k: that period is
-    /// performed at the take instead (`analysis::resource::token_growth_is_observed`), because this
-    /// arm re-runs the replacement pipeline and would otherwise apply it twice.
-    /// (Mirrors `Counters`/`Life`, which carry the same field.)
-    Tokens(Box<TokenGrowth>),
-    /// CR 122.1 / CR 701.34a: apply `per_cycle_delta × N` counters to each captured
-    /// target (the beneficial-growable counter axis: Generic / +1/+1 / loyalty / defense).
-    Counters(Vec<CounterGrowth>),
-    /// CR 119.3: gain `per_cycle_delta × N` life for `player` via the life-gain authority.
-    Life {
-        player: PlayerId,
-        per_cycle_delta: u32,
-    },
-}
-
 /// CR 732.2a: the `unbounded_resources` axis a counter of `ct` on `obj_id` backs — mirrors
-/// `ResourceVector::snapshot`'s `(CounterClass, ObjectClass)` keying. SINGLE mapping from a
-/// counter target to its axis, with exactly four production call sites: `scheduled_collapse_axes`
-/// and `clear_collapsed_materializations`' surviving-target guard (twice) in this file, plus
-/// `game::derived_views::object_growth_backing`, which derives each registered pair's own axis to
-/// decide whether THIS axis still has live board backing. The counter-DISPLAY projection in
-/// `game::derived_views` is NOT one of them — `counter_display_views` unions the
-/// BATTLEFIELD-SURVIVING entries of `unbounded_counter_targets` (as the ∞ ANNOTATION) with every
-/// object's own positive counters (as `Finite` rows, in every zone), and maps neither to an axis.
-///
-/// LIVE RE-DERIVATION — DELIBERATE DISPLAY-ONLY TOLERANCE. The class is read from the
-/// object as it stands NOW, not snapshotted at accept. `state.objects` retains an object
-/// across an ordinary zone change, so the `Other` fallback is reached only when the bearer
-/// truly stopped existing, or when its printed types changed under CR 400.7. In that window
-/// the derived axis becomes `Counter(_, Other)`, which joins no axis `unbounded_resources`
-/// holds ⇒ the boundary's removal finds nothing to take away and the row keeps rendering `∞`
-/// one boundary longer than it should. Nothing is ever hidden by the miss.
-///
-/// CENSUS (`grep -rn 'objects.remove' crates/`, `#[cfg(test)]` bodies excluded) — FOUR
-/// production removes, not one. Cease-to-exist (`zones::…replay_resolved_object_cease`,
-/// e.g. a token dying to CR 704.5d) is the only one that can erase a counter BEARER; the
-/// other three cannot plausibly hold an `unbounded_counter_targets` entry, so the conclusion
-/// above survives unchanged:
-///   • `game::engine_debug` `DebugAction::Remove` — a debug-only forced deletion, not a
-///     CR 400.1 zone event, and not reachable in a real game;
-///   • `game::effects::prepare::cleanup_failed_prepared_copy_cast` — an ephemeral synthetic
-///     STACK copy discarded after a failed cast, never a battlefield permanent;
-///   • `game::casting::handle_cancel_cast` — the same synthetic prepare-copy, rolled back on
-///     cancel.
-/// Two further removes operate on DISCARDED COMPARISON CLONES, never live state
-/// (`analysis::resource::frame_without`, which `game::period_confirm::normalize_cast_frame` calls,
-/// and `analysis::resource::eq_except_growable`).
-///
-/// REACHABILITY BY CONSUMER — with the pill projection still not mapping to an axis, all THREE
-/// remaining consumers are LIVE, and byte-identical to the pre-extraction nested
-/// `counter_axis` helper they already used:
-///   • `scheduled_collapse_axes` — read by `clear_collapsed_materializations` to pick the
-///     removals, AND by `derive_views` (through `accepted_collapse_axes`) to flag each `∞` row.
-///     Exactly the fail-open described above: a removal that finds nothing, and an axis that
-///     flags no row. An unflagged row renders plain `∞` rather than `∞→N`, so the polarity is
-///     unchanged — nothing is hidden, one affordance is merely not offered.
-///   • `clear_collapsed_materializations`' own surviving-target guard.
-///   • `game::derived_views::object_growth_backing`'s `Counter(..)` arm — same fail-open: a
-///     drifted bearer derives `Counter(_, Other)`, which matches no registered pair for the axis
-///     being asked about, so nothing answers, the arm returns `None`, and the badge is KEPT.
-///     Never `Some(false)`, which is the only answer that could drop a row.
-///
-/// That fail-open polarity is the SAME one this phase mandates everywhere else (an axis
-/// with no registration renders ∞): it can only ever leave an ∞ standing one boundary longer
-/// than it should — never hide a real one. A snapshot would have to add a
-/// serde field to `CounterGrowth` — a saved-game surface change across every construction
-/// site — to buy a strictly-display improvement, so it is not taken. Removing a non-present
-/// axis stays a harmless no-op, and `clear_collapsed_materializations`' surviving-target
-/// guard re-preserves any axis still backed.
+/// `ResourceVector::snapshot`'s `(CounterClass, ObjectClass)` keying, read from the object as it
+/// stands now (`Other` once the bearer ceased to exist).
 pub(crate) fn collapsed_counter_axis(
     state: &GameState,
     obj_id: ObjectId,
@@ -6972,36 +6892,6 @@ pub(crate) fn collapsed_counter_axis(
         .map(|o| object_class(o.card_types.core_types.as_slice()))
         .unwrap_or(ObjectClass::Other);
     ResourceAxis::Counter(CounterClass::from_counter_type(ct), oc)
-}
-
-/// CR 111.3 + CR 707.2: the fodder profile the boundary mint copies, plus the per-cycle count
-/// `k` the certified period reproduces. Mirrors [`CounterGrowth`]'s `per_cycle_delta`; the mint
-/// applies `per_cycle_delta * N` exactly as the `Counters`/`Life` arms do.
-///
-/// CR 111.3, not CR 111.10: a created token's characteristics are the ones the creating spell or
-/// ability defines, and those ARE its copiable values. CR 111.10's scope is predefined tokens
-/// (Treasure, Food, ...) and does not cover this profile.
-///
-/// `per_cycle_delta` is the count the period's OWN effects create. A count contributed by a live
-/// `CreateToken` REPLACEMENT is deliberately NOT in it: the boundary mint re-runs that pipeline
-/// (`game::effects::token_copy::drive_copy_token_batches` -> `ProposedEvent::CreateToken` ->
-/// `replacement::replace_event`), so folding the replacement's multiplication in here would apply
-/// it twice. Such a period never reaches this struct — it is performed at the take; see
-/// `analysis::resource::token_growth_is_observed`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TokenGrowth {
-    pub profile: Box<CopiableValues>,
-    pub per_cycle_delta: u32,
-}
-
-/// CR 122.1: one object's per-cycle beneficial counter growth captured at accept, for
-/// the unobserved batched path. `per_cycle_delta` is multiplied by the controller-named
-/// N at the boundary and applied via the single counter authority.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CounterGrowth {
-    pub object: ObjectId,
-    pub counter: CounterType,
-    pub per_cycle_delta: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27511,10 +27401,8 @@ impl DistributionScope {
 
 /// CR 107.14 + CR 118.8: Quantity named in a "pay any amount of X" prompt.
 /// Typed so the same `WaitingFor::PayAmountChoice` variant generalizes to future
-/// classes without re-introducing boolean flags. Most variants deduct a real
-/// resource (energy, life, X-concretized or per-unit mana, counters); `LoopCollapse` is the one
-/// non-payment member — its N is the finite count an accepted CR 732.2a
-/// object-growth loop collapses into, deducting nothing.
+/// classes without re-introducing boolean flags. Each variant deducts a real
+/// resource (energy, life, X-concretized or per-unit mana, counters) or announces an X.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum PayableResource {
@@ -27569,27 +27457,6 @@ pub enum PayableResource {
     /// (CR 702.179f: no speed counts as 0). Mana-ability only — paid via the
     /// `PendingManaAbility::chosen_x` path, never the standalone resource branch.
     Speed,
-    /// CR 732.2a: NOT a resource payment. The finite count an accepted
-    /// object-growth loop shortcut collapses into, named by the loop controller
-    /// at the next phase/step boundary.
-    ///
-    /// CR 732.2a + CR 732.2c — WHERE THE PROPOSAL ENDS, AND WHY THAT IS HERE. CR 732.2a requires
-    /// the ending point be "a place where a player has priority", so it is NOT the phase/step end
-    /// itself: CR 500.5 makes that a turn-based action and CR 117.3a gives priority at the
-    /// BEGINNING of the next step. The ending point is the priority window that follows, and the
-    /// materialization at the CR 500.5 boundary happens DURING THE ADVANCE to it. CR 732.2c is
-    /// then satisfied on its own terms — "the game advances to the last proposed ending point,
-    /// with all game choices contained in the shortcut proposal having been taken": every choice
-    /// is taken at accept (the count is fixed there, see `pending_materialization_count`), and the
-    /// observable state at the ending point is the proposed one. The advance is not instantaneous
-    /// under any reading of 732.2c; what the rule constrains is where it LANDS.
-    ///
-    /// The submit handler reads the deferred materialization stash by
-    /// player and applies it — it deducts nothing. `axis` is a DISPLAY-ONLY label
-    /// (derived from the stash at construction, `turns.rs`) so the prompt names the
-    /// correct growth axis (tokens / counters / life / mixed); resolution ignores it
-    /// and reads the typed `PersistentAxisMaterialization` stash directly.
-    LoopCollapse { axis: LoopCollapseAxis },
 }
 
 /// CR 107.1c: How the amount chosen in a `PayableResource::Mana` prompt
@@ -27606,80 +27473,6 @@ pub enum ManaAmountComposition {
     /// number of times — `{R}` with N chosen pays `{R}` × N ("pay any amount
     /// of {R}", Leyline Tyrant).
     PerUnit,
-}
-
-/// CR 732.2a: which persistent-growth axis an accepted object-growth loop collapses
-/// into, used ONLY to label the finite-count prompt (`PayableResource::LoopCollapse`).
-/// Pure display descriptor — the submit handler resolves from the typed
-/// `PersistentAxisMaterialization` stash and never reads this field. `Copy` mirrors
-/// `PayableResource`. `Ord` backs the `BTreeSet` fold in `from_materializations`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum LoopCollapseAxis {
-    Tokens,
-    Counters,
-    Life,
-    Mixed,
-}
-
-impl LoopCollapseAxis {
-    /// CR 732.2a: derive the prompt label from the controller's deferred
-    /// materialization stash. Folds every item's axis into a set: exactly one
-    /// distinct axis → that axis; two or more → `Mixed`; empty → `Mixed` (defensive —
-    /// a populated stash is the only way this prompt fires).
-    pub fn from_materializations(items: &[PersistentAxisMaterialization]) -> Self {
-        let mut axes: BTreeSet<LoopCollapseAxis> = BTreeSet::new();
-        for item in items {
-            match item {
-                PersistentAxisMaterialization::Tokens(_) => {
-                    axes.insert(LoopCollapseAxis::Tokens);
-                }
-                PersistentAxisMaterialization::Counters(_) => {
-                    axes.insert(LoopCollapseAxis::Counters);
-                }
-                PersistentAxisMaterialization::Life { .. } => {
-                    axes.insert(LoopCollapseAxis::Life);
-                }
-            }
-        }
-        // Exactly-one distinct axis → that axis; anything else (≥2, or the defensive
-        // empty stash) → Mixed.
-        match axes.iter().next() {
-            Some(axis) if axes.len() == 1 => *axis,
-            _ => LoopCollapseAxis::Mixed,
-        }
-    }
-
-    /// CR 732.2a: map one ∞-marked `ResourceAxis` onto a collapse-prompt label.
-    /// EXHAUSTIVE (no wildcard, per CLAUDE.md "let the compiler catch missing arms"):
-    /// only the three materializable axes carry a label; every non-materializable axis
-    /// maps to `None` explicitly, so a future materializable axis build-breaks here and
-    /// forces a conscious classification.
-    pub(crate) fn from_resource_axis(axis: ResourceAxis) -> Option<LoopCollapseAxis> {
-        match axis {
-            ResourceAxis::TokensCreated => Some(LoopCollapseAxis::Tokens),
-            // Real value on the observed-growth path is `Counter(Other, Other)`; both
-            // fields are display-irrelevant here — any counter class maps to Counters.
-            ResourceAxis::Counter(_, _) => Some(LoopCollapseAxis::Counters),
-            ResourceAxis::Life(_) => Some(LoopCollapseAxis::Life),
-            ResourceAxis::Mana(_)
-            | ResourceAxis::DamageDealt(_)
-            | ResourceAxis::LibraryDelta(_)
-            | ResourceAxis::Trigger(_)
-            | ResourceAxis::CardsDrawn
-            | ResourceAxis::Casts
-            | ResourceAxis::LandfallTriggers
-            | ResourceAxis::CombatPhases
-            | ResourceAxis::ExtraTurns
-            | ResourceAxis::DeathTriggers
-            | ResourceAxis::EtbTriggers
-            | ResourceAxis::LtbTriggers
-            | ResourceAxis::SacTriggers
-            | ResourceAxis::Poison(_)
-            // CR 732.2c: a batched `Counters` item grows `(ObjectId, CounterType)` pairs, which
-            // cannot deliver a player's energy, so the take performs the period instead.
-            | ResourceAxis::Energy(_) => None,
-        }
-    }
 }
 
 /// CR 601.2c: one descent step from a stack entry's root `ResolvedAbility`
@@ -32186,8 +31979,7 @@ declare_game_state! {
     /// `turns` end-of-step keep gate read (CR 500.5 suppressed for that player
     /// only — a debug-only departure from the rules). Written ONLY through
     /// `mark_unbounded_loop` (the sole write authority) and cleared through
-    /// `clear_unbounded_loop` (whole-player), `clear_collapsed_materializations`
-    /// (persistent-axis-scoped), and `clear_unbounded_mana_loop` (mana-axis-scoped).
+    /// `clear_unbounded_loop` (whole-player) and `clear_unbounded_mana_loop` (mana-axis-scoped).
     ///
     /// INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `static_gate_truth` /
@@ -32239,17 +32031,10 @@ declare_game_state! {
     /// that display axis and an object-classed one, which is why the universal was
     /// weakened here — so this per-object channel is what lets the frontend render
     /// `∞` on the specific pumped counter pill instead of the literal count.
-    /// Re-derived once at loop materialization by
-    /// `game::engine::current_period_counter_growth` (diffs beneficial counters across the
-    /// one period `take_route` drives on a clone) — the SAME single derivation the batched-collapse δ
-    /// stash carries, projected to `(object, counter)` — and projected again, as the ∞
-    /// ANNOTATION half only, into `DerivedViews::counter_display`, whose rows also exist
-    /// for objects this store never names. Written ONLY by
-    /// `register_unbounded_counter_targets`. Cleared by TWO authorities:
-    /// `clear_unbounded_loop` (whole-map, in lockstep with `unbounded_resources` /
-    /// `unbounded_loop_pile`) and `clear_collapsed_materializations`, which filters
-    /// the pairs by the collapsed axes and either removes the entry or re-inserts the
-    /// survivors.
+    /// Projected, as the ∞ ANNOTATION half only, into `DerivedViews::counter_display`, whose
+    /// rows also exist for objects this store never names. Written ONLY by
+    /// `register_unbounded_counter_targets`; cleared by `clear_unbounded_loop` (whole-map, in
+    /// lockstep with `unbounded_resources` / `unbounded_loop_pile`).
     ///
     /// DISPLAY-ONLY: the object's real counter count is NEVER mutated by this field —
     /// CR 701.34a proliferate still adds a real counter each cycle; the `∞` is a
@@ -32262,47 +32047,6 @@ declare_game_state! {
     /// snapshots, or CR 104.4b / CR 732.2a loop detection yields false negatives.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unbounded_counter_targets: BTreeMap<PlayerId, BTreeSet<(ObjectId, CounterType)>>,
-
-    /// CR 732.2a: for each controller that accepted an unbounded loop shortcut, the
-    /// list of deferred persistent-axis materializations captured at accept. Part 1
-    /// marks the ∞ axes and mutates NOTHING (or, for a token loop, seeds a display
-    /// anchor); the concrete finite growth is applied at the next phase/step boundary,
-    /// where the controller is prompted (`PayableResource::LoopCollapse`) for a finite
-    /// N. Each element is one `PersistentAxisMaterialization` — a per-axis batched item
-    /// (`Tokens` mint recipe / `Counters` δ / `Life` δ) that applies N×δ. The token profile is a `CopiableValues`
-    /// mint recipe, NOT an `ObjectId` (the board is not frozen accept→boundary) and NOT a
-    /// `ResidualPermanent` (a token's `oracle_id` is empty). Written ONLY by
-    /// `register_pending_materialization` (push); taken by `take_pending_materialization`;
-    /// cleared axis-scoped by `clear_collapsed_materializations` (and, whole-player, by
-    /// `clear_unbounded_loop`).
-    ///
-    /// INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
-    /// `loop_fingerprint` (same unbounded family as `unbounded_resources` /
-    /// `unbounded_loop_pile`): deferred-materialization
-    /// annotation, not rules state for equality — a populated live state must still
-    /// compare equal to the empty loop-detection snapshots, or CR 104.4b loop detection
-    /// yields false negatives.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pending_unbounded_materialization: BTreeMap<PlayerId, Vec<PersistentAxisMaterialization>>,
-
-    /// CR 732.2c: the finite iteration count each controller's accepted `Fixed(N)` loop
-    /// shortcut named. Once the last player has accepted, the shortcut IS taken at that
-    /// N — the boundary collapse prompt (`PayableResource::LoopCollapse`) may therefore
-    /// only let the controller collapse to at most N, because re-asking for a larger
-    /// count would be a new game choice the accepted proposal never contained. Written
-    /// by `materialize_fixed_shortcut` (the ONLY path that can register a deferred
-    /// materialization); read by
-    /// `turns::drain_pending_phase_transition_progress` as the prompt's `max`; cleared in
-    /// lockstep with `pending_unbounded_materialization` by `take_pending_materialization`,
-    /// `clear_collapsed_materializations` and `clear_unbounded_loop`.
-    ///
-    /// INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
-    /// `loop_fingerprint` (same unbounded family as `pending_unbounded_materialization`):
-    /// shortcut annotation, not rules state for equality — a populated live state must
-    /// still compare equal to the empty loop-detection snapshots or CR 104.4b loop detection yields
-    /// false negatives.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pending_materialization_count: BTreeMap<PlayerId, u32>,
 
     /// Oracle ids (fallback: object names) of cards whose abilities hit
     /// `Effect::Unimplemented` at resolution this game. Diagnostics only —
@@ -44097,8 +43841,6 @@ impl GameState {
             unbounded_rising: BTreeMap::new(),
             unbounded_loop_pile: BTreeMap::new(),
             unbounded_counter_targets: BTreeMap::new(),
-            pending_unbounded_materialization: BTreeMap::new(),
-            pending_materialization_count: BTreeMap::new(),
             unimplemented_oracle_ids: BTreeSet::new(),
             pending_trigger_abandons: Vec::new(),
             loop_detection: LoopDetectionMode::Off,
@@ -48277,8 +48019,6 @@ impl GameState {
             unbounded_rising: _,
             unbounded_loop_pile: _,
             unbounded_counter_targets: _,
-            pending_unbounded_materialization: _,
-            pending_materialization_count: _,
             unimplemented_oracle_ids: _,
             pending_trigger_abandons: _,
             loop_detection: _,
@@ -49080,8 +48820,7 @@ impl GameState {
         }
     }
 
-    /// CR 732.2a / CR 110.1: single write authority for `unbounded_loop_pile` —
-    /// only `game::engine::materialize_object_growth_shortcut` calls this, with the
+    /// CR 732.2a / CR 110.1: single write authority for `unbounded_loop_pile` — the
     /// winning controller's tapped fodder-class members (the visible "∞ pile").
     /// Overwrites (idempotent re-registration). A no-op for an empty set (a
     /// mana-engine loop has no fodder class → no pile to display).
@@ -49093,8 +48832,7 @@ impl GameState {
     }
 
     /// CR 732.2a / CR 701.34a: single write authority for `unbounded_counter_targets`
-    /// — only `game::engine::materialize_object_growth_shortcut` calls this, with the
-    /// winning controller's re-derived `(ObjectId, CounterType)` growth targets (the
+    /// — the winning controller's re-derived `(ObjectId, CounterType)` growth targets (the
     /// per-object `∞` counter channel). Overwrites (idempotent re-registration). A
     /// no-op for an empty set (a mana / token / object-growth loop pumps no `Generic`
     /// counter → no per-object counter targets to display). Takes a `Vec` from the
@@ -49111,188 +48849,6 @@ impl GameState {
             .insert(controller, targets.into_iter().collect());
     }
 
-    /// CR 732.2a: single write authority for `pending_unbounded_materialization` — only
-    /// `game::engine::materialize_object_growth_shortcut` calls this, at accept, PUSHING
-    /// one deferred per-axis batched item (`Tokens` / `Counters` / `Life`) onto the
-    /// controller's list. Consumed at the next phase/step boundary
-    /// (`take_pending_materialization`) to apply the deferred finite growth. Appends
-    /// (multiple axes of one loop, or two accepts by the same controller, coexist).
-    pub fn register_pending_materialization(
-        &mut self,
-        controller: PlayerId,
-        item: PersistentAxisMaterialization,
-    ) {
-        self.pending_unbounded_materialization
-            .entry(controller)
-            .or_default()
-            .push(item);
-    }
-
-    /// CR 732.2a: take (remove and return) the whole deferred materialization list for
-    /// `controller`, if any. Removing on take is load-bearing for the boundary collapse
-    /// fixpoint: the `LoopCollapse` submit handler must clear the stash — even on
-    /// its error path — so the phase-transition re-drain terminates rather than
-    /// re-prompting forever.
-    pub fn take_pending_materialization(
-        &mut self,
-        controller: PlayerId,
-    ) -> Option<Vec<PersistentAxisMaterialization>> {
-        // CR 732.2c: the accepted count is spent with the stash it bounded.
-        self.pending_materialization_count.remove(&controller);
-        self.pending_unbounded_materialization.remove(&controller)
-    }
-
-    /// CR 732.2a: the exact `ResourceAxis` set a deferred materialization stash will
-    /// collapse at the next CR 500.5 boundary. SINGLE AUTHORITY with TWO production callers:
-    /// `clear_collapsed_materializations`, which REMOVES these axes once the growth was applied,
-    /// and `game::derived_views`, which projects it onto the `(player, family)` collapse-state
-    /// channel (`UnboundedFamilyView::state`).
-    ///
-    /// NOT a display FILTER. `derive_views` reads this to ANNOTATE a row, and — since CR 732.2c
-    /// binds an accepted shortcut the instant the last player accepts — to KEEP a row whose board
-    /// backing has died; never to decide that a row should not exist. Which surfaces exist is
-    /// gated on their own stores and on live battlefield membership, never on this set alone.
-    /// (This doc has been stale THREE times — it once said "ONE production caller" and
-    /// "deliberately not read by `game::derived_views`"; then it named a since-removed tag loop as
-    /// the caller; then it named both a function that has since been split in two and a row
-    /// `scheduled` field that no longer exists. Each time the mirror sentence in `derived_views`
-    /// was updated and this one — the doc a future caller reads first — was not. Hence it now
-    /// names the CHANNEL and the rule, not a function and not a field: a channel name survives a
-    /// rename, and a function name has now demonstrably not survived three.)
-    ///
-    /// CR 732.2a + CR 732.2c — WHAT THIS STASH IS, STATED AS THE RULE RATHER THAN AS A CONCESSION.
-    /// This doc previously called the stash an engine deviation "that no CR licenses". That was
-    /// wrong: it conceded a rule the code satisfies. The count is fixed AT ACCEPT
-    /// (`pending_materialization_count`), so every game choice in the proposal is taken there,
-    /// exactly as CR 732.2c requires. What the stash carries is the growth still in flight along
-    /// the advance to the proposal's ending point — and per CR 732.2a that ending point is a
-    /// PRIORITY WINDOW, not the CR 500.5 boundary the stash is cashed out at (CR 117.3a: priority
-    /// arrives at the beginning of the next step). Landing the growth during that advance is not a
-    /// deferral of CR 732.2c; it is CR 732.2c's advance. See `PayableResource::LoopCollapse`.
-    ///
-    /// THIS DOC IS THE SUBSYSTEM'S SINGLE AUTHORITY FOR THE CR 732 READING. Other sites point here
-    /// rather than restating it, so there is one place to correct if it is ever wrong. Four
-    /// positions, each anchored on a clause rather than on a vibe:
-    ///
-    /// 1. TIMING — the loop ends by proceeding directly to the phase change, iterations elided per
-    ///    CR 732.1b ("without having to actually perform them"); the opposing player then has
-    ///    priority, and that window is the CR 732.2a-legal ending point. Full statement at
-    ///    `game::engine::try_offer_object_growth_shortcut`.
-    /// 2. NO CONDITIONAL ACTIONS — CR 732.2a bars a sequence "where the outcome of a game event
-    ///    determines the next action a player takes", and requires "predictable results". Pins fix
-    ///    every free choice BEFORE the offer, and `DecisionTemplate`'s schedules are pure functions
-    ///    of (iteration index, live legal set) — never of a prior iteration's outcome, which makes
-    ///    a react-to-what-happened choice unrepresentable rather than merely unused. With the
-    ///    coin/die/random rejection at the offer gate and `PeriodicDelta::elimination_cascade`
-    ///    predicting every CR 704 threshold crossing the count contains, predictability holds BY
-    ///    CONSTRUCTION.
-    /// 3. THE COUNT — CR 732.2a lets a proposal be "a loop that repeats a specified number of
-    ///    times", and the proposer is who specifies it. The collapse prompt (`game::turns`) is that
-    ///    specification, bounded above by what the table accepted; `SubmitPayAmount` rejects any
-    ///    over-collapse. Choosing fewer repetitions is CR 732.2b/2c shortening realized — a player
-    ///    names a place for a different choice without specifying it then (CR 732.2b), and at the
-    ///    new ending point makes a different game choice (CR 732.2c).
-    /// 4. WHEN THE LOOP CLOSES — CR 732.1a: "As long as each player in the game understands the
-    ///    intent of each other player, any shortcut system they use is acceptable." This engine IS
-    ///    that system. Fixing and enforcing where the elided loop closes is the system doing its
-    ///    job, and CR 732.1b names that job outright: the shortcut rules determine "how many times
-    ///    those actions are repeated ... and HOW THE LOOP IS BROKEN".
-    ///
-    /// # THE FIDELITY INVARIANT — why all four positions hold at once
-    ///
-    /// **ELISION ≡ PERFORMANCE. The engine can never advance to a state that performing the
-    /// proposal's choices would not produce.** CR 732.2c defines the advance as reaching the ending
-    /// point "with all game choices contained in the shortcut proposal having been taken", so the
-    /// end state must be the state those choices produce. Every materialization route the
-    /// confirmed-shortcut dispatch can take preserves that identity:
-    ///
-    /// (a) UNOBSERVED → batch. `batch(N) ≡ perform-each(N)` by the growth-observed firewall's own
-    ///     precondition: the batch route is entered only when no observer can make the lump apply
-    ///     differently from N separate applications.
-    /// (b) OBSERVED AT ACCEPT → the take performs the period
-    ///     (`game::engine::drive_persistent_axis_collapse`), so observers fire exactly as they
-    ///     would in manual play.
-    /// (c) BECAME OBSERVED IN-WINDOW → `engine_resolution_choices::boundary_declines` → manual
-    ///     play, where the player performs the actions.
-    /// (d) SHORTENED, OR A COUNT OF ZERO → the captured period is PERFORMED the named number of
-    ///     times, through the same driver route (b) names. Route (a)'s licence is that the table
-    ///     accepted an unbounded advance; a responder who named a place (CR 732.2b) accepted no
-    ///     such thing, and a sequence performed zero times reaches its ending point having done
-    ///     nothing, so neither may take the elision. Identity again holds by performance.
-    ///
-    /// Route (c) is the one the review indicted, and it is the route that ENFORCES CR 732.2c rather
-    /// than departing from it. Once an observer appears, the other two options both break the
-    /// identity: a batch advance would reach a state the proposal's choices would NOT produce, and
-    /// replaying an observer-laden sequence would execute a proposal nobody made or accepted.
-    /// Decline-to-manual is the only CR 732-faithful behavior left. **The gate is not the
-    /// deviation; the two alternatives it forecloses are.** `boundary_declines` is exhaustive over
-    /// `PersistentAxisMaterialization` with no wildcard — `Tokens` (real ETB events) never
-    /// declines; only the batched `Counters`/`Life` axes can, and only when their own observer
-    /// appeared.
-    ///
-    /// Supporting lemmas, each checkable at a symbol rather than by argument:
-    /// * **L1 OPTIONALITY** — the trace names a candidate period only around an optional play or
-    ///   answer (`game::play_trace::NamingCause`); a mandatory loop never produces this shape and
-    ///   stays on the CR 104.4b draw / lethal paths. So in manual play the controller may stop
-    ///   after any prefix.
-    /// * **L2 UNCONDITIONALITY BY CONSTRUCTION** — pins plus the confirmer's refusal of a period
-    ///   whose replay draws a random outcome (`game::period_confirm::OfferRefusal::Randomness`)
-    ///   satisfy CR 732.2a's "predictable results" and no-conditional-actions clauses before an
-    ///   offer exists (`analysis::decision_template::predictability_gate`).
-    /// * **L3 PREFIX CONSENT** — accepting a proposal of bound N is declining CR 732.2b shortening
-    ///   at every place up to N, i.e. consenting to every prefix. The collapse prompt's `[0, N]`
-    ///   range therefore only ever lands on a consented, manually-reachable prefix.
-    /// * **L5 THIRD-PARTY INVARIANCE** — the batch route is reachable only when unobserved, so no
-    ///   non-controller state depends on the count; under-delivery moves only the controller's own
-    ///   gain (and tapped tokens carry no lethal driver, per `game::turns`).
-    ///
-    /// THE HONEST BOUNDARY, STATED BECAUSE IT IS THE ARGUMENT AND NOT A CONCESSION: this engine does
-    /// not follow the CR 732.2 procedure verbatim. It is a CR 732.1a-licensed VARIANT — "as long as
-    /// each player in the game understands the intent of each other player, any shortcut system
-    /// they use is acceptable" — and the published badge/window semantics are what make that mutual
-    /// understanding hold by construction. Reading the window as illegal requires CR 732.2 to be
-    /// the exclusive procedure, which CR 732.1a's plain text contradicts. The in-window
-    /// interactivity is CR 732.2b's shortening right made continuous: strictly MORE player rights
-    /// than the paper procedure, never fewer.
-    ///
-    /// While it is pending, the `∞` HUD rows, the ∞ object pile and the ∞ counter pills all keep
-    /// projecting, because the marks are still live. This set says nothing
-    /// about them — it names what the boundary will REMOVE, not what the display may show.
-    ///
-    /// No item kind names a `Mana(_)` axis. Note the two axis classes end their `∞` by
-    /// different routes: `Tokens` / `Counters` / `Life` are DEFERRED and end here, when the
-    /// boundary applies the growth; a `Mana(_)` is already materialized in the pool
-    /// (`mana_payment::refill_infinite_mana` re-tops it off this very store) and its `∞` ends at
-    /// the CR 500.5 step/phase end instead.
-    ///
-    /// FAIL-CLOSED: only an axis some REGISTERED item actually collapses is returned, so an
-    /// ∞ axis with no registration (a mana engine registers nothing) is never removed here —
-    /// it keeps its badge until CR 500.5 ends it.
-    /// EXHAUSTIVE over `PersistentAxisMaterialization` (no wildcard) — a future variant
-    /// build-breaks here instead of silently leaking a stale `∞`.
-    pub fn scheduled_collapse_axes(
-        &self,
-        items: &[PersistentAxisMaterialization],
-    ) -> BTreeSet<ResourceAxis> {
-        let mut axes: BTreeSet<ResourceAxis> = BTreeSet::new();
-        for item in items {
-            match item {
-                PersistentAxisMaterialization::Tokens(_) => {
-                    axes.insert(ResourceAxis::TokensCreated);
-                }
-                PersistentAxisMaterialization::Counters(growths) => {
-                    for g in growths {
-                        axes.insert(collapsed_counter_axis(self, g.object, &g.counter));
-                    }
-                }
-                PersistentAxisMaterialization::Life { player, .. } => {
-                    axes.insert(ResourceAxis::Life(*player));
-                }
-            }
-        }
-        axes
-    }
-
     /// CR 732.2a: clear every unbounded-resource axis recorded for `controller`.
     /// Whole-player clear: with the infinite-mana toggle as the only PR-6 producer
     /// this matches today's all-or-nothing disable; an axis-scoped clear can be
@@ -49301,91 +48857,6 @@ impl GameState {
         self.unbounded_resources.remove(&controller);
         self.unbounded_loop_pile.remove(&controller);
         self.unbounded_counter_targets.remove(&controller); // display-only counter analog of the pile
-        self.pending_unbounded_materialization.remove(&controller);
-        self.pending_materialization_count.remove(&controller); // CR 732.2c bound, in lockstep
-        self.retain_marked_rising(controller);
-    }
-
-    /// CR 732.2a: end the ACTUALLY-collapsed persistent axes for `controller` after
-    /// their deferred growth has been materialized — an AXIS-SCOPED collapse, not the
-    /// whole-player `clear_unbounded_loop`. Scoped to `collapsed`, the exact set of
-    /// `PersistentAxisMaterialization` items that were applied at this boundary:
-    /// - `Tokens(_)` ⇒ remove `ResourceAxis::TokensCreated` and the token `unbounded_loop_pile`.
-    /// - `Counters(growths)` ⇒ remove each `(object, counter)` display pair and the
-    ///   `Counter(CounterClass, ObjectClass)` axes those growths back that no SURVIVING
-    ///   display target still backs (a coexisting uncollapsed Generic counter loop keeps
-    ///   its axis + pill).
-    /// - `Life { player, .. }` ⇒ remove `ResourceAxis::Life(player)`.
-    ///
-    /// PRESERVES any coexisting NON-collapsed axis (a debug `SetInfiniteMana` `Mana(_)`
-    /// axis, or a second uncollapsed loop). The `Tokens` / `Counters` / `Life` items never name a
-    /// `Mana(_)` axis, so a collapse preserves mana by construction.
-    /// Drops `unbounded_resources[controller]` only when its axis set becomes empty. Always removes
-    /// the whole `pending_unbounded_materialization` list (owned by `take_` at the submit
-    /// site). Leaves `clear_unbounded_mana_loop` / `clear_unbounded_loop` untouched.
-    pub fn clear_collapsed_materializations(
-        &mut self,
-        controller: PlayerId,
-        collapsed: &[PersistentAxisMaterialization],
-    ) {
-        // --- Phase 1 (reads): what to remove ---
-        // The axis set comes from `scheduled_collapse_axes`, so "what a stash schedules" and
-        // "what is removed once applied" are one match, never two copies of it.
-        let mut axes_to_remove = self.scheduled_collapse_axes(collapsed);
-        // The token pile drops exactly when the token axis collapses.
-        let drop_token_pile = axes_to_remove.contains(&ResourceAxis::TokensCreated);
-        // Counter DISPLAY-TARGET bookkeeping — a different question from "which axes
-        // collapse", so it stays local rather than widening the shared authority.
-        // Exhaustive (no wildcard) for the same build-break guarantee.
-        let mut collapsed_pairs: BTreeSet<(ObjectId, CounterType)> = BTreeSet::new();
-        for item in collapsed {
-            match item {
-                PersistentAxisMaterialization::Counters(growths) => {
-                    for g in growths {
-                        collapsed_pairs.insert((g.object, g.counter.clone()));
-                    }
-                }
-                PersistentAxisMaterialization::Tokens(_)
-                | PersistentAxisMaterialization::Life { .. } => {}
-            }
-        }
-
-        // Surviving Generic display targets = current minus collapsed pairs. A Counter axis still backed by one of these is NOT
-        // collapsed (coexisting uncollapsed loop keeps its ∞ pill).
-        let surviving_targets: BTreeSet<(ObjectId, CounterType)> = self
-            .unbounded_counter_targets
-            .get(&controller)
-            .map(|ts| {
-                ts.iter()
-                    .filter(|(obj, ct)| !collapsed_pairs.contains(&(*obj, ct.clone())))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let backed: BTreeSet<ResourceAxis> = surviving_targets
-            .iter()
-            .map(|(obj, ct)| collapsed_counter_axis(self, *obj, ct))
-            .collect();
-        axes_to_remove.retain(|ax| !backed.contains(ax));
-
-        // --- Phase 2 (mutations) ---
-        if surviving_targets.is_empty() {
-            self.unbounded_counter_targets.remove(&controller);
-        } else {
-            self.unbounded_counter_targets
-                .insert(controller, surviving_targets);
-        }
-        if drop_token_pile {
-            self.unbounded_loop_pile.remove(&controller);
-        }
-        if let Some(axes) = self.unbounded_resources.get_mut(&controller) {
-            axes.retain(|a| !axes_to_remove.contains(a));
-            if axes.is_empty() {
-                self.unbounded_resources.remove(&controller);
-            }
-        }
-        self.pending_unbounded_materialization.remove(&controller);
-        self.pending_materialization_count.remove(&controller); // CR 732.2c bound, in lockstep
         self.retain_marked_rising(controller);
     }
 
@@ -49393,7 +48864,7 @@ impl GameState {
     /// AXIS-SCOPED clear, not the whole-player `clear_unbounded_loop`. Removes every
     /// `ResourceAxis::Mana(_)` axis from `unbounded_resources`, dropping the player key once its
     /// axis set is empty. Mana carries no
-    /// `unbounded_loop_pile` / `pending_unbounded_materialization` (a mana engine reproduces no
+    /// `unbounded_loop_pile` (a mana engine reproduces no
     /// fodder), so — unlike `clear_unbounded_token_loop` — this touches only the axis map.
     pub fn clear_unbounded_mana_loop(&mut self, controller: PlayerId) {
         if let Some(axes) = self.unbounded_resources.get_mut(&controller) {
@@ -49931,8 +49402,6 @@ fn _gamestate_partition_is_total(s: &GameState) {
         unbounded_rising: _,
         unbounded_loop_pile: _,
         unbounded_counter_targets: _,
-        pending_unbounded_materialization: _,
-        pending_materialization_count: _,
         unimplemented_oracle_ids: _,
         pending_trigger_abandons: _,
         loop_detection: _,
@@ -68483,17 +67952,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.mark_unbounded_loop(p0, &[l0], &[l0, l2]);
         assert_eq!(rising(&state), only_p0(&[l0]));
 
-        state.mark_unbounded_loop(p0, &[l1], &[l1]);
-        state.clear_collapsed_materializations(
-            p0,
-            &[PersistentAxisMaterialization::Life {
-                player: PlayerId(1),
-                per_cycle_delta: 1,
-            }],
-        );
-        assert_eq!(rising(&state), only_p0(&[l0]));
-        assert_eq!(state.unbounded_resources, only_p0(&[l0]));
-
         state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
         state.clear_unbounded_mana_loop(p0);
         assert_eq!(rising(&state), only_p0(&[l0]));
@@ -68576,150 +68034,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// Minimal `CopiableValues` for the Part-2 exclusion / axis-clear tests — a
-    /// 1/1 token profile. Only the *presence* of the stash field, not its
-    /// contents, is under test.
-    fn dummy_copiable_profile(name: &str) -> Box<crate::types::ability::CopiableValues> {
-        Box::new(crate::types::ability::CopiableValues {
-            name: name.to_string(),
-            mana_cost: crate::types::mana::ManaCost::default(),
-            color: vec![],
-            card_types: crate::types::card_type::CardType::default(),
-            power: Some(1),
-            toughness: Some(1),
-            loyalty: None,
-            printed_loyalty: None,
-            keywords: vec![],
-            abilities: std::sync::Arc::default(),
-            trigger_definitions: std::sync::Arc::default(),
-            trigger_printed_origins: std::sync::Arc::default(),
-            replacement_definitions: std::sync::Arc::default(),
-            static_definitions: std::sync::Arc::default(),
-            room_halves: None,
-            prepare_face: None,
-            name_origin: Default::default(),
-        })
-    }
-
-    /// PR-7 Part 2 (CR 732.2a token collapse): sibling of
-    /// `unbounded_loop_pile_excluded_from_loop_equality` — the new
-    /// `pending_unbounded_materialization` field follows the identical
-    /// exclusion-by-omission discipline (never appears in the `impl PartialEq`
-    /// `&&` chain, `normalize_for_loop`, or `loop_fingerprint`).
-    ///
-    /// REVERT-PROBE: add `&& self.pending_unbounded_materialization ==
-    /// other.pending_unbounded_materialization` to the manual `impl PartialEq for
-    /// GameState` → all three assertions below fail.
+    /// `clear_unbounded_loop` removes its per-controller maps in lockstep —
+    /// `unbounded_resources` / `unbounded_loop_pile` / `unbounded_counter_targets`.
     #[test]
-    fn pending_unbounded_materialization_excluded_from_loop_equality() {
-        use crate::analysis::resource::loop_states_equal_modulo_resources;
-
-        let a = GameState::new_two_player(7);
-        let mut b = a.clone();
-        b.register_pending_materialization(
-            PlayerId(0),
-            PersistentAxisMaterialization::Tokens(Box::new(TokenGrowth {
-                profile: dummy_copiable_profile("Saproling"),
-                per_cycle_delta: 1,
-            })),
-        );
-        // Sanity: the populated field really does differ between the two states.
-        assert_ne!(
-            a.pending_unbounded_materialization, b.pending_unbounded_materialization,
-            "fixture must actually differ in pending_unbounded_materialization"
-        );
-
-        assert!(
-            a == b,
-            "manual PartialEq must exclude pending_unbounded_materialization (annotation, not rules state)"
-        );
-        assert!(
-            loop_states_equal(&a, &b),
-            "loop_states_equal (CR 104.4b/732.2a) must exclude pending_unbounded_materialization"
-        );
-        assert!(
-            loop_states_equal_modulo_resources(&a, &b),
-            "the PR-0/PR-2 modulo path must exclude pending_unbounded_materialization"
-        );
-    }
-
-    /// R6a (CR 732.2c collapse bound): sibling of
-    /// `pending_unbounded_materialization_excluded_from_loop_equality` — the accepted-count
-    /// bound follows the identical exclusion-by-omission discipline, and for the same
-    /// reason: it is written at accept, so including it would make a live post-accept state
-    /// unequal to the pre-accept loop-detection snapshots and yield CR 104.4b false negatives.
-    ///
-    /// It also pins the CR 732.2c LOCKSTEP: every seam that drops the stash drops the bound
-    /// with it, so a stale bound can never outlive the collapse it bounded.
-    ///
-    /// REVERT-PROBE: add `&& self.pending_materialization_count ==
-    /// other.pending_materialization_count` to the manual `impl PartialEq for GameState` →
-    /// the three equality assertions fail. Drop any one `remove` → the matching lockstep
-    /// assertion fails.
-    #[test]
-    fn pending_materialization_count_excluded_from_loop_equality_and_cleared_in_lockstep() {
-        use crate::analysis::resource::loop_states_equal_modulo_resources;
-
-        let a = GameState::new_two_player(7);
-        let mut b = a.clone();
-        b.pending_materialization_count.insert(PlayerId(0), 7);
-        assert_ne!(
-            a.pending_materialization_count, b.pending_materialization_count,
-            "fixture must actually differ in pending_materialization_count"
-        );
-        assert!(
-            a == b,
-            "manual PartialEq must exclude pending_materialization_count (annotation, not rules state)"
-        );
-        assert!(
-            loop_states_equal(&a, &b),
-            "loop_states_equal (CR 104.4b/732.2a) must exclude pending_materialization_count"
-        );
-        assert!(
-            loop_states_equal_modulo_resources(&a, &b),
-            "the PR-0/PR-2 modulo path must exclude pending_materialization_count"
-        );
-
-        // CR 732.2c lockstep — each of the three stash-dropping seams drops the bound too.
-        let mut s = a.clone();
-        s.pending_materialization_count.insert(PlayerId(0), 7);
-        s.take_pending_materialization(PlayerId(0));
-        assert!(
-            s.pending_materialization_count.is_empty(),
-            "take_pending_materialization must drop the CR 732.2c bound"
-        );
-        let mut s = a.clone();
-        s.pending_materialization_count.insert(PlayerId(0), 7);
-        s.clear_unbounded_loop(PlayerId(0));
-        assert!(
-            s.pending_materialization_count.is_empty(),
-            "clear_unbounded_loop must drop the CR 732.2c bound"
-        );
-        let mut s = a.clone();
-        s.pending_materialization_count.insert(PlayerId(0), 7);
-        s.clear_collapsed_materializations(
-            PlayerId(0),
-            &[PersistentAxisMaterialization::Life {
-                player: PlayerId(0),
-                per_cycle_delta: 1,
-            }],
-        );
-        assert!(
-            s.pending_materialization_count.is_empty(),
-            "clear_collapsed_materializations must drop the CR 732.2c bound"
-        );
-    }
-
-    /// `clear_unbounded_loop` must remove ALL FIVE per-controller maps in lockstep —
-    /// `unbounded_resources` / `unbounded_loop_pile` / `unbounded_counter_targets` /
-    /// `pending_unbounded_materialization` / `pending_materialization_count`.
-    ///
-    /// The last two are why this call is NOT a display clear and must never be wired to an
-    /// object-growth mark: dropping the stash and its CR 732.2c bound cancels growth every
-    /// player already accepted. Anything that only wants to stop RENDERING an ∞ belongs at
-    /// the projection (`derived_views::object_growth_backing`), not here.
-    #[test]
-    fn clear_unbounded_loop_removes_all_five_maps_in_lockstep() {
+    fn clear_unbounded_loop_removes_all_its_maps_in_lockstep() {
         let mut state = GameState::new_two_player(7);
         state.mark_unbounded_loop(
             PlayerId(0),
@@ -68731,23 +68049,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             PlayerId(0),
             vec![(ObjectId(1), CounterType::Generic("charge".to_string()))],
         );
-        state.register_pending_materialization(
-            PlayerId(0),
-            PersistentAxisMaterialization::Life {
-                player: PlayerId(0),
-                per_cycle_delta: 1,
-            },
-        );
-        state.pending_materialization_count.insert(PlayerId(0), 7);
         assert!(state.unbounded_resources.contains_key(&PlayerId(0)));
         assert!(state.unbounded_loop_pile.contains_key(&PlayerId(0)));
         assert!(state.unbounded_counter_targets.contains_key(&PlayerId(0)));
-        assert!(state
-            .pending_unbounded_materialization
-            .contains_key(&PlayerId(0)));
-        assert!(state
-            .pending_materialization_count
-            .contains_key(&PlayerId(0)));
 
         state.clear_unbounded_loop(PlayerId(0));
 
@@ -68763,243 +68067,12 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             !state.unbounded_counter_targets.contains_key(&PlayerId(0)),
             "clear_unbounded_loop must remove the unbounded_counter_targets entry"
         );
-        assert!(
-            !state
-                .pending_unbounded_materialization
-                .contains_key(&PlayerId(0)),
-            "clear_unbounded_loop must remove the accepted-collapse stash entry"
-        );
-        assert!(
-            !state
-                .pending_materialization_count
-                .contains_key(&PlayerId(0)),
-            "clear_unbounded_loop must remove the CR 732.2c accepted-count bound"
-        );
-    }
-
-    /// PR-7 v4 (CR 732.2a): the deferred-materialization stash round-trips through serde
-    /// byte-for-byte. A mixed `Vec` (Counters + Life) survives serialize → deserialize equal, so
-    /// a save captured mid-materialization collapses correctly on reload.
-    ///
-    /// REVERT-PROBE (documented): remove the `Serialize`/`Deserialize` derive from
-    /// `PersistentAxisMaterialization`, or the `#[serde(default, skip_serializing_if)]` from
-    /// the field, and this round-trip fails to compile / drops the payload. The populated
-    /// (non-empty) fixture proves the payload is not silently dropped on load.
-    #[test]
-    fn persistent_axis_materialization_stash_round_trips_through_serde() {
-        let mut state = GameState::new_two_player(7);
-        let items = vec![
-            PersistentAxisMaterialization::Counters(vec![CounterGrowth {
-                object: ObjectId(7),
-                counter: CounterType::Plus1Plus1,
-                per_cycle_delta: 2,
-            }]),
-            PersistentAxisMaterialization::Life {
-                player: PlayerId(0),
-                per_cycle_delta: 3,
-            },
-        ];
-        state
-            .pending_unbounded_materialization
-            .insert(PlayerId(0), items.clone());
-
-        let json = serde_json::to_string(&state).expect("GameState serializes");
-        let reloaded: GameState =
-            serde_json::from_str(&json).expect("GameState deserializes with the populated stash");
-        assert_eq!(
-            reloaded.pending_unbounded_materialization.get(&PlayerId(0)),
-            Some(&items),
-            "the mixed Counters+Life stash round-trips byte-equal"
-        );
-    }
-
-    /// PR-7 Part 2 (CR 732.2a): `clear_collapsed_materializations` is AXIS-SCOPED — it
-    /// ends ONLY the collapsed axes (here a `Tokens` item ⇒ the `TokensCreated` axis +
-    /// stash + token pile) and PRESERVES any coexisting unbounded axis for the same
-    /// controller (a debug `SetInfiniteMana` `Mana(_)` axis). Collapse the token loop
-    /// and nothing else. Take-first (register → take → clear) drives the real submit API
-    /// path, so the clear is scoped to the ACTUALLY-taken item (never vacuous).
-    ///
-    /// REVERT-PROBE (discriminating): swap the impl to the whole-player
-    /// `clear_unbounded_loop(PlayerId(0))` → `unbounded_resources[P0]` is removed
-    /// entirely → assertion (1) FLIPS (the mana axis is wrongly wiped).
-    #[test]
-    fn clear_collapsed_materializations_preserves_coexisting_mana_axis() {
-        use crate::analysis::resource::ResourceAxis;
-        use crate::types::mana::ManaType;
-
-        let mut state = GameState::new_two_player(7);
-        // `mark_unbounded_loop` set-UNIONs axes, so one controller can hold both a
-        // token loop and a mana capability at once.
-        state.mark_unbounded_loop(
-            PlayerId(0),
-            &[
-                ResourceAxis::TokensCreated,
-                ResourceAxis::Mana(ManaType::Colorless),
-            ],
-            &[
-                ResourceAxis::TokensCreated,
-                ResourceAxis::Mana(ManaType::Colorless),
-            ],
-        );
-        state.register_pending_materialization(
-            PlayerId(0),
-            PersistentAxisMaterialization::Tokens(Box::new(TokenGrowth {
-                profile: dummy_copiable_profile("Saproling"),
-                per_cycle_delta: 1,
-            })),
-        );
-        state.register_unbounded_loop_pile(PlayerId(0), BTreeSet::from([ObjectId(1)]));
-
-        // Take-first: the submit path takes the whole stash, then clears exactly it.
-        let collapsed = state
-            .take_pending_materialization(PlayerId(0))
-            .expect("a Tokens item was registered");
-        state.clear_collapsed_materializations(PlayerId(0), &collapsed);
-
-        // (1) the coexisting mana axis SURVIVES (the discriminating assertion).
-        assert_eq!(
-            state.unbounded_resources.get(&PlayerId(0)),
-            Some(&BTreeSet::from([ResourceAxis::Mana(ManaType::Colorless)])),
-            "clear_collapsed_materializations must preserve the coexisting Mana axis"
-        );
-        // the token stash + token ∞ pile are gone.
-        assert!(
-            !state
-                .pending_unbounded_materialization
-                .contains_key(&PlayerId(0)),
-            "the deferred materialization stash must be removed"
-        );
-        assert!(
-            !state.unbounded_loop_pile.contains_key(&PlayerId(0)),
-            "the token ∞ pile must be removed"
-        );
-    }
-
-    /// `clear_collapsed_materializations` drops the player key entirely when the
-    /// collapsed axis (`TokensCreated`) was the ONLY axis (no coexisting capability) —
-    /// parity with the whole-player clear for the common single-loop case. Take-first so
-    /// the clear is scoped to the taken item.
-    #[test]
-    fn clear_collapsed_materializations_drops_key_when_only_axis() {
-        use crate::analysis::resource::ResourceAxis;
-
-        let mut state = GameState::new_two_player(7);
-        state.mark_unbounded_loop(
-            PlayerId(0),
-            &[ResourceAxis::TokensCreated],
-            &[ResourceAxis::TokensCreated],
-        );
-        state.register_pending_materialization(
-            PlayerId(0),
-            PersistentAxisMaterialization::Tokens(Box::new(TokenGrowth {
-                profile: dummy_copiable_profile("Saproling"),
-                per_cycle_delta: 1,
-            })),
-        );
-
-        let collapsed = state
-            .take_pending_materialization(PlayerId(0))
-            .expect("a Tokens item was registered");
-        state.clear_collapsed_materializations(PlayerId(0), &collapsed);
-
-        assert!(
-            !state.unbounded_resources.contains_key(&PlayerId(0)),
-            "with TokensCreated the only axis, the player key must be dropped"
-        );
-        assert!(
-            !state
-                .pending_unbounded_materialization
-                .contains_key(&PlayerId(0)),
-            "the deferred materialization stash must be removed"
-        );
-    }
-
-    /// PR-7 v4 (CR 732.2a / CR 122.1): `clear_collapsed_materializations` collapses a
-    /// `Counters` item's `Counter(cc, oc)` axis while PRESERVING a coexisting UNCOLLAPSED
-    /// Generic counter loop that still backs its own axis via a surviving display target.
-    /// This is the scoped-clear building block for the beneficial-counter axis (the
-    /// probe-proven +1/+1 / loyalty / defense / charge class), not just tokens.
-    ///
-    /// REVERT-PROBE (discriminating): drop the surviving-target guard (unconditionally
-    /// remove every collapsed `Counter` axis) → the coexisting Generic axis is wrongly
-    /// wiped → assertion (1) FLIPS.
-    #[test]
-    fn clear_collapsed_materializations_scopes_counter_axis_to_collapsed_growths() {
-        use crate::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
-
-        let mut state = GameState::new_two_player(7);
-        // Two counter objects: a creature bearing a +1/+1 counter (the collapsed loop)
-        // and an artifact bearing a Generic "charge" counter (a coexisting UNCOLLAPSED
-        // loop still displayed via `unbounded_counter_targets`).
-        let mut creature = GameObject::new(
-            ObjectId(10),
-            CardId(10),
-            PlayerId(0),
-            "Beast".to_string(),
-            Zone::Battlefield,
-        );
-        creature.card_types.core_types = vec![CoreType::Creature];
-        state.objects.insert(ObjectId(10), creature);
-        state.battlefield.push_back(ObjectId(10));
-        let mut artifact = GameObject::new(
-            ObjectId(11),
-            CardId(11),
-            PlayerId(0),
-            "Pentad Prism".to_string(),
-            Zone::Battlefield,
-        );
-        artifact.card_types.core_types = vec![CoreType::Artifact];
-        state.objects.insert(ObjectId(11), artifact);
-        state.battlefield.push_back(ObjectId(11));
-
-        let plus1_axis = ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature);
-        let generic_axis = ResourceAxis::Counter(CounterClass::Other, ObjectClass::Other);
-        state.mark_unbounded_loop(
-            PlayerId(0),
-            &[plus1_axis, generic_axis],
-            &[plus1_axis, generic_axis],
-        );
-        // The Generic loop's surviving display target (kept — NOT collapsed here).
-        state.register_unbounded_counter_targets(
-            PlayerId(0),
-            vec![(ObjectId(11), CounterType::Generic("charge".to_string()))],
-        );
-        // Register + take-first the +1/+1 collapse only.
-        state.register_pending_materialization(
-            PlayerId(0),
-            PersistentAxisMaterialization::Counters(vec![CounterGrowth {
-                object: ObjectId(10),
-                counter: CounterType::Plus1Plus1,
-                per_cycle_delta: 1,
-            }]),
-        );
-        let collapsed = state
-            .take_pending_materialization(PlayerId(0))
-            .expect("a Counters item was registered");
-        state.clear_collapsed_materializations(PlayerId(0), &collapsed);
-
-        // (1) the coexisting UNCOLLAPSED Generic axis SURVIVES; the collapsed +1/+1 axis is gone.
-        assert_eq!(
-            state.unbounded_resources.get(&PlayerId(0)),
-            Some(&BTreeSet::from([generic_axis])),
-            "only the collapsed +1/+1 axis is removed; the backed Generic axis survives"
-        );
-        // the surviving Generic display pill is retained.
-        assert_eq!(
-            state.unbounded_counter_targets.get(&PlayerId(0)),
-            Some(&BTreeSet::from([(
-                ObjectId(11),
-                CounterType::Generic("charge".to_string())
-            )])),
-            "the coexisting Generic loop's display target is preserved"
-        );
     }
 
     /// T-C (CR 500.5 mana boundary drain): `clear_unbounded_mana_loop` is AXIS-SCOPED —
     /// it removes ONLY the `Mana(_)` axes and PRESERVES any coexisting non-Mana axis
-    /// (e.g. a `TokensCreated` loop mid-collapse) together with its token-associated
-    /// `unbounded_loop_pile` / `pending_unbounded_materialization` state. Mirrors the
+    /// (e.g. a `TokensCreated` loop) together with its token-associated
+    /// `unbounded_loop_pile` state. Mirrors the
     /// symmetric `clear_unbounded_token_loop_preserves_coexisting_mana_axis` guard: end
     /// the mana loop and nothing else (build for the class, not the single-combo case).
     ///
@@ -69025,15 +68098,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ResourceAxis::TokensCreated,
             ],
         );
-        state.register_pending_materialization(
-            PlayerId(0),
-            PersistentAxisMaterialization::Tokens(Box::new(TokenGrowth {
-                profile: dummy_copiable_profile("Saproling"),
-                per_cycle_delta: 1,
-            })),
-        );
         state.register_unbounded_loop_pile(PlayerId(0), BTreeSet::from([ObjectId(1)]));
-        // Non-vacuity: the pre-state really holds both axes + pile + stash.
+        // Non-vacuity: the pre-state really holds both axes + pile.
         assert_eq!(
             state.unbounded_resources.get(&PlayerId(0)),
             Some(&BTreeSet::from([
@@ -69041,12 +68107,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ResourceAxis::TokensCreated,
             ])),
             "fixture precondition: P0 holds both a Mana axis and a TokensCreated axis"
-        );
-        assert!(
-            state
-                .pending_unbounded_materialization
-                .contains_key(&PlayerId(0)),
-            "fixture precondition: token stash present"
         );
         assert!(
             state.unbounded_loop_pile.contains_key(&PlayerId(0)),
@@ -69060,12 +68120,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             state.unbounded_resources.get(&PlayerId(0)),
             Some(&BTreeSet::from([ResourceAxis::TokensCreated])),
             "clear_unbounded_mana_loop must remove ONLY the Mana axis, preserving TokensCreated"
-        );
-        assert!(
-            state
-                .pending_unbounded_materialization
-                .contains_key(&PlayerId(0)),
-            "the token materialization stash must be untouched by the mana-axis clear"
         );
         assert!(
             state.unbounded_loop_pile.contains_key(&PlayerId(0)),
@@ -76505,113 +75559,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let legacy: ResolveAllConsentRun =
             serde_json::from_value(legacy_wire).expect("legacy run without the new field loads");
         assert_eq!(legacy.auto_pass_baseline, None);
-    }
-
-    /// **The BATCHABILITY split is load-bearing, not decorative:** every axis a batched `Tokens`
-    /// / `Counters` / `Life` item can produce through [`GameState::scheduled_collapse_axes`] is
-    /// `DeferredAccrual`, and `LoopCollapseAxis::from_resource_axis` returns `Some` for exactly
-    /// those.
-    ///
-    /// REVERT PROBE: flip `TokensCreated` to `StandingCapability` in
-    /// `ResourceAxis::unbounded_mark_kind` ⇒ RED. VACUOUS-UNIVERSAL GUARD: the claim is a `∀`
-    /// over the produced set, which an EMPTY set satisfies trivially — the non-empty assertion
-    /// below forbids that, and also reds this row when a FOURTH batched variant produces an axis
-    /// no materialization is accountable for.
-    #[test]
-    fn every_batched_item_axis_is_deferred_accrual_and_batchable() {
-        use crate::analysis::resource::UnboundedMarkKind;
-        use crate::game::printed_cards::intrinsic_copiable_values;
-
-        let mut state = GameState::new_two_player(7);
-        let bearer = create_object(
-            &mut state,
-            CardId(9001),
-            PlayerId(0),
-            "Counter Bearer".to_string(),
-            Zone::Battlefield,
-        );
-        let profile_host = create_object(
-            &mut state,
-            CardId(9002),
-            PlayerId(0),
-            "Fodder Profile".to_string(),
-            Zone::Battlefield,
-        );
-        let profile = intrinsic_copiable_values(
-            state
-                .objects
-                .get(&profile_host)
-                .expect("the just-created profile host is in `objects`"),
-        );
-
-        // One item of EACH kind — the three arms `scheduled_collapse_axes` can take.
-        let batched = [
-            PersistentAxisMaterialization::Tokens(Box::new(TokenGrowth {
-                profile: Box::new(profile),
-                per_cycle_delta: 1,
-            })),
-            PersistentAxisMaterialization::Counters(vec![CounterGrowth {
-                object: bearer,
-                counter: CounterType::Plus1Plus1,
-                per_cycle_delta: 1,
-            }]),
-            PersistentAxisMaterialization::Life {
-                player: PlayerId(0),
-                per_cycle_delta: 1,
-            },
-        ];
-
-        let produced = state.scheduled_collapse_axes(&batched);
-        assert_eq!(
-            produced.len(),
-            3,
-            "reach-guard (vacuous-universal): the three batched kinds must produce three distinct \
-             axes, or the ∀ below is satisfied by an empty set. Got {produced:?}"
-        );
-
-        for axis in &produced {
-            assert_eq!(
-                axis.unbounded_mark_kind(),
-                UnboundedMarkKind::DeferredAccrual,
-                "CR 732.2c: an axis a BATCHED item delivers is by definition growth the collapse \
-                 performs, so it must be DeferredAccrual — otherwise the batched route would \
-                 deliver growth for a mark no materialization is accountable for. Got {axis:?}"
-            );
-            assert!(
-                LoopCollapseAxis::from_resource_axis(*axis).is_some(),
-                "the batchability ledger must carry a prompt label for every axis a batched item \
-                 produces; a `None` here means `from_materializations` would silently fold it into \
-                 `Mixed`. Got {axis:?}"
-            );
-        }
-
-        // The CONVERSE, so this is a partition rather than a one-way implication: the standing
-        // axis is the one the batched items never produce, and it is exactly the one
-        // `from_resource_axis` has no label for.
-        assert_eq!(
-            ResourceAxis::Mana(ManaType::Colorless).unbounded_mark_kind(),
-            UnboundedMarkKind::StandingCapability,
-            "the two classifiers answer DIFFERENT questions, and this is the axis where they \
-             visibly diverge from 'batchable'"
-        );
-        assert!(
-            !produced.contains(&ResourceAxis::Mana(ManaType::Colorless)),
-            "no batched item can schedule a mana axis — which is why a collapse preserves mana by \
-             construction"
-        );
-    }
-
-    /// CR 107.14 + CR 732.2c: a seat's energy has no batched collapse item.
-    #[test]
-    fn a_seats_energy_has_no_batched_collapse_item() {
-        assert_eq!(
-            LoopCollapseAxis::from_resource_axis(ResourceAxis::Energy(PlayerId(0))),
-            None
-        );
-        assert_eq!(
-            LoopCollapseAxis::from_resource_axis(ResourceAxis::TokensCreated),
-            Some(LoopCollapseAxis::Tokens)
-        );
     }
 
     /// CR 601.2a / CR 601.2b / CR 601.2h: transient active casting fields are only used during

@@ -3626,7 +3626,7 @@ fn preview_period_delta() -> engine::analysis::resource::ResourceVector {
     delta.mana[0] = 1;
     delta.mana[1] = 2;
     delta.life.insert(P1, -2);
-    delta.tokens_created = 4;
+    delta.tokens_created.insert(P0, 4);
     delta
 }
 

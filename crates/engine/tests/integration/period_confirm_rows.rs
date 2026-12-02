@@ -4,8 +4,8 @@ use engine::analysis::decision_template::{IterationCount, PinnedDecision, Replay
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
-    history_covers_for_tests, CounterClass, CoveredGrowth, FodderCoverRefusal, ObjectClass,
-    ObjectGrowthVerdict, PeriodSignature, RecurrenceCover, ResourceAxis,
+    history_covers_for_tests, CounterClass, FodderCoverRefusal, ObjectClass, ObjectGrowthVerdict,
+    PeriodSignature, RecurrenceCover, ResourceAxis,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -856,18 +856,7 @@ fn accept(runner: &mut GameRunner) -> Vec<GameEvent> {
 /// [`take`], then the passes to the step end.
 fn take_to_step_end(runner: &mut GameRunner, count: u32) {
     take(runner, count);
-    take_to_step_end_after_take(runner, count);
-}
-
-/// Every seat passes until the step ends, where a collapse prompt is answered `count`.
-fn take_to_step_end_after_take(runner: &mut GameRunner, count: u32) {
     pass_to_step_end(runner);
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::PayAmountChoice { .. }
-    ) {
-        act(runner, GameAction::SubmitPayAmount { amount: count });
-    }
 }
 
 /// Every seat passes until the step ends or something other than priority is asked.
@@ -1193,9 +1182,15 @@ fn a_take_of_a_period_growing_an_opponents_tokens_gives_them_to_that_opponent() 
     }
     let spirits = tokens(runner.state(), P1).len();
     assert!(spirits > 0, "reach: the period made the opponent a Spirit");
+    let certificate = offered_parts(&runner).2;
+    assert!(
+        !certificate.unbounded.contains(&ResourceAxis::TokensCreated),
+        "{:?}",
+        certificate.unbounded
+    );
     take(&mut runner, 3);
     assert!(!marks_tokens(runner.state(), P0), "at the take");
-    take_to_step_end_after_take(&mut runner, 3);
+    pass_to_step_end(&mut runner);
     let state = runner.state();
     assert!(!marks_tokens(state, P0), "at the step end");
     assert_eq!(tokens(state, P1).len(), spirits + 3);
@@ -1231,7 +1226,7 @@ fn a_take_of_a_period_feeding_an_opponents_token_trigger_gives_them_its_tokens()
     assert!(insects > 0, "reach: the period made the opponent an Insect");
     take(&mut runner, 3);
     assert!(!marks_tokens(runner.state(), P0), "at the take");
-    take_to_step_end_after_take(&mut runner, 3);
+    pass_to_step_end(&mut runner);
     let state = runner.state();
     assert!(!marks_tokens(state, P0), "at the step end");
     assert_eq!(tokens(state, P1).len(), insects + 3);
@@ -1276,7 +1271,7 @@ fn altar_payoffs_offered_at(payoffs: &[&str], life: Option<i32>) -> Option<GameR
 /// CR 732.2c: Aetherflux Reservoir ("Whenever you cast a spell, you gain 1 life for each spell
 /// you've cast this turn.") observes the Altar + Gravecrawler + Genesis Chamber period's casts, so
 /// its take performs the cycles where it is accepted: each Gravecrawler cast makes its Myr and
-/// gains its life then, and nothing is left for the step end to collapse.
+/// gains its life then.
 #[test]
 fn a_take_whose_collapse_would_replay_performs_its_cycles_at_the_take() {
     let Some(mut runner) = altar_payoffs_offered(&["Genesis Chamber", "Aetherflux Reservoir"])
@@ -1298,7 +1293,6 @@ fn a_take_whose_collapse_would_replay_performs_its_cycles_at_the_take() {
         life + (cast + 1) + (cast + 2) + (cast + 3),
         "each cast gains its life at the take"
     );
-    assert!(!state.pending_unbounded_materialization.contains_key(&P0));
     pass_to_step_end(&mut runner);
     let state = runner.state();
     assert_ne!(state.phase, phase, "reach: the step ended");
@@ -1307,37 +1301,6 @@ fn a_take_whose_collapse_would_replay_performs_its_cycles_at_the_take() {
         "no collapse is named at the step end"
     );
     assert_eq!(tokens(state, P0).len(), myr + 3);
-}
-
-/// CR 732.1b: Genesis Chamber's Myr are bare tokens nothing observes, so the take of the Altar +
-/// Gravecrawler + Genesis Chamber period stands on the ∞ mark and its count is named when the
-/// step ends.
-#[test]
-fn a_take_whose_collapse_batches_names_its_count_at_the_step_end() {
-    let Some(mut runner) = altar_payoffs_offered(&["Genesis Chamber"]) else {
-        return;
-    };
-    let myr = tokens(runner.state(), P0).len();
-    take(&mut runner, 3);
-    let state = runner.state();
-    assert!(marks_tokens(state, P0), "the take stands on the mark");
-    assert_eq!(tokens(state, P0).len(), myr, "no Myr is made at the take");
-    assert!(state.pending_unbounded_materialization.contains_key(&P0));
-    pass_to_step_end(&mut runner);
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::PayAmountChoice { .. }
-        ),
-        "the step end asks for the count: {}",
-        runner.state().waiting_for.variant_name()
-    );
-    act(&mut runner, GameAction::SubmitPayAmount { amount: 3 });
-    assert_eq!(
-        tokens(runner.state(), P0).len(),
-        myr + 3,
-        "the step end makes the named Myr"
-    );
 }
 
 /// CR 732.2a: P1's Kiki-Jiki period on P0's turn is offered to P1, at P1's own priority, and never
@@ -1764,7 +1727,10 @@ fn an_altar_of_the_brood_period_is_offered_and_taken() {
         runner.state().waiting_for,
         WaitingFor::LoopShortcut { .. }
     ));
-    assert_eq!(certificate.unbounded, [ResourceAxis::LibraryDelta(P1)]);
+    assert_eq!(
+        certificate.unbounded,
+        [ResourceAxis::LibraryDelta(P1), ResourceAxis::Casts]
+    );
     assert_eq!(certificate.win_kind, Some(WinKind::Advantage));
     take(&mut runner, 2);
     let state = runner.state();
@@ -1811,11 +1777,18 @@ fn an_altar_gravecrawler_period_is_offered_once_the_milled_library_is_empty() {
     assert!(*first_library > 0, "{offers:?}");
     assert_eq!(
         first.unbounded,
-        [ResourceAxis::Life(P0), ResourceAxis::LibraryDelta(P1)]
+        [
+            ResourceAxis::Life(P0),
+            ResourceAxis::LibraryDelta(P1),
+            ResourceAxis::Casts
+        ]
     );
     let (library, last) = offers.last().expect("an offer");
     assert_eq!(*library, 0);
-    assert_eq!(last.unbounded, [ResourceAxis::Life(P0)]);
+    assert_eq!(
+        last.unbounded,
+        [ResourceAxis::Life(P0), ResourceAxis::Casts]
+    );
     assert_eq!(last.win_kind, Some(WinKind::Advantage));
     assert!(matches!(
         runner.state().waiting_for,
@@ -1841,7 +1814,10 @@ fn a_take_whose_period_mills_the_last_card_performs_it() {
     );
     let (library, certificate) = offers.last().expect("an offer");
     assert_eq!(*library, 1, "reach");
-    assert_eq!(certificate.unbounded, [ResourceAxis::Life(P0)]);
+    assert_eq!(
+        certificate.unbounded,
+        [ResourceAxis::Life(P0), ResourceAxis::Casts]
+    );
     let state = runner.state();
     let (graveyard, life) = (state.players[1].graveyard.len(), state.players[0].life);
     take(&mut runner, 2);
@@ -1889,7 +1865,6 @@ fn a_take_whose_minting_period_mills_the_last_cards_performs_them() {
     assert_eq!(state.players[1].graveyard.len(), graveyard + 2);
     assert_eq!(tokens(state, P0).len(), myr + 1);
     assert!(!marks_tokens(state, P0));
-    assert!(!state.pending_unbounded_materialization.contains_key(&P0));
 }
 
 /// CR 732.3: two seats each tapping and untapping their own Basalt Monolith under Power Artifact
@@ -2420,6 +2395,13 @@ fn an_altar_zulaport_period_is_offered_a_bounded_shortcut_and_taken() {
             per_cycle.delta.life,
             [(P0, 1), (P1, -1)].into_iter().collect(),
             "{payoff}"
+        );
+        assert!(
+            certificate.unbounded.contains(&ResourceAxis::Casts)
+                && certificate.rising.contains(&ResourceAxis::Casts),
+            "{payoff}: each repetition casts Gravecrawler, got {:?} / {:?}",
+            certificate.unbounded,
+            certificate.rising
         );
         let WaitingFor::LoopShortcut { declaration, .. } = &offered.waiting_for else {
             panic!("{payoff}: an offer");
@@ -8682,7 +8664,7 @@ fn a_liliana_self_mill_period_is_offered_without_end() {
     for (library, certificate) in &offers {
         assert_eq!(
             certificate.unbounded,
-            [ResourceAxis::LibraryDelta(P0)],
+            [ResourceAxis::LibraryDelta(P0), ResourceAxis::Casts],
             "library {library}"
         );
     }
@@ -8735,7 +8717,10 @@ fn an_altar_of_the_brood_period_is_offered_at_the_last_card() {
     });
     let (library, certificate) = offers.last().expect("an offer");
     assert_eq!(*library, 1);
-    assert_eq!(certificate.unbounded, [ResourceAxis::LibraryDelta(P1)]);
+    assert_eq!(
+        certificate.unbounded,
+        [ResourceAxis::LibraryDelta(P1), ResourceAxis::Casts]
+    );
     act(&mut runner, GameAction::DeclineShortcut);
     settle(&mut runner, &|action| 2 * names(&[gravecrawler])(action));
     altar_cycle(&mut runner, altar, gravecrawler);
@@ -8760,12 +8745,16 @@ fn a_liliana_beside_altar_of_the_brood_is_offered_before_and_after_the_casters_l
         first.unbounded,
         [
             ResourceAxis::LibraryDelta(P0),
-            ResourceAxis::LibraryDelta(P1)
+            ResourceAxis::LibraryDelta(P1),
+            ResourceAxis::Casts
         ]
     );
     let (library, last) = offers.last().expect("an offer");
     assert_eq!(*library, 0);
-    assert_eq!(last.unbounded, [ResourceAxis::LibraryDelta(P1)]);
+    assert_eq!(
+        last.unbounded,
+        [ResourceAxis::LibraryDelta(P1), ResourceAxis::Casts]
+    );
     assert_eq!(last.win_kind, Some(WinKind::Advantage));
 }
 
@@ -9122,7 +9111,7 @@ fn an_altar_of_the_brood_period_resolved_all_is_offered() {
         );
         assert_eq!(
             certificate.unbounded,
-            [ResourceAxis::LibraryDelta(P1)],
+            [ResourceAxis::LibraryDelta(P1), ResourceAxis::Casts],
             "{scope:?}"
         );
         assert!(
@@ -13715,17 +13704,9 @@ fn a_support_mission_crossing_its_fifth_counter_passes_the_cover() {
         .contains_key(&CounterType::Plus1Plus1));
 }
 
-fn offered_growth(state: &GameState) -> CoveredGrowth {
-    let WaitingFor::LoopShortcut { period, .. } = &state.waiting_for else {
-        panic!("no offer");
-    };
-    period.growth()
-}
-
 /// CR 614.1a + CR 732.2a: the Support Mission board's first offer, at three quest counters, is
-/// one whose replayed repetitions cross the fifth counter, so only performing it makes its growth;
-/// the take costs P1 its 19 life to Zulaport and adds a quest counter a repetition. The third
-/// offer, past the crossing, keeps the cover's growth.
+/// one whose replayed repetitions cross the fifth counter; the take costs P1 its 19 life to
+/// Zulaport and adds a quest counter a repetition. The third offer, past the crossing, is 17.
 #[test]
 fn a_support_mission_offer_the_crossing_re_signs_is_performed() {
     let Some(db) = shared_card_db() else { return };
@@ -13742,7 +13723,6 @@ fn a_support_mission_offer_the_crossing_re_signs_is_performed() {
     assert_eq!(board.offer_at(None), Some(19));
     let mission = board.built[0];
     assert_eq!(quest_counters(board.state(), mission), 3);
-    assert_eq!(offered_growth(board.state()), CoveredGrowth::PerformedOnly);
     let after = taken(board.state(), 19);
     assert_eq!(lives(&after)[1], 0);
     assert_eq!(winner(&after), Some(P0));
@@ -13753,7 +13733,6 @@ fn a_support_mission_offer_the_crossing_re_signs_is_performed() {
     board.decline();
     board.offers(1);
     assert_eq!(board.offer_at(None), Some(17));
-    assert_eq!(offered_growth(board.state()), CoveredGrowth::Mintable);
 }
 
 /// CR 608.2c + CR 614.15: the card-data Support Mission reads the quest counter its trigger just
@@ -14104,6 +14083,21 @@ fn the_prohibition_board_without_its_prohibition_keeps_the_budget() {
         ))
     });
     assert_eq!(offers, vec![(1000, 2), (1000, 3), (1000, 4)]);
+    // CR 732.2c: its take of 1000 delivers, a Myr from Genesis Chamber each repetition.
+    let (mut runner, altar, gravecrawler) = altar_board(None, db);
+    place(runner.state_mut(), P0, "Genesis Chamber", db);
+    for _ in 0..7 {
+        place(runner.state_mut(), P1, "Grizzly Bears", db);
+    }
+    altar_offers(&mut runner, altar, gravecrawler, 1, |state| {
+        let creatures = controlled(state, P0, CoreType::Creature);
+        let mut after = GameRunner::from_state(state.clone());
+        take(&mut after, 1000);
+        assert_eq!(
+            controlled(after.state(), P0, CoreType::Creature),
+            creatures + 1000
+        );
+    });
 }
 
 /// CR 111.10b + CR 732.2a: Shimmer Dragon's "As long as you control four or more artifacts, this

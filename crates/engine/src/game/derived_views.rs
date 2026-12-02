@@ -411,7 +411,7 @@ fn is_finite(magnitude: &DisplayMagnitude) -> bool {
 /// PRODUCER/PROJECTOR convention mirroring `analysis::resource::grown_beneficial_counter_deltas`,
 /// so both ends share one definition of "absent". An `Unbounded` row with `count: 0` is real, not
 /// a placeholder: the pair is derived by diffing a SIMULATED one-period frame against a clone of
-/// the LIVE state (`game::engine::drive_one_period_frames`), so a pair growing `0 -> 1` across
+/// the LIVE state, so a pair growing `0 -> 1` across
 /// that period is registered while the live object carries NONE of that counter.
 ///
 /// DISPLAY-only — never written back to `GameState`.
@@ -1085,20 +1085,9 @@ pub struct DerivedViews {
     /// Empty (and omitted) in the dominant case where no loop is active.
     ///
     /// NOT a straight projection of the mark: an object-backed row (TOKEN axis, or a COUNTER axis
-    /// with registered targets) is withheld on TWO conjuncts, and both must hold —
-    ///
-    /// 1. the controller has NO accepted collapse for that axis ([`accepted_collapse_axes`]), and
-    /// 2. the axis' entire registered board backing has left the battlefield
-    ///    ([`object_growth_backing`] answering `Some(false)`).
-    ///
-    /// so this can carry FEWER axes than `GameState::unbounded_resources` marks. Conjunct 1 is
-    /// CR 732.2c: once the last player accepts, the shortcut is TAKEN, so an agreed collapse is not
-    /// cancelled by its board backing dying afterwards — the growth still lands at the boundary and
-    /// the row keeps saying so. Conjunct 2 alone is a display decision, never a cancellation of
-    /// agreed growth. A withheld row therefore does NOT mean the collapse was cancelled;
-    /// `pending_unbounded_materialization` still carries it and the boundary still applies it,
-    /// which `combo_infinite_pile::accepted_object_growth_row_survives_losing_its_entire_pile`
-    /// asserts at the store level.
+    /// with registered targets) is withheld once the axis' entire registered board backing has left
+    /// the battlefield ([`object_growth_backing`] answering `Some(false)`), so this can carry FEWER
+    /// axes than `GameState::unbounded_resources` marks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unbounded_resources: Vec<UnboundedResourceView>,
 
@@ -2170,104 +2159,6 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     views.viewer_turn_number = viewer_turn_number;
     views.viewer_play_draw = viewer_play_draw(state, viewer);
 
-    // WHY THE THREE ∞ SURFACE CHANNELS BELOW ARE UNCONDITIONAL — the accept→boundary window.
-    //
-    // THE WINDOW'S TIMING IS CR 732.2c'S ADVANCE, NOT A DEVIATION FROM IT. CR 732.2c: once the
-    // last player accepts, "the game advances to the last proposed ending point, with all game
-    // choices contained in the shortcut proposal having been taken". Per CR 732.2a that ending
-    // point "must be a place where a player has priority" — so it is NOT the CR 500.5 step/phase
-    // end, which is a turn-based action, with priority arriving at the beginning of the next step
-    // (CR 117.3a). The count is resolved at accept (`pending_materialization_count`), and the
-    // growth lands at the CR 500.5 boundary while the game is still advancing toward that priority
-    // window. State AT the ending point is the proposed state. An earlier version of this block
-    // called the whole window unlicensed; that conceded rules the code satisfies. The full
-    // four-position reading lives at `types/game_state.rs`'s `scheduled_collapse_axes` doc.
-    //
-    // WHY THE CHANNELS BELOW STILL CARRY `FamilyCollapseState` RATHER THAN A BARE FLAG: being
-    // rules-correct about WHEN the loop closes is not the same as knowing WHAT NUMBER will land.
-    // The boundary re-checks whether the growth is still observed, and the controller names the
-    // count at the ending point (CR 732.2a's "specified number of times"), so the final amount is
-    // not knowable while the badge is on screen, so a scheduled family shows `∞→?`.
-    //
-    // The two CRs this code does rely on, each for what it actually governs:
-    //  • CR 732.2c — the shortcut is taken at the count every player accepted, so the collapse may
-    //    not EXCEED it. `turns.rs`' `max:` reads the recorded bound for exactly that reason and
-    //    `SubmitPayAmount` rejects an over-collapse. That is a CEILING on the collapse; it says
-    //    nothing about what the display may show, and this projection does not read it.
-    //  • CR 500.5 — the TIMING LANDMARK only: it defines the step/phase end, at which
-    //    until-end-of-step effects expire and unspent mana empties. That mana drain is the one
-    //    thing here CR 500.5 genuinely governs (`turns::drain_pending_phase_transition_progress`,
-    //    and it is why a `Mana(_)` ∞ ends there). It does NOT license CASHING OUT the deferred
-    //    token/life/counter growth at that moment — the engine chose that landmark as the point
-    //    along CR 732.2c's advance at which the elided loop closes (CR 732.1b), as described above.
-    //
-    // WHY `∞` IS RIGHT HERE IS AN ENGINE-STATE ARGUMENT, NOT A RULES ONE. Throughout the window the
-    // loop's enabling permanents are still on the battlefield and `unbounded_resources` still
-    // carries the mark, so the controller really does still hold a set of actions that could be
-    // repeated indefinitely — a CR-732.1b-SHAPED capability, which is the same sense the rest of
-    // this crate cites CR 732.1b in. `∞` renders that live mark honestly.
-    //
-    // CONSEQUENCE, STATED RATHER THAN BURIED: an
-    // enabler leaving the battlefield between accept and boundary leaves a STALE `∞` in the STORE.
-    // The store is deliberately NOT filtered (the boundary reads it), so the
-    // live-authority check lives HERE, at the projection: `object_growth_backing` drops a row whose
-    // whole registered display set has left the battlefield, exactly as the pile and counter loops
-    // already drop individual departed members. That is a DISPLAY revocation only — it never
-    // touches `pending_unbounded_materialization`, so the growth the table accepted still lands.
-    // What ends the MARK for this class is still the
-    // boundary, below.
-    //
-    // And hiding it is strictly worse on display coherence, which is what the old "the badge is a
-    // lie" comment was really about. The BASE gate filtered the PROJECTION while the STORE still
-    // said `∞` — a HUD contradicting its own engine — and it also suppressed an already-
-    // materialized `Mana(_)` axis that `mana_payment::refill_infinite_mana` keeps topping back up,
-    // i.e. it hid a badge beside a pool the player can visibly keep spending.
-    //
-    // NO SURFACE IS FILTERED BY THE SCHEDULE — that, and only that, is the invariant here. Which
-    // rows/groups/pills EXIST is decided by the `∞` stores, the object's own counters, and the
-    // LIVE battlefield alone; nothing below hides a surface because a collapse is scheduled. That
-    // now covers a COMPLETE projection, not just the `∞` subset: `counter_display` publishes every
-    // rendered counter row on every object, and the schedule decides the existence of none of
-    // them. The schedule may only ANNOTATE (`unbounded_families`), never admit or withhold a row.
-    // The schedule is read to ANNOTATE, not
-    // to filter: the row loop accumulates a per-`(player, family)` `FamilyCollapseState` emitted as
-    // a SEPARATE channel (`unbounded_families`), and NO row carries a flag. Still additive.
-    //
-    // Phrased as an invariant rather than a census of readers, because the census version has now
-    // outlived the code beneath it THREE times:
-    //   1. "the surface loops read only their own stores" — falsified by `object_growth_backing`,
-    //      which deliberately cross-reads the pile and counter-target stores, because whether a
-    //      ROW is still live is a question about those backing sets, not about its own.
-    //   2. "no surface reads `scheduled_collapse_axes`" — falsified when the `scheduled` flag
-    //      moved into the row loop.
-    //   3. "…and the tag loop projects the schedule" — falsified when that channel was removed
-    //      for having no consumer; and falsified AGAIN, in the opposite direction, when a separate
-    //      schedule channel was REINSTATED because a consumer now exists. The reader is
-    //      `unbounded_families`, consumed by `usePlayerDesignations` → `UnboundedBadge` and pinned
-    //      on the wire by `unbounded-declined-wire.json`.
-    //   4. "…and the schedule rides on each row as a `scheduled` flag" — falsified when that flag
-    //      was deleted. A per-FAMILY badge cannot render a per-ROW flag honestly: two same-family
-    //      axes that disagree need a third answer, which is what `FamilyCollapseState::Mixed` is.
-    //   5. "…and `object_growth_backing` refuses for `Counter(..)`, so only the token axis can
-    //      lose a row" — falsified when that arm stopped reading the controller-keyed store WHOLE
-    //      and started deriving each registered pair's own axis, which is an axis-scoped
-    //      authority and therefore may revoke a counter row too.
-    //   6. "…and the counter-pill loop projects only `∞`-marked pairs" — falsified when the
-    //      channel widened to the complete per-object projection in `counter_display_views`. `∞`
-    //      became an ANNOTATION on a row whose existence is decided by the object's own counters,
-    //      and `Finite` row existence stopped being battlefield-gated at all.
-    // The gate itself reads the schedule for the first time, and it still does not FILTER by it:
-    // an accepted collapse can only ADD a row back that the backing check would have dropped
-    // (CR 732.2c — the shortcut is already taken), never remove one.
-    // Naming WHO reads the schedule is a claim every future consumer can break; naming what the
-    // schedule may not DO is not. The stores are not filtered either:
-    // `unbounded_resources` keeps the mark until the boundary applies the growth.
-    //
-    // What ends each `∞` is the boundary, never this projection:
-    // `clear_collapsed_materializations` drops the collapsed axes once the growth is applied, and
-    // `turns::drain_pending_phase_transition_progress` clears a `Mana(_)` axis when the step or
-    // phase ends (CR 500.5).
-
     // CR 732.2a: project every unbounded-resource loop into per-(player, axis)
     // `∞` HUD rows, and accumulate the per-(player, family) collapse state the badge
     // actually renders. Runs in every format (placed BEFORE the Commander
@@ -2276,27 +2167,13 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     // (`attribution_player`) AND the display family (`family_of`).
     let mut families: BTreeMap<(PlayerId, UnboundedFamily), FamilyCollapseState> = BTreeMap::new();
     for (&controller, axes) in &state.unbounded_resources {
-        // Which axes THIS controller has an accepted-but-unapplied collapse for. Resolved once per
-        // controller, on the controller key, BEFORE attribution
-        // rewrites `player` — that ordering is the whole point. After `attribution_player` runs, a
-        // victim-attributed axis no longer carries the identity of the loop that produced it, so no
-        // downstream consumer (engine or frontend) can answer this correctly; two controllers
-        // draining one victim would collide. This reads the ENGINE'S DEFERRAL STASH, which no CR
-        // licenses (see `FamilyCollapseState`) — it is not a projection of CR 732.2c.
-        let accepted_axes = accepted_collapse_axes(state, controller);
         for &axis in axes {
             // CR 732.2a + CR 110.1: an object-growth ∞ whose ENTIRE registered display set
             // has left the battlefield has no live board backing left — drop the row rather
             // than render an ∞ beside an already-empty ∞ pile. `None` (never registered a
             // backing set, e.g. a mana engine) keeps the badge; see `object_growth_backing`
             // for why that asymmetry is typed rather than collapsed into a bool.
-            //
-            // CR 732.2c binds the shortcut the instant the last player accepts, so an agreed
-            // collapse is NOT cancelled by its board backing dying — its row survives the
-            // departure and keeps announcing the growth that will still land.
-            if !accepted_axes.contains(&axis)
-                && object_growth_backing(state, controller, axis) == Some(false)
-            {
+            if object_growth_backing(state, controller, axis) == Some(false) {
                 continue;
             }
             // CR 119.3 + CR 732.2a: a seat's readout is ∞ while some controller's surviving row
@@ -2311,17 +2188,7 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
                 }
             }
             let player = attribution_player(axis, controller);
-            let state_for_axis = if accepted_axes.contains(&axis) {
-                FamilyCollapseState::Scheduled {
-                    // The prompted seat is THIS loop's controller, captured here, in the only
-                    // scope that still knows it: one line below, `attribution_player` may
-                    // replace `player` with the victim, and from that point the controller is
-                    // unrecoverable.
-                    prompted: Some(controller),
-                }
-            } else {
-                FamilyCollapseState::Unscheduled
-            };
+            let state_for_axis = FamilyCollapseState::Unscheduled;
             families
                 .entry((player, family_of(axis)))
                 .and_modify(|acc| *acc = acc.merge(state_for_axis))
@@ -2437,7 +2304,7 @@ fn push_counter_row(display: &mut ObjectCounterDisplay, has_loyalty: bool, row: 
 /// The `unwrap_or(0)` is the PROJECTOR/PRODUCER convention, not a rule: it mirrors
 /// `analysis::resource::grown_beneficial_counter_deltas`, so both sides share one definition of
 /// "absent". WHY A `count: 0` ROW EXISTS: the pair is derived by diffing a SIMULATED one-period
-/// frame against a clone of the LIVE state (`game::engine::drive_one_period_frames`), so a pair
+/// frame against a clone of the LIVE state, so a pair
 /// growing `0 -> 1` across that period is registered while the live object carries none. Dropping
 /// it would trade a display over-KEEP for an over-DROP, which this subsystem's stated polarity
 /// forbids (see [`UnboundedFamilyView`]).
@@ -2996,16 +2863,6 @@ fn turn_order_views(
     (turn_order, viewer_turn_number)
 }
 
-/// CR 732.2c: the axes `controller` has an accepted, not-yet-applied collapse for — growth in
-/// flight along CR 732.2c's advance to the proposal's ending point (see [`FamilyCollapseState`]).
-fn accepted_collapse_axes(state: &GameState, controller: PlayerId) -> BTreeSet<ResourceAxis> {
-    state
-        .pending_unbounded_materialization
-        .get(&controller)
-        .map(|items| state.scheduled_collapse_axes(items))
-        .unwrap_or_default()
-}
-
 /// The seat a resource axis LANDS ON, for the four axes that name one — and `None` for every
 /// axis that is a whole-game quantity with no seat at all.
 ///
@@ -3136,8 +2993,7 @@ fn object_growth_backing(
 ) -> Option<bool> {
     match axis {
         // The ∞ pile IS the registered backing set for the token axis
-        // (`register_unbounded_loop_pile`, written at accept by
-        // `materialize_object_growth_shortcut`).
+        // (`register_unbounded_loop_pile`).
         ResourceAxis::TokensCreated => state
             .unbounded_loop_pile
             .get(&controller)
@@ -5082,13 +4938,6 @@ mod tests {
     /// reds "Plus1Plus1 survives". The CONTROL runs FIRST as the non-vacuity anchor: it proves
     /// this wire can carry two counter rows at all, which a "rows survived" assertion alone cannot
     /// establish.
-    ///
-    /// CONTRACT — NOT REACHABLE AT ACCEPT, which is a narrower claim than "production cannot build
-    /// it". At accept both writes happen in one `materialize_object_growth_shortcut` body, so a
-    /// registered backing with no stash is both-or-neither there. POST-boundary it IS producible:
-    /// `take_pending_materialization` drops the stash while `clear_collapsed_materializations` can
-    /// re-insert surviving targets. The rig is hand-built because the accept-time shape is the one
-    /// being excluded, not because the state is unreachable.
     #[test]
     fn counter_row_revocation_is_axis_scoped() {
         use crate::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
@@ -5159,194 +5008,6 @@ mod tests {
             "THE assertion (subject, half 2): NO registered pair derives `plus1_axis`, so nothing \
              answers for it and the badge is kept — an axis-blind guard would drop it too, got \
              {subject_rows:?}"
-        );
-    }
-
-    /// CR 732.2c: once the last player accepts, the shortcut IS TAKEN — so an accepted TOKEN
-    /// collapse keeps its `∞` row even after its entire registered pile has left the battlefield.
-    /// The growth still lands at the boundary, and a row that vanished first would have the HUD
-    /// deny a result the table already agreed to.
-    ///
-    /// Three arms, and the third is what stops the second from being vacuous:
-    /// - REACH: the backing check really answers `Some(false)` on this rig, so the gate's second
-    ///   conjunct is live and the row survival below is decided by the FIRST conjunct.
-    /// - SUBJECT: with a stash, the row is present.
-    /// - NON-VACUITY: same departure, NO stash ⇒ the row must DIE. Without it, "the row survived"
-    ///   would also pass against a projection that never revokes anything.
-    ///
-    /// REVERT-PROBE: drop `!accepted_axes.contains_key(&axis)` from the gate ⇒ the SUBJECT arm
-    /// reds. (Dropping a negated restricting conjunct makes the `continue` fire MORE often, so
-    /// rows are dropped MORE and a PRESENCE assertion is what flips; the NON-VACUITY arm stays
-    /// green, since its `accepted_axes` is empty either way.)
-    #[test]
-    fn an_accepted_token_collapse_keeps_its_row_when_its_pile_dies() {
-        use crate::game::zones::move_to_zone;
-        use crate::types::events::GameEvent;
-        use crate::types::game_state::PersistentAxisMaterialization;
-
-        let p0 = PlayerId(0);
-        let build = |accepted: bool| {
-            let mut state = GameState::new(FormatConfig::standard(), 2, 42);
-            let token = create_object(
-                &mut state,
-                CardId(1),
-                p0,
-                "Saproling".to_string(),
-                Zone::Battlefield,
-            );
-            state.mark_unbounded_loop(
-                p0,
-                &[ResourceAxis::TokensCreated],
-                &[ResourceAxis::TokensCreated],
-            );
-            state.register_unbounded_loop_pile(p0, BTreeSet::from([token]));
-            if accepted {
-                state.register_pending_materialization(
-                    p0,
-                    PersistentAxisMaterialization::Tokens(Box::new(
-                        crate::types::game_state::TokenGrowth {
-                            profile: family_test_token_profile(),
-                            per_cycle_delta: 1,
-                        },
-                    )),
-                );
-            }
-            let mut events: Vec<GameEvent> = Vec::new();
-            move_to_zone(&mut state, token, Zone::Graveyard, &mut events);
-            assert!(
-                !state.battlefield.contains(&token),
-                "precondition: the whole registered pile really left the battlefield"
-            );
-            state
-        };
-
-        let has_token_row = |state: &GameState| -> bool {
-            derive_views(state, Some(p0))
-                .unbounded_resources
-                .iter()
-                .any(|r| r.axis == ResourceAxis::TokensCreated)
-        };
-
-        // REACH: the backing authority answers `Some(false)` — the gate's second conjunct is TRUE
-        // on this rig, so nothing below is decided by an inert check.
-        let subject = build(true);
-        assert_eq!(
-            object_growth_backing(&subject, p0, ResourceAxis::TokensCreated),
-            Some(false),
-            "reach: the pile is registered and entirely gone, so the backing check says so"
-        );
-
-        // SUBJECT: an accepted collapse keeps the row anyway (CR 732.2c).
-        assert!(
-            has_token_row(&subject),
-            "an ACCEPTED token collapse keeps its ∞ row when its pile dies — the growth still \
-             lands at the boundary"
-        );
-
-        // NON-VACUITY: the identical departure without a stash must drop the row.
-        assert!(
-            !has_token_row(&build(false)),
-            "with NO accepted collapse the same dead pile revokes the row — otherwise the arm \
-             above measures a projection that never revokes anything"
-        );
-    }
-
-    /// The same CR 732.2c acceptance gate, through the OTHER `object_growth_backing` arm: an
-    /// accepted COUNTER collapse keeps its row when every registered target has left the
-    /// battlefield.
-    ///
-    /// Carries two extra pins the token twin does not need, because the counter arm derives its
-    /// backing per element rather than reading a store whole:
-    /// - the `collapsed_counter_axis` REACH pin, so every later assertion is provably about the
-    ///   axis this rig actually registers a pair for;
-    /// - `object_growth_backing(..) == Some(true)` while the bearer is alive. That is the V4
-    ///   discriminator: an arm that was never implemented (or reverted to `None`) reds HERE, which
-    ///   is what stops "the row survived" from being vacuous — a `None` arm keeps every row too.
-    #[test]
-    fn an_accepted_counter_collapse_keeps_its_row_when_its_targets_die() {
-        use crate::game::zones::move_to_zone;
-        use crate::types::counter::CounterType;
-        use crate::types::events::GameEvent;
-        use crate::types::game_state::{
-            collapsed_counter_axis, CounterGrowth, PersistentAxisMaterialization,
-        };
-
-        let p0 = PlayerId(0);
-        let charge = CounterType::Generic("charge".to_string());
-        let build = |accepted: bool| {
-            let mut state = GameState::new(FormatConfig::standard(), 2, 42);
-            let prism = create_object(
-                &mut state,
-                CardId(1),
-                p0,
-                "Pentad Prism".to_string(),
-                Zone::Battlefield,
-            );
-            let axis = collapsed_counter_axis(&state, prism, &charge);
-            state.mark_unbounded_loop(p0, &[axis], &[axis]);
-            state.register_unbounded_counter_targets(p0, vec![(prism, charge.clone())]);
-            if accepted {
-                state.register_pending_materialization(
-                    p0,
-                    PersistentAxisMaterialization::Counters(vec![CounterGrowth {
-                        object: prism,
-                        counter: charge.clone(),
-                        per_cycle_delta: 1,
-                    }]),
-                );
-            }
-            (state, prism, axis)
-        };
-
-        let has_axis_row = |state: &GameState, axis: ResourceAxis| -> bool {
-            derive_views(state, Some(p0))
-                .unbounded_resources
-                .iter()
-                .any(|r| r.axis == axis)
-        };
-
-        // REACH (a): the registered pair really derives the marked axis.
-        let (mut subject, prism, axis) = build(true);
-        assert_eq!(
-            collapsed_counter_axis(&subject, prism, &charge),
-            axis,
-            "reach: the registered pair derives the axis this test is about"
-        );
-        // REACH (b): the counter arm ANSWERS, and answers positively while the bearer is alive.
-        // A `None` (never-implemented) arm reds here.
-        assert_eq!(
-            object_growth_backing(&subject, p0, axis),
-            Some(true),
-            "reach: the Counter(..) arm consults the registered pairs and finds a live one"
-        );
-
-        let mut events: Vec<GameEvent> = Vec::new();
-        move_to_zone(&mut subject, prism, Zone::Graveyard, &mut events);
-        assert_eq!(
-            object_growth_backing(&subject, p0, axis),
-            Some(false),
-            "reach: with the only registered bearer gone the arm says the backing is dead — the \
-             gate's second conjunct is live"
-        );
-
-        // SUBJECT: the accepted collapse keeps the row anyway.
-        assert!(
-            has_axis_row(&subject, axis),
-            "an ACCEPTED counter collapse keeps its ∞ row when its targets die"
-        );
-
-        // NON-VACUITY: identical departure, no stash ⇒ the row dies.
-        let (mut control, control_prism, control_axis) = build(false);
-        let mut control_events: Vec<GameEvent> = Vec::new();
-        move_to_zone(
-            &mut control,
-            control_prism,
-            Zone::Graveyard,
-            &mut control_events,
-        );
-        assert!(
-            !has_axis_row(&control, control_axis),
-            "with NO accepted collapse the same dead target revokes the counter row"
         );
     }
 
@@ -8642,195 +8303,6 @@ mod tests {
         assert_eq!(attribution_player(ResourceAxis::TokensCreated, p0), p0);
     }
 
-    /// Two controllers draining the SAME victim, only one of them accepted.
-    ///
-    /// THIS DOC ANSWERS THE OBJECTION IT USED TO MAKE. It previously argued that a separate
-    /// schedule channel cannot represent this shape and that the flag therefore had to ride on the
-    /// row. That was RIGHT about a `(player, axis)`-keyed ROW-MARKING channel, and it remains a
-    /// correct reason never to build one: both rows are attributed to the victim (CR 119.3 +
-    /// CR 704.5a, the same pair `attribution_player` cites), so they share an identical
-    /// `(player, axis)` wire key, and any join on that key marks P0's row scheduled off P1's
-    /// accepted stash.
-    ///
-    /// This projection does not build one. It deletes the row flag and publishes a
-    /// `(player, FAMILY)`-keyed [`FamilyCollapseState`] whose join lattice DOES represent the
-    /// disagreement. Both drains fold into the victim's `life` family, and
-    /// `Scheduled(_) ⊔ Unscheduled = Mixed`, which renders a bare `∞` — the honest answer, where
-    /// the old frontend OR-fold rendered a wrong `∞→N`. The per-controller distinction is joined
-    /// at family granularity deliberately, BECAUSE THE BADGE IS PER FAMILY: a single glyph cannot
-    /// say two things, so it says the true weaker one. The controller key still does the work — it
-    /// is read before `attribution_player` erases it — it just no longer has to survive onto the
-    /// wire.
-    ///
-    /// MUTATIONS THAT RED THIS (two-sided): (a) compute the state by testing each axis against the
-    /// union of every controller's scheduled set — the `(player, axis)` join — instead of
-    /// `controller`'s own ⇒ the family comes back `Scheduled`; (b) never consult the
-    /// stash ⇒ it comes back `Unscheduled`.
-    #[test]
-    fn two_controllers_draining_one_victim_do_not_cross_schedule() {
-        use crate::types::game_state::PersistentAxisMaterialization;
-
-        let mut state = GameState::new(FormatConfig::commander(), 3, 42);
-        let (p0, p1, victim) = (PlayerId(0), PlayerId(1), PlayerId(2));
-        let axis = ResourceAxis::Life(victim);
-
-        // Both controllers run their own drain loop on the same victim.
-        state.mark_unbounded_loop(p0, &[axis], &[]);
-        state.mark_unbounded_loop(p1, &[axis], &[]);
-        // Only P1's collapse has been accepted.
-        state.register_pending_materialization(
-            p1,
-            PersistentAxisMaterialization::Life {
-                player: victim,
-                per_cycle_delta: 1,
-            },
-        );
-
-        let views = derive_views(&state, Some(victim));
-        let rows: Vec<&UnboundedResourceView> = views
-            .unbounded_resources
-            .iter()
-            .filter(|r| r.axis == axis)
-            .collect();
-
-        // REACH GUARD: both loops really reached the wire, and both landed on the victim's HUD.
-        // Without this, the `{false, true}` assertion below could be satisfied by a single row
-        // plus a phantom, or by rows that never got attributed to the victim at all.
-        assert_eq!(
-            rows.len(),
-            2,
-            "reach: both controllers' drain loops must project a row, got {rows:?}"
-        );
-        assert!(
-            rows.iter().all(|r| r.player == victim),
-            "reach: a life axis attributes to the victim (CR 119.3 + CR 704.5a), got {rows:?}"
-        );
-
-        // THE assertion, and WHY IT FLIPPED FROM THE OLD ONE. This test used to assert
-        // `{false, true}` over the two rows' `scheduled` flags — a claim only expressible on a
-        // per-row channel. The row flag is gone; the badge is per family, so the engine now answers
-        // per family and the two disagreeing controllers collapse to ONE `life` row on the victim
-        // whose state is `Mixed`. That is a strictly more honest answer than either old flag: the
-        // frontend used to OR them and render `∞→N` for a collapse only one controller accepted.
-        let life_rows: Vec<&UnboundedFamilyView> = views
-            .unbounded_families
-            .iter()
-            .filter(|f| f.player == victim && f.family == UnboundedFamily::Life)
-            .collect();
-        assert_eq!(
-            life_rows.len(),
-            1,
-            "one badge per (seat, family), even with two controllers on the axis, got {life_rows:?}"
-        );
-        assert_eq!(
-            life_rows[0].state,
-            FamilyCollapseState::Mixed,
-            "P1 accepted a collapse and P0 did not, so the victim's life family is Mixed and \
-             renders a bare ∞ — a (player, axis) union join would say Scheduled and \
-             never consulting the stash would say Unscheduled; got {:?}",
-            life_rows[0]
-        );
-        // ARM A's seat half: a `Mixed` family names NO seat, structurally. The seat lives inside
-        // `Scheduled`, so this is unrepresentable rather than merely absent — asserted anyway,
-        // because a future sibling field beside `state` would make it representable again.
-        assert!(
-            !matches!(life_rows[0].state, FamilyCollapseState::Scheduled { .. }),
-            "a Mixed family carries no prompted seat at all, got {:?}",
-            life_rows[0]
-        );
-
-        // CROSS-CHECK AGAINST THE CONTRACT'S OWN AUTHORITY, not against a second wire channel.
-        // `pending_unbounded_materialization` is what the boundary reads to cash the collapse out,
-        // so it — not the projection — decides how many accepted collapses exist. Asserting the
-        // flag against it is what keeps the flag a display shadow rather than a second source of
-        // truth: exactly one controller accepted, and it is the one whose row came back `true`.
-        let accepted: Vec<PlayerId> = state
-            .pending_unbounded_materialization
-            .iter()
-            .filter(|(_, items)| state.scheduled_collapse_axes(items).contains(&axis))
-            .map(|(pid, _)| *pid)
-            .collect();
-        assert_eq!(
-            accepted,
-            vec![p1],
-            "the accepted-collapse contract names exactly P1 for this axis, got {accepted:?}"
-        );
-
-        // Arms B and C share a rig with arm A's: same three seats, same victim-attributed axis,
-        // and they differ only in WHO marked and WHO accepted. `life_family_state` reads the one
-        // badge the victim's life family produces.
-        let life_family_state = |state: &GameState| -> FamilyCollapseState {
-            let rows: Vec<UnboundedFamilyView> = derive_views(state, Some(victim))
-                .unbounded_families
-                .into_iter()
-                .filter(|f| f.player == victim && f.family == UnboundedFamily::Life)
-                .collect();
-            assert_eq!(
-                rows.len(),
-                1,
-                "one badge per (seat, family) in every arm, got {rows:?}"
-            );
-            rows[0].state
-        };
-
-        // ARM B — DISAGREEMENT. Both controllers mark AND both accept, so the victim's one life
-        // family is genuinely scheduled by TWO distinct seats. One glyph cannot address two
-        // players, so the seat meets to ⊥. `None` here means "two or more seats", never "nobody".
-        // MUTATION: make the seat meet last-wins (`prompted: q`) ⇒ this reds with `Some(p0)` or
-        // `Some(p1)` depending on iteration order — which is exactly the order-dependence the join
-        // laws exist to forbid.
-        let mut both = GameState::new(FormatConfig::commander(), 3, 42);
-        both.mark_unbounded_loop(p0, &[axis], &[]);
-        both.mark_unbounded_loop(p1, &[axis], &[]);
-        for controller in [p0, p1] {
-            both.register_pending_materialization(
-                controller,
-                PersistentAxisMaterialization::Life {
-                    player: victim,
-                    per_cycle_delta: 1,
-                },
-            );
-        }
-        assert_eq!(
-            life_family_state(&both),
-            FamilyCollapseState::Scheduled { prompted: None },
-            "two controllers with accepted collapses on one victim's life family name two seats, \
-             so the badge falls back to the seat-neutral voice"
-        );
-
-        // ARM C — AGREEMENT, and the MATCHED POSITIVE for arm B. Without it an implementation that
-        // returned `prompted: None` unconditionally would pass B. This is also the ONE fixture
-        // shape where the prompted seat and the attributed seat are provably DIFFERENT players:
-        // the badge sits on the victim's HUD (CR 119.3 + CR 704.5a) while CR 732.2a asks the
-        // CONTROLLER for the count.
-        // MUTATION: emit `player` (the attribution seat) instead of `controller` ⇒ the `assert_ne!`
-        // below reds, because on this rig `player` IS the victim.
-        let mut agreed = GameState::new(FormatConfig::commander(), 3, 42);
-        agreed.mark_unbounded_loop(p1, &[axis], &[]);
-        agreed.register_pending_materialization(
-            p1,
-            PersistentAxisMaterialization::Life {
-                player: victim,
-                per_cycle_delta: 1,
-            },
-        );
-        let agreed_state = life_family_state(&agreed);
-        assert_eq!(
-            agreed_state,
-            FamilyCollapseState::Scheduled { prompted: Some(p1) },
-            "one controller, one accepted collapse ⇒ the badge names THAT controller"
-        );
-        let FamilyCollapseState::Scheduled { prompted, .. } = agreed_state else {
-            panic!("arm C just asserted this is Scheduled");
-        };
-        assert_ne!(
-            prompted,
-            Some(victim),
-            "the prompted seat is the CONTROLLER, never the attributed victim — the victim is \
-             never asked to name the count"
-        );
-    }
-
     /// PR-6 test 1: a REAL opponent-burn certificate's axes project into victim-HUD
     /// rows. The axis set is derived via the SAME authority `detect_loop` uses
     /// (`ResourceVector::unbounded_axes_for`) from the delta a damage pinger loop
@@ -8936,30 +8408,6 @@ mod tests {
         );
     }
 
-    /// Minimal 1/1 token profile for the `Tokens` stash kind. Only the VARIANT matters to these
-    /// tests — `family_of` is payload-independent.
-    fn family_test_token_profile() -> Box<crate::types::ability::CopiableValues> {
-        Box::new(crate::types::ability::CopiableValues {
-            name: "Saproling".to_string(),
-            mana_cost: ManaCost::default(),
-            color: vec![],
-            card_types: crate::types::card_type::CardType::default(),
-            power: Some(1),
-            toughness: Some(1),
-            loyalty: None,
-            printed_loyalty: None,
-            keywords: vec![],
-            abilities: std::sync::Arc::default(),
-            trigger_definitions: std::sync::Arc::default(),
-            trigger_printed_origins: std::sync::Arc::default(),
-            replacement_definitions: std::sync::Arc::default(),
-            static_definitions: std::sync::Arc::default(),
-            room_halves: None,
-            prepare_face: None,
-            name_origin: Default::default(),
-        })
-    }
-
     /// PR-6 test 3 (projection half): a NON-mana unbounded axis still projects an
     /// `∞` row attributed to its controller; the empty map yields no rows (field
     /// omitted). The mana-vs-non-mana refill gating half lives in
@@ -8971,7 +8419,7 @@ mod tests {
     ///
     /// REVERT-PROBE: delete the `derive_views` projection loop → the `TokensCreated`
     /// row is absent → the `contains` assertion fails. MOVE the `unbounded_families` emit below
-    /// the `commander_damage_threshold.is_none()` return → assertions (a) and (b) fail HERE while
+    /// the `commander_damage_threshold.is_none()` return → assertion (a) fails HERE while
     /// every Commander test stays green.
     #[test]
     fn non_mana_axis_projects_to_controller_hud() {
@@ -9001,35 +8449,6 @@ mod tests {
             views.unbounded_families
         );
 
-        // (b) once the accept registers a stash, the SAME frame reports the schedule — and
-        // `Tokens` is Conditional, because its boundary mint can park on a replacement choice.
-        state.register_pending_materialization(
-            PlayerId(0),
-            crate::types::game_state::PersistentAxisMaterialization::Tokens(Box::new(
-                crate::types::game_state::TokenGrowth {
-                    profile: family_test_token_profile(),
-                    per_cycle_delta: 1,
-                },
-            )),
-        );
-        let scheduled_views = derive_views(&state, None);
-        assert!(
-            scheduled_views
-                .unbounded_families
-                .contains(&UnboundedFamilyView {
-                    player: PlayerId(0),
-                    family: UnboundedFamily::Tokens,
-                    state: FamilyCollapseState::Scheduled {
-                        // The controller IS the attributed seat for an aggregate axis, so this
-                        // fixture cannot tell the two apart — the divergent case is
-                        // `two_controllers_draining_one_victim_do_not_cross_schedule`.
-                        prompted: Some(PlayerId(0)),
-                    },
-                }),
-            "an accepted Tokens collapse is Scheduled; got {:?}",
-            scheduled_views.unbounded_families
-        );
-
         // (c) the empty state: no loop ⇒ neither channel exists.
         let empty = GameState::new(FormatConfig::standard(), 2, 42);
         let empty_views = derive_views(&empty, None);
@@ -9040,109 +8459,6 @@ mod tests {
         assert!(
             empty_views.unbounded_families.is_empty(),
             "no unbounded loop → no family rows either (field omitted)"
-        );
-    }
-
-    /// M1-a: a family holding one SCHEDULED and one UNSCHEDULED axis is `Mixed`, never
-    /// `Scheduled`. `Poison(_)` and `Counter(_, _)` both fold into the `counters` family
-    /// (an ADJACENT-VARIANT hostile fixture: the two axes are different `ResourceAxis`
-    /// variants that must nonetheless share one badge).
-    ///
-    /// MUTATIONS: (a) fold with OR ("scheduled if ANY member is") ⇒ `Scheduled`;
-    /// (b) fold with AND ⇒ `Unscheduled`. (c) MATCHED POSITIVE in this same test: the same
-    /// state without the `Poison` seed yields `Scheduled`, so a badge that never
-    /// reports a schedule at all cannot pass either.
-    #[test]
-    fn mixed_family_is_not_scheduled() {
-        use crate::types::counter::CounterType;
-        use crate::types::game_state::PersistentAxisMaterialization;
-
-        let p0 = PlayerId(0);
-        let charge = CounterType::Generic("charge".into());
-        let seed = |also_poison: bool| {
-            let mut state = GameState::new(FormatConfig::standard(), 2, 42);
-            let prism = create_object(
-                &mut state,
-                CardId(1),
-                p0,
-                "Pentad Prism".into(),
-                Zone::Battlefield,
-            );
-            let counter_axis =
-                crate::types::game_state::collapsed_counter_axis(&state, prism, &charge);
-            let mut axes = vec![counter_axis];
-            if also_poison {
-                axes.push(ResourceAxis::Poison(p0));
-            }
-            state.mark_unbounded_loop(p0, &axes, &axes);
-            // Only the counter axis is accepted; `Poison` is marked ∞ but unscheduled.
-            state.register_pending_materialization(
-                p0,
-                PersistentAxisMaterialization::Counters(vec![
-                    crate::types::game_state::CounterGrowth {
-                        object: prism,
-                        counter: charge.clone(),
-                        per_cycle_delta: 1,
-                    },
-                ]),
-            );
-            (state, counter_axis)
-        };
-
-        let (mixed_state, counter_axis) = seed(true);
-        // IN-TEST PREMISE GUARD: the stash really does schedule the counter axis and only it.
-        let stash = mixed_state
-            .pending_unbounded_materialization
-            .get(&p0)
-            .expect("the fixture registered a stash")
-            .clone();
-        assert_eq!(
-            mixed_state
-                .scheduled_collapse_axes(&stash)
-                .into_iter()
-                .collect::<Vec<_>>(),
-            vec![counter_axis],
-            "premise: the stash schedules exactly the counter axis; if this drifts the Mixed \
-             assertion below measures something else"
-        );
-
-        let counters_rows: Vec<UnboundedFamilyView> = derive_views(&mixed_state, None)
-            .unbounded_families
-            .into_iter()
-            .filter(|f| f.player == p0 && f.family == UnboundedFamily::Counters)
-            .collect();
-        assert_eq!(
-            counters_rows.len(),
-            1,
-            "Counter(..) and Poison(..) share ONE counters badge, got {counters_rows:?}"
-        );
-        assert_eq!(
-            counters_rows[0].state,
-            FamilyCollapseState::Mixed,
-            "one scheduled axis and one unscheduled axis in the same family is Mixed — an OR fold \
-             would say Scheduled, an AND fold Unscheduled; got {:?}",
-            counters_rows[0]
-        );
-
-        // MATCHED POSITIVE: drop the unscheduled sibling and the same family does report a
-        // schedule, so the assertion above is not satisfied by a badge that never schedules.
-        let (positive_state, _) = seed(false);
-        let scheduled_rows: Vec<UnboundedFamilyView> = derive_views(&positive_state, None)
-            .unbounded_families
-            .into_iter()
-            .filter(|f| f.player == p0 && f.family == UnboundedFamily::Counters)
-            .collect();
-        assert_eq!(
-            scheduled_rows.len(),
-            1,
-            "matched positive: one counters badge, got {scheduled_rows:?}"
-        );
-        assert_eq!(
-            scheduled_rows[0].state,
-            FamilyCollapseState::Scheduled { prompted: Some(p0) },
-            "matched positive: with no unscheduled sibling the counters family IS scheduled, and \
-             a batched Counters collapse is Scheduled; got {:?}",
-            scheduled_rows[0]
         );
     }
 

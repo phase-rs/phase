@@ -40,8 +40,7 @@
 //!
 //! ## Why the `IterationCount` gate is load-bearing for the CLASS
 //!
-//! `materialize_fixed_shortcut` drives `n` whole cycles and COMMITS each atomically (an
-//! object-growth `None` offer is routed to `materialize_object_growth_shortcut`). It reads
+//! `materialize_fixed_shortcut` drives `n` whole cycles and COMMITS each atomically. It reads
 //! `predicted_winner` at ONE point only — its cross-lethal arm refuses to crown a verdict that
 //! name contradicts — so a count crossing nothing crowns nobody, and a `Fixed(n)` declare is real,
 //! committed board progress needing no crown whoever is latched. A reject that ignored the count
@@ -2188,6 +2187,116 @@ mod tests {
         assert_eq!(
             kind_of(&verdict_for(&state, &declare(IterationCount::Fixed(2)))),
             "loop_shortcut_bounded_declare_progress"
+        );
+    }
+
+    /// CR 111.2 + CR 120.3a: Forbidden Orchard ("{T}: Add one mana of any color. / Whenever you
+    /// tap this land for mana, target opponent creates a 1/1 colorless Spirit creature token."),
+    /// untapped by Voyaging Satyr ("{T}: Untap target land.") under Freed from the Real ("{U}:
+    /// Untap enchanted creature."), beside Manabarbs ("Whenever a player taps a land for mana,
+    /// this enchantment deals 1 damage to that player."), all P0's: each repetition costs P0 1
+    /// life and makes P1 a Spirit, so the counted offer buys P0 nothing and its declare is refused.
+    #[test]
+    fn a_count_whose_tokens_are_an_opponents_buys_the_proposer_nothing() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::AbilityKind;
+        use engine::types::game_state::{CastPaymentMode, LoopDetectionMode, ManaChoice};
+        use engine::types::mana::ManaType;
+        use engine::types::phase::Phase;
+
+        let db = integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let orchard = scenario.add_real_card(P0, "Forbidden Orchard", Zone::Battlefield, &db);
+        let satyr = scenario.add_real_card(P0, "Voyaging Satyr", Zone::Battlefield, &db);
+        let freed = scenario.add_real_card(P0, "Freed from the Real", Zone::Battlefield, &db);
+        scenario.add_real_card(P0, "Manabarbs", Zone::Battlefield, &db);
+        scenario.with_library_top(P0, &["Swamp"; 10]);
+        scenario.with_library_top(P1, &["Swamp"; 10]);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        engine::game::effects::attach::attach_to(runner.state_mut(), freed, satyr);
+        let untaps = runner.state().objects[&freed]
+            .abilities
+            .iter()
+            .rposition(|ability| ability.kind == AbilityKind::Activated)
+            .expect("Freed from the Real's untap ability");
+        let plays = [
+            (orchard, activated_ability(runner.state(), orchard, true)),
+            (satyr, activated_ability(runner.state(), satyr, false)),
+            (freed, untaps),
+        ];
+        let score = |action: &GameAction| match action {
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            } if *id == orchard => 2,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            } => 2,
+            GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Blue),
+                ..
+            } => 1,
+            _ => 0,
+        };
+        'drive: for &(source_id, ability_index) in plays.iter().cycle().take(12) {
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id,
+                    ability_index,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("the activation");
+            loop {
+                let state = runner.state();
+                let action = match &state.waiting_for {
+                    WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    _ if engine::ai_support::legal_actions(state)
+                        .iter()
+                        .any(|action| matches!(action, GameAction::DeclareShortcut { .. })) =>
+                    {
+                        break 'drive
+                    }
+                    _ => engine::ai_support::legal_actions(state)
+                        .into_iter()
+                        .filter(|action| {
+                            !matches!(
+                                action,
+                                GameAction::PassPriority
+                                    | GameAction::CancelCast
+                                    | GameAction::UntapLandForMana { .. }
+                                    | GameAction::UnspendPoolMana { .. }
+                                    | GameAction::BackToManaPayment
+                                    | GameAction::Concede { .. }
+                            )
+                        })
+                        .enumerate()
+                        .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
+                        .map_or(GameAction::PassPriority, |(_, action)| action),
+                };
+                runner.act(action).expect("the drive's answer");
+            }
+        }
+        let state = runner.state().clone();
+        let tokens = |seat: PlayerId| {
+            state
+                .battlefield
+                .iter()
+                .filter(|id| state.objects[id].is_token && state.objects[id].controller == seat)
+                .count()
+        };
+        assert!(tokens(P1) > 0, "reach: the period made P1 a Spirit");
+        assert_eq!(tokens(P0), 0);
+        assert!(
+            certificate_of(&state).per_cycle.is_some(),
+            "reach: a counted offer"
+        );
+        let suggested = schema_of(&state).iteration_count.clone();
+        assert_eq!(
+            kind_of(&verdict_for(&state, &offered_declare(&state, suggested))),
+            "loop_shortcut_declare_buys_only_mana_and_combats"
         );
     }
 }

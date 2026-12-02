@@ -12,8 +12,8 @@ use crate::types::events::GameEvent;
 use crate::types::format::GameFormat;
 use crate::types::game_state::{
     AutoPassMode, EmptyPoolLifeLossCause, ExtraPhase, ExtraTurn, GameState, InsertedPhaseResume,
-    LoopCollapseAxis, PayableResource, PendingCounterAddition, PendingEffectResolved,
-    PendingEmptyPoolLifeLoss, StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
+    PendingCounterAddition, PendingEffectResolved, PendingEmptyPoolLifeLoss, StepEntryResume,
+    TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
@@ -937,23 +937,6 @@ fn edit_pool(
         .expect("each edited unit was read from the live pool");
 }
 
-/// CR 732.2a: the APNAP-first player (turn order) who still holds a non-empty deferred
-/// persistent-axis materialization stash (one or more `PersistentAxisMaterialization`
-/// items — tokens, counters or life), or `None`. Filters
-/// `players::apnap_order` — the same helper `enter_phase` uses to seed the mana-empty
-/// drain — so the collapse resolves in the same turn-based order and supports 2+ players
-/// (one prompt per drain iteration, each to its own controller). Guards on a NON-EMPTY
-/// list so a stale empty-`Vec` entry (never produced by the register/take/clear API) could
-/// not re-prompt forever.
-fn next_apnap_player_with_pending_materialization(state: &GameState) -> Option<PlayerId> {
-    super::players::apnap_order(state).into_iter().find(|p| {
-        state
-            .pending_unbounded_materialization
-            .get(p)
-            .is_some_and(|items| !items.is_empty())
-    })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EmptyManaPoolApplyOutcome {
     Applied,
@@ -1237,21 +1220,14 @@ pub(super) fn drain_pending_phase_transition_progress(
             let next_phase = progress.next_phase;
             // CR 500.5 + CR 106.4 + CR 104.4b: de-realize every LOOP-backed ∞-mana axis as this
             // step/phase ends. The per-player drain above already emptied these pools (keep-gate
-            // false for non-exempt players); clearing the axis stops `refill_infinite_mana` from
-            // re-seeding it on the next action. Debug-toggle players (`debug_infinite_mana`) and
-            // Horde advanced-rule mana seats (`horde::has_horde_infinite_mana`) are EXCLUDED —
-            // their mana persists. Placed BEFORE the token-collapse check so that when a
-            // controller holds BOTH a mana axis and a token stash, the mana axis is cleared before
-            // the token pause returns — otherwise the intervening `LoopCollapse`-submit `apply()`
-            // would call `refill_infinite_mana` and re-seed the just-drained pool. Runs at true
-            // queue-empty, so it also covers any player whose drain paused on a step-end mana-handler
-            // ordering choice (CR 616.1).
+            // false for non-producers). Producers (`mana_payment::keeps_infinite_mana`) are
+            // EXCLUDED — their mana persists. Runs at true queue-empty, so it also covers any
+            // player whose drain paused on a step-end mana-handler ordering choice (CR 616.1).
             let loop_mana_players: Vec<PlayerId> = state
                 .unbounded_resources
                 .iter()
                 .filter(|(pid, axes)| {
-                    !state.debug_infinite_mana.contains(*pid)
-                        && !super::horde::has_horde_infinite_mana(state, **pid)
+                    !super::mana_payment::keeps_infinite_mana(state, **pid)
                         && axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_)))
                 })
                 .map(|(pid, _)| *pid)
@@ -1259,75 +1235,7 @@ pub(super) fn drain_pending_phase_transition_progress(
             for pid in loop_mana_players {
                 state.clear_unbounded_mana_loop(pid);
             }
-            // CR 732.2a: SECOND pass, after the CR 500.5 mana-empty APNAP drain
-            // above — resolve any deferred persistent-axis materializations (one or
-            // more of tokens / beneficial counters / life gain) from accepted loop
-            // shortcuts, in APNAP turn order. A
-            // populated stash is present iff a materializable loop was accepted (§5);
-            // prompt its controller for the finite count N.
-            if let Some(controller) = next_apnap_player_with_pending_materialization(state) {
-                // CR 732.2a: label the prompt by the axis this loop collapses (display
-                // only — the submit handler resolves from the stash, not this field).
-                // The controller was selected on a NON-EMPTY stash, so `Mixed` here is
-                // purely defensive.
-                let axis = state
-                    .pending_unbounded_materialization
-                    .get(&controller)
-                    .map(|items| LoopCollapseAxis::from_materializations(items))
-                    .unwrap_or(LoopCollapseAxis::Mixed);
-                state.set_waiting_for(WaitingFor::PayAmountChoice {
-                    player: controller,
-                    resource: PayableResource::LoopCollapse { axis },
-                    // CR 732.2a: a proposal may be "a loop that repeats a specified number of
-                    // times", and the proposer is who specifies it — this prompt IS that
-                    // specification, taken at the ending point and bounded above by what the
-                    // table accepted. Naming fewer repetitions is CR 732.2b/2c shortening
-                    // realized, not a re-choice the rules withhold: a player may name a place
-                    // for a different game choice without specifying it at that time
-                    // (CR 732.2b), and at the new ending point a different choice is made
-                    // (CR 732.2c). Prefix consent (L3 at `types::game_state`'s
-                    // `scheduled_collapse_axes` doc): accepting a bound of N is declining to
-                    // shorten at every place up to N, so every value in [0, N] is a prefix the
-                    // table already consented to and that manual play reaches by simply
-                    // performing the actions — the offer gate admits only voluntarily-repeatable
-                    // periods (L1), so stopping early is always available unelided.
-                    // `min: 0` is unchanged from BASE and kept as a deliberate NEVER-OVER-
-                    // DELIVER fail-safe. What 0 buys is a floor the engine can always honor:
-                    // collapsing to nothing is strictly less than what the table agreed to,
-                    // so no batching or replay imprecision below it can ever materialize
-                    // growth nobody accepted.
-                    min: 0,
-                    // CR 732.2c: the shortcut was TAKEN at the count every player
-                    // accepted, so the collapse may not exceed it — re-asking with the
-                    // engine-wide safety bound would let the controller run a longer
-                    // sequence than the one the table agreed to. `MAX_SHORTCUT_CYCLES`
-                    // remains the defensive fallback for a stash with no recorded bound.
-                    // `materialize_fixed_shortcut` writes the bound in lockstep with the
-                    // registration that creates the stash, so on current code the only
-                    // bound-less stash is one deserialized from a save written before the
-                    // bound was tracked.
-                    //
-                    // Life gained at the collapse stops at the `i32` limit rather than
-                    // failing, so no live total narrows the agreed count.
-                    max: state
-                        .pending_materialization_count
-                        .get(&controller)
-                        .copied()
-                        .unwrap_or(crate::game::engine::MAX_SHORTCUT_CYCLES),
-                    accumulated: 0,
-                    source_id: ObjectId(0),
-                    pending_mana_ability: None,
-                });
-                // Leave the (now-empty) `pending_phase_transition_progress` INTACT
-                // (do NOT null it): nulling here would strand a stale `LoopCollapse`
-                // `waiting_for` until the next boundary. The `SubmitPayAmount` handler
-                // re-drains for every axis, re-enters this queue-empty branch and
-                // completes the phase entry through `finish_enter_phase`, which grants
-                // `priority_player` and writes no beat — the beat is then that handler's
-                // own exit. PAUSE — resumed by the `LoopCollapse` submit handler.
-                return;
-            }
-            // Stash empty AND queue empty → complete the phase entry.
+            // Queue empty → complete the phase entry.
             state.pending_phase_transition_progress = None;
             finish_enter_phase(state, next_phase, events);
             return;
@@ -1389,8 +1297,7 @@ pub(super) fn drain_pending_phase_transition_progress(
         // explicit debug marker or the Horde authority, never on "has a Mana axis" (a real loop
         // sets one too — MEASURED identical footprint). This is the partner of
         // `mana_payment::refill_infinite_mana`; together they keep an exempt pool full.
-        let keep_for_infinite_mana = state.debug_infinite_mana.contains(&player_id)
-            || super::horde::has_horde_infinite_mana(state, player_id);
+        let keep_for_infinite_mana = super::mana_payment::keeps_infinite_mana(state, player_id);
         let units: Vec<crate::types::mana::UnitDecision> = state
             .players
             .iter()
@@ -5222,8 +5129,8 @@ mod tests {
     use crate::types::card_type::{CardType, CoreType, Supertype};
     use crate::types::game_state::{
         CastOccurrence, DelayedTrigger, PendingContinuation, PendingResolutionCompletion,
-        PersistentAxisMaterialization, PhaseTransitionDrainState, PhaseTransitionProgress,
-        SpellCastRecord, StackEntry, StackEntryKind, StackResolutionPolicy, StepTally,
+        PhaseTransitionDrainState, PhaseTransitionProgress, SpellCastRecord, StackEntry,
+        StackEntryKind, StackResolutionPolicy, StepTally,
     };
     use crate::types::identifiers::{CardId, ExtraPhaseId, ObjectId};
     use crate::types::phase::{PhaseStop, PhaseStopScope, TurnSegment};
@@ -12691,63 +12598,6 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    /// CR 502.3 + CR 608.2c + CR 732.2a: the loop-collapse answer that
-    /// completes entry into an untap step added after the cleanup step, whose
-    /// leave ends the turn and defers while the carrier is live, settles the
-    /// carrier and retries the leave. The collapse applies once, the untap runs
-    /// once, and the spent collapse prompt is not handed back.
-    #[test]
-    fn a_loop_collapse_answer_settles_an_untap_steps_deferred_leave() {
-        let (mut state, stunned) = deferring_untap_board();
-        let life = state.players[0].life;
-        pause_created_untap_step_entry_on_a_collapse_prompt(&mut state);
-        assert!(phase_transition_requires_settlement(&state));
-
-        apply(
-            &mut state,
-            PlayerId(0),
-            GameAction::SubmitPayAmount { amount: 2 },
-        )
-        .expect("the collapse count is accepted");
-
-        assert_eq!(state.players[0].life, life + 2, "the collapse applied");
-        assert_eq!(stun_counters(&state, stunned), 4, "the untap ran once");
-        assert_eq!(
-            (state.turn_number, state.active_player, state.phase),
-            (3, PlayerId(1), Phase::Upkeep)
-        );
-        assert!(state.resolving_stack_entry.is_none(), "the carrier settled");
-    }
-
-    /// Moves a `deferring_untap_board` to P0's cleanup step of turn 2, with a
-    /// phase created for an untap step scheduled after it, so that step's
-    /// leave ends the turn (CR 500.1 + CR 500.8), and a `Life` loop-collapse
-    /// stash for P0. Then enters the untap step, whose entry pauses on P0's
-    /// collapse prompt (CR 732.2a).
-    fn pause_created_untap_step_entry_on_a_collapse_prompt(state: &mut GameState) {
-        schedule_created_untap_step_after_cleanup(state);
-        state.register_pending_materialization(
-            PlayerId(0),
-            PersistentAxisMaterialization::Life {
-                player: PlayerId(0),
-                per_cycle_delta: 1,
-            },
-        );
-        state.pending_materialization_count.insert(PlayerId(0), 3);
-        advance_phase_once(state, &mut Vec::new());
-        assert!(
-            matches!(
-                state.waiting_for,
-                WaitingFor::PayAmountChoice {
-                    resource: PayableResource::LoopCollapse { .. },
-                    ..
-                }
-            ),
-            "reach guard: the collapse prompt pauses entry into the untap step"
-        );
-        assert_eq!(state.phase, Phase::Untap);
-    }
-
     /// Moves a `deferring_untap_board` to P0's cleanup step of turn 2, with a
     /// phase created for an untap step scheduled after it, so that step's
     /// leave ends the turn (CR 500.1 + CR 500.8).
@@ -13059,82 +12909,6 @@ card into your hand at the beginning of your next end step.";
         assert!(!state.objects[&bear_b].tapped, "the chosen creature untaps");
         assert!(state.objects[&bear_a].tapped, "the other stays tapped");
         assert_eq!(stun_counters(&state, stunned), 4, "the untap ran once");
-        assert_eq!(
-            (state.turn_number, state.active_player, state.phase),
-            (3, PlayerId(1), Phase::Upkeep)
-        );
-    }
-
-    /// CR 732.2a + CR 500.1 + CR 500.8: the loop-collapse answer that completes
-    /// entry into an untap step added after the cleanup step, whose leave ends
-    /// the turn with nothing live, commits the leave, and the next turn begins
-    /// from a settled Priority window rather than with the answered collapse
-    /// prompt standing. The collapse applies once, and the untap runs once.
-    #[test]
-    fn a_loop_collapse_answer_whose_untap_leave_ends_the_turn_begins_the_next_turn() {
-        let (mut state, stunned) = deferring_untap_board();
-        state.resolving_stack_entry = None;
-        let life = state.players[0].life;
-        pause_created_untap_step_entry_on_a_collapse_prompt(&mut state);
-        assert_the_leave_commits_and_ends_the_turn(&state);
-
-        apply(
-            &mut state,
-            PlayerId(0),
-            GameAction::SubmitPayAmount { amount: 2 },
-        )
-        .expect("the collapse count is accepted");
-
-        assert_eq!(state.players[0].life, life + 2, "the collapse applied");
-        assert_eq!(stun_counters(&state, stunned), 4, "the untap ran once");
-        assert_eq!(
-            (state.turn_number, state.active_player, state.phase),
-            (3, PlayerId(1), Phase::Upkeep)
-        );
-    }
-
-    /// CR 732.2a + CR 500.1: the sibling of the untap leave above. The
-    /// loop-collapse answer that completes entry into the cleanup step, whose
-    /// leave ends the turn with nothing live, commits the leave, and the next
-    /// turn begins from a settled Priority window rather than with the
-    /// answered collapse prompt standing.
-    #[test]
-    fn a_loop_collapse_answer_whose_cleanup_leave_ends_the_turn_begins_the_next_turn() {
-        let mut state = setup();
-        state.turn_number = 2;
-        state.active_player = PlayerId(0);
-        state.phase = Phase::End;
-        state.register_pending_materialization(
-            PlayerId(0),
-            PersistentAxisMaterialization::Life {
-                player: PlayerId(0),
-                per_cycle_delta: 1,
-            },
-        );
-        state.pending_materialization_count.insert(PlayerId(0), 3);
-        let life = state.players[0].life;
-        advance_phase_once(&mut state, &mut Vec::new());
-        assert!(
-            matches!(
-                state.waiting_for,
-                WaitingFor::PayAmountChoice {
-                    resource: PayableResource::LoopCollapse { .. },
-                    ..
-                }
-            ),
-            "reach guard: the collapse prompt pauses entry into the cleanup step"
-        );
-        assert_eq!(state.phase, Phase::Cleanup);
-        assert_the_leave_commits_and_ends_the_turn(&state);
-
-        apply(
-            &mut state,
-            PlayerId(0),
-            GameAction::SubmitPayAmount { amount: 2 },
-        )
-        .expect("the collapse count is accepted");
-
-        assert_eq!(state.players[0].life, life + 2, "the collapse applied");
         assert_eq!(
             (state.turn_number, state.active_player, state.phase),
             (3, PlayerId(1), Phase::Upkeep)

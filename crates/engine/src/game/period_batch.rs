@@ -786,16 +786,16 @@ pub(crate) fn perform(
         };
         let (first, growth) = delta.budget();
         let next = run.count.repetitions;
+        let to_boundary = boundaries.as_ref().map_or(0, |set| {
+            set.range(next..)
+                .next()
+                .map_or(u32::MAX, |boundary| boundary - next)
+        });
         // CR 732.1b: a holder-view performance reads only its count and its ending, so the
         // repetitions left, when no crossing, departure or boundary lies in them and they fit the
         // budget, are counted without performing them.
         if repetition.frame == Frame::HolderView {
             let rest = left(&run.count);
-            let to_boundary = boundaries.as_ref().map_or(0, |set| {
-                set.range(next..)
-                    .next()
-                    .map_or(u32::MAX, |boundary| boundary - next)
-            });
             if to_boundary >= rest
                 && rest <= repetition_budget(state, first, growth, delta.object_law())
                 && first_breakpoint(&delta, state, rest).is_none()
@@ -806,11 +806,7 @@ pub(crate) fn perform(
         }
         let horizon = left(&run.count)
             .saturating_sub(1)
-            .min(boundaries.as_ref().map_or(0, |set| {
-                set.range(next..)
-                    .next()
-                    .map_or(u32::MAX, |boundary| boundary - next)
-            }))
+            .min(to_boundary)
             .min(repetition_budget(state, first, growth, None));
         let (k, tallies) = match apply_to_breakpoint(&delta, state, horizon) {
             Batched::Applied(k) => (k, delta.leaf() == GrowthLeaf::SelfMultiplying),
