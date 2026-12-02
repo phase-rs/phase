@@ -124,7 +124,7 @@ fn forty_card_main() -> Vec<DeckEntry> {
         .collect()
 }
 
-/// Two players with 40-card decks; each player's listed cards sit in the slot
+/// Every seat gets a 40-card deck; P0's and P1's listed cards sit in the slot
 /// the deck format uses for command-zone cards.
 fn load_limited_decks(state: &mut GameState, p0_cards: Vec<CardFace>, p1_cards: Vec<CardFace>) {
     state.format_config = FormatConfig::limited_with_command_zone();
@@ -146,6 +146,12 @@ fn load_limited_decks(state: &mut GameState, p0_cards: Vec<CardFace>, p1_cards: 
             commander: slot(p1_cards),
             ..Default::default()
         },
+        ai_decks: (2..state.players.len())
+            .map(|_| PlayerDeckPayload {
+                main_deck: forty_card_main(),
+                ..Default::default()
+            })
+            .collect(),
         ..Default::default()
     };
     load_deck_into_state(state, &payload);
@@ -177,7 +183,21 @@ fn names(names: &[&str]) -> GameAction {
 }
 
 fn priority_state() -> GameState {
-    let mut state = GameState::new_two_player(7);
+    priority_state_with(GameState::new_two_player(7))
+}
+
+/// CR 905.3: "A Conspiracy Draft game is a multiplayer game." The CR 800.4a
+/// departure runs only in a game that begins with more than two players
+/// (CR 800.1), so tests of what a departure does to conspiracies use three.
+fn multiplayer_priority_state() -> GameState {
+    priority_state_with(GameState::new(
+        FormatConfig::limited_with_command_zone(),
+        3,
+        7,
+    ))
+}
+
+fn priority_state_with(mut state: GameState) -> GameState {
     state.turn_number = 1;
     state.active_player = P0;
     state.priority_player = P0;
@@ -1245,7 +1265,7 @@ fn conceding_current_companion_chooser_resumes_the_walk_before_agendas() {
 /// conspiracy is not part of the reveal.
 #[test]
 fn departing_player_reveals_face_down_conspiracies_after_pregame() {
-    let mut state = priority_state();
+    let mut state = multiplayer_priority_state();
     load_limited_decks(
         &mut state,
         vec![
@@ -1270,6 +1290,10 @@ fn departing_player_reveals_face_down_conspiracies_after_pregame() {
     let conceded =
         apply(&mut state, P0, GameAction::Concede { player_id: P0 }).expect("P0 concedes");
 
+    assert!(
+        !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+        "reach: P1 and P2 play on, so no end-of-game reveal follows"
+    );
     assert_eq!(
         revealed_conspiracies(&conceded.events, &state, P1),
         vec![(P0, vec![brago_id], vec!["Brago's Favor".to_string()])],
@@ -1289,8 +1313,12 @@ fn departing_player_reveals_face_down_conspiracies_after_pregame() {
 }
 
 /// CR 702.106e: when the game ends, every face-down conspiracy still in the
-/// command zone is revealed to all players. The departing player's card is
-/// revealed by the departure and not again at the game end.
+/// command zone is revealed to all players, once. A concession that ends a
+/// two-player game runs no CR 800.4a step (CR 800.1), so the conceding
+/// player's conspiracy is still in the command zone and the end-of-game reveal
+/// is the only one that shows it.
+///
+/// REVERT-FAILING: revealing at the departure as well shows P0's card twice.
 #[test]
 fn game_end_reveals_every_remaining_face_down_conspiracy_once() {
     let mut state = priority_state();
@@ -1322,7 +1350,7 @@ fn game_end_reveals_every_remaining_face_down_conspiracy_once() {
                 (P0, vec![p0_brago], vec!["Brago's Favor".to_string()]),
                 (P1, vec![p1_brago], vec!["Brago's Favor".to_string()]),
             ],
-            "viewer {viewer:?} sees the departure reveal, then the game-end reveal"
+            "viewer {viewer:?} sees each conspiracy revealed once, in seat order"
         );
     }
     let game_over = conceded
@@ -1341,6 +1369,49 @@ fn game_end_reveals_every_remaining_face_down_conspiracy_once() {
     assert!(
         state.objects[&p1_brago].face_down,
         "the game-end reveal does not turn the conspiracy face up"
+    );
+}
+
+/// CR 702.106e + CR 800.4a: in a game that began with three players, the last
+/// opponent's concession ends the game and still runs the CR 800.4a departure
+/// (CR 800.1). The departing player's conspiracy is revealed by the departure
+/// and leaves the game with them, so the end-of-game reveal shows only the
+/// winner's.
+#[test]
+fn multiplayer_final_departure_reveals_each_conspiracy_once() {
+    let mut state = multiplayer_priority_state();
+    load_limited_decks(
+        &mut state,
+        vec![conspiracy_card_face("Brago's Favor", true)],
+        vec![conspiracy_card_face("Brago's Favor", true)],
+    );
+    let p0_brago = owned_command_zone_ids(&state, P0)[0];
+    let p1_brago = owned_command_zone_ids(&state, P1)[0];
+    let p2 = PlayerId(2);
+    apply(&mut state, p2, GameAction::Concede { player_id: p2 }).expect("P2 concedes");
+    assert!(
+        !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+        "reach: P0 and P1 are still in the game"
+    );
+
+    let conceded =
+        apply(&mut state, P0, GameAction::Concede { player_id: P0 }).expect("P0 concedes");
+
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) }
+    ));
+    assert_eq!(
+        revealed_conspiracies(&conceded.events, &state, P1),
+        vec![
+            (P0, vec![p0_brago], vec!["Brago's Favor".to_string()]),
+            (P1, vec![p1_brago], vec!["Brago's Favor".to_string()]),
+        ],
+        "P0's departure reveal, then the end-of-game reveal of what is left"
+    );
+    assert!(
+        !state.command_zone.contains(&p0_brago),
+        "CR 800.4a: the departing player's conspiracy left the game"
     );
 }
 
@@ -1553,10 +1624,11 @@ fn game_end_reveal_hides_an_unanswered_double_agenda_count() {
 /// leaves, and leaves the game with its owner. The engine retains the departed
 /// object in exile. The reveal is not the turn-face-up action (CR 702.106c),
 /// so its secret names stay private even on that retained-object projection,
-/// which does not pass through the command-zone face-down leaf.
+/// which does not pass through the command-zone face-down leaf. The game began
+/// with three players (CR 905.3), so the departure runs CR 800.4a (CR 800.1).
 #[test]
 fn conceding_named_agenda_keeps_secret_names_off_every_other_wire() {
-    let mut state = priority_state();
+    let mut state = multiplayer_priority_state();
     load_limited_decks(&mut state, vec![], vec![summoners_bond_face()]);
     let bond_id = owned_command_zone_ids(&state, P1)[0];
     record_secret_agenda_choices(
@@ -1569,10 +1641,10 @@ fn conceding_named_agenda_keeps_secret_names_off_every_other_wire() {
 
     apply(&mut state, P1, GameAction::Concede { player_id: P1 }).expect("P1 concedes");
 
-    assert!(matches!(
-        state.waiting_for,
-        WaitingFor::GameOver { winner: Some(P0) }
-    ));
+    assert!(
+        !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+        "P0 and P2 play on"
+    );
     assert!(
         !state.command_zone.contains(&bond_id),
         "CR 800.4a: the departing player's agenda leaves the command zone"

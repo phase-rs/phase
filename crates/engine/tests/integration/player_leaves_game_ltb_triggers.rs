@@ -270,17 +270,19 @@ fn losing_to_zero_life_triggers_leaves_the_battlefield_but_not_exile_for_owned_p
     assert_departure_triggers(&board);
 }
 
-/// CR 104.3a + CR 104.1: a concession that ends the game puts nothing on the
-/// stack, though the conceding player's creature left the battlefield. Nothing
-/// is collected at all: a one-shot delayed "when it leaves the battlefield"
-/// ability on that creature is still installed afterwards, since collecting it
-/// would have consumed it.
+/// CR 104.3a + CR 104.2a + CR 104.1: a concession that ends the game puts
+/// nothing on the stack, though the conceding player's creature left the
+/// battlefield. The game began with three players, so it is a multiplayer game
+/// to its end (CR 800.1) and the last opponent's concession still takes their
+/// objects out of the game (CR 800.4a). Nothing is collected at all: a one-shot
+/// delayed "when it leaves the battlefield" ability on that creature is still
+/// installed afterwards, since collecting it would have consumed it.
 ///
 /// REVERT-FAILING: without the game-over guard on the concession's collection,
 /// the delayed ability is consumed.
 #[test]
 fn concession_that_ends_the_game_puts_no_trigger_on_the_stack() {
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_creature_from_oracle(P0, "Extractor Demon", 5, 5, EXTRACTOR_DEMON_ORACLE);
     let bear = scenario.add_creature(P1, "P1 Bear", 2, 2).id();
@@ -289,6 +291,13 @@ fn concession_that_ends_the_game_puts_no_trigger_on_the_stack() {
         .as_enchantment()
         .id();
     let mut runner = scenario.build();
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes");
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
+        "reach: P0 and P1 are still in the game"
+    );
     install_delayed_gain_life(
         &mut runner,
         marker,

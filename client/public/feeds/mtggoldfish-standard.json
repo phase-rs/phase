@@ -5,9 +5,276 @@
   "icon": "G",
   "format": "standard",
   "version": 1,
-  "updated": "2026-11-30T00:00:00Z",
+  "updated": "2026-12-02T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/standard",
   "decks": [
+    {
+      "name": "Jund Sacrifice",
+      "author": "MTGGoldfish",
+      "colors": [
+        "B",
+        "R",
+        "G"
+      ],
+      "tags": [
+        "metagame"
+      ],
+      "main": [
+        {
+          "count": 2,
+          "name": "Witherbloom Charm"
+        },
+        {
+          "count": 1,
+          "name": "Thornspire Verge"
+        },
+        {
+          "count": 4,
+          "name": "Obsessive Pursuit"
+        },
+        {
+          "count": 4,
+          "name": "Starting Town"
+        },
+        {
+          "count": 1,
+          "name": "Swamp"
+        },
+        {
+          "count": 4,
+          "name": "Umbral Collar Zealot"
+        },
+        {
+          "count": 4,
+          "name": "Lively Dirge"
+        },
+        {
+          "count": 1,
+          "name": "Wastewood Verge"
+        },
+        {
+          "count": 2,
+          "name": "Blazemire Verge"
+        },
+        {
+          "count": 4,
+          "name": "Blooming Marsh"
+        },
+        {
+          "count": 4,
+          "name": "The Sackville-Bagginses"
+        },
+        {
+          "count": 4,
+          "name": "Torch the Tower"
+        },
+        {
+          "count": 4,
+          "name": "Greedy Freebooter"
+        },
+        {
+          "count": 4,
+          "name": "Stomping Ground"
+        },
+        {
+          "count": 1,
+          "name": "Smaug the Magnificent"
+        },
+        {
+          "count": 4,
+          "name": "Blood Crypt"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
+        },
+        {
+          "count": 4,
+          "name": "Gene Pollinator"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 4,
+          "name": "Biotech Specialist"
+        },
+        {
+          "count": 1,
+          "name": "The Ooze"
+        },
+        {
+          "count": 1,
+          "name": "Q, Stacking the Deck"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Bitter Triumph"
+        },
+        {
+          "count": 2,
+          "name": "Chandra, Spark Hunter"
+        },
+        {
+          "count": 1,
+          "name": "Wolverine, Fierce Fighter"
+        },
+        {
+          "count": 2,
+          "name": "Engineered Explosives"
+        },
+        {
+          "count": 1,
+          "name": "The Ooze"
+        },
+        {
+          "count": 3,
+          "name": "Duress"
+        },
+        {
+          "count": 1,
+          "name": "Guerrilla Gorilla"
+        },
+        {
+          "count": 1,
+          "name": "Test of Courage"
+        },
+        {
+          "count": 2,
+          "name": "Fire Magic"
+        }
+      ]
+    },
+    {
+      "name": "Azorius Momo",
+      "author": "MTGGoldfish",
+      "colors": [
+        "W",
+        "U"
+      ],
+      "tags": [
+        "metagame"
+      ],
+      "main": [
+        {
+          "count": 1,
+          "name": "Guiding Hydra"
+        },
+        {
+          "count": 4,
+          "name": "Momo, Friendly Flier"
+        },
+        {
+          "count": 1,
+          "name": "Erode"
+        },
+        {
+          "count": 4,
+          "name": "Floodfarm Verge"
+        },
+        {
+          "count": 4,
+          "name": "Hallowed Fountain"
+        },
+        {
+          "count": 2,
+          "name": "Seam Rip"
+        },
+        {
+          "count": 4,
+          "name": "Practiced Offense"
+        },
+        {
+          "count": 4,
+          "name": "Springleaf Drum"
+        },
+        {
+          "count": 1,
+          "name": "Island"
+        },
+        {
+          "count": 2,
+          "name": "Multiversal Passage"
+        },
+        {
+          "count": 4,
+          "name": "Daydream"
+        },
+        {
+          "count": 2,
+          "name": "The Wondrous Wasp"
+        },
+        {
+          "count": 4,
+          "name": "Gleaming Bastion"
+        },
+        {
+          "count": 4,
+          "name": "Sage of the Skies"
+        },
+        {
+          "count": 6,
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Starfield Shepherd"
+        },
+        {
+          "count": 1,
+          "name": "Nurturing Pixie"
+        },
+        {
+          "count": 4,
+          "name": "Steamcore Scholar"
+        },
+        {
+          "count": 4,
+          "name": "Quantum Riddler"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Seam Rip"
+        },
+        {
+          "count": 1,
+          "name": "Pyrrhic Strike"
+        },
+        {
+          "count": 3,
+          "name": "The Theorist, Jace Beleren"
+        },
+        {
+          "count": 1,
+          "name": "Ghost Vacuum"
+        },
+        {
+          "count": 1,
+          "name": "The Wondrous Wasp"
+        },
+        {
+          "count": 2,
+          "name": "No More Lies"
+        },
+        {
+          "count": 2,
+          "name": "Spider-Sense"
+        },
+        {
+          "count": 1,
+          "name": "Spell Pierce"
+        },
+        {
+          "count": 2,
+          "name": "Clarion Conqueror"
+        }
+      ]
+    },
     {
       "name": "Mono-Green Landfall",
       "author": "MTGGoldfish",
@@ -19,28 +286,20 @@
       ],
       "main": [
         {
-          "count": 3,
-          "name": "Esper Origins"
-        },
-        {
-          "count": 2,
-          "name": "Escape Tunnel"
-        },
-        {
           "count": 4,
           "name": "Earthbender Ascension"
         },
         {
-          "count": 4,
-          "name": "Mightform Harmonizer"
+          "count": 1,
+          "name": "Hard-Hitting Question"
         },
         {
-          "count": 4,
-          "name": "Carnivorous Cultivator"
+          "count": 3,
+          "name": "Sapling Nursery"
         },
         {
           "count": 2,
-          "name": "Sapling Nursery"
+          "name": "Keen-Eyed Curator"
         },
         {
           "count": 1,
@@ -51,20 +310,12 @@
           "name": "Sazh's Chocobo"
         },
         {
-          "count": 3,
-          "name": "Ba Sing Se"
-        },
-        {
           "count": 4,
           "name": "Icetill Explorer"
         },
         {
           "count": 4,
           "name": "Llanowar Elves"
-        },
-        {
-          "count": 4,
-          "name": "Mossborn Hydra"
         },
         {
           "count": 4,
@@ -77,13 +328,33 @@
         {
           "count": 13,
           "name": "Forest"
+        },
+        {
+          "count": 1,
+          "name": "Escape Tunnel"
+        },
+        {
+          "count": 3,
+          "name": "Mightform Harmonizer"
+        },
+        {
+          "count": 4,
+          "name": "Carnivorous Cultivator"
+        },
+        {
+          "count": 1,
+          "name": "Pit of Offerings"
+        },
+        {
+          "count": 3,
+          "name": "Ba Sing Se"
+        },
+        {
+          "count": 4,
+          "name": "Mossborn Hydra"
         }
       ],
       "sideboard": [
-        {
-          "count": 4,
-          "name": "Meltstrider's Resolve"
-        },
         {
           "count": 2,
           "name": "Surrak, Elusive Hunter"
@@ -93,8 +364,8 @@
           "name": "Warg Tactics"
         },
         {
-          "count": 1,
-          "name": "Soul-Guide Lantern"
+          "count": 3,
+          "name": "Hard-Hitting Question"
         },
         {
           "count": 2,
@@ -102,164 +373,167 @@
         },
         {
           "count": 1,
-          "name": "Sandman, Shifting Scoundrel"
+          "name": "Sapling Nursery"
         },
         {
           "count": 1,
-          "name": "Pit of Offerings"
+          "name": "Mightform Harmonizer"
         },
         {
           "count": 2,
-          "name": "Sapling Nursery"
+          "name": "Meltstrider's Resolve"
+        },
+        {
+          "count": 2,
+          "name": "Sandman, Shifting Scoundrel"
         }
       ]
     },
     {
-      "name": "Jund Sacrifice",
+      "name": "Dimir Midrange",
       "author": "MTGGoldfish",
       "colors": [
-        "B",
-        "G",
-        "R"
+        "U",
+        "B"
       ],
       "tags": [
         "metagame"
       ],
       "main": [
         {
-          "count": 1,
-          "name": "Swamp"
-        },
-        {
-          "count": 2,
-          "name": "Magda, the Hoardmaster"
-        },
-        {
-          "count": 4,
-          "name": "Greedy Freebooter"
-        },
-        {
-          "count": 4,
-          "name": "Umbral Collar Zealot"
-        },
-        {
-          "count": 1,
-          "name": "Forest"
-        },
-        {
-          "count": 4,
-          "name": "Obsessive Pursuit"
-        },
-        {
-          "count": 4,
-          "name": "Lively Dirge"
-        },
-        {
-          "count": 4,
-          "name": "Starting Town"
-        },
-        {
-          "count": 1,
-          "name": "Torch the Tower"
+          "count": 3,
+          "name": "Tishana's Tidebinder"
         },
         {
           "count": 3,
-          "name": "Stomping Ground"
-        },
-        {
-          "count": 1,
-          "name": "Molten Collapse"
+          "name": "Enduring Curiosity"
         },
         {
           "count": 4,
-          "name": "Gene Pollinator"
+          "name": "Floodpits Drowner"
         },
         {
-          "count": 1,
-          "name": "Mountain"
-        },
-        {
-          "count": 1,
-          "name": "Smaug the Magnificent"
+          "count": 4,
+          "name": "Dream Beavers"
         },
         {
           "count": 2,
-          "name": "The Misty Mountains Cold"
+          "name": "Shoot the Sheriff"
         },
         {
-          "count": 4,
-          "name": "Biotech Specialist"
+          "count": 2,
+          "name": "We Say Thee Nay!"
         },
         {
-          "count": 4,
-          "name": "Blooming Marsh"
-        },
-        {
-          "count": 1,
-          "name": "Wolverine, Fierce Fighter"
-        },
-        {
-          "count": 4,
-          "name": "Overgrown Tomb"
-        },
-        {
-          "count": 1,
+          "count": 3,
           "name": "Requiting Hex"
         },
         {
           "count": 4,
-          "name": "The Sackville-Bagginses"
-        },
-        {
-          "count": 2,
-          "name": "Blazemire Verge"
-        },
-        {
-          "count": 1,
-          "name": "Witherbloom Charm"
-        },
-        {
-          "count": 2,
-          "name": "Blood Crypt"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Strategic Betrayal"
-        },
-        {
-          "count": 4,
-          "name": "Duress"
-        },
-        {
-          "count": 2,
-          "name": "Seedship Impact"
-        },
-        {
-          "count": 1,
-          "name": "Leatherhead, Swamp Stalker"
+          "name": "Spyglass Siren"
         },
         {
           "count": 2,
           "name": "Bitter Triumph"
         },
         {
-          "count": 1,
-          "name": "Professor Dellian Fel"
-        },
-        {
-          "count": 1,
-          "name": "The Ooze"
+          "count": 5,
+          "name": "Island"
         },
         {
           "count": 2,
-          "name": "Fire Magic"
+          "name": "Swamp"
+        },
+        {
+          "count": 4,
+          "name": "Watery Grave"
+        },
+        {
+          "count": 2,
+          "name": "Restless Reef"
+        },
+        {
+          "count": 4,
+          "name": "Gloomlake Verge"
+        },
+        {
+          "count": 2,
+          "name": "Soulstone Sanctuary"
+        },
+        {
+          "count": 4,
+          "name": "Multiversal Passage"
+        },
+        {
+          "count": 4,
+          "name": "Kaito, Bane of Nightmares"
+        },
+        {
+          "count": 2,
+          "name": "The Wondrous Wasp"
+        },
+        {
+          "count": 1,
+          "name": "Strategic Betrayal"
+        },
+        {
+          "count": 1,
+          "name": "Wan Shi Tong, Librarian"
+        },
+        {
+          "count": 1,
+          "name": "Spell Snare"
+        },
+        {
+          "count": 1,
+          "name": "Realm of Koh"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Engineered Explosives"
+        },
+        {
+          "count": 1,
+          "name": "Spell Snare"
+        },
+        {
+          "count": 1,
+          "name": "The Theorist, Jace Beleren"
+        },
+        {
+          "count": 2,
+          "name": "Torpor Orb"
+        },
+        {
+          "count": 3,
+          "name": "Duress"
+        },
+        {
+          "count": 1,
+          "name": "The Unagi of Kyoshi Island"
+        },
+        {
+          "count": 1,
+          "name": "Day of Black Sun"
+        },
+        {
+          "count": 2,
+          "name": "Strategic Betrayal"
+        },
+        {
+          "count": 1,
+          "name": "Flashfreeze"
+        },
+        {
+          "count": 1,
+          "name": "Vren, the Relentless"
         }
       ]
     },
     {
-      "name": "Dimir Midrange",
+      "name": "Dimir Control",
       "author": "MTGGoldfish",
       "colors": [
         "B",
@@ -274,103 +548,107 @@
           "name": "Swamp"
         },
         {
-          "count": 4,
-          "name": "Floodpits Drowner"
+          "count": 2,
+          "name": "Theorist's Sanctum"
         },
         {
-          "count": 4,
-          "name": "Dream Beavers"
-        },
-        {
-          "count": 4,
-          "name": "Kaito, Bane of Nightmares"
+          "count": 2,
+          "name": "Three Steps Ahead"
         },
         {
           "count": 1,
-          "name": "Wan Shi Tong, Librarian"
-        },
-        {
-          "count": 2,
-          "name": "Restless Reef"
-        },
-        {
-          "count": 2,
-          "name": "We Say Thee Nay!"
+          "name": "Great Hall of the Biblioplex"
         },
         {
           "count": 4,
+          "name": "Consult the Star Charts"
+        },
+        {
+          "count": 4,
+          "name": "Deadly Cover-Up"
+        },
+        {
+          "count": 1,
+          "name": "Georgiou, Terran Emperor"
+        },
+        {
+          "count": 1,
+          "name": "Restless Reef"
+        },
+        {
+          "count": 1,
+          "name": "Feed the Cycle"
+        },
+        {
+          "count": 1,
           "name": "Island"
         },
         {
           "count": 2,
+          "name": "Ni'Var Science Academy"
+        },
+        {
+          "count": 4,
           "name": "Shipwreck Marsh"
         },
         {
           "count": 1,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 2,
-          "name": "The Wondrous Wasp"
-        },
-        {
-          "count": 2,
-          "name": "Bitter Triumph"
+          "name": "Nowhere to Run"
         },
         {
           "count": 4,
-          "name": "Enduring Curiosity"
+          "name": "Countersculpt"
         },
         {
-          "count": 2,
-          "name": "Shoot the Sheriff"
+          "count": 1,
+          "name": "Undercity Sewers"
+        },
+        {
+          "count": 1,
+          "name": "Bitter Triumph"
         },
         {
           "count": 3,
+          "name": "Spell Snare"
+        },
+        {
+          "count": 1,
+          "name": "Shoot the Sheriff"
+        },
+        {
+          "count": 2,
+          "name": "Jace's Machinations"
+        },
+        {
+          "count": 4,
           "name": "Requiting Hex"
         },
         {
           "count": 4,
-          "name": "Spyglass Siren"
-        },
-        {
-          "count": 2,
-          "name": "Tishana's Tidebinder"
+          "name": "The Theorist, Jace Beleren"
         },
         {
           "count": 4,
           "name": "Watery Grave"
         },
         {
-          "count": 2,
-          "name": "Soulstone Sanctuary"
-        },
-        {
-          "count": 2,
-          "name": "Strategic Betrayal"
+          "count": 1,
+          "name": "Break Under Pressure"
         },
         {
           "count": 4,
           "name": "Gloomlake Verge"
         },
         {
-          "count": 2,
-          "name": "Hidden Lair"
+          "count": 1,
+          "name": "Emeritus of Ideation"
+        },
+        {
+          "count": 3,
+          "name": "Petrified Hamlet"
         }
       ],
       "sideboard": [
-        {
-          "count": 1,
-          "name": "Disdainful Stroke"
-        },
-        {
-          "count": 1,
-          "name": "Vren, the Relentless"
-        },
-        {
-          "count": 2,
-          "name": "Strategic Betrayal"
-        },
         {
           "count": 1,
           "name": "Wan Shi Tong, Librarian"
@@ -380,24 +658,348 @@
           "name": "Annul"
         },
         {
-          "count": 1,
-          "name": "Requiting Hex"
+          "count": 2,
+          "name": "Torpor Orb"
         },
         {
-          "count": 1,
-          "name": "Tishana's Tidebinder"
+          "count": 2,
+          "name": "Ghost Vacuum"
         },
         {
-          "count": 3,
+          "count": 2,
           "name": "Duress"
         },
         {
-          "count": 2,
-          "name": "Day of Black Sun"
+          "count": 1,
+          "name": "Georgiou, Terran Emperor"
+        },
+        {
+          "count": 1,
+          "name": "Terminal Criticism"
+        },
+        {
+          "count": 1,
+          "name": "Bitter Triumph"
         },
         {
           "count": 2,
+          "name": "Engineered Explosives"
+        },
+        {
+          "count": 1,
+          "name": "Emeritus of Ideation"
+        },
+        {
+          "count": 1,
+          "name": "Spell Snare"
+        }
+      ]
+    },
+    {
+      "name": "4c Control",
+      "author": "MTGGoldfish",
+      "colors": [
+        "W",
+        "U",
+        "R",
+        "B"
+      ],
+      "tags": [
+        "metagame"
+      ],
+      "main": [
+        {
+          "count": 1,
+          "name": "Cori Mountain Monastery"
+        },
+        {
+          "count": 3,
+          "name": "Shattered Sanctum"
+        },
+        {
+          "count": 3,
+          "name": "Inevitable Defeat"
+        },
+        {
+          "count": 1,
+          "name": "Abrade"
+        },
+        {
+          "count": 2,
+          "name": "Stormcarved Coast"
+        },
+        {
+          "count": 1,
+          "name": "Starting Town"
+        },
+        {
+          "count": 2,
+          "name": "Flashback"
+        },
+        {
+          "count": 3,
+          "name": "Consult the Star Charts"
+        },
+        {
+          "count": 4,
+          "name": "Great Hall of the Biblioplex"
+        },
+        {
+          "count": 1,
+          "name": "Thor, God of Thunder"
+        },
+        {
+          "count": 2,
+          "name": "Get Lost"
+        },
+        {
+          "count": 1,
+          "name": "Hallowed Fountain"
+        },
+        {
+          "count": 1,
+          "name": "Floodfarm Verge"
+        },
+        {
+          "count": 1,
+          "name": "Avengers Disassembled"
+        },
+        {
+          "count": 4,
+          "name": "Jeskai Revelation"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
+        },
+        {
+          "count": 2,
+          "name": "No More Lies"
+        },
+        {
+          "count": 2,
+          "name": "Sear"
+        },
+        {
+          "count": 2,
+          "name": "Spell Snare"
+        },
+        {
+          "count": 1,
+          "name": "Multiversal Passage"
+        },
+        {
+          "count": 2,
+          "name": "Day of Judgment"
+        },
+        {
+          "count": 3,
+          "name": "Sacred Foundry"
+        },
+        {
+          "count": 4,
+          "name": "Stock Up"
+        },
+        {
+          "count": 3,
+          "name": "Watery Grave"
+        },
+        {
+          "count": 2,
+          "name": "Riverpyre Verge"
+        },
+        {
+          "count": 1,
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Tablet of Discovery"
+        },
+        {
+          "count": 2,
+          "name": "Steam Vents"
+        },
+        {
+          "count": 1,
+          "name": "Godless Shrine"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 1,
+          "name": "Disdainful Stroke"
+        },
+        {
+          "count": 2,
+          "name": "Strategic Betrayal"
+        },
+        {
+          "count": 1,
           "name": "Flashfreeze"
+        },
+        {
+          "count": 1,
+          "name": "Torpor Orb"
+        },
+        {
+          "count": 1,
+          "name": "Avengers Disassembled"
+        },
+        {
+          "count": 1,
+          "name": "Together as One"
+        },
+        {
+          "count": 1,
+          "name": "Deadly Cover-Up"
+        },
+        {
+          "count": 1,
+          "name": "Emeritus of Ideation"
+        },
+        {
+          "count": 2,
+          "name": "Outrageous Robbery"
+        },
+        {
+          "count": 1,
+          "name": "Petrified Hamlet"
+        },
+        {
+          "count": 1,
+          "name": "Spell Snare"
+        },
+        {
+          "count": 2,
+          "name": "Fire Magic"
+        }
+      ]
+    },
+    {
+      "name": "Selesnya Aggro",
+      "author": "MTGGoldfish",
+      "colors": [
+        "W",
+        "G"
+      ],
+      "tags": [
+        "metagame"
+      ],
+      "main": [
+        {
+          "count": 2,
+          "name": "Surrak, Elusive Hunter"
+        },
+        {
+          "count": 1,
+          "name": "Guiding Hydra"
+        },
+        {
+          "count": 3,
+          "name": "Starting Town"
+        },
+        {
+          "count": 4,
+          "name": "Temple Garden"
+        },
+        {
+          "count": 2,
+          "name": "Seam Rip"
+        },
+        {
+          "count": 6,
+          "name": "Forest"
+        },
+        {
+          "count": 4,
+          "name": "Llanowar Elves"
+        },
+        {
+          "count": 2,
+          "name": "Brightglass Gearhulk"
+        },
+        {
+          "count": 4,
+          "name": "Practiced Offense"
+        },
+        {
+          "count": 4,
+          "name": "Gene Pollinator"
+        },
+        {
+          "count": 2,
+          "name": "Multiversal Passage"
+        },
+        {
+          "count": 4,
+          "name": "Bejeweled Warg"
+        },
+        {
+          "count": 4,
+          "name": "Hushwood Verge"
+        },
+        {
+          "count": 2,
+          "name": "Abandoned Air Temple"
+        },
+        {
+          "count": 2,
+          "name": "Meltstrider's Resolve"
+        },
+        {
+          "count": 2,
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Pawpatch Recruit"
+        },
+        {
+          "count": 4,
+          "name": "Michelangelo, Weirdness to 11"
+        },
+        {
+          "count": 4,
+          "name": "Ouroboroid"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 1,
+          "name": "Surrak, Elusive Hunter"
+        },
+        {
+          "count": 4,
+          "name": "Doorkeeper Thrull"
+        },
+        {
+          "count": 2,
+          "name": "Sheltered by Ghosts"
+        },
+        {
+          "count": 1,
+          "name": "Brightglass Gearhulk"
+        },
+        {
+          "count": 1,
+          "name": "Skateboard"
+        },
+        {
+          "count": 2,
+          "name": "Leatherhead, Swamp Stalker"
+        },
+        {
+          "count": 1,
+          "name": "Arachne, Psionic Weaver"
+        },
+        {
+          "count": 1,
+          "name": "Erode"
+        },
+        {
+          "count": 2,
+          "name": "Clarion Conqueror"
         }
       ]
     },
@@ -417,36 +1019,12 @@
           "name": "Seasoned Cryomancer"
         },
         {
-          "count": 4,
-          "name": "Superior Spider-Man"
-        },
-        {
-          "count": 3,
-          "name": "Overlord of the Balemurk"
-        },
-        {
-          "count": 1,
-          "name": "Harvester of Misery"
-        },
-        {
-          "count": 4,
-          "name": "Deceit"
-        },
-        {
-          "count": 3,
+          "count": 2,
           "name": "Uldaros Theorix"
         },
         {
-          "count": 3,
-          "name": "Requiting Hex"
-        },
-        {
-          "count": 2,
-          "name": "Duress"
-        },
-        {
-          "count": 2,
-          "name": "Bitter Triumph"
+          "count": 4,
+          "name": "Swamp"
         },
         {
           "count": 2,
@@ -454,11 +1032,19 @@
         },
         {
           "count": 1,
-          "name": "Strategic Betrayal"
+          "name": "Vraska's Final Mercy"
         },
         {
           "count": 1,
-          "name": "Vraska's Final Mercy"
+          "name": "Intimidation Tactics"
+        },
+        {
+          "count": 3,
+          "name": "Restless Reef"
+        },
+        {
+          "count": 4,
+          "name": "Deceit"
         },
         {
           "count": 2,
@@ -466,65 +1052,85 @@
         },
         {
           "count": 2,
-          "name": "The Theorist, Jace Beleren"
+          "name": "Duress"
         },
         {
           "count": 1,
-          "name": "Deadly Cover-Up"
+          "name": "Island"
+        },
+        {
+          "count": 3,
+          "name": "Bitter Triumph"
         },
         {
           "count": 4,
-          "name": "Swamp"
-        },
-        {
-          "count": 4,
-          "name": "Watery Grave"
-        },
-        {
-          "count": 4,
-          "name": "Shipwreck Marsh"
-        },
-        {
-          "count": 4,
-          "name": "Gloomlake Verge"
-        },
-        {
-          "count": 4,
-          "name": "Restless Reef"
-        },
-        {
-          "count": 2,
-          "name": "Undercity Sewers"
+          "name": "Superior Spider-Man"
         },
         {
           "count": 2,
           "name": "Cavern of Souls"
         },
         {
-          "count": 2,
+          "count": 1,
           "name": "Multiversal Passage"
+        },
+        {
+          "count": 4,
+          "name": "Shipwreck Marsh"
+        },
+        {
+          "count": 2,
+          "name": "Undercity Sewers"
+        },
+        {
+          "count": 1,
+          "name": "Deadly Cover-Up"
+        },
+        {
+          "count": 3,
+          "name": "Requiting Hex"
+        },
+        {
+          "count": 3,
+          "name": "The Theorist, Jace Beleren"
+        },
+        {
+          "count": 4,
+          "name": "Watery Grave"
+        },
+        {
+          "count": 1,
+          "name": "Strategic Betrayal"
+        },
+        {
+          "count": 1,
+          "name": "Armus, Skin of Evil"
+        },
+        {
+          "count": 4,
+          "name": "Gloomlake Verge"
+        },
+        {
+          "count": 2,
+          "name": "Overlord of the Balemurk"
         }
       ],
       "sideboard": [
         {
           "count": 1,
-          "name": "Qarsi Revenant"
+          "name": "Disdainful Stroke"
         },
         {
           "count": 1,
-          "name": "Tishana's Tidebinder"
+          "name": "Strategic Betrayal"
         },
         {
-          "count": 1,
-          "name": "M.O.D.O.K."
-        },
-        {
-          "count": 1,
-          "name": "Emeritus of Ideation"
-        },
-        {
-          "count": 1,
+          "count": 2,
           "name": "Doomsday Excruciator"
+        },
+        {
+          "count": 1,
+          "name": "Qarsi Revenant"
         },
         {
           "count": 1,
@@ -532,182 +1138,150 @@
         },
         {
           "count": 1,
-          "name": "Annul"
+          "name": "Garruk, Veiled Butcher"
         },
         {
           "count": 1,
-          "name": "Ghost Vacuum"
+          "name": "M.O.D.O.K."
         },
         {
-          "count": 1,
-          "name": "Strategic Betrayal"
-        },
-        {
-          "count": 1,
+          "count": 2,
           "name": "Day of Black Sun"
         },
         {
-          "count": 1,
-          "name": "Disdainful Stroke"
+          "count": 2,
+          "name": "Engineered Explosives"
         },
         {
           "count": 1,
+          "name": "Emeritus of Ideation"
+        },
+        {
+          "count": 2,
           "name": "Flashfreeze"
-        },
-        {
-          "count": 1,
-          "name": "The Theorist, Jace Beleren"
-        },
-        {
-          "count": 1,
-          "name": "Deadly Cover-Up"
-        },
-        {
-          "count": 1,
-          "name": "River's Rebuke"
         }
       ]
     },
     {
-      "name": "Izzet Spellementals",
+      "name": "Boros Momo",
       "author": "MTGGoldfish",
       "colors": [
-        "U",
-        "R"
+        "R",
+        "W"
       ],
       "tags": [
         "metagame"
       ],
       "main": [
         {
-          "count": 4,
-          "name": "Sunderflock"
-        },
-        {
-          "count": 6,
-          "name": "Island"
+          "count": 1,
+          "name": "Guiding Hydra"
         },
         {
           "count": 4,
-          "name": "Eddymurk Crab"
+          "name": "Momo, Friendly Flier"
         },
         {
-          "count": 4,
-          "name": "Opt"
+          "count": 1,
+          "name": "Erode"
         },
         {
           "count": 3,
-          "name": "Burst Lightning"
+          "name": "Inspiring Vantage"
         },
         {
           "count": 2,
-          "name": "Stormcarved Coast"
+          "name": "Starting Town"
         },
         {
           "count": 4,
-          "name": "Traumatic Critique"
+          "name": "Torch the Tower"
+        },
+        {
+          "count": 3,
+          "name": "Mountain"
         },
         {
           "count": 2,
-          "name": "Get Out"
+          "name": "Practiced Offense"
         },
         {
           "count": 2,
-          "name": "Winternight Stories"
+          "name": "Multiversal Passage"
+        },
+        {
+          "count": 2,
+          "name": "Springleaf Drum"
+        },
+        {
+          "count": 4,
+          "name": "Sacred Foundry"
+        },
+        {
+          "count": 4,
+          "name": "Sage of the Skies"
         },
         {
           "count": 1,
-          "name": "Impractical Joke"
-        },
-        {
-          "count": 2,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 1,
-          "name": "Sear"
-        },
-        {
-          "count": 1,
-          "name": "Spell Pierce"
+          "name": "Abandoned Air Temple"
         },
         {
           "count": 4,
-          "name": "Hearth Elemental"
+          "name": "Starfield Shepherd"
         },
         {
           "count": 4,
-          "name": "Riverpyre Verge"
+          "name": "Plains"
+        },
+        {
+          "count": 3,
+          "name": "Captain James T. Kirk"
         },
         {
           "count": 4,
-          "name": "Prismari Charm"
+          "name": "The Naked Time"
         },
         {
           "count": 4,
-          "name": "Steam Vents"
+          "name": "Nurturing Pixie"
         },
         {
           "count": 4,
-          "name": "Spirebluff Canal"
+          "name": "Nova Hellkite"
         },
         {
           "count": 4,
-          "name": "Sleight of Hand"
+          "name": "Sunbillow Verge"
         }
       ],
       "sideboard": [
         {
-          "count": 1,
-          "name": "Disdainful Stroke"
-        },
-        {
-          "count": 1,
-          "name": "Wan Shi Tong, Librarian"
-        },
-        {
-          "count": 1,
-          "name": "Annul"
+          "count": 2,
+          "name": "Sheltered by Ghosts"
         },
         {
           "count": 2,
-          "name": "Colorstorm Stallion"
+          "name": "Seam Rip"
         },
         {
           "count": 2,
-          "name": "Hydro-Man, Fluid Felon"
+          "name": "Authority of the Consuls"
+        },
+        {
+          "count": 2,
+          "name": "Rest in Peace"
+        },
+        {
+          "count": 3,
+          "name": "Sunspine Lynx"
         },
         {
           "count": 1,
-          "name": "Ruinous Rampage"
+          "name": "Erode"
         },
         {
-          "count": 1,
-          "name": "Abrade"
-        },
-        {
-          "count": 1,
-          "name": "Soul-Guide Lantern"
-        },
-        {
-          "count": 1,
-          "name": "Ral, Crackling Wit"
-        },
-        {
-          "count": 1,
-          "name": "Fire Magic"
-        },
-        {
-          "count": 1,
-          "name": "Negate"
-        },
-        {
-          "count": 1,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 1,
-          "name": "Broadside Barrage"
+          "count": 3,
+          "name": "Clarion Conqueror"
         }
       ]
     },
@@ -855,584 +1429,6 @@
         {
           "count": 1,
           "name": "Erode"
-        }
-      ]
-    },
-    {
-      "name": "4c Control",
-      "author": "MTGGoldfish",
-      "colors": [
-        "B",
-        "R",
-        "W",
-        "U"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 3,
-          "name": "Blood Crypt"
-        },
-        {
-          "count": 3,
-          "name": "Consult the Star Charts"
-        },
-        {
-          "count": 1,
-          "name": "Cori Mountain Monastery"
-        },
-        {
-          "count": 2,
-          "name": "Day of Judgment"
-        },
-        {
-          "count": 1,
-          "name": "Deserted Beach"
-        },
-        {
-          "count": 2,
-          "name": "Fire Magic"
-        },
-        {
-          "count": 3,
-          "name": "Firebending Lesson"
-        },
-        {
-          "count": 2,
-          "name": "Flashback"
-        },
-        {
-          "count": 1,
-          "name": "Gloomlake Verge"
-        },
-        {
-          "count": 2,
-          "name": "Godless Shrine"
-        },
-        {
-          "count": 4,
-          "name": "Great Hall of the Biblioplex"
-        },
-        {
-          "count": 2,
-          "name": "Hallowed Fountain"
-        },
-        {
-          "count": 4,
-          "name": "Inevitable Defeat"
-        },
-        {
-          "count": 4,
-          "name": "Jeskai Revelation"
-        },
-        {
-          "count": 2,
-          "name": "Lightning Helix"
-        },
-        {
-          "count": 1,
-          "name": "Mistrise Village"
-        },
-        {
-          "count": 1,
-          "name": "Mountain"
-        },
-        {
-          "count": 3,
-          "name": "No More Lies"
-        },
-        {
-          "count": 1,
-          "name": "North Wind Avatar"
-        },
-        {
-          "count": 1,
-          "name": "Plains"
-        },
-        {
-          "count": 2,
-          "name": "Sacred Foundry"
-        },
-        {
-          "count": 1,
-          "name": "Shipwreck Marsh"
-        },
-        {
-          "count": 3,
-          "name": "Steam Vents"
-        },
-        {
-          "count": 3,
-          "name": "Stock Up"
-        },
-        {
-          "count": 1,
-          "name": "Stormcarved Coast"
-        },
-        {
-          "count": 1,
-          "name": "Sundown Pass"
-        },
-        {
-          "count": 4,
-          "name": "Tablet of Discovery"
-        },
-        {
-          "count": 1,
-          "name": "Together as One"
-        },
-        {
-          "count": 1,
-          "name": "Watery Grave"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Deadly Cover-Up"
-        },
-        {
-          "count": 2,
-          "name": "Disdainful Stroke"
-        },
-        {
-          "count": 1,
-          "name": "Doorkeeper Thrull"
-        },
-        {
-          "count": 1,
-          "name": "Emeritus of Ideation"
-        },
-        {
-          "count": 2,
-          "name": "Flashfreeze"
-        },
-        {
-          "count": 2,
-          "name": "Negate"
-        },
-        {
-          "count": 1,
-          "name": "Outrageous Robbery"
-        },
-        {
-          "count": 2,
-          "name": "Strategic Betrayal"
-        },
-        {
-          "count": 1,
-          "name": "Torpor Orb"
-        },
-        {
-          "count": 1,
-          "name": "Uldaros Theorix"
-        }
-      ]
-    },
-    {
-      "name": "Lifegain",
-      "author": "MTGGoldfish",
-      "colors": [
-        "W",
-        "B"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Enlightened Confidant"
-        },
-        {
-          "count": 3,
-          "name": "Erode"
-        },
-        {
-          "count": 4,
-          "name": "Concealed Courtyard"
-        },
-        {
-          "count": 1,
-          "name": "Aunt May"
-        },
-        {
-          "count": 4,
-          "name": "Starting Town"
-        },
-        {
-          "count": 4,
-          "name": "Amalia Benavides Aguirre"
-        },
-        {
-          "count": 4,
-          "name": "Haliya, Guided by Light"
-        },
-        {
-          "count": 4,
-          "name": "Case of the Uneaten Feast"
-        },
-        {
-          "count": 4,
-          "name": "Multiversal Passage"
-        },
-        {
-          "count": 3,
-          "name": "Moseo, Vein's New Dean"
-        },
-        {
-          "count": 4,
-          "name": "Lunar Convocation"
-        },
-        {
-          "count": 4,
-          "name": "Hinterland Sanctifier"
-        },
-        {
-          "count": 4,
-          "name": "Plains"
-        },
-        {
-          "count": 2,
-          "name": "Liliana the Faultless"
-        },
-        {
-          "count": 3,
-          "name": "Starscape Cleric"
-        },
-        {
-          "count": 2,
-          "name": "Deep-Cavern Bat"
-        },
-        {
-          "count": 4,
-          "name": "Godless Shrine"
-        },
-        {
-          "count": 2,
-          "name": "Great Arashin City"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Shattered Acolyte"
-        },
-        {
-          "count": 3,
-          "name": "Strategic Betrayal"
-        },
-        {
-          "count": 2,
-          "name": "Seam Rip"
-        },
-        {
-          "count": 2,
-          "name": "Pyrrhic Strike"
-        },
-        {
-          "count": 4,
-          "name": "Duress"
-        },
-        {
-          "count": 1,
-          "name": "M.O.D.O.K."
-        },
-        {
-          "count": 1,
-          "name": "Ajani Resolute"
-        }
-      ]
-    },
-    {
-      "name": "Azorius Momo",
-      "author": "MTGGoldfish",
-      "colors": [
-        "W",
-        "U"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 1,
-          "name": "Guiding Hydra"
-        },
-        {
-          "count": 4,
-          "name": "Momo, Friendly Flier"
-        },
-        {
-          "count": 1,
-          "name": "Erode"
-        },
-        {
-          "count": 4,
-          "name": "Floodfarm Verge"
-        },
-        {
-          "count": 4,
-          "name": "Hallowed Fountain"
-        },
-        {
-          "count": 2,
-          "name": "Seam Rip"
-        },
-        {
-          "count": 4,
-          "name": "Practiced Offense"
-        },
-        {
-          "count": 4,
-          "name": "Springleaf Drum"
-        },
-        {
-          "count": 1,
-          "name": "Island"
-        },
-        {
-          "count": 2,
-          "name": "Multiversal Passage"
-        },
-        {
-          "count": 4,
-          "name": "Daydream"
-        },
-        {
-          "count": 2,
-          "name": "The Wondrous Wasp"
-        },
-        {
-          "count": 4,
-          "name": "Gleaming Bastion"
-        },
-        {
-          "count": 4,
-          "name": "Sage of the Skies"
-        },
-        {
-          "count": 6,
-          "name": "Plains"
-        },
-        {
-          "count": 4,
-          "name": "Starfield Shepherd"
-        },
-        {
-          "count": 1,
-          "name": "Nurturing Pixie"
-        },
-        {
-          "count": 4,
-          "name": "Steamcore Scholar"
-        },
-        {
-          "count": 4,
-          "name": "Quantum Riddler"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Seam Rip"
-        },
-        {
-          "count": 1,
-          "name": "Pyrrhic Strike"
-        },
-        {
-          "count": 3,
-          "name": "The Theorist, Jace Beleren"
-        },
-        {
-          "count": 1,
-          "name": "Ghost Vacuum"
-        },
-        {
-          "count": 1,
-          "name": "The Wondrous Wasp"
-        },
-        {
-          "count": 2,
-          "name": "No More Lies"
-        },
-        {
-          "count": 2,
-          "name": "Spider-Sense"
-        },
-        {
-          "count": 1,
-          "name": "Spell Pierce"
-        },
-        {
-          "count": 2,
-          "name": "Clarion Conqueror"
-        }
-      ]
-    },
-    {
-      "name": "Dimir Control",
-      "author": "MTGGoldfish",
-      "colors": [
-        "B",
-        "U"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 3,
-          "name": "Swamp"
-        },
-        {
-          "count": 2,
-          "name": "Three Steps Ahead"
-        },
-        {
-          "count": 2,
-          "name": "Theorist's Sanctum"
-        },
-        {
-          "count": 1,
-          "name": "Great Hall of the Biblioplex"
-        },
-        {
-          "count": 4,
-          "name": "Consult the Star Charts"
-        },
-        {
-          "count": 1,
-          "name": "Georgiou, Terran Emperor"
-        },
-        {
-          "count": 4,
-          "name": "Deadly Cover-Up"
-        },
-        {
-          "count": 1,
-          "name": "Restless Reef"
-        },
-        {
-          "count": 1,
-          "name": "Feed the Cycle"
-        },
-        {
-          "count": 1,
-          "name": "Island"
-        },
-        {
-          "count": 2,
-          "name": "Ni'Var Science Academy"
-        },
-        {
-          "count": 4,
-          "name": "Shipwreck Marsh"
-        },
-        {
-          "count": 1,
-          "name": "Nowhere to Run"
-        },
-        {
-          "count": 4,
-          "name": "Countersculpt"
-        },
-        {
-          "count": 1,
-          "name": "Undercity Sewers"
-        },
-        {
-          "count": 1,
-          "name": "Bitter Triumph"
-        },
-        {
-          "count": 3,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 1,
-          "name": "Shoot the Sheriff"
-        },
-        {
-          "count": 2,
-          "name": "Jace's Machinations"
-        },
-        {
-          "count": 4,
-          "name": "Requiting Hex"
-        },
-        {
-          "count": 4,
-          "name": "The Theorist, Jace Beleren"
-        },
-        {
-          "count": 4,
-          "name": "Watery Grave"
-        },
-        {
-          "count": 1,
-          "name": "Break Under Pressure"
-        },
-        {
-          "count": 4,
-          "name": "Gloomlake Verge"
-        },
-        {
-          "count": 1,
-          "name": "Emeritus of Ideation"
-        },
-        {
-          "count": 3,
-          "name": "Petrified Hamlet"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 1,
-          "name": "Wan Shi Tong, Librarian"
-        },
-        {
-          "count": 2,
-          "name": "Torpor Orb"
-        },
-        {
-          "count": 2,
-          "name": "Ghost Vacuum"
-        },
-        {
-          "count": 2,
-          "name": "Duress"
-        },
-        {
-          "count": 1,
-          "name": "Georgiou, Terran Emperor"
-        },
-        {
-          "count": 1,
-          "name": "Terminal Criticism"
-        },
-        {
-          "count": 1,
-          "name": "Bitter Triumph"
-        },
-        {
-          "count": 2,
-          "name": "Engineered Explosives"
-        },
-        {
-          "count": 1,
-          "name": "Annul"
-        },
-        {
-          "count": 1,
-          "name": "Emeritus of Ideation"
-        },
-        {
-          "count": 1,
-          "name": "Spell Snare"
         }
       ]
     }

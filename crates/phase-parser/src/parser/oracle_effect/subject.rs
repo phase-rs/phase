@@ -2405,7 +2405,7 @@ fn try_parse_subject_restriction_clause(
         if let Some(ImperativeFamilyAst::ForceAttack {
             duration,
             required_defender,
-        }) = imperative::try_parse_attack_if_able(&predicate)
+        }) = imperative::try_parse_attack_if_able(&predicate, ctx.relative_player_scope.as_ref())
         {
             // CR 115.1: a genuine broadcast POPULATION is enumerated at
             // resolution and never targeted, so `EffectScope::All` keeps
@@ -2465,7 +2465,7 @@ fn try_parse_subject_restriction_clause(
         // unchanged. Scope All (no targeting slots); the resolver enumerates
         // the inherited members per object and pins each requirement to that
         // member's owner.
-        match imperative::try_parse_attack_if_able(&predicate) {
+        match imperative::try_parse_attack_if_able(&predicate, ctx.relative_player_scope.as_ref()) {
             Some(ImperativeFamilyAst::ForceAttack {
                 duration,
                 required_defender,
@@ -2505,7 +2505,7 @@ fn try_parse_subject_restriction_clause(
         // Classify via the existing recognizer. Only the bare GenericEffect form
         // (MustAttack) is re-bound here.
         if let Some(ImperativeFamilyAst::GainKeyword(Effect::GenericEffect { duration, .. })) =
-            imperative::try_parse_attack_if_able(&predicate)
+            imperative::try_parse_attack_if_able(&predicate, ctx.relative_player_scope.as_ref())
         {
             // `?` here makes a bare/source-granted "attacks this turn if able"
             // (empty subject, granted ability) fall through to None, preserving
