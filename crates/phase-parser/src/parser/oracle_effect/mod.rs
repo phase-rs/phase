@@ -37309,7 +37309,7 @@ fn is_repairable_library_owner(player: &TargetFilter) -> bool {
 /// `inject_subject_target` below. Caster-scoped filters (`Controller`, `You`)
 /// should not rewrite an object filter because they reference the ability
 /// controller, not an acting player target.
-fn player_filter_as_controller_ref(filter: &TargetFilter) -> Option<ControllerRef> {
+pub(super) fn player_filter_as_controller_ref(filter: &TargetFilter) -> Option<ControllerRef> {
     match filter {
         TargetFilter::ScopedPlayer => Some(ControllerRef::ScopedPlayer),
         TargetFilter::TriggeringPlayer => Some(ControllerRef::ScopedPlayer),

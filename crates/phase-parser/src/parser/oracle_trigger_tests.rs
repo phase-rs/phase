@@ -2604,24 +2604,6 @@ fn assert_owned_by_you(filter: &TargetFilter) {
     }
 }
 
-fn assert_owned_by_opponent(filter: &TargetFilter) {
-    match filter {
-        TargetFilter::Typed(typed) => assert!(
-            typed.properties.contains(&FilterProp::Owned {
-                controller: ControllerRef::Opponent,
-            }),
-            "expected Owned(Opponent) property in {typed:?}"
-        ),
-        TargetFilter::Or { filters } => {
-            assert!(!filters.is_empty(), "expected non-empty Or filter");
-            for filter in filters {
-                assert_owned_by_opponent(filter);
-            }
-        }
-        other => panic!("expected Typed or Or filter, got {other:?}"),
-    }
-}
-
 #[test]
 fn parse_post_spell_modifier_creature_type_does_not_share_reference() {
     use crate::types::ability::{FilterProp, SharedQuality, SharedQualityRelation, TargetFilter};
@@ -14372,11 +14354,32 @@ fn trigger_a_player_casts_spell_they_dont_own() {
     );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::TriggeringPlayer));
-    assert_owned_by_opponent(
-        def.valid_card
-            .as_ref()
-            .expect("spell they don't own must carry valid_card"),
-    );
+    assert!(matches!(
+        def.valid_card,
+        Some(TargetFilter::Typed(ref filter))
+            if filter.properties.contains(&FilterProp::Not {
+                prop: Box::new(FilterProp::Owned {
+                    controller: ControllerRef::TriggeringPlayer,
+                }),
+            })
+    ));
+}
+
+fn assert_not_owned_by_you(filter: &TargetFilter) {
+    match filter {
+        TargetFilter::Typed(typed) => assert!(typed.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You,
+            }),
+        })),
+        TargetFilter::Or { filters } => {
+            assert!(!filters.is_empty());
+            for filter in filters {
+                assert_not_owned_by_you(filter);
+            }
+        }
+        other => panic!("expected Typed or Or filter, got {other:?}"),
+    }
 }
 
 #[test]
@@ -14387,7 +14390,7 @@ fn trigger_you_cast_spell_you_dont_own() {
         );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
-    assert_owned_by_opponent(
+    assert_not_owned_by_you(
         def.valid_card
             .as_ref()
             .expect("spell you don't own must carry valid_card"),
@@ -14406,7 +14409,7 @@ fn trigger_you_cast_instant_or_sorcery_spell_you_dont_own() {
         .valid_card
         .as_ref()
         .expect("instant or sorcery spell you don't own must carry valid_card");
-    assert_owned_by_opponent(valid_card);
+    assert_not_owned_by_you(valid_card);
 }
 
 #[test]
@@ -38373,11 +38376,12 @@ fn agent_of_treachery_end_step_draw_is_gated_by_not_owned_count() {
         "the counted permanents are ones YOU control (CR 109.4)"
     );
     assert!(
-        tf.properties.contains(&FilterProp::Owned {
-            controller: ControllerRef::Opponent,
+        tf.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You
+            }),
         }),
-        "the counted permanents are ones you DON'T own — Owned{{Opponent}} \
-             (runtime: owner != controller); got {:?}",
+        "the counted permanents must negate Owned{{You}}; got {:?}",
         tf.properties
     );
 
