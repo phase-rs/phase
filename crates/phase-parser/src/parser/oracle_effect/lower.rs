@@ -20,7 +20,9 @@ use super::super::oracle_nom::enters_under::{
 use super::super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
-use super::super::oracle_nom::target::parse_declared_target_prefix;
+use super::super::oracle_nom::target::{
+    parse_declared_target_prefix, parse_return_to_hand_destination,
+};
 use super::super::oracle_quantity::{
     parse_cda_quantity, parse_cda_quantity_with_context, parse_event_context_quantity,
     parse_event_context_quantity_with_context, parse_for_each_clause, parse_for_each_clause_expr,
@@ -38,7 +40,7 @@ use super::super::oracle_util::{
 };
 use super::gap_diagnosis::clause_gap_unimplemented;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{ParseContext, PlayerAntecedents};
+use crate::parser::oracle_ir::context::{HeadWindowProbe, ParseContext, PlayerAntecedents};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::{
     AcceptingPlayerBinding, ClauseIr, EffectChainIr, RepeatCount,
@@ -54,9 +56,9 @@ use crate::types::ability::{
     LingeringCastBudget, MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope,
     PermissionGrantee, PlayerFilter, PlayerRelation, PreventionAmount, PreventionScope,
     PropertyAggregate, PtValue, QuantityExpr, QuantityRef, RepeatForTiming, RestrictionPlayerScope,
-    RoundingMode, SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember,
-    TypeFilter, TypedFilter,
+    RestrictionScope, RoundingMode, SpellStackToGraveyardReplacement, StaticCondition,
+    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode,
+    TokenCreationMember, TypeFilter, TypedFilter,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
@@ -3170,6 +3172,7 @@ pub(super) fn entry_rider_folds_into(prior: &Effect, cond: &AbilityCondition) ->
             cond,
             AbilityCondition::ZoneChangedThisWay {
                 destination: None | Some(Zone::Battlefield),
+                arrival_controller: None,
                 ..
             }
         )
@@ -3657,6 +3660,7 @@ impl ReflexiveGateParent {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -5496,7 +5500,27 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
     // Case 2: CreateDelayedTrigger whose inner ability references the token
     // via ParentTarget. Rewrite to LastCreated and recurse into the inner
     // effect for any nested anaphors.
-    if let Effect::CreateDelayedTrigger { effect: inner, .. } = effect {
+    if let Effect::CreateDelayedTrigger {
+        condition,
+        effect: inner,
+        ..
+    } = effect
+    {
+        // CR 701.66a + CR 603.7c: earthbend's delayed return ("When that land
+        // dies or is put into exile, return it …") already names the land
+        // that changed zones through `TriggeringSource`, the zone-change
+        // event's subject. That binding is not an anaphor for a token this
+        // chain created (Bumi's Feast Lecture: "Create a Food token. Then
+        // earthbend X"), so the post-token rebind must preserve it.
+        if matches!(
+            condition,
+            DelayedTriggerCondition::WhenDies { .. }
+                | DelayedTriggerCondition::WhenDiesOrExiled { .. }
+                | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
+                | DelayedTriggerCondition::WhenLeavesPlay { .. }
+        ) {
+            return;
+        }
         rewrite_parent_target_to_last_created(&mut inner.effect, token_is_attachable);
         // CR 603.7c + CR 608.2c (issue #4601): a PHASE-triggered token-copier
         // (Mishra, Eminent One — "At the beginning of combat on your turn,
@@ -6583,6 +6607,100 @@ pub(super) fn parse_for_each_multiplier_prefix(text: &str) -> Option<QuantityExp
     parse_for_each_clause_expr(clause_lower.trim_end_matches('.').trim())
 }
 
+pub(super) struct EachPlayerTargetFanoutAdmission {
+    body_offset: usize,
+    population: PlayerFilter,
+    spec: MultiTargetSpec,
+}
+
+impl EachPlayerTargetFanoutAdmission {
+    pub(super) fn body<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.body_offset..]
+    }
+
+    pub(super) fn lower(
+        self,
+        text: &str,
+        ctx: &mut ParseContext,
+        damage_context: super::DamageTargetContext,
+    ) -> Option<(ParsedEffectClause, MultiTargetSpec)> {
+        let (clause, scoped_ctx) =
+            parse_per_player_target_fanout_clause(text, &self.population, ctx, damage_context)?;
+        *ctx = scoped_ctx;
+        Some((
+            clause,
+            player_target_fanout_spec(self.spec.min, self.population),
+        ))
+    }
+}
+
+/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice before the
+/// player-subject peel. The executable clause is lowered after chunk preparation.
+pub(super) fn probe_each_player_target_fanout(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<EachPlayerTargetFanoutAdmission> {
+    let ((), body) = nom_on_lower(text, &text.to_lowercase(), |input| {
+        value((), tag("for each player, ")).parse(input)
+    })?;
+    // The verb-level strip also accepts counts on untargeted objects.
+    // Require the target article in the original body before peeling it.
+    let (optional_target, target_phrase) =
+        scan_fanout_target_spec(body, is_optional_single_target)?;
+    let (stripped, spec) = strip_any_number_quantifier(body);
+    let spec = spec.unwrap_or(optional_target);
+    if !is_optional_single_target(&spec) {
+        return None;
+    }
+    let mut scratch = ctx.clone();
+    scratch.relative_player_scope = Some(ControllerRef::TargetPlayer);
+    scratch.head_window = HeadWindowProbe::Armed;
+    let (_, target_remainder) =
+        parse_target_with_ctx(target_phrase, &mut scratch.clone_throwaway());
+    let clause = parse_effect_clause(&stripped, &mut scratch);
+    let population = PlayerFilter::All;
+    (is_per_player_target_fanout_clause(&clause, &population)
+        && fully_parsed_fanout_target(target_remainder, &clause))
+    .then_some(EachPlayerTargetFanoutAdmission {
+        body_offset: text.len() - body.len(),
+        population,
+        spec,
+    })
+}
+
+/// CR 115.1: A stack choice must carry every restriction in its target phrase.
+/// Any remaining text must belong to the effect, such as its destination or duration.
+fn fully_parsed_fanout_target(remainder: &str, clause: &ParsedEffectClause) -> bool {
+    let remainder = remainder.trim_start();
+    if super::imperative::terminal_punctuation_only(remainder) {
+        return true;
+    }
+    let lower = remainder.to_lowercase();
+    if let Ok((rest, duration)) = parse_duration(&lower) {
+        if clause.duration.as_ref() == Some(&duration)
+            && super::imperative::terminal_punctuation_only(rest)
+        {
+            return true;
+        }
+    }
+    matches!(clause.effect, Effect::Bounce { .. })
+        && parse_return_to_hand_destination(&lower)
+            .is_ok_and(|(rest, _)| super::imperative::terminal_punctuation_only(rest))
+}
+
+fn is_optional_single_target(spec: &MultiTargetSpec) -> bool {
+    spec.min_is_fixed_zero() && spec.max == Some(QuantityExpr::Fixed { value: 1 })
+}
+
+fn player_target_fanout_spec(min: QuantityExpr, population: PlayerFilter) -> MultiTargetSpec {
+    MultiTargetSpec::bounded_expr(
+        min,
+        QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount { filter: population },
+        },
+    )
+}
+
 pub(super) fn parse_for_each_opponent_target_fanout_clause(
     text: &str,
     repeat_for: Option<&QuantityExpr>,
@@ -6600,32 +6718,43 @@ pub(super) fn parse_for_each_opponent_target_fanout_clause(
         return None;
     }
 
-    let mut scoped_ctx = ctx.clone();
-    scoped_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
-    let clause = parse_effect_clause(text, &mut scoped_ctx);
-    if !is_per_opponent_target_fanout_clause(&clause) {
-        return None;
-    }
+    let population = PlayerFilter::Opponent;
+    let (clause, scoped_ctx) = parse_per_player_target_fanout_clause(
+        text,
+        &population,
+        ctx,
+        super::DamageTargetContext::InheritedTargets,
+    )?;
 
+    let min = stripped_multi_target
+        .map(|spec| spec.min.clone())
+        .unwrap_or_else(|| QuantityExpr::Fixed {
+            value: per_opponent_target_fanout_min(text) as i32,
+        });
     Some((
         clause,
-        MultiTargetSpec::bounded_expr(
-            stripped_multi_target
-                .map(|spec| spec.min.clone())
-                .unwrap_or_else(|| QuantityExpr::Fixed {
-                    value: per_opponent_target_fanout_min(text) as i32,
-                }),
-            QuantityExpr::Ref {
-                qty: QuantityRef::PlayerCount {
-                    filter: PlayerFilter::Opponent,
-                },
-            },
-        ),
+        player_target_fanout_spec(min, population),
         scoped_ctx,
     ))
 }
 
-fn is_per_opponent_target_fanout_clause(clause: &ParsedEffectClause) -> bool {
+fn parse_per_player_target_fanout_clause(
+    text: &str,
+    population: &PlayerFilter,
+    ctx: &ParseContext,
+    damage_context: super::DamageTargetContext,
+) -> Option<(ParsedEffectClause, ParseContext)> {
+    let mut scoped_ctx = ctx.clone();
+    scoped_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
+    let clause =
+        super::parse_effect_clause_with_damage_context(text, &mut scoped_ctx, damage_context);
+    is_per_player_target_fanout_clause(&clause, population).then_some((clause, scoped_ctx))
+}
+
+fn is_per_player_target_fanout_clause(
+    clause: &ParsedEffectClause,
+    population: &PlayerFilter,
+) -> bool {
     if matches!(
         clause.effect,
         Effect::Choose { .. } | Effect::ChooseCard { .. } | Effect::TargetOnly { .. }
@@ -6635,7 +6764,8 @@ fn is_per_opponent_target_fanout_clause(clause: &ParsedEffectClause) -> bool {
     clause.effect.target_filter().is_some_and(|filter| {
         target_filter_controller_ref(filter) == Some(ControllerRef::TargetPlayer)
             && (target_filter_is_single_object_target(filter)
-                || target_filter_is_explicit_target_player_graveyard_card(filter))
+                || (*population == PlayerFilter::Opponent
+                    && target_filter_is_explicit_target_player_graveyard_card(filter)))
     })
 }
 
@@ -6707,23 +6837,22 @@ pub(crate) fn target_filter_is_single_object_target(filter: &TargetFilter) -> bo
 /// "we don't recognize any number of" — is what keeps resource-count phrases
 /// from becoming optional target slots.
 fn per_opponent_target_fanout_min(text: &str) -> usize {
-    let lower = text.to_ascii_lowercase();
-    let found_optional_target_slot =
-        nom_primitives::scan_at_word_boundaries(lower.as_str(), |input| {
-            match strip_optional_target_prefix(input) {
-                (rest, Some(spec)) if spec.min_is_fixed_zero() => Ok((rest, ())),
-                _ => Err(nom::Err::Error(OracleError::new(
-                    input,
-                    nom::error::ErrorKind::Fail,
-                ))),
-            }
-        })
-        .is_some();
-    if found_optional_target_slot {
-        0
-    } else {
-        1
-    }
+    usize::from(scan_fanout_target_spec(text, MultiTargetSpec::min_is_fixed_zero).is_none())
+}
+
+fn scan_fanout_target_spec(
+    text: &str,
+    accepts: impl Fn(&MultiTargetSpec) -> bool,
+) -> Option<(MultiTargetSpec, &str)> {
+    nom_primitives::scan_at_word_boundaries(text, |input| {
+        match strip_optional_target_prefix(input) {
+            (rest, Some(spec)) if accepts(&spec) => Ok((rest, (spec, rest))),
+            _ => Err(nom::Err::Error(OracleError::new(
+                input,
+                nom::error::ErrorKind::Fail,
+            ))),
+        }
+    })
 }
 
 /// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
@@ -8086,6 +8215,7 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::TrackedSetPossessor { .. } => return None,
     };
     let (remainder, action) =
@@ -9485,7 +9615,8 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 /// target" is accepted as visible text; no corpus card has one.
 ///
 /// Capacity exclusions: `Counter`, `Attach`, `CopySpell`, `BecomeCopy`,
-/// `MoveCounters` and `Transform` decline. These effects
+/// `MoveCounters` and `Transform` decline. `MoveCounters` gets its recipient
+/// quantifier from the counter AST (bullet below). The other effects
 /// have no safe representation for a declined optional target yet (the resolver
 /// errors, acts on the wrong object, or a later stage drops the spec), so keep
 /// base behavior until the effect grows the capability.
@@ -9501,10 +9632,11 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   of the stack instead (Display of Power).
 /// - `BecomeCopy` errors `MissingParam` on a declined copy source (Fleeting
 ///   Reflection).
-/// - `MoveCounters` reads only `ability.optional_targeting` in its engine arms,
-///   so the stamped spec would be dropped and a declined target still demanded
-///   (Heroic Sacrifice; Donatello, Mutant Mechanic; Graft Surgeon; Host of the
-///   Hereafter and the other stamped carriers).
+/// - `MoveCounters` gets its recipient quantifier from
+///   `counter_recipient_quantifier`, which `try_parse_move_counters` applies and
+///   the counter AST carries onto the clause (Heroic Sacrifice). The engine's
+///   `MoveCounters` target-slot arms read `targeting_is_optional()`. The generic
+///   detector leaves that quantifier to the counter AST.
 /// - `Transform` cannot tell a declined DECLARED target from its printed
 ///   no-target self-transform: `transform_effect::resolve` maps an empty subject
 ///   list to `ability.source_id` (`[] => source_id`), so "Transform up to one
@@ -9514,8 +9646,7 @@ pub(crate) fn extract_bounded_target_multi_target(text: &str) -> Option<MultiTar
 ///   declared optional target instead of falling through to `source_id`, then
 ///   lift the exclusion.
 ///
-/// Follow-ups (the reason each exclusion is temporary): the engine's
-/// `MoveCounters` arms must move to `targeting_is_optional()`; `become_copy.rs`
+/// Follow-ups (the reason each capacity exclusion is temporary): `become_copy.rs`
 /// already honours `multi_target` in its slot path, but its resolver needs an
 /// explicit empty-source no-op instead of `MissingParam` (`become_copy.rs:64-74`);
 /// `copy_spell.rs` needs an explicit zero-target decline; and the
@@ -12952,6 +13083,122 @@ fn recurse_fold_deal_damage_then_prevent(def: &mut AbilityDefinition) {
     if let Some(sub) = def.sub_ability.as_mut() {
         fold_deal_damage_then_prevent_into_computed_amount(sub);
     }
+}
+
+/// CR 608.2c + CR 615.12: Order a source-scoped "The damage can't be prevented."
+/// rider (Combust, Pinpoint Avalanche, Flames of the Blood Hand)
+/// ahead of the damage it modifies.
+///
+/// The rider is later text that modifies the earlier instruction (CR 608.2c), so
+/// the damage it names is unpreventable when it is dealt. Lowered in printed
+/// order, the restriction would be installed only after the damage event had
+/// already passed through the prevention shields — an active shield would absorb
+/// the damage the card says can't be prevented. The parser scopes the rider to
+/// the resolving source (`RestrictionScope::SpecificSource`, bound at resolution),
+/// so placing it first disables prevention only for that source's damage and
+/// leaves existing shields intact for every other source (CR 615.12).
+///
+/// The rider moves in front of the whole run of ability-sourced damage
+/// instructions that immediately precede it ("deals 3 damage to target creature
+/// and 3 damage to you. The damage …" names both), keeping each node's own
+/// fields; only the two links at the splice exchange places, so the rider takes
+/// the run head's place in the chain. A rider with no preceding ability-sourced
+/// damage, or one carrying its own condition, is left where it is. Walks the
+/// `sub_ability` spine only, like `fold_deal_damage_then_prevent_into_computed_amount`.
+pub(super) fn order_source_damage_prevention_disabled_before_its_damage(
+    def: &mut AbilityDefinition,
+) {
+    // Each pass moves one rider strictly earlier and leaves it preceded by no
+    // damage node, so the scan terminates after at most one pass per rider.
+    while let Some((run_start, rider_index)) = misordered_damage_prevention_rider(def) {
+        let rider_parent = nth_sub_ability_mut(def, rider_index - 1);
+        let mut rider = rider_parent
+            .sub_ability
+            .take()
+            .expect("the scan located the rider at this index");
+        rider_parent.sub_ability = rider.sub_ability.take();
+
+        if run_start == 0 {
+            std::mem::swap(&mut rider.sub_link, &mut def.sub_link);
+            std::mem::swap(def, &mut *rider);
+            def.sub_ability = Some(rider);
+        } else {
+            let run_parent = nth_sub_ability_mut(def, run_start - 1);
+            let mut run_head = run_parent
+                .sub_ability
+                .take()
+                .expect("the scan located the damage run at this index");
+            std::mem::swap(&mut rider.sub_link, &mut run_head.sub_link);
+            rider.sub_ability = Some(run_head);
+            run_parent.sub_ability = Some(rider);
+        }
+    }
+}
+
+/// The first `(run_start, rider_index)` on the `sub_ability` spine where a
+/// source-scoped damage-prevention-disabled rider directly follows a run of
+/// ability-sourced damage instructions beginning at `run_start`.
+fn misordered_damage_prevention_rider(def: &AbilityDefinition) -> Option<(usize, usize)> {
+    let mut run_start = None;
+    let mut node = Some(def);
+    let mut index = 0;
+    while let Some(current) = node {
+        if let Some(start) = run_start {
+            if is_source_damage_prevention_disabled_rider(current) {
+                return Some((start, index));
+            }
+        }
+        run_start = if deals_damage_from_ability_source(&current.effect) {
+            run_start.or(Some(index))
+        } else {
+            None
+        };
+        node = current.sub_ability.as_deref();
+        index += 1;
+    }
+    None
+}
+
+/// CR 615.12: the unconditional, sentence-linked restriction the anaphoric
+/// "The damage can't be prevented." lowers to.
+fn is_source_damage_prevention_disabled_rider(def: &AbilityDefinition) -> bool {
+    def.sub_link == SubAbilityLink::SequentialSibling
+        && def.condition.is_none()
+        && matches!(
+            def.effect.as_ref(),
+            Effect::AddRestriction {
+                restriction: GameRestriction::DamagePreventionDisabled {
+                    scope: Some(RestrictionScope::SpecificSource(_)),
+                    ..
+                },
+            }
+        )
+}
+
+/// CR 120.2b: a damage instruction whose source is the resolving ability's own
+/// source (no `damage_source` override), so the rider's source scope covers it.
+fn deals_damage_from_ability_source(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::DealDamage {
+            damage_source: None,
+            ..
+        } | Effect::DamageAll {
+            damage_source: None,
+            ..
+        } | Effect::DamageEachPlayer { .. }
+    )
+}
+
+fn nth_sub_ability_mut(def: &mut AbilityDefinition, n: usize) -> &mut AbilityDefinition {
+    let mut node = def;
+    for _ in 0..n {
+        node = node
+            .sub_ability
+            .as_deref_mut()
+            .expect("the scan walked this sub_ability spine");
+    }
+    node
 }
 
 /// CR 601.2h + CR 106.4: Recognize the "the [total ]amount of mana [<payer> ]paid
@@ -20856,5 +21103,60 @@ mod change_zone_target_choice_timing_tests {
         let zones = target.extract_zones();
         assert!(zones.contains(&Zone::Hand));
         assert!(zones.contains(&Zone::Graveyard));
+    }
+}
+
+#[cfg(test)]
+mod earthbend_after_token_tests {
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{AbilityDefinition, DelayedTriggerCondition, Effect, TargetFilter};
+    use crate::types::zones::Zone;
+
+    /// Walk the sub-ability chain for the earthbend `CreateDelayedTrigger`.
+    fn delayed_return(def: &AbilityDefinition) -> Option<(&DelayedTriggerCondition, &Effect)> {
+        let mut cur = Some(def);
+        while let Some(d) = cur {
+            if let Effect::CreateDelayedTrigger {
+                condition, effect, ..
+            } = d.effect.as_ref()
+            {
+                return Some((condition, effect.effect.as_ref()));
+            }
+            cur = d.sub_ability.as_deref();
+        }
+        None
+    }
+
+    /// CR 701.66a + CR 603.7c: the earthbend return acts on the land that died,
+    /// even when an earlier clause of the same spell created a token (Bumi's
+    /// Feast Lecture: "Create a Food token. Then earthbend X ...").
+    #[test]
+    fn earthbend_return_after_token_creation_targets_the_dying_land() {
+        let text = "Create a Food token. Then earthbend X, where X is twice the number of Foods you control. (A Food token is an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\" To earthbend X, target land you control becomes a 0/0 creature with haste that's still a land. Put X +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped.)";
+        let parsed = parse_oracle_text(
+            text,
+            "Bumi's Feast Lecture",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let spell = parsed.abilities.first().expect("spell ability");
+        let (condition, effect) = delayed_return(spell).expect("earthbend delayed return");
+        assert!(matches!(
+            condition,
+            DelayedTriggerCondition::WhenDiesOrExiled { .. }
+        ));
+        let Effect::ChangeZone {
+            origin,
+            destination,
+            target,
+            ..
+        } = effect
+        else {
+            panic!("expected ChangeZone, got {effect:?}");
+        };
+        assert_eq!(*target, TargetFilter::TriggeringSource);
+        assert_eq!(*origin, None);
+        assert_eq!(*destination, Zone::Battlefield);
     }
 }

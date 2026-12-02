@@ -1,3 +1,4 @@
+import type { GameSleeveBindings } from "../../services/gameSleeves";
 import { LanServers } from "./LanServers";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -874,7 +875,7 @@ export function HostSetup({
    *  from the single-player pool preferences, pinned seats keep their pick. The
    *  seat's `deckId` stays the user's selection (Random remains Random) so the
    *  all-AI local start can still apply its own Random draw and cEDH fail-fast. */
-  const resolveCatalogAiSeats = async (): Promise<AiSeatConfig[]> => {
+  const resolveCatalogAiSeats = async (localSleeves: GameSleeveBindings): Promise<AiSeatConfig[]> => {
     const snapshot = captureSubmissionArtPreferences();
     const ordered = [...effectiveAiSeats].sort((a, b) => a.seatIndex - b.seatIndex);
     const requestedDeckIds = ordered.map((seat) => seat.deckId ?? AI_DECK_RANDOM);
@@ -893,7 +894,9 @@ export function HostSetup({
       deckId: requestedDeckIds[i],
       deck: {
         type: "DeckList" as const,
-        data: await submitCandidateSeatDeck(picks[i], snapshot),
+        data: await submitCandidateSeatDeck(picks[i], snapshot, requestedDeckIds[i], (hashes) => {
+          localSleeves[seat.seatIndex] = hashes;
+        }),
       },
     })));
   };
@@ -920,9 +923,10 @@ export function HostSetup({
       }
       // Resolve Random locally: the server uses a different starter-deck pool.
       // The batch captures one art authority, while remembered seats stay selections.
+      const localSleeves: GameSleeveBindings = {};
       const submittedAiSeats: AiSeatConfig[] = suppliesDeck
         ? effectiveAiSeats.map((seat) => ({ ...seat, deck: suppliedAiDeckChoice().choice }))
-        : await resolveCatalogAiSeats();
+        : await resolveCatalogAiSeats(localSleeves);
       // A newer page action can supersede this still-mounted form.
       // Fence both remembered selections and delegation into a new page attempt.
       if (attempt !== preparationAttempt.current || parentAttempt !== preparationEpoch.current) return;
@@ -961,6 +965,7 @@ export function HostSetup({
           matchType: effectiveMatchType,
           loopDetection,
           aiSeats: submittedAiSeats,
+          ...(Object.keys(localSleeves).length > 0 && { localSleeves }),
           startWhenFull,
           ranked: false,
           roomName: resolvedRoomName,

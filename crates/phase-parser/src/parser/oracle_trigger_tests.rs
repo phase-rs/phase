@@ -2419,6 +2419,126 @@ fn glory_of_battle_trigger_gates_on_creature_recipient() {
     }
 }
 
+/// CR 608.2c + CR 115.1 + CR 603.2 + CR 109.4 (Gonti, Night Minister,
+/// verbatim): in a damage trigger, "its controller looks at the top card of
+/// that opponent's library and exiles it face down" names a subject that is
+/// neither the controller nor the library's owner. The subject stamps as the
+/// exile performer, then rebinds to the controller of the object that caused
+/// the trigger — `ParentTargetController` would read the trigger's bound
+/// targets first (the damaged player), so the recorded exiler (and the CR
+/// 406.3 look) is the damaging creature's controller, not Gonti's. The "they
+/// may play" tail follows the same rebind.
+#[test]
+fn gonti_damage_trigger_exile_actor_is_the_damaging_creatures_controller() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Whenever a creature deals combat damage to one of your opponents, its controller looks \
+         at the top card of that opponent's library and exiles it face down. They may play that \
+         card for as long as it remains exiled. Mana of any type can be spent to cast a spell \
+         this way.",
+        "Gonti, Night Minister",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| matches!(t.mode, TriggerMode::DamageDone))
+        .expect("DamageDone trigger");
+    let exile = trigger.execute.as_deref().expect("trigger execute");
+    match exile.effect.as_ref() {
+        Effect::ExileTop { player, actor, .. } => {
+            assert_eq!(
+                *player,
+                TargetFilter::TriggeringPlayer,
+                "the library is the damaged opponent's, got {player:?}"
+            );
+            assert_eq!(
+                *actor,
+                crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::TriggeringSourceController,
+                },
+                "the damaging creature's controller performs the exile, got {actor:?}"
+            );
+        }
+        other => panic!("expected ExileTop execute, got {other:?}"),
+    }
+    let conceal = exile
+        .sub_ability
+        .as_deref()
+        .expect("conceal chained under the exile");
+    assert!(
+        matches!(
+            conceal.effect.as_ref(),
+            Effect::HideawayConceal {
+                grantee: Some(crate::types::ability::PermissionGrantee::ObjectExiler),
+                ..
+            }
+        ),
+        "the look binds the recorded exiler, got {:?}",
+        conceal.effect
+    );
+    let grant = conceal
+        .sub_ability
+        .as_deref()
+        .expect("play grant chained under the conceal");
+    assert!(
+        matches!(
+            grant.effect.as_ref(),
+            Effect::GrantCastingPermission {
+                grantee: crate::types::ability::PermissionGrantee::TriggeringSourceController,
+                ..
+            }
+        ),
+        "the play grant names the same anaphoric subject, got {:?}",
+        grant.effect
+    );
+}
+
+/// CR 608.2c: the dealer-anaphor rebind stops at a player-chosen object
+/// target — past that boundary, "its controller" denotes the chosen object,
+/// not the triggering source, so `ParentTargetController` stays.
+///
+/// Synthetic combination (no printed card pairs a damage trigger, an object
+/// removal, and a look-and-exile tail): the target boundary mirrors Aberrant
+/// ("Whenever this creature deals combat damage to a player, destroy target
+/// artifact or enchantment that player controls") and the look-and-exile
+/// clause mirrors Night Minister ("its controller looks at the top card of
+/// that opponent's library and exiles it face down").
+#[test]
+fn dealer_anaphor_rebind_stops_at_chosen_object_target() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Whenever a creature deals combat damage to a player, destroy target artifact. Its \
+         controller looks at the top card of that player's library and exiles it face down.",
+        "Dealer Anaphor Boundary Probe",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| matches!(t.mode, TriggerMode::DamageDone))
+        .expect("DamageDone trigger");
+    let destroy = trigger.execute.as_deref().expect("trigger execute");
+    let exile = destroy
+        .sub_ability
+        .as_deref()
+        .expect("exile chained after the destroy");
+    match exile.effect.as_ref() {
+        Effect::ExileTop { actor, .. } => {
+            assert_eq!(
+                *actor,
+                crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::ParentTargetController,
+                },
+                "past a chosen object target the anaphor keeps its parent reading, got {actor:?}"
+            );
+        }
+        other => panic!("expected ExileTop execute, got {other:?}"),
+    }
+}
+
 #[test]
 fn damage_done_recipient_gates_on_blocking_creature() {
     // CR 509.1g + CR 120.3 (issue #5951): "Whenever equipped creature deals
@@ -2478,24 +2598,6 @@ fn assert_owned_by_you(filter: &TargetFilter) {
             assert!(!filters.is_empty(), "expected non-empty Or filter");
             for filter in filters {
                 assert_owned_by_you(filter);
-            }
-        }
-        other => panic!("expected Typed or Or filter, got {other:?}"),
-    }
-}
-
-fn assert_owned_by_opponent(filter: &TargetFilter) {
-    match filter {
-        TargetFilter::Typed(typed) => assert!(
-            typed.properties.contains(&FilterProp::Owned {
-                controller: ControllerRef::Opponent,
-            }),
-            "expected Owned(Opponent) property in {typed:?}"
-        ),
-        TargetFilter::Or { filters } => {
-            assert!(!filters.is_empty(), "expected non-empty Or filter");
-            for filter in filters {
-                assert_owned_by_opponent(filter);
             }
         }
         other => panic!("expected Typed or Or filter, got {other:?}"),
@@ -6858,7 +6960,8 @@ fn zurgo_and_ojutai_one_or_more_player_or_battle_trigger() {
 /// CR 406.3 + CR 701.20e + CR 400.7i: Gonti, Canny Acquisitor. "look at the
 /// top card of that player's library, then exile it face down" must rewrite
 /// the private `Dig` look step into a face-down `ExileTop` (issue #1316: the
-/// card was looked at but never left the library), and the follow-on "You may
+/// card was looked at but never left the library), keep the controller's look
+/// via a conceal on the just-published set, and the follow-on "You may
 /// play that card for as long as it remains exiled, and mana of any type can
 /// be spent" grant must bind to the exiled card via the tracked set.
 #[test]
@@ -6888,10 +6991,25 @@ fn trigger_combat_damage_look_then_exile_face_down_grants_impulse_play() {
         execute.effect
     );
 
-    let grant = execute
+    let conceal = execute
         .sub_ability
         .as_ref()
-        .expect("the impulse-play grant must chain after the exile");
+        .expect("the look conceal must chain after the exile");
+    assert!(
+        matches!(
+            &*conceal.effect,
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { id },
+                grantee: Some(crate::types::ability::PermissionGrantee::ObjectExiler),
+            } if id == &TrackedSetId(0)
+        ),
+        "conceal binds the just-published set, got: {:?}",
+        conceal.effect
+    );
+    let grant = conceal
+        .sub_ability
+        .as_ref()
+        .expect("the impulse-play grant must chain after the conceal");
     assert!(
         matches!(
             &*grant.effect,
@@ -14236,11 +14354,32 @@ fn trigger_a_player_casts_spell_they_dont_own() {
     );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::TriggeringPlayer));
-    assert_owned_by_opponent(
-        def.valid_card
-            .as_ref()
-            .expect("spell they don't own must carry valid_card"),
-    );
+    assert!(matches!(
+        def.valid_card,
+        Some(TargetFilter::Typed(ref filter))
+            if filter.properties.contains(&FilterProp::Not {
+                prop: Box::new(FilterProp::Owned {
+                    controller: ControllerRef::TriggeringPlayer,
+                }),
+            })
+    ));
+}
+
+fn assert_not_owned_by_you(filter: &TargetFilter) {
+    match filter {
+        TargetFilter::Typed(typed) => assert!(typed.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You,
+            }),
+        })),
+        TargetFilter::Or { filters } => {
+            assert!(!filters.is_empty());
+            for filter in filters {
+                assert_not_owned_by_you(filter);
+            }
+        }
+        other => panic!("expected Typed or Or filter, got {other:?}"),
+    }
 }
 
 #[test]
@@ -14251,7 +14390,7 @@ fn trigger_you_cast_spell_you_dont_own() {
         );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
-    assert_owned_by_opponent(
+    assert_not_owned_by_you(
         def.valid_card
             .as_ref()
             .expect("spell you don't own must carry valid_card"),
@@ -14270,7 +14409,7 @@ fn trigger_you_cast_instant_or_sorcery_spell_you_dont_own() {
         .valid_card
         .as_ref()
         .expect("instant or sorcery spell you don't own must carry valid_card");
-    assert_owned_by_opponent(valid_card);
+    assert_not_owned_by_you(valid_card);
 }
 
 #[test]
@@ -38237,11 +38376,12 @@ fn agent_of_treachery_end_step_draw_is_gated_by_not_owned_count() {
         "the counted permanents are ones YOU control (CR 109.4)"
     );
     assert!(
-        tf.properties.contains(&FilterProp::Owned {
-            controller: ControllerRef::Opponent,
+        tf.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You
+            }),
         }),
-        "the counted permanents are ones you DON'T own — Owned{{Opponent}} \
-             (runtime: owner != controller); got {:?}",
+        "the counted permanents must negate Owned{{You}}; got {:?}",
         tf.properties
     );
 
@@ -40221,7 +40361,7 @@ fn bare_you_attack_trigger_stays_you_attack_without_defender_scope() {
 fn cards_exiled_by_source_cmp(comparator: Comparator, value: i32) -> TriggerCondition {
     TriggerCondition::QuantityComparison {
         lhs: QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource,
+            qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
         },
         comparator,
         rhs: QuantityExpr::Fixed { value },
@@ -40380,7 +40520,7 @@ fn u9_ge_zero_never_entails() {
 fn u10_non_fixed_rhs_never_entails() {
     let condition = TriggerCondition::QuantityComparison {
         lhs: QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource,
+            qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
         },
         comparator: Comparator::GE,
         rhs: QuantityExpr::Ref {
@@ -40514,7 +40654,7 @@ fn valakut_exploration_end_step_trigger_hoists_gate_and_keeps_damage_shape() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
@@ -40617,7 +40757,7 @@ fn evercoat_ursine_combat_damage_gate_binds_and_swallow_warning_clears() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
@@ -40708,7 +40848,7 @@ fn search_the_city_no_cards_exiled_gate_attaches_to_sacrifice_clause() {
         Some(AbilityCondition::QuantityCheck {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::EQ,
             rhs: QuantityExpr::Fixed { value: 0 },
@@ -40753,7 +40893,7 @@ fn the_mysterious_sphere_sweep_binds_to_pool_and_create_stays_red() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 3 },
@@ -40859,7 +40999,7 @@ fn river_songs_diary_singular_it_keeps_parent_target_chain() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 4 },

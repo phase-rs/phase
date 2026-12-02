@@ -1122,6 +1122,7 @@ where
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -1419,6 +1420,10 @@ pub fn node_fields(node: $Node<'_>, v: &mut impl FnMut(Symbol<'_>)) {
 
 fn effect(e: &$($mut_)? Effect, v: &mut impl FnMut(Symbol<'_>)) {
     match e {
+        Effect::ArrangeLibraryTop { count, holder } => {
+            quantity(count, v);
+            filter(holder, v);
+        }
         Effect::Sacrifice { target, count, .. } => {
             filter(target, v);
             if let crate::types::ability::SacrificeSelection::Count(count) = count {

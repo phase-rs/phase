@@ -2363,7 +2363,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::DistinctSubtypes { .. }
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::PartySize { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
@@ -2494,6 +2494,7 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::Controller
         | PlayerFilter::Opponent
         | PlayerFilter::DefendingPlayer
@@ -3039,6 +3040,13 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         FilterProp::CombatRelation {
             relation: _,
             subject: CombatRelationSubject::ParentTarget | CombatRelationSubject::AnaphoricTarget,
+        } => false,
+        // CR 603.2: the unannounced event narrowing — the same shared event
+        // object for every ability in a same-event group, not per-source
+        // member storage — so no per-member divergence to order.
+        FilterProp::CombatRelation {
+            relation: _,
+            subject: CombatRelationSubject::EventParentTarget,
         } => false,
         FilterProp::Token
         | FilterProp::NonToken
@@ -3651,6 +3659,9 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::SearchOutsideGame { filter, count, .. }
         | Effect::OpenBoosterPack { filter, count, .. } => {
             legacy_target_filter(filter) || legacy_quantity_expr(count)
+        }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            legacy_quantity_expr(count) || legacy_target_filter(holder)
         }
         Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
             legacy_quantity_expr(count) || legacy_quantity_expr(keep_on_top)
@@ -5423,6 +5434,12 @@ fn rw_effect(
         Effect::Surveil { count, target: _ } => {
             let mut p = ext_write(StateKind::HandLibrary);
             p.merge(rw_quantity_expr(count));
+            (p, None)
+        }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            let mut p = ext_write(StateKind::HandLibrary);
+            p.merge(rw_quantity_expr(count));
+            p.merge(rw_target_filter(holder));
             (p, None)
         }
         Effect::ArrangePlanarDeckTop { count, keep_on_top } => {
@@ -7342,12 +7359,23 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         //     for any non-legacy-12 ref (ability_rw.rs `ability_rw_profile`),
         //     collapsing that mirror to a fail-open read-live path. So fail-closed
         //     member-bound is the correct, not merely safe, verdict.
+        // §L1 + CR 406.6 + CR 607.2a + CR 205 + CR 400.1: the linked-exile
+        // count reads the per-source pile (member-bound, like its siblings
+        // below) AND the live types of the exiled cards — a zone-and-census
+        // membership read over the exile zone, mirroring the ZoneCardCount
+        // arm. Empty card_types (unfiltered count) ⇒ Any census.
+        QuantityRef::CardsExiledBySource { card_types } => {
+            let mut p = reads_board_of(StateKind::SetMembership);
+            p.reads_membership_census = census_of_zone_card_types(card_types);
+            p.reads_membership_zones = ZoneSpan::one(Zone::Exile);
+            p.bind_per_member();
+            p
+        }
         // CR 603.10a (PR-6.75 c5): per-source tracked/exiled/chosen storage and
         // per-instance cast-context memory (X paid, kicker/convoke/vote/additional-
         // cost counts) are bound per member instance — each trigger stack object
         // carries its own stored value ⇒ refuse batch-T1 (fail-closed).
-        QuantityRef::CardsExiledBySource
-        | QuantityRef::ExiledCardPower { .. }
+        QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ChosenNumber
@@ -7620,15 +7648,22 @@ fn rw_ability_condition(x: &AbilityCondition) -> RwProfile {
         AbilityCondition::ScopedPlayerMatches { filter } => rw_player_filter(filter),
         AbilityCondition::TriggeringSpellTargetsFilter { filter: _ }
         | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
-        // `destination` reads the moved object's CURRENT zone — the same
-        // event-live read bucket as the ledger lookup itself.
-        | AbilityCondition::ZoneChangedThisWay {
-            filter: _,
-            destination: _,
-        }
         // CR 615.5: reads the prevented event's live damage-source object.
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter: _ }
         | AbilityCondition::CostPaidObjectMatchesFilter { filter: _ } => reads_event_live(),
+        AbilityCondition::ZoneChangedThisWay {
+            filter: _,
+            destination: _,
+            arrival_controller,
+        } => {
+            // The legacy case reads the moved object's current zone. An
+            // entry-controller condition adds its controller reference.
+            let mut profile = reads_event_live();
+            if let Some(controller) = arrival_controller {
+                profile.merge(rw_controller_ref(controller));
+            }
+            profile
+        }
         AbilityCondition::EventOutcomeWon => reads_event_live(),
         // CR 705.2: reads resolution-local `state.resolution_coin_flip` — a live
         // in-resolution signal, same read-bucket as `EventOutcomeWon`.
@@ -8307,6 +8342,7 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         // CR 115.1: a declared-target read, the same read as
         // `ControllerRef::TargetPlayer` (no sibling-mutable state).
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => RwProfile::empty(),
         // CR 603.2: the event attackers are read from the trigger event, like
         // `OpponentOtherThanTriggering`.
@@ -9515,7 +9551,9 @@ mod tests {
     fn b7_quantity_member_bound_split() {
         for r in [
             QuantityRef::TrackedSetSize,
-            QuantityRef::CardsExiledBySource,
+            QuantityRef::CardsExiledBySource {
+                card_types: Vec::new(),
+            },
             QuantityRef::CostXPaid,
             QuantityRef::ChosenNumber,
             QuantityRef::ConvokedCreatureCount,
@@ -9539,6 +9577,44 @@ mod tests {
                 "quantity member-unbound expected for {r:?}"
             );
         }
+        // §L1: `CardsExiledBySource { card_types }` profiles the typed exile
+        // read (census from the type list, zone pinned to exile) alongside the
+        // per-source binding — mirroring the ZoneCardCount arm. Unfiltered
+        // (empty types) keeps the Any census with the binding retained.
+        // REVERT-FAIL: the old grouped arm records only the per-member binding,
+        // so both census assertions read None.
+        let typed = rw_quantity_ref(&QuantityRef::CardsExiledBySource {
+            card_types: vec![TypeFilter::Creature],
+        });
+        assert!(
+            typed.reads_member_bound(),
+            "the per-source pile binding must be retained"
+        );
+        assert_eq!(
+            typed.reads_membership_census,
+            Census::Tags(["creature".to_string()].into_iter().collect()),
+            "creature narrowing must profile a creature census, got {:?}",
+            typed.reads_membership_census
+        );
+        assert_eq!(
+            typed.reads_membership_zones,
+            ZoneSpan::one(Zone::Exile),
+            "the linked pile lives in exile, got {:?}",
+            typed.reads_membership_zones
+        );
+        let unfiltered = rw_quantity_ref(&QuantityRef::CardsExiledBySource {
+            card_types: Vec::new(),
+        });
+        assert!(
+            unfiltered.reads_member_bound(),
+            "the unfiltered count keeps the per-source binding"
+        );
+        assert_eq!(
+            unfiltered.reads_membership_census,
+            Census::Any,
+            "empty card_types must stay census-Any, got {:?}",
+            unfiltered.reads_membership_census
+        );
     }
 
     /// B-7 — `Choose{persist:true}` stores per-source `chosen_attributes` (member-

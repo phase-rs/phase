@@ -2683,7 +2683,7 @@ fn apply_submit_deck(
     main_deck: Vec<String>,
     commanders: Vec<String>,
     companion: Option<String>,
-    printings: Vec<DeckPrinting>,
+    mut printings: Vec<DeckPrinting>,
 ) -> Result<Vec<DraftDelta>, DraftError> {
     if !session.deck_submission_open() {
         return Err(DraftError::InvalidTransition {
@@ -2744,6 +2744,11 @@ fn apply_submit_deck(
         DraftSeat::Human { player_id, .. } => *player_id,
         DraftSeat::Bot { .. } => PlayerId(seat),
     };
+
+    // Fresh draft submissions carry owner art only.
+    for row in &mut printings {
+        row.printing.finish = None;
+    }
 
     session.submitted_decks.insert(
         player_id,
@@ -2820,6 +2825,42 @@ mod tests {
     // UNION (`draft_set_concessions_for`); these rows assert the union against
     // its parts, so they need the per-set answer too.
     use engine::game::deck_validation::draft_set_concessions;
+
+    #[test]
+    fn submit_deck_keeps_printing_art_and_strips_finish() {
+        use engine::types::card_printing::{CardPrinting, DeckSection};
+
+        let (mut session, _) = test_session(2);
+        session.status = DraftStatus::Deckbuilding;
+        let art = CardPrinting::owner("m21", "260");
+        let mut printing = art.clone();
+        printing.finish = Some(serde_json::json!("etched"));
+
+        let deltas = apply(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: vec!["Plains".into(); 40],
+                commanders: Vec::new(),
+                companion: None,
+                printings: vec![DeckPrinting {
+                    section: DeckSection::MainDeck,
+                    name: "Plains".into(),
+                    count: 2,
+                    printing,
+                }],
+            },
+            None,
+        )
+        .unwrap();
+
+        assert!(deltas.contains(&DraftDelta::DeckSubmitted { seat: 0 }));
+        let rows = &session.submitted_decks[&PlayerId(0)].printings;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].printing.set_code, art.set_code);
+        assert_eq!(rows[0].printing.collector_number, art.collector_number);
+        assert_eq!(rows[0].printing.finish, None);
+    }
 
     #[test]
     fn submitted_printings_replace_atomically_and_clear_on_empty_resubmission() {

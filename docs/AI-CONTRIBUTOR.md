@@ -55,6 +55,10 @@ Do not guess upward. Report the name your harness reports; the hedged form above
 
 ### 0.1.2. Pre-PR gates
 
+The existing-work paths in §4.1 take precedence over this section's
+before-writing chronology and §4's new-pipeline requirement. They require
+truthful records and current-head evidence, preserving the approval gates.
+
 Both gates run on your diff before you push and open a PR — review data shows combinator violations and unanchored patterns come from every model class, Frontier included. Failure on either → stop, do not open the PR, trigger §0.1.3 honesty clause.
 
 **Gate A — Combinator-purity script.** Run from the repo root after the final read-only review in §5:
@@ -232,11 +236,14 @@ gh pr list --repo phase-rs/phase --state open --search "<Card Name>" --json numb
 gh pr list --repo phase-rs/phase --state open --search "<keyword-or-mechanic>" --json number,title
 ```
 
-If an open PR already implements the card or the core mechanic, **stop and report it to the human** rather than opening a duplicate — offer to review or extend the existing PR instead.
+If an open PR already implements the card or the core mechanic, **stop and report it to the human** rather than opening a competing duplicate — offer to review or extend the existing PR instead. A deliberate own-fork succession follows §4.1. Link and supersede the original PR so only one proceeds. It does not require the original author to return.
 
 ---
 
 ## 4. Implement with `$engine-implementer`
+
+For existing work, §4.1 takes precedence over this section's new-branch and
+pipeline chronology, including the all-tier paragraph below.
 
 Base your branch on the **current upstream `main`**, not your fork's (possibly stale) `main`. A branch cut from a stale base shows spurious diffs against `origin/main`, risks textual merge-queue conflicts, and can revert other contributors' landed work. Fetch upstream first, then create the branch (with a collision guard so re-runs on the same fork don't fail):
 
@@ -265,11 +272,76 @@ Then invoke the `$engine-implementer` skill with this prompt, substituting `<NAM
 
 **All tiers:** Gate B and its anchors must exist before implementation. After `$engine-implementer` completes its PR preparation handoff, run the final read-only review in §5 against the resulting committed head and complete diff from the fetched upstream commit, then run Gate A. This is one post-commit loop: if the review finds anything other than items §5 lets you list under `## Validation Failures`, or any later change creates a commit, address it and rerun both the final review and Gate A against the new head. If either gate fails, do NOT continue to §7 — return to fix the violations, or stop per §0.1.3 if they cannot be fixed.
 
+### 4.1. Continuing existing work
+
+Choose exactly one `Method:` line under `## Implementation method (required)`.
+Keep `/engine-implementer` for work actually implemented through that pipeline,
+or `not-applicable — <specific non-engine reason>` for work outside its scope.
+The following alternatives record existing work honestly:
+
+```text
+Method: contributor-takeover upstream=https://github.com/<owner>/<repo>/pull/<N> inherited=<40-lowercase-hex-sha>
+Method: retrospective-wip grant=https://github.com/<owner>/<repo>/pull/<N>#issuecomment-<id>
+```
+
+**Own-fork takeover.** Fetch the original upstream PR head and branch from it
+on your own fork, preserving the original commits and author attribution. In a
+clone whose `origin` is your fork and `upstream` is `phase-rs/phase`:
+
+```bash
+pr=123                                  # replace with the original PR number
+git fetch upstream "pull/$pr/head"
+git rev-parse FETCH_HEAD                 # retain this full SHA as inherited=
+git switch -c "codex/takeover-$pr" FETCH_HEAD
+git fetch upstream main
+git merge upstream/main                 # resolve conflicts, preserving inherited commits
+# Make and commit the focused continuation, then complete review and verification.
+git push -u origin HEAD
+```
+
+Use a fresh branch name if that name already exists. Open the replacement PR
+from your fork. Link the original PR, credit its author, explain that this PR
+supersedes it, and state what you changed and which findings remain. Link the
+replacement from the original PR so maintainers can close the duplicate. The
+`inherited=` value is the fetched original head, not your later integrated head.
+A reviewer must verify the upstream link, attribution, and inherited commit.
+The original author need not return to complete the work.
+
+**Retrospective WIP.** A maintainer can explicitly allow already-written work
+to proceed to review without a new pipeline run solely to recreate chronology.
+Link the actual maintainer decision in `grant=`. The comment can be on a PR or
+issue (`issues/<N>#issuecomment-<id>`) and one decision may cover several PRs.
+State what was already written, what evidence exists, and what remains to do.
+A reviewer must verify that the decision is genuinely from a maintainer and
+explicitly covers this PR and work before approval. Do not invent a grant or
+claim that a post-hoc review was a pre-implementation pipeline run.
+
+**Evidence for both paths.** Reuse relevant historical plans, anchors,
+verification, and resolved findings. Do not require historical transcripts or
+redo completed work solely for chronology. For Gate B on already-written work,
+identify at least two genuine analogous `file:line` anchors, compare the code
+to them, and label the anchoring as post-hoc when it is. Disclose any missing
+plan, review, or verification evidence and obtain the remaining evidence.
+Ordinary new engine work or new architecture still uses `$engine-implementer`.
+Integrate current upstream and clear conflicts and substantive blockers. Run an
+independent final `$review-engine-impl` against the complete combined diff from
+the fetched integration base to the current committed head, then Gate A at that
+same head, plus the required checks for the changed surfaces. Rerun current-head
+gates after any later commit. An unresolved finding carries no clean-review
+claim and prevents approval until fixed, as in §5.
+
+The artifact parser validates these records' syntax only. It does not establish
+provenance, grant authenticity, or approval. Once verified, these exceptions
+resolve workflow-chronology holds. The existing `pr:approved-for-review` label
+can wake the review sweep. It grants review eligibility, not approval or a waiver
+of unrelated gates. No access to the original author's fork or maintainer-edit
+permission is required.
+
 ---
 
 ## 5. Validate the review actually happened and was addressed
 
-> This is the most important step. `$engine-implementer` must actually run `$review-engine-impl` against the committed candidate and handle findings under Step 6 and the decline path before accepting it. The outside caller (you, the LLM reading this) must verify.
+> This is the most important step. For pipeline work, verify that `$engine-implementer` actually ran `$review-engine-impl` against the committed candidate and handled findings under Step 6 and the decline path. For either §4.1 route, obtain the independent final review against the full combined current-head diff; historical pipeline transcripts are not required.
 
 **A final read-only `$review-engine-impl` pass is mandatory against the committed head before Gate A and before the PR opens.** Address findings with code, amend or add the final commit, and rerun until the reviewer reports clean. If the skill's decline path leaves only findings it lets a PR list as unresolved, list each under `## Validation Failures` with its evidence and claim no clean review for it: under `## Final review-impl` write `Final review-impl UNRESOLVED head=<40-hex-sha>`, naming the PR's current head, instead of the PASS line, and leave the Verification box `Final review-impl below is clean for the current committed head.` unchecked. Then run Gate A against that same committed head. For a clean review, record the exact line `Final review-impl PASS head=<40-hex-sha>` under `## Final review-impl`; that SHA must equal the PR's current head. Acknowledgement without a diff, a dirty-tree review, or a later push does not satisfy the gate. Any later commit invalidates both records and requires rerunning the final review followed by Gate A.
 
@@ -284,7 +356,7 @@ A deferral inside the PR's own claimed scope (a case, sibling or outcome the PR 
 
 3. **Clean-review cross-check (fresh context).** If the report claims zero findings, run an independent pass when your environment supports it; otherwise note the limitation in the PR body. Hand the reviewer ONLY the complete PR diff (`git diff <fetched-target-commit> HEAD`, using the upstream commit retained by the PR preparation handoff), `CLAUDE.md`, and the relevant skills under `.claude/skills/`. Do not use `HEAD~`: after a merge or follow-up fix it does not represent the complete submitted change. No prior conversation. The reviewer must explicitly check: (a) **correct seam / location** — is the change at the layer/module/function the design says owns this responsibility, or a symptom-patch at the wrong seam that merely makes a test pass? A wrong-location fix is debt even when green; flag it as disqualifying and name the correct seam; (b) **most idiomatic change at the seam** — given the right location, is this the implementation a principal engineer steeped in this repo would write (established building-block reuse over re-implementation, combinator composition over string dispatch, enum parameterization over a new bool/sibling)? A correct-but-unidiomatic change is a finding, not a nit; (c) **nom-mandate compliance** — flag any `match` over a stringified parser-text variable with string-literal arms, any chained `if let Ok(..) = tag(..)` blocks, and any string-method dispatch (`.contains("…")`, `.find("…")`, `.rfind("…")`, `.split(`, `.split_once`, `.splitn`, etc. — the gate checks overlapping string-method patterns; `.rsplit(` and non-string-literal arguments to `.find`/`.rfind`/`.split` need supplementary inspection using the structural-use exemptions in `oracle-parser`); (d) **CR-citation completeness** — for each cited rule, did the implementation also cite the *authorizing* rule, not just the *layering* rule? (e) **pattern coverage** — does this work for ≥10 cards or just one? (f) **logic placement** — engine vs frontend per `CLAUDE.md`; (g) **building-block reuse** — did the implementation duplicate logic an existing helper already handles? Re-implementing what `oracle_util.rs`, `oracle_quantity.rs`, `game/filter.rs`, `game/zones.rs`, etc. already provide is a defect even if the new code works; (h) **bool-flag avoidance** — any new `bool` field/parameter where a typed enum (`ControllerRef`, `Comparator`, `Option<T>`, etc.) would express the design space better is a defect; (i) **test discrimination** — does at least one test drive the real pipeline (`apply()` / scenario runner / cast harness) and FAIL if the fix were reverted? A test that only asserts parsed AST shape — an `assert_eq!` on a parsed `Effect` / `StaticMode` / `AbilityDefinition` without resolving it — is a shape test, not a regression test, and is the single most common gap on keyword and parser PRs; name it as a defect and require a discriminating runtime test before the PR opens. Negative assertions (`!detector(...)`, "does not parse to X") are vacuous unless the same test carries a positive reach-guard proving the input got past upstream short-circuits (e.g. `check_swallowed_clauses` early-returns on `Effect::Unimplemented`) — flag any bare negative as a defect; If the cross-check produces findings, feed them back into `$engine-implementer` and loop.
 
-**If any check fails:** rerun `$engine-implementer` or continue the same skill workflow with explicit instructions to execute `$review-engine-impl` and address every finding with code changes. Do **not** proceed to Step 6 until validation passes. Retry at most 2 times; on a third failure, stop with status `partial` and do not open a PR. Items the decline path lets you list under `## Validation Failures` are not failures of these checks.
+**If any check fails:** rerun `$engine-implementer` or continue the same skill workflow with explicit instructions to execute `$review-engine-impl` and address every finding with code changes. For §4.1 work, correct the findings and rerun the independent final review; use the pipeline when the fix needs new architecture or ordinary new engine implementation, not solely to reconstruct history. Do **not** proceed to Step 6 until validation passes. Retry at most 2 times; on a third failure, stop with status `partial` and do not open a PR. Items the decline path lets you list under `## Validation Failures` are not failures of these checks.
 
 ---
 
@@ -338,7 +410,7 @@ If unrelated files appear, remove them. If any intended change remains uncommitt
 Claude Code: invoke the `commit-push-pr` skill. Codex / other: run the equivalent shell sequence:
 
 ```bash
-# $engine-implementer already committed the implementation. Confirm §5's final
+# The pipeline or §4.1 continuation already committed the implementation. Confirm §5's final
 # review and Gate A both name this exact HEAD; do not create another commit here.
 git rev-parse HEAD
 git push -u origin HEAD
@@ -369,6 +441,11 @@ Adds engine support for **<Card Name>**.
 ## Implementation method (required)
 Method: /engine-implementer
 <!-- Or: Method: not-applicable — <specific non-engine reason> -->
+<!-- Or: Method: contributor-takeover upstream=https://github.com/<owner>/<repo>/pull/<N> inherited=<40-lowercase-hex-sha> -->
+<!-- Or: Method: retrospective-wip grant=https://github.com/<owner>/<repo>/pull/<N>#issuecomment-<id> -->
+<!-- Choose exactly one truthful Method line. §4.1 takes precedence over pipeline
+chronology and explains takeover attribution or maintainer grants (which may
+cover several PRs), post-hoc anchors and remaining current-head evidence. -->
 
 ## Track
 <Developer | Non-developer>

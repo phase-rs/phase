@@ -5233,6 +5233,9 @@ pub enum PlayFromExileProvenance {
     /// Land/look companion of an alternative-cost grant — never elected as a
     /// cast authority.
     LandLookCompanion,
+    /// CR 601.3 + CR 715.3a: Standing permission to cast the Adventure face
+    /// of this specific card from the grantee's graveyard.
+    GraveyardAdventure,
 }
 
 impl PlayFromExileProvenance {
@@ -5689,8 +5692,8 @@ pub enum CastingPermission {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalidation: Option<PlayPermissionInvalidation>,
         /// CR 305.1 + CR 406.3b + CR 118.9a: what kind of grant this is — a
-        /// self-standing impulse-class permission or the land-play/look
-        /// companion of an alternative-cost grant. See
+        /// self-standing impulse-class permission, a land-play/look companion
+        /// for an alternative-cost grant, or an Adventure-only graveyard grant. See
         /// [`PlayFromExileProvenance`]. The default (`Impulse`, and the value
         /// every pre-existing serialized grant deserializes to) is full cast
         /// authority; the companion is skipped by cast elections and lends
@@ -5857,10 +5860,10 @@ impl CastingPermission {
         }
     }
 
-    /// CR 514.2: mutable access to the same lifetime, for the untap-step
-    /// *arming* of `UntilEndOfNextTurnOf` (converted to `UntilEndOfTurn` so the
-    /// cleanup pass ends it at the end of that turn). Same variant knowledge as
-    /// [`Self::lifetime`], same wildcard-free match.
+    /// CR 514.2 + CR 614.10a: mutable access to the same lifetime. When the
+    /// grantee's next turn begins, the arming pass converts
+    /// `UntilEndOfNextTurnOf` to `UntilEndOfTurn` so cleanup ends it on that
+    /// turn. Same variant knowledge as [`Self::lifetime`], same wildcard-free match.
     ///
     /// The player it returns is the GRANTEE (`granted_to`), which is
     /// deliberately NOT [`PermissionLifetime::keyed_player`]: arming and expiry
@@ -5876,8 +5879,8 @@ impl CastingPermission {
     ///   cards they exiled this way." That is `exiled_by_ability_controller`
     ///   before `granted_to`, and it is what `lifetime()` returns.
     ///
-    /// Collapsing the two lets a Suspend Aggression grant arm on the activator's
-    /// untap step instead of the owner's, which extends it by a full turn cycle.
+    /// A Suspend Aggression grant must arm when the owner's next turn begins.
+    /// Using the activator's turn would give it the wrong cleanup deadline.
     pub fn lifetime_mut(&mut self) -> (Option<&mut Duration>, Option<PlayerId>) {
         match self {
             Self::PlayFromExile {
@@ -6574,11 +6577,17 @@ impl TurnGate {
 /// it is a small dedicated enum rather than an overload of `DelayedTriggerLifetime`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WheneverEventExpiry {
-    /// DEFAULT — "this turn" / "this combat" / "until end of turn": the trigger
-    /// ends at the creating turn's cleanup step (CR 514.2). Every pre-existing
+    /// DEFAULT — "this turn" / "until end of turn": the trigger ends at the
+    /// creating turn's cleanup step (CR 514.2). Every pre-existing
     /// `WheneverEvent` card (Hunter's Insight, etc.) is this variant.
     #[default]
     EndOfTurn,
+    /// CR 603.7b + CR 511.2: "this combat" — the trigger fires during the
+    /// combat it was created in and ends at that combat's end-of-combat
+    /// teardown, so it cannot fire in a later same-turn extra combat (Love on
+    /// the Battlefield, Stensian Sanguinist). Cleanup also prunes it as a
+    /// backstop (it is not `UntilControllersNextTurn`).
+    EndOfCombat,
     /// CR 603.7b: "until your next turn" — the trigger fires on intervening
     /// (opponents') turns and ends at the START of the controller's next turn.
     /// `after` is the symbolic `AfterCreationTurn` at parse time, stamped to
@@ -7597,6 +7606,17 @@ pub enum CombatRelationSubject {
     /// one). It opens no target slot: the word "target" does not identify it here.
     /// `ParentTarget` is the same-instruction form that does open one (Trial).
     AnaphoricTarget,
+    /// CR 509.1g + CR 608.2c: the object the current trigger event binds to the
+    /// `ParentTarget` anaphor ("that Hero", "it") — read through the same
+    /// `targeting::blocked_attacker_from_event` authority the effect target
+    /// uses, so a count and its sibling target can never diverge
+    /// (She-Hulk, Wallbreaker; Spined Sliver). Unlike `ParentTarget`, which
+    /// reads ANNOUNCED targets, this reads the UNANNOUNCED event narrowing, so
+    /// it applies exactly where no target slot was opened. Yields nothing
+    /// outside a trigger resolution or for a non-block event; the subject is
+    /// pinned to its live battlefield incarnation (a departed subject's count
+    /// is moot — its sibling effect target is gone with it).
+    EventParentTarget,
 }
 
 /// CR 701.3a + CR 303.4b: What a [`FilterProp::AttachedTo`] candidate must be
@@ -10136,6 +10156,7 @@ pub fn player_filter_contains(filter: &PlayerFilter, leaf: &dyn Fn(&TargetFilter
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -10442,6 +10463,7 @@ pub fn player_filter_grammar_any(
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -10553,7 +10575,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -11182,6 +11204,7 @@ pub fn rewrite_player_filter_props<C>(
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => {}
     }
 }
@@ -11422,7 +11445,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -12271,6 +12294,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::ChaosEnsues
@@ -13606,6 +13630,7 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
         PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::ChosenPlayer { .. } => true,
         PlayerFilter::OpponentDealtDamage { source, .. } => source
             .as_deref()
@@ -13882,7 +13907,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::PlayerCounter { .. }
         | QuantityRef::NameStickerLetterCount { .. }
         | QuantityRef::SelfManaValue
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
@@ -15073,11 +15098,19 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restrict: Option<SubtypeSet>,
     },
-    /// CR 406.6 + CR 607.1: Count of cards currently in exile that are linked to the source
-    /// via its exile-linked ability. Used by "as long as there are N or more cards exiled
-    /// with ~" conditional statics (Veteran Survivor, etc.) — composes with
+    /// CR 406.6 + CR 607.1 + CR 205.2a: Count of cards currently in exile that are linked
+    /// to the source via its exile-linked ability. Used by "as long as there are N or more
+    /// cards exiled with ~" conditional statics (Veteran Survivor, etc.) — composes with
     /// `StaticCondition::QuantityComparison` rather than requiring a dedicated variant.
-    CardsExiledBySource,
+    /// `card_types` narrows the count to matching card types ("four or more creature cards
+    /// exiled with ~" — Negative Zone Portal); empty counts every linked card, mirroring
+    /// `ZoneCardCount`'s `card_types` axis (OR semantics). The field is serde-defaulted and
+    /// skipped when empty, so pre-parameterization payloads (`{"type":"CardsExiledBySource"}`)
+    /// still load and re-serialize byte-identically.
+    CardsExiledBySource {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        card_types: Vec<TypeFilter>,
+    },
     /// Turtle Team-Up: the number of Bosses currently deployed (face-up Boss
     /// cards in the command zone). Chrome Dome's "+1/+0 for each boss in play"
     /// reads this live so the bonus tracks stage transitions without
@@ -15859,7 +15892,7 @@ impl QuantityRef {
             | QuantityRef::DistinctCardTypes { .. }
             | QuantityRef::SharedCardTypes { .. }
             | QuantityRef::DistinctSubtypes { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::ZoneCardCount { .. }
@@ -16018,7 +16051,7 @@ impl QuantityRef {
             | QuantityRef::SelfManaValue
             | QuantityRef::TargetZoneCardCount { .. }
             | QuantityRef::Devotion { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::BasicLandTypeCount { .. }
@@ -16135,7 +16168,7 @@ impl QuantityRef {
             | QuantityRef::DistinctCardTypes { .. }
             | QuantityRef::SharedCardTypes { .. }
             | QuantityRef::DistinctSubtypes { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::ZoneCardCount { .. }
@@ -16810,6 +16843,11 @@ pub enum PlayerFilter {
     /// sibling. Ability-aware only: resolved by `players_for_filter`; the
     /// generic `matches_player_scope` answers `false`.
     TargetPlayer,
+    /// CR 115.1 + CR 608.2b + CR 608.2c + CR 800.4a: every player announced by
+    /// the chain node tagged `declares_chosen_group == Some(group)`, excluding
+    /// slots stamped illegal and players who have left the game.
+    /// Ability-aware only, with membership read from the local declaration.
+    DeclaredPlayers { group: ChosenGroupId },
     /// CR 608.2c + CR 608.2h + CR 109.4 + CR 102.2: Each player matching
     /// `relation` who possessed — per `possession` — at least one member of the
     /// most recent tracked object set matching `filter`, restricted to members
@@ -17056,7 +17094,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::CardsCycled { .. }
         | QuantityRef::SpellsCastThisGame { .. } | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::TargetZoneCardCount { .. } | QuantityRef::Devotion { .. }
-        | QuantityRef::BasicLandTypeCount { .. } | QuantityRef::CardsExiledBySource | QuantityRef::DeployedBossCount
+        | QuantityRef::BasicLandTypeCount { .. } | QuantityRef::CardsExiledBySource { .. } | QuantityRef::DeployedBossCount
         // Numbers, counters on players, and resolution/turn records.
         | QuantityRef::LifeAboveStarting | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount | QuantityRef::TriggeringScryBottomCount
@@ -17318,6 +17356,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -17632,6 +17671,7 @@ pub fn indicated_action_commit(effect: &Effect) -> IndicatedActionCommit {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::ChaosEnsues
@@ -22846,6 +22886,12 @@ pub enum DamageSource {
     /// CR 120.3 + CR 603.7c: The triggering event's source object is the
     /// damage source.
     TriggeringSource,
+    /// CR 120.1 + CR 608.2h: An earlier instruction's object refers to the
+    /// same incarnation at resolution. The parsed clause receives its pin
+    /// when the instruction's reflexive trigger is created.
+    Referent {
+        object: Option<ObjectIncarnationRef>,
+    },
     /// CR 120.1 + CR 601.2c: Every leading object target is an independent
     /// damage source; each deals damage to the shared recipient (the final
     /// object target). The amount (`QuantityExpr::Power { scope: Target }`) is
@@ -25686,11 +25732,15 @@ pub enum Effect {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
     },
-    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card
-    /// face down and link it to the source in the `exile_links` pool. Chained as
+    /// CR 702.75a: Hideaway conceal step — turn the just-exiled `target` card(s)
+    /// face down and link them to the source in the `exile_links` pool. Chained as
     /// a `sub_ability` after the `Effect::Dig` of a Hideaway ETB ability
     /// (`database/hideaway.rs`); `target` is `ParentTarget` (the card the Dig
-    /// continuation exiled), never announced. Resolver: `game/effects/hideaway.rs`.
+    /// continuation exiled), never announced. After a look-then-exile-all
+    /// `Effect::ExileTop` rewrite the same step targets the just-published set
+    /// (`TrackedSetId(0)` sentinel — ExileTop publishes a set but binds no
+    /// targets) to keep the CR 406.3 look the rewrite erased. Resolver:
+    /// `game/effects/hideaway.rs`.
     HideawayConceal {
         #[serde(default = "default_target_filter_parent")]
         target: TargetFilter,
@@ -26180,12 +26230,12 @@ pub enum Effect {
         /// (the overwhelming majority of tutors). God-Pharaoh's-Gift-class cards
         /// (Gate to the Afterlife, Dark Supplicant, Say Its Name, Boonweaver
         /// Giant, Mishra) search graveyard + hand + library. The trailing "If you
-        /// search your library this way, shuffle" is the effect's own Shuffle
-        /// sub-ability and is always reached in the multi-zone case because
-        /// Library is in the set. CR 701.23 + CR 609.3: a `CantSearchLibrary`
-        /// muzzle suppresses only the library component — the other zones are
-        /// still searched, and the per-turn "searched a library" tracking fires
-        /// only when Library is actually among the searched zones.
+        /// search your library this way, shuffle" is a `Shuffle` sub-ability gated on
+        /// `ScopedPlayerMatches { PerformedActionThisWay { Controller, SearchedLibrary } }`:
+        /// it runs only when Library was actually searched. CR 701.23 + CR 609.3: a
+        /// `CantSearchLibrary` muzzle suppresses only the library component — the other
+        /// zones are still searched, and the per-turn "searched a library" tracking
+        /// fires only when Library is actually among the searched zones.
         #[serde(
             default = "default_search_zones",
             skip_serializing_if = "is_default_search_zones"
@@ -27236,6 +27286,13 @@ pub enum Effect {
     /// CR 726.1 + CR 726.2: Take the initiative. Grants the initiative
     /// designation and triggers venture into Undercity.
     TakeTheInitiative,
+    /// CR 701.20e + CR 401.4 + CR 101.1: The looking player privately sees the top
+    /// cards and chooses both pile orders under the instruction's "in any order"
+    /// wording, which overrides the default owner choice.
+    ArrangeLibraryTop {
+        count: QuantityExpr,
+        holder: TargetFilter,
+    },
     /// CR 901.15 + CR 701.22a analogue: Look at the top N cards of the planar
     /// deck, then put the chosen cards on top in any order with the rest on the
     /// bottom in any order (Susan Foreman: "put one on the bottom … and the
@@ -30527,6 +30584,7 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
             | PlayerFilter::ChosenPlayer { .. }
             | PlayerFilter::ParentObjectTargetOwner
             | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
             | PlayerFilter::GrantingObjectCaster
             | PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::ControlsCount { .. }
@@ -30558,7 +30616,7 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -30873,6 +30931,261 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::IsCommander
         | FilterProp::SharesCreatureTypeWithCommander
         | FilterProp::Other { .. } => RecipientRead::Unread,
+    }
+}
+
+/// CR 702.16a: whether a typed protection quality can be decided from the
+/// protection source alone (its characteristics and controller), the only
+/// reading `game::keywords::matching_protection_quality` performs for
+/// `ProtectionTarget::Filter`. Two-state on purpose: no consumer needs a third
+/// grade yet (contrast [`RecipientRead`], which has several readers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectionSourceRead {
+    /// Every part of the quality reads the source's own characteristics or its
+    /// controller relative to the protected side.
+    SourceIntrinsic,
+    /// Some part reads state the protection check does not have (counters,
+    /// the granting object's choices, other objects, the zone, ...).
+    Unsupported,
+}
+
+impl ProtectionSourceRead {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::SourceIntrinsic, Self::SourceIntrinsic) => Self::SourceIntrinsic,
+            (Self::SourceIntrinsic, Self::Unsupported)
+            | (Self::Unsupported, Self::SourceIntrinsic)
+            | (Self::Unsupported, Self::Unsupported) => Self::Unsupported,
+        }
+    }
+
+    fn all(reads: impl IntoIterator<Item = Self>) -> Self {
+        reads.into_iter().fold(Self::SourceIntrinsic, Self::and)
+    }
+}
+
+impl TypedFilter {
+    /// CR 702.16a: the single authority for which typed filters a
+    /// protection quality may carry. The parser's lowering declines a filter
+    /// this does not grade `SourceIntrinsic`, and the coverage fence flags a
+    /// `ProtectionTarget::Filter` it does not grade `SourceIntrinsic`, so the
+    /// two cannot drift from the matcher in `game::keywords`.
+    pub fn protection_source_read(&self) -> ProtectionSourceRead {
+        let controller = match &self.controller {
+            None | Some(ControllerRef::You) => ProtectionSourceRead::SourceIntrinsic,
+            // CR 810 + CR 102.3: "your opponents" is team-aware (a Two-Headed
+            // Giant teammate is no opponent) and the stateless protection check
+            // holds no team topology, so this axis is graded unreadable rather
+            // than answered with a naive controller inequality.
+            Some(
+                ControllerRef::Opponent
+                | ControllerRef::ScopedPlayer
+                | ControllerRef::TargetPlayer
+                | ControllerRef::TargetOpponent
+                | ControllerRef::ParentTargetController
+                | ControllerRef::EventTargetController
+                | ControllerRef::ParentTargetOwner
+                | ControllerRef::DefendingPlayer { .. }
+                | ControllerRef::ChosenPlayer { .. }
+                | ControllerRef::DeclaredPlayer { .. }
+                | ControllerRef::SourceChosenPlayer
+                | ControllerRef::TriggeringPlayer
+                | ControllerRef::EnchantedPlayer
+                | ControllerRef::ActivePlayer
+                | ControllerRef::SpecificPlayer { .. },
+            ) => ProtectionSourceRead::Unsupported,
+        };
+        controller
+            .and(ProtectionSourceRead::all(
+                self.type_filters.iter().map(type_filter_protection_read),
+            ))
+            .and(ProtectionSourceRead::all(
+                self.properties.iter().map(filter_prop_protection_read),
+            ))
+    }
+}
+
+fn type_filter_protection_read(filter: &TypeFilter) -> ProtectionSourceRead {
+    match filter {
+        TypeFilter::Creature
+        | TypeFilter::Land
+        | TypeFilter::Artifact
+        | TypeFilter::Enchantment
+        | TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Planeswalker
+        | TypeFilter::Battle
+        | TypeFilter::Kindred
+        | TypeFilter::Permanent => ProtectionSourceRead::SourceIntrinsic,
+        // A `Card` head names a non-token card and `Any` names no type at all;
+        // neither is a characteristic a protection source can be tested for.
+        TypeFilter::Card | TypeFilter::Any => ProtectionSourceRead::Unsupported,
+        // CR 314.1: no printed protection names Schemes; the matcher does not read them.
+        TypeFilter::Scheme => ProtectionSourceRead::Unsupported,
+        TypeFilter::Non(inner) => type_filter_protection_read(inner),
+        // The matcher reads a subtype by its canonical name; a spelling the
+        // vocabulary does not know (a plural kept by the grammar, a word that is
+        // no subtype) can never be matched.
+        TypeFilter::Subtype(name) => {
+            if super::text_grammar::is_canonical_subtype(name) {
+                ProtectionSourceRead::SourceIntrinsic
+            } else {
+                ProtectionSourceRead::Unsupported
+            }
+        }
+        TypeFilter::AnyOf(filters) => {
+            ProtectionSourceRead::all(filters.iter().map(type_filter_protection_read))
+        }
+    }
+}
+
+/// A prop under `AnyOf` / `Not`: the matcher evaluates a mana-value comparison
+/// only as a top-level part of the filter (it feeds the fingerprint), so one
+/// nested here is not decidable.
+fn nested_filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
+    if let FilterProp::Cmc { .. } = prop {
+        return ProtectionSourceRead::Unsupported;
+    }
+    filter_prop_protection_read(prop)
+}
+
+fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
+    match prop {
+        // CR 205.4a: supertypes and CR 105: colors are the source's own.
+        FilterProp::HasSupertype { value: _ }
+        | FilterProp::NotSupertype { value: _ }
+        | FilterProp::HasColor { color: _ }
+        | FilterProp::NotColor { color: _ }
+        | FilterProp::ColorCount {
+            comparator: _,
+            count: _,
+        } => ProtectionSourceRead::SourceIntrinsic,
+        // CR 202.3: only a fixed threshold; a dynamic quantity reads state.
+        FilterProp::Cmc {
+            comparator: _,
+            value: QuantityExpr::Fixed { value: _ },
+        } => ProtectionSourceRead::SourceIntrinsic,
+        FilterProp::Cmc {
+            comparator: _,
+            value:
+                QuantityExpr::Ref { .. }
+                | QuantityExpr::DivideRounded { .. }
+                | QuantityExpr::Offset { .. }
+                | QuantityExpr::ClampMin { .. }
+                | QuantityExpr::Multiply { .. }
+                | QuantityExpr::Sum { .. }
+                | QuantityExpr::UpTo { .. }
+                | QuantityExpr::Power { .. }
+                | QuantityExpr::Difference { .. }
+                | QuantityExpr::Max { .. },
+        } => ProtectionSourceRead::Unsupported,
+        FilterProp::AnyOf { props } => {
+            ProtectionSourceRead::all(props.iter().map(nested_filter_prop_protection_read))
+        }
+        FilterProp::Not { prop } => nested_filter_prop_protection_read(prop),
+        // Everything below reads state the protection check does not hold
+        // (counters and keywords need last-known information, CR 608.2h; the
+        // rest read the zone, combat, attachments, the granting object or
+        // other objects). Listed, never wildcarded, so a new `FilterProp` must
+        // be classified here.
+        FilterProp::Token
+        | FilterProp::NonToken
+        | FilterProp::RepresentedByCard
+        | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::ControllerMatches { .. }
+        | FilterProp::WasPlayed
+        | FilterProp::CastThisTurn { .. }
+        | FilterProp::Attacking { .. }
+        | FilterProp::Blocking
+        | FilterProp::BlockingSource
+        | FilterProp::CombatRelation { .. }
+        | FilterProp::BlockStatus { .. }
+        | FilterProp::AttackingAlone
+        | FilterProp::BlockingAlone
+        | FilterProp::Tapped
+        | FilterProp::Untapped
+        | FilterProp::IsSaddled
+        | FilterProp::SaddledSource
+        | FilterProp::CrewedThisTurn { .. }
+        | FilterProp::ConvokedSource
+        | FilterProp::ProtectorMatches { .. }
+        | FilterProp::HasHasteOrControlledSinceTurnBegan
+        | FilterProp::WithKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::CanEnchant { .. }
+        | FilterProp::Counters { .. }
+        | FilterProp::ManaValueParity { .. }
+        | FilterProp::ManaCostIn { .. }
+        | FilterProp::InZone { .. }
+        | FilterProp::Owned { .. }
+        | FilterProp::Foretold
+        | FilterProp::HasAdventure
+        | FilterProp::EnchantedBy
+        | FilterProp::EquippedBy
+        | FilterProp::AttachedTo { .. }
+        | FilterProp::HasAttachment { .. }
+        | FilterProp::HasAnyAttachmentOf { .. }
+        | FilterProp::Another
+        // CR 115.3: prior-target exclusion needs target-slot context, not source traits.
+        | FilterProp::OtherThanEarlierTargets
+        | FilterProp::Unpaired
+        | FilterProp::OtherThanTriggerObject
+        | FilterProp::PtComparison { .. }
+        | FilterProp::PowerGTSource
+        | FilterProp::ManaSymbolCount { .. }
+        | FilterProp::IsChosenCreatureType
+        | FilterProp::MostPrevalentCreatureTypeIn { .. }
+        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCardType
+        | FilterProp::MatchesLastChosenCardPredicate
+        | FilterProp::HasSingleTarget
+        | FilterProp::Modal
+        | FilterProp::PrepareSpell
+        | FilterProp::Suspected
+        | FilterProp::Renowned
+        | FilterProp::Goaded
+        | FilterProp::Prepared
+        | FilterProp::ToughnessGTPower
+        | FilterProp::PowerExceedsBase
+        | FilterProp::InTrackedSet { .. }
+        | FilterProp::Modified
+        | FilterProp::Historic
+        | FilterProp::NotHistoric
+        | FilterProp::DifferentNameFrom { .. }
+        | FilterProp::DistinctFrom { .. }
+        | FilterProp::InAnyZone { .. }
+        | FilterProp::SharesQuality { .. }
+        | FilterProp::WasDealtDamageThisTurn
+        | FilterProp::DealtDamageThisTurn { .. }
+        | FilterProp::EnteredThisTurn
+        | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::ZoneChangedThisTurn { .. }
+        | FilterProp::AttackedThisTurn { .. }
+        | FilterProp::BlockedThisTurn
+        | FilterProp::FoughtThisTurn
+        | FilterProp::AttackedOrBlockedThisTurn
+        | FilterProp::CountersPutOnThisTurn { .. }
+        | FilterProp::FaceDown
+        | FilterProp::Transformed
+        | FilterProp::TargetsOnly { .. }
+        | FilterProp::Targets { .. }
+        | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::HasXInManaCost
+        | FilterProp::HasXInActivationCost
+        | FilterProp::WasKicked
+        | FilterProp::HasManaAbility
+        | FilterProp::HasNoAbilities
+        | FilterProp::Named { .. }
+        | FilterProp::SameName
+        | FilterProp::SameNameAsParentTarget
+        | FilterProp::SameNameAsExiledBySource
+        | FilterProp::NameMatchesAnyPermanent { .. }
+        | FilterProp::IsCommander
+        | FilterProp::SharesCreatureTypeWithCommander
+        | FilterProp::CardTypeCount { .. }
+        | FilterProp::Other { .. } => ProtectionSourceRead::Unsupported,
     }
 }
 
@@ -32548,6 +32861,14 @@ impl TargetFilter {
                 | TargetFilter::TriggeringSpellOwner
                 | TargetFilter::TriggeringPlayer
                 | TargetFilter::TriggeringSource
+                // CR 603.2 + CR 115.1: the controller of the object that caused
+                // the trigger is read from the triggering event at resolution,
+                // never announced as a target. Without this arm the targeting
+                // layer builds a slot for it, finds zero legal candidates
+                // (there is no such player to choose while the trigger goes on
+                // the stack) and removes the whole ability for lack of a legal
+                // target before it can resolve.
+                | TargetFilter::TriggeringSourceController
                 | TargetFilter::EventTarget
                 | TargetFilter::DefendingPlayer { .. }
                 // CR 506.3 + CR 115.10a: read from combat at resolution, never declared.
@@ -33383,6 +33704,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -33639,6 +33961,7 @@ impl Effect {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::ChaosEnsues
@@ -33939,6 +34262,9 @@ impl Effect {
             // context ref, so the targeting subject is the declared player.
             Effect::ExileTop { player, actor, .. } if player.is_context_ref() => {
                 Some(actor.declared_target().unwrap_or(player))
+            }
+            Effect::ArrangeLibraryTop { holder, .. } => {
+                (!matches!(holder, TargetFilter::PlayerMatching { .. })).then_some(holder)
             }
             Effect::Dig { player, .. }
             | Effect::ExileTop { player, .. }
@@ -34562,6 +34888,9 @@ impl Effect {
                 if player.is_context_ref() && actor.declared_target().is_some() =>
             {
                 actor.declared_target_mut()
+            }
+            Effect::ArrangeLibraryTop { holder, .. } => {
+                (!matches!(holder, TargetFilter::PlayerMatching { .. })).then_some(holder)
             }
             Effect::Dig { player, .. }
             | Effect::ExileTop { player, .. }
@@ -35207,6 +35536,7 @@ impl Effect {
             // CR 901.15 here: that is the "Single Planar Deck Option", the
             // shared-deck variant, and it states nothing about the deck's zone.)
             Effect::ArrangePlanarDeckTop { .. } => false,
+            Effect::ArrangeLibraryTop { .. } => true,
 
             // CR 701.51b + CR 717.2: the Attraction deck exists in the command
             // zone, not a library.
@@ -35631,6 +35961,7 @@ impl Effect {
             | Effect::ApplyPostReplacementDamage { .. }
             | Effect::ResumeDamageBatch { .. }
             | Effect::ApplySticker { .. }
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::AssembleContraptionOnSprocket { .. }
             | Effect::AssembleContraptions { .. }
@@ -36267,6 +36598,7 @@ macro_rules! define_effect_quantity_walk {
                     visit_library_position(position, f);
                 }
             }
+            Effect::ArrangeLibraryTop { count, .. } => f(count),
             Effect::ArrangePlanarDeckTop {
                 count, keep_on_top, ..
             } => {
@@ -36841,6 +37173,7 @@ macro_rules! define_nested_definition_walk {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37213,6 +37546,7 @@ impl Effect {
             | Effect::SolveCase
             | Effect::Specialize
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37490,6 +37824,7 @@ impl Effect {
             | Effect::SolveCase
             | Effect::Specialize
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -37676,6 +38011,7 @@ pub fn effect_variant_name(effect: &Effect) -> &str {
         Effect::VentureIntoDungeon => "VentureIntoDungeon",
         Effect::VentureInto { .. } => "VentureInto",
         Effect::TakeTheInitiative => "TakeTheInitiative",
+        Effect::ArrangeLibraryTop { .. } => "ArrangeLibraryTop",
         Effect::ArrangePlanarDeckTop { .. } => "ArrangePlanarDeckTop",
         Effect::Planeswalk => "Planeswalk",
         Effect::AbandonScheme => "AbandonScheme",
@@ -37940,6 +38276,7 @@ pub enum EffectKind {
     VentureIntoDungeon,
     VentureInto,
     TakeTheInitiative,
+    ArrangeLibraryTop,
     ArrangePlanarDeckTop,
     Planeswalk,
     AbandonScheme,
@@ -38224,6 +38561,7 @@ impl From<&Effect> for EffectKind {
             Effect::VentureIntoDungeon => EffectKind::VentureIntoDungeon,
             Effect::VentureInto { .. } => EffectKind::VentureInto,
             Effect::TakeTheInitiative => EffectKind::TakeTheInitiative,
+            Effect::ArrangeLibraryTop { .. } => EffectKind::ArrangeLibraryTop,
             Effect::ArrangePlanarDeckTop { .. } => EffectKind::ArrangePlanarDeckTop,
             Effect::Planeswalk => EffectKind::Planeswalk,
             Effect::AbandonScheme => EffectKind::AbandonScheme,
@@ -41000,6 +41338,9 @@ pub enum AbilityCondition {
         filter: TargetFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<crate::types::zones::Zone>,
+        /// CR 110.2: when present, test a directly forwarded entry's recorded controller.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arrival_controller: Option<ControllerRef>,
     },
     /// CR 117.1 + CR 400.7j + CR 608.2k: "if you sacrificed/exiled/discarded a
     /// [filter] this way" checks the object paid as a cost for this resolving
@@ -41789,6 +42130,24 @@ impl AbilityCondition {
                 signal: EffectOutcomeSignal::OptionalEffectPerformed
             }
         )
+    }
+
+    /// CR 608.2c: does this condition, or any condition it composes, read the player actions
+    /// an earlier instruction of the same chain performed ("if you search your library this
+    /// way")? One authority: the shared [`Self::any_filter_grammar`] walk, which already recurses
+    /// the `Not` / `ConditionInstead` / `And` / `Or` wrappers and the `AnyOf` / `AllExcept`
+    /// player filters the evaluator recurses through (it may also see one nested in a compared
+    /// quantity, which only stamps more often).
+    pub fn reads_performed_action_this_way(&self) -> bool {
+        self.any_filter_grammar(&|node| {
+            matches!(
+                node,
+                FilterGrammarNode::Player(PlayerFilter::PerformedActionThisWay {
+                    relation: _,
+                    action: _
+                })
+            )
+        })
     }
 
     /// CR 608.2d + CR 101.4: `Not(OptionalEffectPerformed)` — the "if no one
@@ -43235,14 +43594,22 @@ pub enum ReplacementCondition {
     /// "twice that many of each of those kinds of counters" doubling
     /// replacement) is the canonical case.
     ClassLevelGE { level: u8 },
-    /// CR 502.3 + CR 502.4: True only during the untap step. Permanents untap as
-    /// a turn-based action during the untap step (502.3) and no player receives
-    /// priority then (502.4), so the only `ProposedEvent::Untap` raised during
-    /// this phase is the turn-based untap. Gates an untap replacement ("if [X]
-    /// would untap during [its controller's / your] untap step, [effect]
-    /// instead" — Freyalise's Winds, Edge of Malacol) so it does NOT apply to
-    /// effect-untaps ("untap target creature") at other times.
-    DuringUntapStep,
+    /// CR 502.3 + CR 502.4 + CR 614.1a: True only during the untap step of the
+    /// named step owner (when `step_owner` is `Some`), or any untap step (when
+    /// `None`). Permanents untap as a turn-based action during the untap step
+    /// (CR 502.3) and no player receives priority then (CR 502.4), so this
+    /// gates untap replacements ("if [X] would untap during [its controller's /
+    /// your] untap step, [effect] instead" — Freyalise's Winds, Edge of
+    /// Malacol) so they apply neither to effect-untaps nor to opponent-step
+    /// untap grants (Teferi's emblem, Seedborn Muse).
+    /// - `Some(PlayerScope::Controller)`: `"during your untap step"` (Edge of Malacol)
+    /// - `Some(PlayerScope::RecipientController)`: `"during its controller's untap step"` (Freyalise's Winds)
+    /// - `Some(PlayerScope::Opponent { .. })`: `"during an opponent's untap step"`
+    /// - `None`: any untap step (also backwards-compatible serde default).
+    DuringUntapStep {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step_owner: Option<PlayerScope>,
+    },
     /// CR 504.1 + CR 614.1a: Replacement applies only during the draw step.
     /// Used by Island Sanctuary ("If you would draw a card during your draw
     /// step..."). `active_player_req` scopes whose draw step: `Some(You)` gates
@@ -43323,7 +43690,7 @@ impl ReplacementCondition {
             | Self::ExceptFirstDrawInDrawStep
             | Self::IfControlsMatching { .. }
             | Self::ClassLevelGE { .. }
-            | Self::DuringUntapStep
+            | Self::DuringUntapStep { .. }
             | Self::DuringDrawStep { .. }
             | Self::ControllerControlsSource { .. } => None,
         }
@@ -47381,8 +47748,6 @@ pub enum EffectError {
     Unregistered(String),
     #[error("a library search session is already active")]
     SearchAlreadyActive,
-    #[error("scoped library search produced incompatible dispositions for one object")]
-    ConflictingScopedSearchDisposition,
 }
 
 pub fn is_false(value: &bool) -> bool {
@@ -50453,6 +50818,18 @@ mod tests {
         assert_eq!(serde_json::from_str::<ChoiceType>(&json).unwrap(), distinct);
     }
 
+    #[test]
+    fn damage_target_filter_creature_only_serde_bare_string() {
+        // CreatureOnly is a unit variant serializing as a bare string "CreatureOnly".
+        let filter = DamageTargetFilter::CreatureOnly;
+        let json = serde_json::to_string(&filter).unwrap();
+        assert_eq!(json, r#""CreatureOnly""#);
+        assert_eq!(
+            serde_json::from_str::<DamageTargetFilter>(&json).unwrap(),
+            filter
+        );
+    }
+
     /// CR 106.6: `ManaSpendRestriction::is_coverage_supported` must classify each
     /// leaf by whether its lowered semantics are production-live today, and require
     /// every branch of an `Any` disjunction to be coverage-supported.
@@ -50904,6 +51281,44 @@ mod tests {
         );
         let back: QuantityRef = serde_json::from_value(value).expect("round-trip");
         assert_eq!(back, explicit);
+    }
+
+    #[test]
+    fn cards_exiled_by_source_card_types_serde_defaults_to_empty() {
+        // Pre-parameterization payloads (saved games, stale card-data) carry
+        // no card_types key; they must load as the unfiltered count,
+        // preserving observed behavior on every printed card.
+        let old: QuantityRef = serde_json::from_value(serde_json::json!({
+            "type": "CardsExiledBySource",
+        }))
+        .expect("old payload loads");
+        assert_eq!(
+            old,
+            QuantityRef::CardsExiledBySource {
+                card_types: Vec::new()
+            }
+        );
+        // Empty is the default: skipped on serialize, so existing entries
+        // re-serialize byte-identically.
+        let value = serde_json::to_value(&old).expect("serialize");
+        assert!(
+            value.get("card_types").is_none(),
+            "default card_types must be skipped, got {value}"
+        );
+        // A filtered count round-trips.
+        let filtered = QuantityRef::CardsExiledBySource {
+            card_types: vec![TypeFilter::Creature],
+        };
+        let value = serde_json::to_value(&filtered).expect("serialize");
+        assert_eq!(
+            value
+                .get("card_types")
+                .and_then(|t| t.as_array())
+                .map(|t| t.len()),
+            Some(1)
+        );
+        let back: QuantityRef = serde_json::from_value(value).expect("round-trip");
+        assert_eq!(back, filtered);
     }
 
     #[test]

@@ -31,6 +31,7 @@
     "server": "专用服务器"
   },
   "connectionToast": {
+    "lobbyOnly": "此服务器仅支持大厅连接。",
     "forfeitCountdown": "— {{seconds}} 秒后认输",
     "opponentDisconnected": "对手已断开连接",
     "retry": "重试",

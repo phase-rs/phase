@@ -9,7 +9,8 @@ use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_quantity::{parse_cda_quantity, parse_cda_quantity_with_context};
 use crate::types::ability::{
-    Comparator, ObjectScope, QuantityExpr, QuantityRef, RoundingMode, TargetFilter,
+    Comparator, ControllerRef, FilterProp, ObjectScope, QuantityExpr, QuantityRef, RoundingMode,
+    TargetFilter,
 };
 use crate::types::card_type::{
     fixed_noncreature_subtypes, noncreature_subtype_set, CoreType, SubtypeSet,
@@ -25,6 +26,15 @@ use nom::sequence::{preceded, terminated};
 use super::oracle_effect::token::parse_complete_token_keyword_list;
 use crate::types::text_grammar::{oracle_subtypes, parse_subtype_entry};
 pub use crate::types::text_grammar::{parse_subtype, OUTLAW_SUBTYPES};
+
+/// CR 108.3 + CR 102.3: "you don't own" — owned by anyone other than the
+/// named player, teammates included, which is not the same set as "an
+/// opponent owns" in a team game.
+pub(super) fn not_owned_by(controller: ControllerRef) -> FilterProp {
+    FilterProp::Not {
+        prop: Box::new(FilterProp::Owned { controller }),
+    }
+}
 
 /// A borrowed pair of `(original, lowercase)` slices kept in lockstep.
 ///

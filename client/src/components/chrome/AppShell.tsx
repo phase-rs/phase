@@ -1,16 +1,17 @@
-import { Suspense, useRef, useState } from "react";
+import { Suspense, useCallback, useRef, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { useChangelog } from "../../hooks/useChangelog";
 import { SceneParticles } from "../menu/MenuParticles";
 import { DraftSteps } from "../draft/DraftSteps";
+import type { SettingsTabId } from "../settings/PreferencesModal";
 import { WhatsNewModal } from "../modal/WhatsNewModal";
 import { CardDataLoadingBar } from "./CardDataLoadingBar";
 import { ChromeControls } from "./ChromeControls";
 import { OfflineModeBadge } from "./OfflineModeBadge";
 import { Rail } from "./Rail";
-import { DraftShellChromeProvider, ShellProvider, type DraftShellChromeConfig } from "./ShellContext";
+import { DraftShellChromeProvider, ShellProvider, ShellSettingsProvider, type DraftShellChromeConfig } from "./ShellContext";
 import { SocialBar } from "./SocialBar";
 import { StatusBanner } from "./StatusBanner";
 import { TabBar } from "./TabBar";
@@ -29,8 +30,13 @@ export function AppShell() {
   const { t } = useTranslation("menu");
   // The shell owns settings-modal state so the rail's Settings button and the
   // (controlled) ChromeControls cog share one PreferencesModal instance.
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
   const settingsReturnFocusRef = useRef<HTMLButtonElement>(null);
+  const openSettings = useCallback((tab: SettingsTabId, launcher: HTMLButtonElement) => {
+    settingsReturnFocusRef.current = launcher;
+    launcher.focus();
+    setSettingsTab(tab);
+  }, []);
 
   // "What's New": the unread dot lives on the rail, the modal is shell-owned.
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
@@ -87,10 +93,7 @@ export function AppShell() {
         <div className={`relative z-10 flex ${responsiveDraftChrome ? "h-full min-h-0" : "min-h-screen"}`}>
           {!phoneDraftChrome && (
             <Rail
-              onSettings={(launcher) => {
-                settingsReturnFocusRef.current = launcher;
-                setSettingsOpen(true);
-              }}
+              onSettings={(launcher) => openSettings("gameplay", launcher)}
               onWhatsNew={openWhatsNew}
               hasUnread={changelog.hasUnread}
             />
@@ -178,7 +181,9 @@ export function AppShell() {
                   </div>
                 }
               >
-                <Outlet />
+                <ShellSettingsProvider value={openSettings}>
+                  <Outlet />
+                </ShellSettingsProvider>
               </Suspense>
             </main>
           </div>
@@ -186,8 +191,9 @@ export function AppShell() {
 
         {!phoneDraftChrome && <TabBar onWhatsNew={openWhatsNew} hasUnread={changelog.hasUnread} />}
         <ChromeControls
-          settingsOpen={settingsOpen}
-          onSettingsOpenChange={setSettingsOpen}
+          settingsOpen={settingsTab !== null}
+          settingsInitialTab={settingsTab ?? undefined}
+          onSettingsOpenChange={(open) => setSettingsTab(open ? "gameplay" : null)}
           settingsReturnFocusRef={settingsReturnFocusRef}
           hideVolume={phoneDraftChrome}
           hideLanguage={phoneDraftChrome}

@@ -96,14 +96,14 @@ use crate::types::ability::{
     CounterTriggerFilter, DamageAmountScope, DamageAmountThreshold, DamageChannel,
     DamageKindFilter, DamageReceivedGrouping, DelayedTriggerCondition, DestinationConstraint,
     DieResultFilter, Duration, Effect, EffectScope, FilterProp, GameRestriction,
-    IllegalTargetsDisposition, ManaAbilityProducedFilter, ObjectScope, OriginConstraint,
-    ParsedCondition, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
-    PropertyAggregate, PtStat, PtValueScope, QuantityExpr, QuantityRef, RenownSubject,
-    RestrictionExpiry, RestrictionPlayerScope, SacrificeAggregateStat, SacrificeCost,
-    SacrificeRequirement, SharedQuality, SourceExclusion, SpentColor, StaticCondition,
-    TapCreaturesRequirement, TapStateChange, TargetFilter, TriggerCondition, TriggerConstraint,
-    TriggerDefinition, TriggerLimitSpend, TypeFilter, TypedFilter, UnlessPayModifier,
-    ZoneChangeClause, ZoneRef,
+    IllegalTargetsDisposition, LibraryInstructionActor, ManaAbilityProducedFilter, ObjectScope,
+    OriginConstraint, ParsedCondition, PermissionGrantee, PlayerFilter, PlayerRelation,
+    PlayerScope, ProhibitedActivity, PropertyAggregate, PtStat, PtValueScope, QuantityExpr,
+    QuantityRef, RenownSubject, RestrictionExpiry, RestrictionPlayerScope, SacrificeAggregateStat,
+    SacrificeCost, SacrificeRequirement, SharedQuality, SourceExclusion, SpentColor,
+    StaticCondition, TapCreaturesRequirement, TapStateChange, TargetFilter, TriggerCondition,
+    TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypeFilter, TypedFilter,
+    UnlessPayModifier, ZoneChangeClause, ZoneRef,
 };
 use crate::types::card_type::{is_land_subtype, CoreType};
 use crate::types::counter::CounterType;
@@ -138,7 +138,7 @@ fn filter_references_self(filter: &TargetFilter) -> bool {
 }
 
 /// CR 108.3 + CR 109.5: "Whenever you cast a spell you don't own" — the spell's
-/// owner is an opponent even though its controller on the stack is you.
+/// owner differs from the trigger source's controller.
 fn strip_spell_not_owned_qualifier(payload: &str) -> (&str, bool) {
     let mut parser = alt((
         terminated(
@@ -2677,7 +2677,7 @@ fn lower_trigger_effect_chain_with_provenance(
     // made as the trigger resolves, as for the same grant in a spell or an
     // activated ability.
     if modifiers.optional
-        && !crate::parser::oracle_ir::ast::is_graveyard_permission_grant(&ability.effect)
+        && !crate::parser::oracle_ir::ast::graveyard_permission_may_is_later_cast(&ability.effect)
     {
         ability.optional = true;
     }
@@ -3399,7 +3399,9 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     if def.optional
         && def.execute.as_ref().is_some_and(|ability| {
             trigger_effect_requires_stack_time_targets(ability)
-                || crate::parser::oracle_ir::ast::is_graveyard_permission_grant(&ability.effect)
+                || crate::parser::oracle_ir::ast::graveyard_permission_may_is_later_cast(
+                    &ability.effect,
+                )
         })
     {
         def.optional = false;
@@ -3847,6 +3849,27 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         }
         if let Some(unless) = def.unless_pay.as_mut() {
             rebind_parent_target_controller_in_filter(&mut unless.payer);
+        }
+    }
+
+    // CR 603.2 + CR 109.4 + CR 608.2c: complement of the object-recipient
+    // rebind above. On a damage trigger whose recipient is NOT an object
+    // ("Whenever a creature deals combat damage to one of your opponents, its
+    // controller looks …" — Gonti, Night Minister), the dealer anaphor ("its
+    // controller", "they") names the controller of the object that caused the
+    // trigger. `ParentTargetController` would read the trigger's bound targets
+    // first — the damaged player where the anaphor looks — so the
+    // exile-performer and play-grant slots are re-pointed at
+    // `TriggeringSourceController`, the event-source referent. The gates are
+    // mutually exclusive, so neither rebind steals the other's cases.
+    if def.mode == TriggerMode::DamageDone
+        && !def
+            .valid_target
+            .as_ref()
+            .is_some_and(damage_recipient_is_object_only)
+    {
+        if let Some(execute) = def.execute.as_deref_mut() {
+            rebind_dealer_anaphor_to_triggering_source(execute);
         }
     }
 
@@ -4444,6 +4467,81 @@ fn rebind_immediate_parent_target_controller_to_event_target_controller(
         // clause, whereas Plague Fiend's lands on the trigger).
         if let Some(unless) = link.unless_pay.as_mut() {
             rebind_parent_target_controller_in_filter(&mut unless.payer);
+        }
+        if introduces_chosen_object_target(link.effect.as_ref()) {
+            break;
+        }
+        node = link.sub_ability.as_deref_mut();
+    }
+}
+
+/// CR 603.2 + CR 109.4 + CR 608.2c: On a damage trigger whose recipient is
+/// not an object, rebind the dealer anaphor from `ParentTargetController` to
+/// `TriggeringSourceController` — the controller of the object that caused
+/// the trigger — on the exile-performer (`ExileTop` actor) and play-grant
+/// (`GrantCastingPermission` grantee) slots.
+///
+/// `ParentTargetController` reads the trigger's bound targets first, and a
+/// damage trigger binds the DAMAGED player where the anaphor looks (Gonti,
+/// Night Minister resolved its exiler to the victim, not the damaging
+/// creature's controller). `TriggeringSourceController` reads the event
+/// source instead, immune to bound targets.
+///
+/// Structural twin of
+/// [`rebind_immediate_parent_target_controller_to_event_target_controller`]:
+/// same fresh-choice boundary (once an instruction introduces a
+/// player-chosen object target, a later "its controller" denotes *that*
+/// choice and `ParentTargetController` is once again correct) and same
+/// delayed-payload stop rule (a delayed body is its own trigger window).
+/// The grant follows the exile: it is rewritten only when an exile-performer
+/// was rewritten in the same spine, since the "they may play" tail corefers
+/// with the exiling subject — a grant without a dealer exile keeps its
+/// legacy reading.
+fn rebind_dealer_anaphor_to_triggering_source(ability: &mut AbilityDefinition) {
+    for mode in &mut ability.mode_abilities {
+        rebind_dealer_anaphor_to_triggering_source(mode);
+    }
+
+    // Pass 1: the exile performer must be a dealer anaphor for anything else
+    // in this spine to follow it.
+    let mut rewritten_actor = false;
+    let mut node = Some(&mut *ability);
+    while let Some(link) = node {
+        if matches!(link.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
+            break;
+        }
+        if let Some(else_ability) = link.else_ability.as_deref_mut() {
+            rebind_dealer_anaphor_to_triggering_source(else_ability);
+        }
+        if let Effect::ExileTop {
+            actor: LibraryInstructionActor::Player { player: performer },
+            ..
+        } = link.effect.as_mut()
+        {
+            if matches!(performer, TargetFilter::ParentTargetController) {
+                *performer = TargetFilter::TriggeringSourceController;
+                rewritten_actor = true;
+            }
+        }
+        if introduces_chosen_object_target(link.effect.as_ref()) {
+            break;
+        }
+        node = link.sub_ability.as_deref_mut();
+    }
+    if !rewritten_actor {
+        return;
+    }
+
+    // Pass 2: the play grant tails the exile ("they" is the exiler).
+    let mut node = Some(&mut *ability);
+    while let Some(link) = node {
+        if matches!(link.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
+            break;
+        }
+        if let Effect::GrantCastingPermission { grantee, .. } = link.effect.as_mut() {
+            if matches!(grantee, PermissionGrantee::ParentTargetController) {
+                *grantee = PermissionGrantee::TriggeringSourceController;
+            }
         }
         if introduces_chosen_object_target(link.effect.as_ref()) {
             break;
@@ -10681,31 +10779,6 @@ fn parse_enters_verb_phrase(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-pub(super) fn is_singular_controlled_creature_entry_head(head: &str) -> bool {
-    // Preserve singular occurrence semantics before subject parsing consumes quantifiers.
-    if (
-        tag::<_, _, OracleError<'_>>("a"),
-        space1,
-        tag("creature"),
-        space1,
-    )
-        .parse(head)
-        .is_err()
-    {
-        return false;
-    }
-
-    let mut ctx = ParseContext::default();
-    ctx.enter_delayed_trigger_body();
-    let (subject, remainder) = parse_trigger_subject(head, &mut ctx);
-    subject == TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
-        && ctx.pending_trigger_subject_clause.is_none()
-        && ctx.diagnostics.is_empty()
-        && all_consuming(parse_enters_verb_phrase)
-            .parse(remainder.trim())
-            .is_ok()
-}
-
 fn trigger_head_dies_zone_change(condition_lower: &str) -> Option<(Zone, Zone)> {
     let (_before, (), rest) = scan_preceded(condition_lower, parse_dies_verb_phrase)?;
     rest.trim()
@@ -15681,7 +15754,7 @@ fn trigger_plural_object_pronoun_ref_for_intervening_if(
                 matches!(
                     lhs,
                     QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource
+                        qty: QuantityRef::CardsExiledBySource { .. }
                     }
                 ) && match (comparator, rhs) {
                     (Comparator::GE, QuantityExpr::Fixed { value }) => *value >= 1,
@@ -15706,7 +15779,7 @@ fn trigger_plural_object_pronoun_ref_for_intervening_if(
                     matches!(
                         lhs,
                         QuantityExpr::Ref {
-                            qty: QuantityRef::CardsExiledBySource
+                            qty: QuantityRef::CardsExiledBySource { .. }
                         }
                     ) && matches!((comparator, value), (Comparator::EQ, 0))
                 }
@@ -23336,7 +23409,10 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             };
             let filter = with_spell_designation(filter, designation);
             let filter = if spell_not_owned_by_you {
-                with_owner_scope(filter, ControllerRef::Opponent)
+                conjoin_filter_property(
+                    filter,
+                    super::oracle_util::not_owned_by(ControllerRef::You),
+                )
             } else {
                 filter
             };
@@ -23353,7 +23429,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         };
         let filter = with_spell_designation(filter, designation);
         let filter = if spell_not_owned_by_you {
-            with_owner_scope(filter, ControllerRef::Opponent)
+            conjoin_filter_property(filter, super::oracle_util::not_owned_by(ControllerRef::You))
         } else {
             filter
         };
@@ -23426,6 +23502,8 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             if let Some(constraint) = turn_constraint {
                 def.constraint = Some(constraint);
             }
+            // CR 108.3 + CR 601.2a: the caster controls the spell independently
+            // of who owns it.
             if spell_not_owned_by_caster {
                 def.valid_target = Some(TargetFilter::TriggeringPlayer);
             }
@@ -23463,7 +23541,10 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             if let Some(base_tf) = parse_spell_chosen_number_quality(spell_clause) {
                 let filter = with_spell_designation(TargetFilter::Typed(base_tf), designation);
                 let filter = if spell_not_owned_by_caster {
-                    with_owner_scope(filter, ControllerRef::Opponent)
+                    conjoin_filter_property(
+                        filter,
+                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
+                    )
                 } else {
                     filter
                 };
@@ -23482,7 +23563,10 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                     designation,
                 );
                 let filter = if spell_not_owned_by_caster {
-                    with_owner_scope(filter, ControllerRef::Opponent)
+                    conjoin_filter_property(
+                        filter,
+                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
+                    )
                 } else {
                     filter
                 };
@@ -23496,7 +23580,10 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                     _ => false,
                 };
                 let filter = if spell_not_owned_by_caster {
-                    with_owner_scope(filter, ControllerRef::Opponent)
+                    conjoin_filter_property(
+                        filter,
+                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
+                    )
                 } else {
                     filter
                 };

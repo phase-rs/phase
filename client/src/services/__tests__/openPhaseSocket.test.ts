@@ -344,6 +344,19 @@ describe("openPhaseSocket", () => {
     expect(ws.close).toHaveBeenCalled();
   });
 
+  it("rejects a compatible lobby-only response before a gameplay attachment can send", async () => {
+    const promise = openPhaseSocket("ws://test", { requireFull: true });
+    const ws = MockWebSocket.instances[0];
+    ws.deliverMessage(helloFrame({ mode: "LobbyOnly", lobby_protocol_version: LOBBY_PROTOCOL_VERSION }));
+    await expect(promise).rejects.toMatchObject({
+      kind: "protocol_mismatch",
+      reason: "lobby_only",
+      serverInfo: { mode: "LobbyOnly", lobbyProtocolVersion: LOBBY_PROTOCOL_VERSION },
+    });
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(ws.close).toHaveBeenCalled();
+  });
+
   it("rejects Full v142 before it can read modal history keyed by incarnation", async () => {
     const promise = openPhaseSocket("ws://test");
     const ws = MockWebSocket.instances[0];
@@ -683,24 +696,28 @@ describe("openPhaseSocket", () => {
 
   // ── Lobby-owned protocol version ────────────────────────────────────────
 
-  it("accepts a LobbyOnly broker with a stale full-game protocol when its lobby version is current", async () => {
-    // The regression this whole change exists for. `main` drifting two
-    // GameState-only bumps ahead of the deployed broker used to reject here
-    // with "Server protocol version N is older than supported".
-    const promise = openPhaseSocket("ws://test");
-    const ws = MockWebSocket.instances[0];
-    ws.deliverMessage(
-      helloFrame({
+  it.each([25, LOBBY_PROTOCOL_VERSION])(
+    "opens a browsing socket to Lobby %i with a stale full-game protocol",
+    async (lobbyVersion) => {
+      const promise = openPhaseSocket("ws://test", { surface: "lobby" });
+      const ws = MockWebSocket.instances[0];
+      ws.deliverMessage(helloFrame({
         protocol_version: PROTOCOL_VERSION - 9,
         mode: "LobbyOnly",
-        lobby_protocol_version: LOBBY_PROTOCOL_VERSION,
-      }),
-    );
+        lobby_protocol_version: lobbyVersion,
+      }));
 
-    const socket = await promise;
-    expect(socket.serverInfo.lobbyProtocolVersion).toBe(LOBBY_PROTOCOL_VERSION);
-    expect(ws.close).not.toHaveBeenCalled();
-  });
+      const socket = await promise;
+      expect(socket.serverInfo.lobbyProtocolVersion).toBe(lobbyVersion);
+      expect(JSON.parse(ws.send.mock.calls[0][0])).toMatchObject({
+        type: "ClientHello",
+        data: { lobby_protocol_version: LOBBY_PROTOCOL_VERSION },
+      });
+      socket.ws.send(JSON.stringify({ type: "SubscribeLobby" }));
+      expect(ws.send).toHaveBeenLastCalledWith('{"type":"SubscribeLobby"}');
+      expect(ws.close).not.toHaveBeenCalled();
+    },
+  );
 
   it("accepts a LobbyOnly broker whose lobby version is NEWER than this client", async () => {
     // No ceiling on the lobby surface. This is the case that used to strand

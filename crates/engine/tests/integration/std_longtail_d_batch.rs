@@ -119,7 +119,8 @@ fn laughing_jasper_flint_zero_unimplemented() {
 #[test]
 fn laughing_jasper_flint_grants_mercenary_only_to_unowned_creatures() {
     // The static line parses to AddSubtype{Mercenary} on a creature filter that
-    // carries BOTH controller=You AND Owned{Opponent} ("you don't own it"). The
+    // carries BOTH controller=You AND Not(Owned{You}) ("you don't own it"; a
+    // teammate's creature is not an opponent's, CR 102.3). The
     // discriminating axis is the ownership qualifier: a creature you control AND
     // own must NOT gain Mercenary; a creature you control but don't own MUST.
     let parsed = parse_oracle_text(
@@ -136,8 +137,8 @@ fn laughing_jasper_flint_grants_mercenary_only_to_unowned_creatures() {
     // creature-you-control filter (any owner would gain Mercenary).
     let dbg = format!("{affected:?}");
     assert!(
-        dbg.contains("Owned") && dbg.contains("Opponent"),
-        "affected filter must retain Owned{{Opponent}} (\"you don't own it\"); got {dbg}"
+        dbg.contains("Not { prop: Owned { controller: You } }"),
+        "affected filter must retain Not(Owned{{You}}) (\"you don't own it\"); got {dbg}"
     );
 
     let mut scenario = GameScenario::new();

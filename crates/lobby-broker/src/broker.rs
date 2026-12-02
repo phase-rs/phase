@@ -5568,7 +5568,9 @@ mod tests {
     fn submit_tournament_deck_via_broker_handle_stores_privately_and_correlates_outcomes() {
         const SUBMISSION_ID: TournamentRequestId = TournamentRequestId(51);
         const REFUSAL_ID: TournamentRequestId = TournamentRequestId(52);
-        const PRIVATE_CARD: &str = "Private Submission Card Sentinel";
+        const PRIVATE_CARD: &str = "Pearl Medallion";
+        const FINISH_CAPABILITY: u32 = 26;
+        use serde_json::json;
 
         let env = FakeEnv::new();
         let mut broker = Broker::new();
@@ -5581,20 +5583,25 @@ mod tests {
         let alice_token = join_tournament(&mut alice, &mut broker, &env, &code, "key-a", "Alice");
         join_tournament(&mut bob, &mut broker, &env, &code, "key-b", "Bob");
 
-        let submitted_deck = engine::starter_decks::DeckData {
-            main_deck: vec![PRIVATE_CARD.into()],
-            ..Default::default()
-        };
-        let submitted = broker.handle(
-            &mut alice,
-            LobbyClientMessage::SubmitTournamentDeck {
-                code: code.clone(),
-                player_token: alice_token.clone(),
-                deck: submitted_deck.clone(),
-                request_id: Some(SUBMISSION_ID),
+        let deck_json = json!({
+            "main_deck": [PRIVATE_CARD],
+            "printings": [{
+                "section": "main_deck", "name": PRIVATE_CARD, "count": 1,
+                "printing": { "set_code": "cmm", "collector_number": "612", "finish": "etched" },
+            }],
+            "sleeve": { "type": "Pattern", "pattern": "Lattice", "color": "#362637" },
+        });
+        let submitted_deck = serde_json::from_value(deck_json.clone()).unwrap();
+        let wire = json!({
+            "type": "SubmitTournamentDeck",
+            "data": {
+                "code": code,
+                "player_token": alice_token,
+                "deck": deck_json,
+                "request_id": SUBMISSION_ID,
             },
-            &env,
-        );
+        });
+        let submitted = broker.handle(&mut alice, parsed(&wire.to_string()), &env);
 
         let (ack_id, ack_code, ack_view) = ack_of(&submitted);
         assert_eq!(ack_id, SUBMISSION_ID);
@@ -5627,6 +5634,10 @@ mod tests {
             "the private deck card leaked in submission outbounds: {submitted:?}"
         );
         assert!(
+            !outbounds_contain(&submitted, "collector_number"),
+            "the private printing leaked in submission outbounds: {submitted:?}"
+        );
+        assert!(
             !outbounds_contain(&submitted, &alice_token),
             "the player's credential leaked in submission outbounds: {submitted:?}"
         );
@@ -5652,6 +5663,56 @@ mod tests {
                 .deck
                 .is_none(),
             "Alice's submission must not change the opponent's stored deck"
+        );
+
+        let stored = event
+            .players
+            .iter()
+            .find(|player| player.player_key == "key-a")
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&stored.deck).unwrap()["printings"],
+            wire["data"]["deck"]["printings"],
+            "the saved record must preserve the admitted printing and finish"
+        );
+        let LobbyServerMessage::ServerHello {
+            lobby_protocol_version: Some(advertised),
+            ..
+        } = server_hello(
+            "test".into(),
+            "abc".into(),
+            PROTOCOL_VERSION,
+            ServerMode::LobbyOnly,
+        )
+        else {
+            panic!("broker must advertise its lobby version");
+        };
+        for version in [25, crate::protocol::LOBBY_PROTOCOL_VERSION] {
+            let mut browser = ConnState::default();
+            hello_declaring(&mut browser, &mut broker, &env, Some(version));
+            assert_eq!(
+                browser
+                    .client_hello
+                    .as_ref()
+                    .unwrap()
+                    .lobby_protocol_version,
+                Some(version)
+            );
+            let reply = broker.handle(&mut browser, parsed(r#"{"type":"SubscribeLobby"}"#), &env);
+            assert!(browser.subscribed);
+            assert!(reply.iter().any(|frame| matches!(
+                frame,
+                Outbound::ToSelf(LobbyServerMessage::LobbyUpdate { .. })
+            )));
+            assert!(reply.iter().any(|frame| matches!(
+                frame,
+                Outbound::ToSelf(LobbyServerMessage::TournamentListUpdate { tournaments })
+                    if tournaments.iter().any(|event| event.code == code)
+            )));
+        }
+        assert!(
+            advertised >= FINISH_CAPABILITY,
+            "broker preserved the finish but advertised Lobby {advertised}"
         );
 
         let refused = broker.handle(
