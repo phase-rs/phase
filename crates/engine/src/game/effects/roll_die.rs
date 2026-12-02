@@ -477,6 +477,9 @@ fn execute_roll(
         declared_player,
         quantity_controller,
         scoped_player,
+        // CR 706.3a + CR 608.2c: capture the enclosing chain's tracked set so
+        // every surviving die's branch and post-roll continuation reads it.
+        chain_tracked_set_id: state.chain_tracked_set_id,
     };
 
     // CR 706.6: when the ignored set is fully determined the roller has no
@@ -731,7 +734,19 @@ pub(crate) fn resume_after_ignore(
         declared_player,
         quantity_controller,
         scoped_player,
+        chain_tracked_set_id,
     } = pending;
+
+    // CR 706.3a + CR 608.2c: On initial entry (`next_index == 0`), fall back to
+    // the live `state.chain_tracked_set_id` for legacy v17 frames that did not
+    // serialize the field; on subsequent re-entries after a paused branch
+    // (`next_index > 0`), trust the captured `chain_tracked_set_id` so a
+    // branch's own tracked-set rebind cannot bleed into later dice or siblings.
+    let entry_tracked_set = if next_index == 0 {
+        chain_tracked_set_id.or(state.chain_tracked_set_id)
+    } else {
+        chain_tracked_set_id
+    };
 
     // Clear any resolving keep choice so a re-suspension below is unambiguous
     // for `super::waits_for_resolution_choice`, mirroring `resume_after_keep`.
@@ -847,8 +862,23 @@ pub(crate) fn resume_after_ignore(
             // CR 706.3b + CR 400.7: the row is part of the ability that rolled, so
             // it acts for the object that ability captured.
             inherit_result_branch_source_identity(state, &mut sub);
+            // CR 706.3b + CR 608.2c: restore the pre-roll tracked set before each
+            // surviving die's branch and run at nested depth 1 inside a fresh
+            // return-result occurrence so the branch reads the enclosing chain's
+            // tracked set without depth-0 wiping it, and its own rebinds cannot
+            // corrupt later dice or post-roll siblings.
+            state.chain_tracked_set_id = entry_tracked_set;
             let child_boundary = state.resolution_stack.capture_child_boundary();
-            let progress = resolve_ability_chain_step(state, &sub, events, 0)?;
+            let progress =
+                match super::with_iteration_return_result_occurrence(state, &sub, |state| {
+                    resolve_ability_chain_step(state, &sub, events, 1)
+                }) {
+                    Ok(progress) => progress,
+                    Err(error) => {
+                        state.chain_tracked_set_id = entry_tracked_set;
+                        return Err(error);
+                    }
+                };
 
             // CR 608.2c + CR 706.3a: a branch may itself have paused for a
             // player choice. The instruction is NOT finished — every die after
@@ -896,6 +926,7 @@ pub(crate) fn resume_after_ignore(
                     local_target_pins: local_target_pins.clone(),
                     keyed_target_incarnations: keyed_target_incarnations.clone(),
                     declared_player,
+                    chain_tracked_set_id: entry_tracked_set,
                 };
                 // CR 706.3a + CR 608.2c: the die owner waits outside the
                 // branch's entire child stack, not merely its top frame.
@@ -928,6 +959,11 @@ pub(crate) fn resume_after_ignore(
     } else {
         publish_die_result(state, None);
     }
+
+    // CR 706.3b + CR 608.2c: restore the enclosing chain's tracked set on
+    // completion so any post-roll sibling reads the pre-roll set rather than
+    // whatever the last die's branch happened to bind or clear.
+    state.chain_tracked_set_id = entry_tracked_set;
 
     hold_as_enters_rolls(state, &mut as_enters_rolls);
     events.push(GameEvent::EffectResolved {
@@ -1780,6 +1816,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let draw = ResolvedAbility::new(
             Effect::Draw {
@@ -1847,6 +1884,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let draw = ResolvedAbility::new(
             Effect::Draw {
@@ -2072,6 +2110,7 @@ mod tests {
             local_target_pins: vec![],
             keyed_target_incarnations: vec![],
             declared_player: None,
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         let waiting = resume_after_ignore(&mut state, pending, vec![0], &mut events, None).unwrap();
@@ -2898,5 +2937,199 @@ mod preroll_tests {
                 assert_eq!(state.players[0].life, before);
             }
         }
+    }
+
+    /// CR 706.3a + CR 706.3b + CR 608.2c: Multi-die results-table resolution
+    /// preserves the pre-roll `entry_tracked_set` across every surviving die
+    /// (even when die 1's branch rebinds `state.chain_tracked_set_id`), and
+    /// restores `entry_tracked_set` both on synchronous loop completion and on
+    /// post-pause `drain_active_die_roll` when `next_index == results.len()`.
+    #[test]
+    fn multi_die_and_post_pause_drain_preserve_entry_tracked_set() {
+        use crate::types::ability::{
+            AbilityDefinition, AbilityKind, CardSelectionMode, DieResultBranch, Effect,
+            LibraryInstructionActor, LibraryShuffleMode, TargetFilter, ZoneChoiceCandidateSource,
+            ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
+        };
+        use crate::types::identifiers::{CardId, TrackedSetId};
+        use crate::types::zones::{EtbTapState, Zone};
+
+        // Part A: Two synchronous dice. Pre-roll tracked set has 3 objects in
+        // P0's library. Die 1 runs `ChooseFromZone` with `Opens` over P0's
+        // empty graveyard, which synchronously calls
+        // `publish_fresh_tracked_set(state, vec![])` — rebinding
+        // `state.chain_tracked_set_id` to a brand-new 0-element set.
+        // Die 2 runs `ChangeZoneAll { origin: Library, destination: Hand,
+        // target: TrackedSet(0) }`, which resolves the sentinel through
+        // `state.chain_tracked_set_id`. Because `resume_after_ignore` restores
+        // `entry_tracked_set` before each die, die 2 moves all 3 pre-roll
+        // objects to hand (not die 1's 0-element set), AND post-loop
+        // `state.chain_tracked_set_id` equals `Some(entry_set)`.
+        let mut state = GameState::new_two_player(11);
+        let obj1 = crate::game::zones::create_object(
+            &mut state,
+            CardId(101),
+            PlayerId(0),
+            "Set Card 1".into(),
+            Zone::Library,
+        );
+        let obj2 = crate::game::zones::create_object(
+            &mut state,
+            CardId(102),
+            PlayerId(0),
+            "Set Card 2".into(),
+            Zone::Library,
+        );
+        let obj3 = crate::game::zones::create_object(
+            &mut state,
+            CardId(103),
+            PlayerId(0),
+            "Set Card 3".into(),
+            Zone::Library,
+        );
+        let entry_set = TrackedSetId(state.next_tracked_set_id);
+        state.next_tracked_set_id += 1;
+        state
+            .tracked_object_sets
+            .insert(entry_set, vec![obj1, obj2, obj3]);
+        state.chain_tracked_set_id = Some(entry_set);
+
+        let rebind_branch = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::ChooseFromZone {
+                count: 1,
+                zone: Zone::Graveyard,
+                additional_zones: vec![],
+                zone_owner: ZoneOwner::Controller,
+                filter: Some(TargetFilter::Any),
+                chooser: ZoneChoiceChooser::Controller,
+                candidate_source: ZoneChoiceCandidateSource::Direct,
+                reciprocal_role: None,
+                gather_role: Some(ZoneChoiceGatherRole::Opens),
+                up_to: false,
+                selection: CardSelectionMode::Random,
+                constraint: None,
+            },
+        );
+        let read_entry_branch = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::ChangeZoneAll {
+                actor: LibraryInstructionActor::default(),
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                enters_under: None,
+                enter_tapped: EtbTapState::Unspecified,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                library_position: None,
+                library_shuffle: LibraryShuffleMode::default(),
+                random_order: false,
+            },
+        );
+
+        let pending = PendingDieRoll {
+            source_id: ObjectId(50),
+            controller: PlayerId(0),
+            roller: PlayerId(0),
+            quantity_controller: None,
+            scoped_player: None,
+            targets: vec![],
+            sides: 20,
+            results: vec![5, 15],
+            ignore_rules: vec![],
+            results_table: vec![
+                DieResultBranch {
+                    min: 1,
+                    max: 10,
+                    effect: Box::new(rebind_branch),
+                },
+                DieResultBranch {
+                    min: 11,
+                    max: 20,
+                    effect: Box::new(read_entry_branch),
+                },
+            ],
+            modifier: None,
+            die_result: None,
+            next_index: 0,
+            running_total: 0,
+            rolled_any: false,
+            forced_ignored: vec![],
+            chain_root_targets: vec![],
+            trigger_context: None,
+            illegal_target_slots: vec![],
+            chain_root_target_pins: vec![],
+            declared_capture: None,
+            local_target_pins: vec![],
+            keyed_target_incarnations: vec![],
+            declared_player: None,
+            chain_tracked_set_id: Some(entry_set),
+        };
+        let mut events = Vec::new();
+        let progress = resume_after_ignore(&mut state, pending, vec![], &mut events, None)
+            .expect("multi-die resume succeeds");
+        assert_eq!(progress, ResolutionProgress::Complete);
+        // Die 1 rebound `chain_tracked_set_id` to a fresh 0-element set; die 2
+        // resolved `TrackedSet(0)` against the restored 3-element `entry_set`
+        // and moved all 3 library cards to hand.
+        for obj in [obj1, obj2, obj3] {
+            assert_eq!(
+                state.objects[&obj].zone,
+                Zone::Hand,
+                "die 2 must move {obj:?} from the restored entry_set to Hand after die 1's fresh rebind"
+            );
+        }
+        assert_eq!(
+            state.chain_tracked_set_id,
+            Some(entry_set),
+            "post-loop state must restore entry_tracked_set"
+        );
+
+        // Part B: Paused final-die drain (`next_index == results.len()`) via
+        // `drain_active_die_roll`: even if the suspended branch rebound
+        // `state.chain_tracked_set_id` to a different id before completing,
+        // draining the parked `PendingDieRoll` restores `entry_set`.
+        let foreign_set = TrackedSetId(state.next_tracked_set_id);
+        state.next_tracked_set_id += 1;
+        state.tracked_object_sets.insert(foreign_set, vec![obj1]);
+        state.chain_tracked_set_id = Some(foreign_set);
+        state.push_die_roll_frame(PendingDieRoll {
+            source_id: ObjectId(50),
+            controller: PlayerId(0),
+            roller: PlayerId(0),
+            quantity_controller: None,
+            scoped_player: None,
+            targets: vec![],
+            sides: 20,
+            results: vec![5],
+            ignore_rules: vec![],
+            results_table: vec![],
+            modifier: None,
+            die_result: None,
+            next_index: 1,
+            running_total: 5,
+            rolled_any: true,
+            forced_ignored: vec![],
+            chain_root_targets: vec![],
+            trigger_context: None,
+            illegal_target_slots: vec![],
+            chain_root_target_pins: vec![],
+            declared_capture: None,
+            local_target_pins: vec![],
+            keyed_target_incarnations: vec![],
+            declared_player: None,
+            chain_tracked_set_id: Some(entry_set),
+        });
+        drain_active_die_roll(&mut state, &mut events);
+        assert_eq!(
+            state.chain_tracked_set_id,
+            Some(entry_set),
+            "drain_active_die_roll with next_index == results.len() must restore entry_tracked_set"
+        );
     }
 }

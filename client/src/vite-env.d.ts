@@ -69,6 +69,7 @@ declare const __SCRYFALL_IMAGES_V2_PT_URL__: string;
 declare const __SCRYFALL_IMAGES_V2_ZH_URL__: string;
 declare const __SCRYFALL_TOKEN_IMAGES_URL__: string;
 declare const __SCRYFALL_PRINTINGS_URL__: string;
+declare const __SCRYFALL_PRINTINGS_SINGLETONS_URL__: string;
 declare const __SCRYFALL_SETS_URL__: string;
 declare const __SEMANTIC_AUDIT_URL__: string;
 declare const __SET_LIST_URL__: string;

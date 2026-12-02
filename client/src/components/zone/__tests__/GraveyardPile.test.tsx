@@ -1,4 +1,5 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -8,7 +9,7 @@ import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../
 import { GraveyardPile } from "../GraveyardPile.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: () => ({ src: "card.png", isLoading: false }),
+  useCardImage: vi.fn(() => ({ src: "card.png", isLoading: false })),
 }));
 
 const FIRST = 101;
@@ -97,4 +98,42 @@ describe("GraveyardPile flight veil", () => {
 
     expect(screen.getByAltText("Top Card")).toBeInTheDocument();
   });
+});
+
+it("foils the loaded graveyard top until a different card takes its place", () => {
+  const name = "Eternal Witness";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const printed_ref = { oracle_id: oracleId, face_name: name };
+  const image = { src, isLoading: false, isRotated: false, isFlip: false };
+  const ownerFace = { printing, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src } } as const;
+
+  setGraveyard([FIRST, TOP]);
+  const state = useGameStore.getState().gameState!;
+  state.objects[TOP] = { ...state.objects[TOP], name, printed_ref, printing };
+  const mock = vi.mocked(useCardImage);
+  const previous = mock.getMockImplementation()!;
+  mock.mockImplementation((cardName, options) => options?.ownerPrinting ? { ...image, ownerFace } : previous(cardName, options));
+  try {
+    const pile = renderPile()!;
+    const node = screen.getByAltText(name);
+
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src, configurable: true },
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 680, configurable: true },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+
+    act(() => setGraveyard([FIRST]));
+    expect(screen.getByAltText("First Card")).toBeInTheDocument();
+    expect(pile.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    mock.mockImplementation(previous);
+  }
 });
