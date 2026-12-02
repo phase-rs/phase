@@ -791,12 +791,12 @@ fn t5b_two_surviving_opponents_are_not_silently_narrowed_to_one_announcer() {
     );
 }
 
-struct OfferingAnnouncement {
+struct OfferingAnnouncement<const EXTRA_LANDS: usize = 2> {
     runner: GameRunner,
     spell: ObjectId,
     mountains: [ObjectId; 5],
     first_land: ObjectId,
-    lands: [ObjectId; 2],
+    lands: [ObjectId; EXTRA_LANDS],
     bears: [ObjectId; 2],
 }
 
@@ -828,40 +828,59 @@ impl OfferingAnnouncement {
         target_owners: [PlayerId; 2],
         [land_announcer, creature_announcer]: [PlayerId; 2],
     ) -> Self {
-        let db = shared_card_db().expect("printed Volcanic Offering test card database");
-        let player_count = u8::try_from(opponents.len() + 1).unwrap();
+        let scenario = Self::scenario(u8::try_from(opponents.len() + 1).unwrap());
+        let mut cast =
+            Self::at_initial_election(scenario, first_land_owner, target_owners, target_owners);
+        cast.elect(opponents, 1, CoreType::Land, land_announcer);
+        cast.elect(opponents, 2, CoreType::Creature, creature_announcer);
+        cast
+    }
+
+    fn scenario(player_count: u8) -> GameScenario {
         let mut scenario = GameScenario::new_n_player(player_count, 7);
         scenario.at_phase(Phase::PreCombatMain);
-        let mountains = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Red));
+        scenario
+    }
+}
+
+impl<const EXTRA_LANDS: usize> OfferingAnnouncement<EXTRA_LANDS> {
+    fn at_initial_election(
+        mut scenario: GameScenario,
+        first_land_owner: PlayerId,
+        land_owners: [PlayerId; EXTRA_LANDS],
+        bear_owners: [PlayerId; 2],
+    ) -> Self {
+        let db = shared_card_db().expect("printed Volcanic Offering test card database");
+        let mountains =
+            std::array::from_fn(|_| scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db));
         let first_land =
             scenario.add_real_card(first_land_owner, "Evolving Wilds", Zone::Battlefield, db);
-        let lands = target_owners
+        let lands = land_owners
             .map(|owner| scenario.add_real_card(owner, "Evolving Wilds", Zone::Battlefield, db));
         let bears =
-            target_owners.map(|owner| scenario.add_real_card(owner, VICTIM, Zone::Battlefield, db));
+            bear_owners.map(|owner| scenario.add_real_card(owner, VICTIM, Zone::Battlefield, db));
         let spell = scenario.add_real_card(P0, "Volcanic Offering", Zone::Hand, db);
         let mut runner = scenario.build();
         assert_priority(&runner, P0);
         cast_spell(&mut runner, spell, CastPaymentMode::Auto);
 
-        let mut cast = Self {
+        Self {
             runner,
             spell,
             mountains,
             first_land,
             lands,
             bears,
-        };
-        cast.elect(opponents, 1, CoreType::Land, land_announcer);
-        cast.elect(opponents, 2, CoreType::Creature, creature_announcer);
-        cast
+        }
     }
 
     fn elect(&mut self, expected: &[PlayerId], index: usize, kind: CoreType, opponent: PlayerId) {
         self.assert_election(expected, index, kind);
-        self.runner
+        let result = self
+            .runner
             .act(GameAction::ChooseAnnouncingOpponent { opponent })
             .expect("P0 elects the announcing opponent");
+        self.assert_no_announcement_events(&result.events);
     }
 
     fn assert_election(&self, expected: &[PlayerId], index: usize, kind: CoreType) {
@@ -886,7 +905,18 @@ impl OfferingAnnouncement {
         assert_eq!((*choice_index, *choice_count), (index, 2));
         assert_eq!(*target_type, Some(kind));
         assert_eq!(candidates.as_slice(), expected);
+        self.assert_incomplete_spell();
         self.assert_unpaid();
+    }
+
+    fn assert_no_recovery_prefix(&self) {
+        assert!(matches!(
+            &self.runner.state().waiting_for,
+            WaitingFor::ChooseAnnouncingOpponent {
+                resume_target_prefix: None,
+                ..
+            }
+        ));
     }
 
     fn assert_target_prompt(
@@ -921,6 +951,7 @@ impl OfferingAnnouncement {
                 .contains(&TargetRef::Object(legal)),
             "expected {legal:?} to be legal for slot {slot}, got {selection:?}"
         );
+        self.assert_incomplete_spell();
         self.assert_unpaid();
         (target_slots, selection)
     }
@@ -955,6 +986,31 @@ impl OfferingAnnouncement {
         assert!(self.runner.state().players[player_id.0 as usize].is_eliminated);
         assert!(self.runner.state().game_end.is_none());
         result.events
+    }
+
+    fn assert_incomplete_spell(&self) {
+        let state = self.runner.state();
+        assert_eq!(state.stack.len(), 1, "the unpaid Offering placeholder");
+        let entry = &state.stack[0];
+        assert_eq!(entry.id, self.spell);
+        assert_eq!(entry.source_id, self.spell);
+        assert_eq!(entry.controller, P0);
+        assert!(matches!(
+            entry.kind,
+            StackEntryKind::Spell {
+                ability: None,
+                actual_mana_spent: 0,
+                ..
+            }
+        ));
+    }
+
+    fn assert_no_announcement_events(&self, events: &[GameEvent]) {
+        assert!(!events.iter().any(|event| match event {
+            GameEvent::BecomesTarget { source_id, .. } => *source_id == self.spell,
+            GameEvent::SpellCast { object_id, .. } => *object_id == self.spell,
+            _ => false,
+        }));
     }
 
     fn assert_unpaid(&self) {
@@ -1069,10 +1125,9 @@ fn r29_offering_reopens_the_first_answer_if_its_owner_leaves_after_elections() {
     cast.finish(0, [P3, P4], [land_p4, land_p3, bear_p3, bear_p4]);
 }
 
-/// CR 800.4a + CR 800.4g: a vote for a stale election candidate must
-/// reopen only that candidate's still-owed choice before targets resume.
+/// A departed candidate is removed from the open ballot, not accepted and re-asked.
 #[test]
-fn r29_offering_reasks_a_stale_published_land_nomination() {
+fn r29_offering_rejects_a_departed_published_land_candidate() {
     let mut cast = OfferingAnnouncement::five_player([P1, P1]);
     let [land_p3, land_p4] = cast.lands;
     let [bear_p3, bear_p4] = cast.bears;
@@ -1081,9 +1136,13 @@ fn r29_offering_reasks_a_stale_published_land_nomination() {
     cast.concede(P2);
     assert!(!cast.runner.state().battlefield.contains(&cast.first_land));
 
-    cast.elect(&[P2, P3, P4], 1, CoreType::Land, P2);
-    cast.elect(&[P3, P4], 2, CoreType::Creature, P4);
+    cast.assert_election(&[P3, P4], 1, CoreType::Land);
+    assert!(cast
+        .runner
+        .act(GameAction::ChooseAnnouncingOpponent { opponent: P2 })
+        .is_err());
     cast.elect(&[P3, P4], 1, CoreType::Land, P3);
+    cast.elect(&[P3, P4], 2, CoreType::Creature, P4);
     cast.assert_target_prefix(P0, land_p4, &[]);
     cast.finish(0, [P3, P4], [land_p4, land_p3, bear_p3, bear_p4]);
 }
@@ -1103,7 +1162,7 @@ fn r29_offering_keeps_the_legal_prefix_before_a_late_target_loss() {
     cast.concede(P4);
     assert!(!cast.runner.state().battlefield.contains(&bear_p4));
 
-    cast.elect(&[P2, P3, P4], 2, CoreType::Creature, P3);
+    cast.elect(&[P2, P3], 2, CoreType::Creature, P3);
     let slots = cast.assert_target_prefix(P0, bear_p3, &[first_land, land_p3]);
     assert_eq!(slots[1].chooser, Some(P3));
     cast.finish(2, [P3, P3], [first_land, land_p3, bear_p3, bear_p3]);
@@ -1120,7 +1179,7 @@ fn r29_offering_replaces_an_announcer_who_leaves_between_votes() {
     cast.assert_election(&[P2, P3, P4], 2, CoreType::Creature);
     cast.concede(P3);
 
-    cast.elect(&[P2, P3, P4], 2, CoreType::Creature, P4);
+    cast.elect(&[P2, P4], 2, CoreType::Creature, P4);
     cast.elect(&[P2, P4], 1, CoreType::Land, P2);
     cast.assert_target_prefix(P2, land_p4, &[first_land]);
     cast.finish(1, [P2, P4], [first_land, land_p4, bear_p4, bear_p4]);
@@ -1142,7 +1201,7 @@ fn r29_offering_replaces_a_departed_replacement_with_no_answers_parked() {
     cast.elect(&[P2, P3, P4], 1, CoreType::Land, P3);
     cast.assert_election(&[P2, P3, P4], 2, CoreType::Creature);
     cast.concede(P3);
-    cast.elect(&[P2, P3, P4], 2, CoreType::Creature, P4);
+    cast.elect(&[P2, P4], 2, CoreType::Creature, P4);
 
     // The repair must precede even slot 0's prompt, though P0 is still alive.
     cast.elect(&[P2, P4], 1, CoreType::Land, P2);
@@ -1193,6 +1252,191 @@ fn r29_offering_retires_the_parked_announcement_when_the_caster_leaves() {
         .act(GameAction::PassPriority)
         .expect("a surviving player can pass priority");
     assert_priority(&cast.runner, P3);
+}
+
+fn r30_five_seat_offering(last_land_owner: PlayerId) -> (OfferingAnnouncement, [ObjectId; 2]) {
+    let db = shared_card_db().expect("printed Volcanic Offering test card database");
+    let mut scenario = OfferingAnnouncement::scenario(5);
+    let basic = scenario.add_real_card(P3, "Mountain", Zone::Battlefield, db);
+    let own_wilds = scenario.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db);
+    let cast =
+        OfferingAnnouncement::at_initial_election(scenario, P2, [P2, last_land_owner], [P3, P4]);
+    (cast, [basic, own_wilds])
+}
+
+fn r30_park_first_land<const EXTRA_LANDS: usize>(
+    cast: &mut OfferingAnnouncement<EXTRA_LANDS>,
+    opponents: &[PlayerId],
+) {
+    cast.elect(opponents, 1, CoreType::Land, P1);
+    cast.elect(opponents, 2, CoreType::Creature, P1);
+    cast.choose(0, P0, cast.first_land);
+    cast.assert_target_prefix(P1, cast.lands[0], &[cast.first_land]);
+    let events = cast.concede(P1);
+    cast.assert_election(&opponents[1..], 1, CoreType::Land);
+    cast.assert_no_announcement_events(&events);
+}
+
+fn r30_assert_owned_reversal(cast: &OfferingAnnouncement) {
+    let state = serde_json::to_value(cast.runner.state()).unwrap();
+    assert_eq!(
+        state["spell_cast_reversal"]["object_id"],
+        serde_json::json!(cast.spell)
+    );
+}
+
+fn r30_assert_reversed(cast: &OfferingAnnouncement, events: &[GameEvent]) {
+    let state = cast.runner.state();
+    assert_priority(&cast.runner, P0);
+    assert_eq!(state.objects[&cast.spell].zone, Zone::Hand);
+    assert!(state.players[P0.0 as usize].hand.contains(&cast.spell));
+    assert!(state.stack.is_empty());
+    assert!(state.waiting_for.pending_cast_ref().is_none());
+    assert!(state.pending_cast.is_none());
+    assert!(serde_json::to_value(state)
+        .unwrap()
+        .get("spell_cast_reversal")
+        .is_none());
+    assert!(state.cancelled_casts.contains(&cast.spell));
+    cast.assert_no_announcement_events(events);
+    cast.assert_unpaid();
+}
+
+#[test]
+fn r30_offering_reverses_when_a_replacement_ballot_loses_every_legal_land() {
+    let (mut cast, hostile_lands) = r30_five_seat_offering(P2);
+    r30_park_first_land(&mut cast, &[P1, P2, P3, P4]);
+    r30_assert_owned_reversal(&cast);
+
+    let events = cast.concede(P2);
+    r30_assert_reversed(&cast, &events);
+    let state = cast.runner.state();
+    assert!(state.players[P1.0 as usize].is_eliminated);
+    for id in [cast.first_land, cast.lands[0], cast.lands[1]] {
+        assert!(!state.battlefield.contains(&id));
+    }
+    for id in cast.bears.into_iter().chain(hostile_lands) {
+        assert!(state.battlefield.contains(&id));
+    }
+    cast.runner
+        .act(GameAction::PassPriority)
+        .expect("the caster can pass after reversal");
+    assert_priority(&cast.runner, P3);
+}
+
+#[test]
+fn r30_offering_refreshes_a_replacement_ballot_when_one_legal_land_survives() {
+    let (mut cast, _) = r30_five_seat_offering(P4);
+    let [lost_land, surviving_land] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    r30_park_first_land(&mut cast, &[P1, P2, P3, P4]);
+
+    let events = cast.concede(P2);
+    cast.assert_election(&[P3, P4], 1, CoreType::Land);
+    cast.assert_no_announcement_events(&events);
+    let battlefield = &cast.runner.state().battlefield;
+    assert!(!battlefield.contains(&cast.first_land));
+    assert!(!battlefield.contains(&lost_land));
+    for id in [surviving_land, bear_p3, bear_p4] {
+        assert!(battlefield.contains(&id));
+    }
+    assert!(cast
+        .runner
+        .act(GameAction::ChooseAnnouncingOpponent { opponent: P2 })
+        .is_err());
+    cast.elect(&[P3, P4], 1, CoreType::Land, P3);
+    cast.elect(&[P3, P4], 2, CoreType::Creature, P4);
+    cast.assert_target_prefix(P0, surviving_land, &[]);
+    cast.finish(
+        0,
+        [P3, P4],
+        [surviving_land, surviving_land, bear_p3, bear_p4],
+    );
+}
+
+#[test]
+fn r30_offering_reverses_when_the_initial_ballot_loses_every_legal_land() {
+    let (mut cast, hostile_lands) = r30_five_seat_offering(P2);
+    cast.assert_election(&[P1, P2, P3, P4], 1, CoreType::Land);
+    cast.assert_no_recovery_prefix();
+    r30_assert_owned_reversal(&cast);
+
+    let events = cast.concede(P2);
+    r30_assert_reversed(&cast, &events);
+    let battlefield = &cast.runner.state().battlefield;
+    for id in [cast.first_land, cast.lands[0], cast.lands[1]] {
+        assert!(!battlefield.contains(&id));
+    }
+    for id in cast.bears.into_iter().chain(hostile_lands) {
+        assert!(battlefield.contains(&id));
+    }
+}
+
+#[test]
+fn r30_offering_refreshes_the_initial_creature_ballot_and_reasks_for_land() {
+    let (mut cast, _) = r30_five_seat_offering(P4);
+    let [_, land_p4] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    cast.elect(&[P1, P2, P3, P4], 1, CoreType::Land, P1);
+    cast.assert_election(&[P1, P2, P3, P4], 2, CoreType::Creature);
+    cast.assert_no_recovery_prefix();
+
+    let events = cast.concede(P1);
+    cast.assert_no_announcement_events(&events);
+    cast.elect(&[P2, P3, P4], 2, CoreType::Creature, P4);
+    cast.elect(&[P2, P3, P4], 1, CoreType::Land, P3);
+    let slots = cast.assert_target_prefix(P0, cast.first_land, &[]);
+    assert_eq!(slots[1].chooser, Some(P3));
+    assert_eq!(slots[3].chooser, Some(P4));
+    cast.finish(0, [P3, P4], [cast.first_land, land_p4, bear_p3, bear_p4]);
+}
+
+#[test]
+fn r30_offering_resumes_the_parked_prefix_with_the_sole_opponent() {
+    let mut cast = OfferingAnnouncement::at_initial_election(
+        OfferingAnnouncement::scenario(4),
+        P3,
+        [P3],
+        [P2, P3],
+    );
+    let [second_land] = cast.lands;
+    let [_, bear] = cast.bears;
+    r30_park_first_land(&mut cast, &[P1, P2, P3]);
+
+    let events = cast.concede(P2);
+    cast.assert_no_announcement_events(&events);
+    let (slots, selection) = cast.assert_target_prompt(1, P3, second_land);
+    assert_eq!(
+        selection.selected_slots,
+        [Some(TargetRef::Object(cast.first_land))]
+    );
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Object(cast.first_land)));
+    assert_eq!(slots[3].chooser, Some(P3));
+    cast.finish(1, [P3, P3], [cast.first_land, second_land, bear, bear]);
+}
+
+#[test]
+fn r30_offering_repairs_the_initial_land_nomination_with_the_sole_opponent() {
+    let mut cast = OfferingAnnouncement::at_initial_election(
+        OfferingAnnouncement::scenario(3),
+        P2,
+        [P2],
+        [P2, P2],
+    );
+    let [second_land] = cast.lands;
+    let [bear, _] = cast.bears;
+    cast.elect(&[P1, P2], 1, CoreType::Land, P1);
+    cast.assert_election(&[P1, P2], 2, CoreType::Creature);
+    cast.assert_no_recovery_prefix();
+
+    let events = cast.concede(P1);
+    cast.assert_no_announcement_events(&events);
+    let slots = cast.assert_target_prefix(P0, cast.first_land, &[]);
+    assert_eq!(slots[1].chooser, Some(P2));
+    assert_eq!(slots[3].chooser, Some(P2));
+    cast.finish(0, [P2, P2], [cast.first_land, second_land, bear, bear]);
 }
 
 /// O3: a live creature announcer is not reopened by the land election.

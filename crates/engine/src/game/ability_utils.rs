@@ -808,15 +808,10 @@ pub(crate) enum TargetSlotBuildOutcome {
 }
 
 enum TargetSlotBuildError {
+    // Slot construction proved a required declaration cannot be filled.
     Engine(EngineError),
     RequiresChosenX,
     UnresolvedTargetCount,
-}
-
-impl From<EngineError> for TargetSlotBuildError {
-    fn from(error: EngineError) -> Self {
-        Self::Engine(error)
-    }
 }
 
 pub(crate) fn unresolved_x_target_construction_error() -> EngineError {
@@ -836,15 +831,23 @@ impl From<TargetSlotBuildError> for EngineError {
     }
 }
 
+fn collect_announcement_target_slots(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Vec<TargetSelectionSlot>, TargetSlotBuildError> {
+    let mut acc = SlotAccumulator::for_ability(ability);
+    collect_target_slots(state, ability, &mut acc)?;
+    Ok(acc.slots)
+}
+
 /// CR 601.2b/c + CR 602.2b: Collect target slots while preserving the
 /// announce-time distinction between an unresolved X and an illegal target set.
 pub(crate) fn build_target_slots_for_announcement(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Result<TargetSlotBuildOutcome, EngineError> {
-    let mut acc = SlotAccumulator::for_ability(ability);
-    match collect_target_slots(state, ability, &mut acc) {
-        Ok(()) => Ok(TargetSlotBuildOutcome::Slots(acc.slots)),
+    match collect_announcement_target_slots(state, ability) {
+        Ok(slots) => Ok(TargetSlotBuildOutcome::Slots(slots)),
         Err(TargetSlotBuildError::RequiresChosenX) => Ok(TargetSlotBuildOutcome::RequiresChosenX),
         Err(error) => Err(error.into()),
     }
@@ -2295,7 +2298,10 @@ fn checked_departure_target_slots(
             unproved: Some(&unproved),
         },
     );
-    let acc = built.into_inner().expect("slot build stored")?;
+    let acc = built
+        .into_inner()
+        .expect("slot build stored")
+        .map_err(TargetSlotBuildError::Engine)?;
     let origins = acc.departure_origins.expect("departure slot trace enabled");
     if unproved.get()
         || specs.len() != acc.slots.len()
@@ -6408,7 +6414,9 @@ fn collect_sub_chain_slots(
 }
 
 fn no_legal_target_slots() -> TargetSlotBuildError {
-    EngineError::ActionNotAllowed("No legal targets available".to_string()).into()
+    TargetSlotBuildError::Engine(EngineError::ActionNotAllowed(
+        "No legal targets available".to_string(),
+    ))
 }
 
 fn legal_choices_for_ability_filter(
@@ -6533,6 +6541,27 @@ pub(crate) fn build_target_slots_with_distribution_cap(
     Ok(target_slots)
 }
 
+/// CR 601.2c + CR 115.6: Check whether a complete target declaration exists,
+/// including a legal empty declaration, without selecting or retaining answers.
+pub(super) fn announcing_target_assignment_exists(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    constraints: &[TargetSelectionConstraint],
+) -> Result<bool, EngineError> {
+    let mut slots = match collect_announcement_target_slots(state, ability) {
+        Ok(slots) => slots,
+        Err(TargetSlotBuildError::Engine(_)) => return Ok(false),
+        Err(
+            error @ (TargetSlotBuildError::RequiresChosenX
+            | TargetSlotBuildError::UnresolvedTargetCount),
+        ) => return Err(error.into()),
+    };
+    cap_distribution_target_slots(state, ability, distribute, &mut slots);
+    Ok(slots.is_empty()
+        || has_legal_target_assignment_for_ability(state, ability, &slots, constraints))
+}
+
 /// CR 115.1d: A triggered ability's targets are chosen as it is put on the stack.
 /// CR 601.2c: Resolve a multi-target count after any required quantity choices
 /// have been announced, then cap optional slots at the live legal-target set
@@ -6568,10 +6597,9 @@ fn multi_target_bounds(
     // static spec never reaches here (constructors keep min <= max).
     let min = raw_min.min(raw_max);
     if legal_target_count < min {
-        return Err(EngineError::ActionNotAllowed(
+        return Err(TargetSlotBuildError::Engine(EngineError::ActionNotAllowed(
             "Not enough legal targets available".to_string(),
-        )
-        .into());
+        )));
     }
 
     Ok(MultiTargetBounds {
@@ -9232,11 +9260,9 @@ fn collect_per_opponent_target_fanout_slots(
     state: &GameState,
     ability: &ResolvedAbility,
     acc: &mut SlotAccumulator,
-) -> Result<(), EngineError> {
+) -> Result<(), TargetSlotBuildError> {
     if per_opponent_fanout_object_filter(ability).is_none() {
-        return Err(EngineError::ActionNotAllowed(
-            "No legal targets available".to_string(),
-        ));
+        return Err(no_legal_target_slots());
     }
 
     for opponent in per_opponent_fanout_players(state, ability.controller) {
@@ -9249,9 +9275,7 @@ fn collect_per_opponent_target_fanout_slots(
                 // the player with an empty selection step they cannot act on.
                 continue;
             }
-            return Err(EngineError::ActionNotAllowed(
-                "No legal targets available".to_string(),
-            ));
+            return Err(no_legal_target_slots());
         }
         let player_targets =
             per_opponent_fanout_constraint_targets(state, ability.controller, opponent);

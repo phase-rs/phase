@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use crate::game::engine::EngineError;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetRef};
 use crate::types::counter::CounterType;
@@ -7,7 +8,8 @@ use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
     LeavingGameDeparture, PayCostKind, PendingCast, PendingCostMoveResume,
-    PendingSacrificeCostCompletion, WaitingFor, ZoneDeparture,
+    PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
+    ZoneDeparture,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
@@ -1329,11 +1331,19 @@ pub(crate) fn eliminate_players(
         // reverted to its owner's control, or one left the game). Rebuild the
         // prompt here — still before the dead-actor repoint below, which would
         // otherwise discard it.
-        let announcement_resume = rebuild_cast_target_selection_prompt_after_departure(
-            state,
-            events,
-            cast_answers.as_ref(),
-        );
+        let announcement_resume = if departure_triggers == DepartureTriggers::CollectedByDeparture
+            && matches!(
+                state.waiting_for,
+                WaitingFor::ChooseAnnouncingOpponent { .. }
+            ) {
+            reconcile_cast_announcing_election_after_departure(state, events)
+        } else {
+            rebuild_cast_target_selection_prompt_after_departure(
+                state,
+                events,
+                cast_answers.as_ref(),
+            )
+        };
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
@@ -1996,6 +2006,110 @@ fn capture_cast_target_answers(state: &GameState) -> Option<PendingCastDeparture
     })
 }
 
+/// CR 800.4g: Reconcile an open election against the board left by a
+/// concession. Replace only announcers for choices still owed.
+fn reconcile_cast_announcing_election_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> DepartureResume {
+    let WaitingFor::ChooseAnnouncingOpponent {
+        player,
+        pending_cast,
+        resume_target_prefix,
+        ..
+    } = &state.waiting_for
+    else {
+        return DepartureResume::Settled;
+    };
+    let player = *player;
+    let Some(reversal) = &state.spell_cast_reversal else {
+        return DepartureResume::Settled;
+    };
+    // CR 733.1 + CR 800.4a: only reverse an ordinary unpaid proposal here.
+    // Replaying a paid cost's inverse before rebasing it could undo the departure.
+    if player != pending_cast.ability.controller
+        || !players::is_alive(state, player)
+        || pending_cast.activation_ability_index.is_some()
+        || pending_cast.alternative_cost_election == SpellAlternativeCostElection::Legacy
+        || reversal.object_id != pending_cast.object_id
+        || reversal.player != player
+        || reversal.cost_mutations
+        || reversal.library_undo_forbidden
+        || super::casting::announcement_resolution_live(state, &state.waiting_for)
+        || !state.stack.iter().any(|entry| {
+            entry.id == pending_cast.object_id
+                && entry.controller == player
+                && matches!(entry.kind, StackEntryKind::Spell { ability: None, .. })
+        })
+    {
+        return DepartureResume::Settled;
+    }
+
+    let can_complete = match ability_utils::announcing_target_assignment_exists(
+        state,
+        &pending_cast.ability,
+        pending_cast.distribute.as_ref(),
+        &pending_cast.target_constraints,
+    ) {
+        Ok(can_complete) => can_complete,
+        Err(error) => {
+            tracing::debug!(%error, "cast announcing election could not be checked after a departure");
+            return DepartureResume::Settled;
+        }
+    };
+    if can_complete {
+        let candidates = players::choosable_opponents(state, player);
+        match candidates.as_slice() {
+            [] => return DepartureResume::Settled,
+            &[only] => {
+                let mut pending = pending_cast.as_ref().clone();
+                // CR 800.4g: Stamp unassigned groups; recovery checks any
+                // earlier nominations only on the unanswered suffix.
+                while super::casting_costs::assign_next_announcing_opponent(
+                    &mut pending.ability,
+                    only,
+                ) {}
+                let prefix = Some(resume_target_prefix.clone().unwrap_or_default());
+                match try_departure_announcement_tail(state, events, |state, events| {
+                    super::casting_costs::continue_deferred_target_selection(
+                        state, player, pending, prefix, events,
+                    )
+                }) {
+                    Ok(resume) => return resume,
+                    Err(error) => {
+                        tracing::debug!(%error, "cast announcing election could not resume after a departure");
+                    }
+                }
+            }
+            _ => {
+                let WaitingFor::ChooseAnnouncingOpponent {
+                    candidates: ballot_candidates,
+                    resume_target_prefix,
+                    ..
+                } = &mut state.waiting_for
+                else {
+                    unreachable!("the announcing election was only inspected");
+                };
+                *ballot_candidates = candidates;
+                // Some(empty) enables owed-announcer repair without inventing
+                // any target answers when the open ballot was the initial one.
+                resume_target_prefix.get_or_insert_with(Box::default);
+                return DepartureResume::Settled;
+            }
+        }
+    }
+
+    // CR 601.2e + CR 733.1: reverse a proposal with no legal assignment.
+    // A failed singleton tail also uses the existing completion-failure fallback;
+    // the transaction restored the election before handing back the error.
+    let pending_cast = state
+        .waiting_for
+        .pending_cast_ref()
+        .expect("the announcing election still owns the proposal")
+        .clone();
+    cancel_after_failed_rebuild(state, &pending_cast, events)
+}
+
 /// CR 601.2c + CR 800.4a: Rebuild a live spell/ability target prompt after a
 /// departure changed which targets are legal. A departing player's control
 /// effects end and the objects it owns leave the game, so a cast still
@@ -2238,26 +2352,40 @@ fn complete_rebuilt_cast_target_selection(
     selected_slots: &[Option<TargetRef>],
     events: &mut Vec<GameEvent>,
 ) -> DepartureResume {
+    try_departure_announcement_tail(state, events, |state, events| {
+        super::casting_targets::complete_cast_target_selection(
+            state,
+            pending_cast.clone(),
+            selected_slots,
+            events,
+        )
+    })
+    .unwrap_or_else(|error| {
+        tracing::debug!(
+            %error,
+            "rebuilt cast target prompt could not complete after a departure"
+        );
+        cancel_after_failed_rebuild(state, pending_cast, events)
+    })
+}
+
+/// CR 104.3a: a failing announcement tail can be undone without undoing the
+/// concession. Snapshot only when actually running the fallible continuation.
+fn try_departure_announcement_tail(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    complete: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
+) -> Result<DepartureResume, EngineError> {
     // CR 117.5 + CR 704.3 + CR 603.3b: the completion's own events are the
     // unclaimed suffix an announcement tail hands to the settlement pipeline.
     let events_from = events.len();
     let snapshot = state.clone();
-    let events_start = events_from;
-    match super::casting_targets::complete_cast_target_selection(
-        state,
-        pending_cast.clone(),
-        selected_slots,
-        events,
-    ) {
+    match complete(state, events) {
         Ok(waiting_for) => state.waiting_for = waiting_for,
         Err(error) => {
-            tracing::debug!(
-                %error,
-                "rebuilt cast target prompt could not complete after a departure"
-            );
             *state = snapshot;
-            events.truncate(events_start);
-            return cancel_after_failed_rebuild(state, pending_cast, events);
+            events.truncate(events_from);
+            return Err(error);
         }
     }
     // CR 117.5 + CR 704.3 + CR 603.3b: the completion left the caster a plain
@@ -2265,9 +2393,9 @@ fn complete_rebuilt_cast_target_selection(
     // route performs. CR 104.1 + CR 601.2g: a finished game owes none, and an
     // interactive payment or distribution prompt keeps its own later pass.
     if state.game_end.is_none() && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-        DepartureResume::AnnouncementTail { events_from }
+        Ok(DepartureResume::AnnouncementTail { events_from })
     } else {
-        DepartureResume::Settled
+        Ok(DepartureResume::Settled)
     }
 }
 
