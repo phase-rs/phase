@@ -11014,8 +11014,10 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
     }
 
-    // The typed graveyard count is still unsupported and keeps the detector's
-    // modal-bullet fixture meaningful after the untyped count was implemented.
+    // Synthetic detector control: no printed modal spell uses this typed
+    // graveyard cap. Drown in the Loch is the closest printed card. Adding
+    // "creature" leaves the count unsupported, so the test can verify that
+    // modal bullets still report a dropped quantity.
     fn parse_modal_with_dropped_graveyard_count() -> crate::parser::oracle::ParsedAbilities {
         parse_named(
             "Choose one \u{2014}\n\

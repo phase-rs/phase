@@ -10,8 +10,10 @@ use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-// Synthetic spell: isolates reading a chosen creature's controller as the
-// threshold referent while filtering recorded deaths by mana value.
+// Synthetic spell: no printed card filters recorded deaths by mana value
+// using the chosen creature's controller's hand size as the threshold.
+// Spymaster's Vault is the closest targeted death count, and Flunk is the
+// closest target-controller hand read. This fixture isolates that binding.
 #[test]
 fn zone_journal_threshold_reads_chosen_target_controller() {
     let db = crate::support::shared_card_db().expect("card fixture");
