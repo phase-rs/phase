@@ -46,7 +46,7 @@ def run(matrix, listing, preview=PREVIEW, release=RELEASE):
     root = Path(tempfile.mkdtemp())
     (root / ".github" / "workflows").mkdir(parents=True)
     (root / ".github" / "workflows" / "shell-release.yml").write_text(matrix)
-    (root / ".github" / "workflows" / "preview-server.yml").write_text(preview)
+    (root / ".github" / "workflows" / "preview-server-build.yml").write_text(preview)
     (root / ".github" / "workflows" / "release.yml").write_text(release)
     if listing is not None:
         (root / "packaging").mkdir()

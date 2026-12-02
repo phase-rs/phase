@@ -1089,6 +1089,7 @@ fn harsh_scrutiny_retains_the_guildmage_and_apnap_places_the_original_events() {
         ],
     );
 
+    board.runner = round_trip_checkpoint(&board.runner, "harsh-scry");
     bottom_harsh_top(&mut board);
     let WaitingFor::OrderTriggers {
         player: P0,

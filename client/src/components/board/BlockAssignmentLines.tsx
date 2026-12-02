@@ -10,6 +10,7 @@ import { useRafPositions } from "../../hooks/useRafPositions.ts";
 import { arcPath } from "../../hooks/useAttackerArrowPositions.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
+import { visibleRect } from "../../utils/visibleRect.ts";
 import { getVisibleBoardPlayerIds, isOneOnOne } from "../../viewmodel/gameStateView.ts";
 import type { BlockerAssignmentPair, ObjectId, PlayerId } from "../../adapter/types.ts";
 
@@ -184,7 +185,7 @@ function useHudBlockIndicators(
       return;
     }
     stableCountRef.current = 0;
-    let rafId: number;
+    let rafId = 0;
 
     function poll() {
       const next: HudIndicator[] = [];
@@ -193,8 +194,8 @@ function useHudBlockIndicators(
         const hudEl = document.querySelector(`[data-player-hud="${blockingPlayerId}"]`);
         const attackerEl = document.querySelector(objectAnchorSelector(attackerId));
         if (!hudEl || !attackerEl) continue;
-        const hudRect = hudEl.getBoundingClientRect();
-        const attackerRect = attackerEl.getBoundingClientRect();
+        const hudRect = visibleRect(hudEl);
+        const attackerRect = visibleRect(attackerEl);
         next.push({
           key: `hud:${blockingPlayerId}->${attackerId}`,
           from: { x: hudRect.left + hudRect.width / 2, y: hudRect.top + hudRect.height / 2 },
@@ -209,11 +210,24 @@ function useHudBlockIndicators(
 
       if (stableCountRef.current < 10) {
         rafId = requestAnimationFrame(poll);
+      } else {
+        rafId = 0;
       }
     }
 
-    rafId = requestAnimationFrame(poll);
-    return () => cancelAnimationFrame(rafId);
+    const restartPolling = () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      stableCountRef.current = 0;
+      rafId = requestAnimationFrame(poll);
+    };
+    restartPolling();
+    window.addEventListener("scroll", restartPolling, true);
+    window.addEventListener("resize", restartPolling);
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      window.removeEventListener("scroll", restartPolling, true);
+      window.removeEventListener("resize", restartPolling);
+    };
   }, [offScreenBlockedAttackers]);
 
   return indicators;

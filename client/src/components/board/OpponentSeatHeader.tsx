@@ -166,7 +166,13 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
               title={disconnected ? t("opponentHud.disconnected") : t("opponentHud.connected")}
             />
           )}
-          <LifeTotal playerId={playerId} size="sm" hideLabel />
+          {/* The enclosing identity block is pointer-events-none, so the clock
+              needs the same conditional override as the badge cluster below:
+              hoverable (tooltips work) except while this seat is a legal
+              target, where the header's full-area target button must win. */}
+          <div className={isValidPlayerTarget ? "pointer-events-none" : "pointer-events-auto"}>
+            <LifeTotal playerId={playerId} size="sm" hideLabel />
+          </div>
           <PlayerLatency playerId={playerId} />
           {/* The enclosing identity block is pointer-events-none (so the
               header's full-area target button owns clicks while this seat is a
