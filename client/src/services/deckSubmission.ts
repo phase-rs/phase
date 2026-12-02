@@ -203,74 +203,35 @@ export function submitDeckList<T extends SubmissionDeck>(
   return annotate(copy, listContexts(copy), captured, "art-only");
 }
 
-type FaceIdentity = { name: string; roundTripName: string };
 type PrintingChoice = {
   context: EntryContext;
-  face?: FaceIdentity;
+  roundTripName?: string;
   art?: PrintingEntry | null;
   canonical?: FinishPrintingEntry;
   finish?: CardFinish;
 };
 
-function commanderStreams(choices: readonly PrintingChoice[]): Map<string, number[]> {
-  const streams = new Map<string, number[]>();
-  const spellingOrder = new Map<string, number>();
-  let firstUnresolved = choices.length;
-  for (const [index, { context, face }] of choices.entries()) {
-    if (context.section !== "commander") continue;
-    if (!spellingOrder.has(context.name)) spellingOrder.set(context.name, index);
-    if (!face) {
-      firstUnresolved = Math.min(firstUnresolved, index);
-      continue;
-    }
-    const key = face.name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-    const stream = streams.get(key);
-    if (stream) stream.push(index);
-    else streams.set(key, [index]);
-  }
-  for (const [key, stream] of streams) {
-    const first = choices[stream[0]].face!;
-    const reorders = stream.some((index, at) => at > 0
-      && spellingOrder.get(choices[index].context.name)! < spellingOrder.get(choices[stream[at - 1]].context.name)!);
-    if (stream.at(-1)! > firstUnresolved || reorders
-        || stream.some((index) => choices[index].face?.roundTripName !== first.roundTripName)) {
-      streams.delete(key);
-    }
-  }
-  return streams;
-}
-
 function printingRows(choices: readonly PrintingChoice[]): CanonicalDeckPrinting[] {
-  const allowed = new Set<number>();
-  for (const stream of commanderStreams(choices).values()) {
-    // A canonical nonfoil copy belongs only in the prefix needed to carry
-    // an art selection or a resolved finish.
-    let end = 0;
-    for (const [position, index] of stream.entries()) {
-      const { face, art, canonical, finish } = choices[index];
-      const match = art ?? (finish ? canonical : undefined);
-      if (!match || !face) break;
-      // Match deck_loading::is_admissible_printing_row before advancing the
-      // cursor. The section and count are already fixed by the submission.
-      if ([face.roundTripName, match.set, match.collector_number]
-        .some((part) => !part || /\p{Cc}/u.test(part))) break;
-      if (art || finish !== "nonfoil") end = position + 1;
-    }
-    for (const index of stream.slice(0, end)) allowed.add(index);
-  }
-
   const rows: CanonicalDeckPrinting[] = [];
-  for (const [index, { context, face, art, canonical, finish }] of choices.entries()) {
+  for (const { context, art, canonical, finish } of choices) {
     const match = art ?? canonical;
-    if (!match) continue;
-    if (context.section === "commander") {
-      if (!allowed.has(index) || !face) continue;
-      appendPrinting(rows, { ...context, name: face.roundTripName }, match, finish === "nonfoil" ? undefined : finish);
-    } else if (art || (finish && finish !== "nonfoil")) {
+    if (match && (art || (finish && finish !== "nonfoil"))) {
       appendPrinting(rows, context, match, finish === "nonfoil" ? undefined : finish);
     }
   }
   return rows;
+}
+
+function commanderPrintingRows(choices: readonly PrintingChoice[]): CanonicalDeckPrinting[] {
+  // Wait for every identity so a late alias cannot invalidate a published row.
+  if (choices.some(({ roundTripName }) => !roundTripName)) return [];
+  const names = choices.map(({ roundTripName }) => roundTripName);
+  return printingRows(choices.flatMap((choice, index) => {
+    const name = choice.roundTripName;
+    return name && names.indexOf(name) === index && names.lastIndexOf(name) === index
+      ? [{ ...choice, context: { ...choice.context, name } }]
+      : [];
+  }));
 }
 
 /** Optional art has one deadline, including the engine's complete bounds check. */
@@ -305,19 +266,9 @@ async function annotate<T extends SubmissionDeck>(
     let ordinaryRows: DeckPrinting[] = [];
     let nextCombined = 0;
     let publishedCombined = 0;
-    function publishValidated(rows: DeckPrinting[]) {
-      // A face lookup can complete while bounds validation is in flight.
-      // Discard any stream the new evidence invalidates. This subset still
-      // fits the bounds of the validated rows.
-      const names = new Set(Array.from(commanderStreams(commanderChoices).values(), (stream) =>
-        commanderChoices[stream[0]].face!.roundTripName,
-      ));
-      const verified = rows.filter(({ section, name }) => section !== "commander" || names.has(name));
-      validatedBase = verified.length ? { ...deck, printings: verified } : deck;
-    }
     async function publishCombined(
       ordinary: DeckPrinting[],
-      commanders = printingRows(commanderChoices),
+      commanders = commanderPrintingRows(commanderChoices),
       ordinaryCheck?: Promise<void>,
     ) {
       if (expired()) return;
@@ -331,7 +282,7 @@ async function annotate<T extends SubmissionDeck>(
       await ordinaryCheck;
       if (!expired() && ordinary === ordinaryRows && revision > publishedCombined) {
         publishedCombined = revision;
-        publishValidated(rows);
+        validatedBase = { ...deck, printings: rows };
       }
     }
 
@@ -340,7 +291,7 @@ async function annotate<T extends SubmissionDeck>(
       if (expired()) return;
       const rows = printingRows(ordinaryChoices);
       if (JSON.stringify(rows) === JSON.stringify(ordinaryRows)) return;
-      const commanders = printingRows(commanderChoices);
+      const commanders = commanderPrintingRows(commanderChoices);
       const check = adapter.checkDeckPrintingsBounds(rows).then(() => {
         if (expired()) return;
         ordinaryRows = rows;
@@ -351,7 +302,7 @@ async function annotate<T extends SubmissionDeck>(
       combinedWork.push(publishCombined(rows, commanders, check).catch(() => {}));
       await check;
       if (!expired()) {
-        const currentCommanders = printingRows(commanderChoices);
+        const currentCommanders = commanderPrintingRows(commanderChoices);
         if (JSON.stringify(currentCommanders) !== JSON.stringify(commanders)) {
           combinedWork.push(publishCombined(rows, currentCommanders).catch(() => {}));
         }
@@ -380,11 +331,12 @@ async function annotate<T extends SubmissionDeck>(
       commanderWork.push(Promise.resolve().then(async () => {
         commanderArtQueued = false;
         const selected = takeReadyCommanderArt();
-        await queueCommanderPublication();
+        const artPublication = queueCommanderPublication();
         if (printingPolicy === "resolve-finishes") {
           await resolveFinishes(selected);
           await queueCommanderPublication();
         }
+        await artPublication;
       }).catch(() => {}));
     }
     async function selectArt(choice: PrintingChoice) {
@@ -399,11 +351,10 @@ async function annotate<T extends SubmissionDeck>(
         }
         const face = await lookup;
         if (!face || typeof face !== "object" || expired()) return;
-        if ("name" in face && typeof face.name === "string"
+        if (context.section === "commander"
             && "round_trip_name" in face && typeof face.round_trip_name === "string") {
-          choice.face = { name: face.name, roundTripName: face.round_trip_name };
-          if (context.section === "commander") {
-            if (validatedBase.printings) publishValidated(validatedBase.printings);
+          choice.roundTripName = face.round_trip_name;
+          if (commanderChoices.some(({ art, canonical }) => art || canonical)) {
             void queueCommanderPublication();
           }
         }

@@ -1,3 +1,4 @@
+import { commanderDeckEntry } from "../deckParser.ts";
 import { VisualPackBackendError } from "./backend.ts";
 import { planCuratedMembership } from "./curatedMembership.ts";
 import type { CuratedDeckPrinting, CuratedMembership } from "./curatedMembership.ts";
@@ -110,7 +111,7 @@ function deckPrintings(): CuratedDeckPrinting[] {
   for (const name of listSavedDeckNames()) {
     const deck = loadSavedDeck(name);
     if (!deck) continue;
-    for (const entry of [...deck.main, ...deck.sideboard]) {
+    for (const entry of [...deck.main, ...deck.sideboard, ...(deck.commander ?? []).map(commanderDeckEntry)]) {
       if (!entry.sourcePrinting) continue;
       const oracleId = resolveOracleIdSync(entry.name);
       if (oracleId) pinned.push({ oracleId, source: entry.sourcePrinting });

@@ -1016,6 +1016,7 @@ export function useDeckBuilder({
           (row) => row.count > 0 && deckEntryPrintingKey(row) === printingKey,
         );
         const taken = exact.selected ? exact : takeOneCopy(main, printingSibling ?? cardName);
+        if (typeof card !== "string" && !taken.selected) return;
         const selected = taken.selected ? toCommanderEntry(taken.selected) : cardName;
         const slot = { entry: commanderDeckEntry(selected), id: nextCommanderId.current++ };
         const nextSlots = isPartnerAdd ? [...current.commanderTargets, slot] : [slot];

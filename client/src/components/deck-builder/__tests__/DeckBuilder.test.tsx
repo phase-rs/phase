@@ -371,9 +371,7 @@ describe("DeckBuilder", () => {
 
     async function save() {
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      // Saving runs through the saved-deck library transaction, which can take
-      // longer than findBy's 1s default on a loaded CI runner.
-      await screen.findByRole("button", { name: /^Saved/ }, { timeout: 5000 });
+      await screen.findByRole("button", { name: /^Saved/ });
       return JSON.parse(localStorage.getItem(key)!) as ParsedDeck;
     }
 
@@ -583,18 +581,20 @@ describe("DeckBuilder", () => {
       const text = (within(exporter).getByRole("textbox") as HTMLTextAreaElement).value;
       fireEvent.click(within(exporter).getAllByRole("button", { name: "Close" }).at(-1)!);
       await waitFor(() => expect(exporter).not.toBeInTheDocument());
+      await finish(rows()[0], gandalf.name, "Normal");
+      expect(within(rows()[0]).queryByText("LTR 322 · Foil")).not.toBeInTheDocument();
+
       fireEvent.click(screen.getByRole("button", { name: "Import" }));
       fireEvent.change(screen.getByPlaceholderText(/paste deck list/i), { target: { value: text } });
       fireEvent.click(screen.getByRole("button", { name: "Parse" }));
-      await waitFor(() => expect(screen.queryByRole("button", { name: "Parse" })).not.toBeInTheDocument());
-      expect(within(rows()[0]).getByText(/^LTR 322/)).toBeVisible();
+      // The button becomes "Parsing…" before the import applies.
+      await waitFor(() => expect(screen.queryByPlaceholderText(/paste deck list/i)).not.toBeInTheDocument());
+      expect(within(rows()[0]).getByText("LTR 322 · Foil")).toBeVisible();
       const reimported = await save();
       expect(reimported.commander?.map((entry) => typeof entry === "string" ? entry : entry.name)).toEqual([gandalf.name]);
       expect.soft(text, "literal Commander foil marker").toContain("[Commander]\n1 Gandalf the Grey (LTR) 322 *F*\n");
       expect(reimported.commander, "re-imported Commander finish").toEqual(saved.commander);
-    // Two saved-library transactions plus export and re-import exceed
-    // the 5s default on a loaded CI runner.
-    }, 30_000);
+    });
 
     it.each(["Normal", "Remove", "Direct picker", "Menu picker"])("targets the saved second slot from the first Stack row for %s", async (action) => {
       const marked = { ...rograkh, finishIntent: "foil" as const };

@@ -415,6 +415,25 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     expect(result.current.deck.main).toEqual([forest, { count: 1, ...normal }]);
   });
 
+  it("keeps the last Rograkh removed when its pending pairing check succeeds", async () => {
+    const { result } = setup();
+    const rograkh = { count: 1, ...rograkhEtched };
+    eligible.add(rograkh.name);
+    act(() => result.current.handleImport({ main: [rograkh, forest], sideboard, commander: [ardennEtched] }));
+    await waitFor(() => expect(result.current.isCommanderEligible(rograkh.name)).toBe(true));
+    const answer = deferred<string[]>();
+    partnerCandidates.mockReturnValueOnce(answer.promise);
+
+    act(() => result.current.handleSetCommander(rograkh));
+    expect(partnerCandidates).toHaveBeenCalledWith(ardennEtched.name, [rograkh.name], []);
+    act(() => result.current.handleRemoveCard(rograkh, "main"));
+    expect(result.current.deck.main).toEqual([forest]);
+    await act(async () => answer.resolve([rograkh.name]));
+
+    expect(result.current.currentDeck.commander).toEqual([ardennEtched]);
+    expect(result.current.deck.main).toEqual([forest]);
+  });
+
   it("rejects an affirmative pairing delivered after an in-editor demotion", async () => {
     const { result } = setup();
     const rograkh = { count: 1, name: rograkhEtched.name, sourcePrinting: { setCode: "cmr", collectorNumber: "197" } };

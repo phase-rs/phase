@@ -138,7 +138,7 @@ describe("curated plan memo", () => {
     plan.mockClear();
   });
 
-  it("passes only the retained Gandalf and Lightning Bolt printings to the real planner", async () => {
+  it("passes the commander and retained main and sideboard printings to the real planner", async () => {
     coldStart([{ type: "source_printing" }]);
     const minstrelOracle = "e6e6e3d2-f2fb-46a1-8798-13a2f2efe8cc";
     const gandalfOracle = "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e";
@@ -182,12 +182,13 @@ describe("curated plan memo", () => {
     expect(plan).toHaveBeenCalledOnce();
     expect(plan.mock.calls[0][0].deckPrintings).toEqual([
       { oracleId: gandalfOracle, source: gandalf }, { oracleId: boltOracle, source: bolt },
+      { oracleId: minstrelOracle, source: { setCode: "fin", collectorNumber: "403" } },
     ]);
     const keys = membership.descriptors.flatMap(({ candidateKeys }) => candidateKeys.map(decodeCandidateKey));
     const exact = keys.flatMap(([kind, parts]) => kind === "english_printing" ? [parts[0]] : []);
-    expect(new Set(exact)).toEqual(new Set([gandalfId, boltId]));
+    expect(new Set(exact)).toEqual(new Set([gandalfId, boltId, fin403]));
     const sources = keys.flatMap(([kind, parts]) => kind === "source_printing" ? [parts.slice(0, 2).join("/")] : []);
-    expect(new Set(sources)).toEqual(new Set(["ltr/207", "m11/149"]));
+    expect(new Set(sources)).toEqual(new Set(["ltr/207", "m11/149", "fin/403"]));
   });
 
   it("plans once for repeated calls at unchanged preferences", async () => {

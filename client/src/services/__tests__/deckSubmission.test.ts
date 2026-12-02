@@ -594,8 +594,9 @@ describe("adjacent coalescing and engine bounds (V1a)", () => {
 describe("section and engine identity preservation (V2)", () => {
   it.each(SECTIONS)("annotates the submitted %s section without inferring a game zone", async (section) => {
     usePreferencesStore.setState({ artOverrides: { Forest: pin(C) } });
-    const deck = { main_deck: [], sideboard: [], [section]: ["Forest", "Forest"], bracket_tier: "cedh", sticker_sheets: ["Forest"] };
-    expect(await submitDeckList(deck)).toEqual({ ...deck, printings: [row(section, "Forest", 2, C)] });
+    const names = section === "commander" ? ["Forest"] : ["Forest", "Forest"];
+    const deck = { main_deck: [], sideboard: [], [section]: names, bracket_tier: "cedh", sticker_sheets: ["Forest"] };
+    expect(await submitDeckList(deck)).toEqual({ ...deck, printings: [row(section, "Forest", names.length, C)] });
     expect(deck).not.toHaveProperty("printings");
   });
 
@@ -803,12 +804,7 @@ describe("ordered Commander submission", () => {
   const canon = { ...A, id: "a4fab67f-00c2-4125-9262-d21a29411797", set: "cmr", collector_number: "197", finishes: ["nonfoil", "foil"] };
   const etched = { ...canon, id: "c7e7c27a-47e4-47d1-90b3-88a936839cbc", collector_number: "575", finishes: ["etched"] };
   const ardennEtched = { ...etched, id: "6eb712a0-b648-460b-8d3d-7d920ed11a8c", collector_number: "549" };
-  const etchedRow = { ...row("commander", rograkh, 1, etched), printing: { set_code: "cmr", collector_number: "575", finish: "etched" } };
   const ardennRow = { ...row("commander", ardenn, 1, ardennEtched), printing: { set_code: "cmr", collector_number: "549", finish: "etched" } };
-
-  function parsed(first = alias) {
-    return detectAndParseDeck(`Commander\n1 ${first}\n1 ${rograkh} (CMR) 575 *E*\nDeck\n58 Mountain`);
-  }
 
   beforeEach(() => {
     io.face.mockImplementation(async (name: string) => {
@@ -843,15 +839,6 @@ describe("ordered Commander submission", () => {
     expect(deck.commander).toEqual(commander);
   });
 
-  it("keeps Normal beside foil when both copies use CMR 197", async () => {
-    const deck = detectAndParseDeck(`Commander\n1 ${rograkh} (CMR) 197\n1 ${rograkh} (CMR) 197 *F*\nDeck\n58 Mountain`);
-    io.resolveFinishes.mockResolvedValue(["nonfoil", { foil: "standard" }]);
-    const normal = row("commander", rograkh, 1, canon);
-    expect((await submitParsedDeck(deck)).printings).toEqual([
-      normal, { ...normal, printing: { ...normal.printing, finish: { foil: "standard" } } },
-    ]);
-  });
-
   it("leaves a selected source intact when it has neither catalog art nor a fallback", async () => {
     io.printings.mockResolvedValue([canon]);
     const deck = detectAndParseDeck(`Commander\n1 ${rograkh} (CMR) 575 *E*\nDeck\n99 Mountain`);
@@ -881,32 +868,6 @@ describe("ordered Commander submission", () => {
     }]);
   });
 
-  it("preserves both bound finishes while unrelated canonical art is pending", async () => {
-    vi.useFakeTimers();
-    const canonPending = held<PrintingEntry | undefined>();
-    io.canonical.mockImplementation((name: string) =>
-      name === ardenn ? canonPending.promise : Promise.resolve(undefined),
-    );
-    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }, "etched"]);
-    const deck = detectAndParseDeck(`Commander\n1 ${rograkh} (CMR) 197 *F*\n1 ${rograkh} (CMR) 575 *E*\n1 ${ardenn}\nDeck\n58 Mountain`);
-    const pending = submitParsedDeck(deck);
-    await vi.advanceTimersByTimeAsync(0);
-    const first = row("commander", rograkh, 1, canon);
-    const expected = [
-      { ...first, printing: { ...first.printing, finish: { foil: "standard" } } }, etchedRow,
-    ];
-    expect(io.canonical).toHaveBeenCalledWith(ardenn, [ardennEtched]);
-    expect(io.bounds).toHaveBeenNthCalledWith(1, [first, row("commander", rograkh, 1, etched)]);
-    expect(io.bounds).toHaveBeenNthCalledWith(2, expected);
-    await vi.advanceTimersByTimeAsync(5000);
-    const result = await pending;
-    expect(result.printings).toEqual(expected);
-    canonPending.resolve(ardennEtched);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(result.printings).toEqual(expected);
-    expect(io.bounds).toHaveBeenCalledTimes(2);
-  });
-
   it("retains Rograkh's canonical foil at expiry after Ardenn's publication blocks the queue", async () => {
     vi.useFakeTimers();
     const ardennBounds = held<void>();
@@ -934,6 +895,8 @@ describe("ordered Commander submission", () => {
     rograkhCatalog.resolve([canon, etched]);
     await vi.advanceTimersByTimeAsync(4999);
     expect(io.bounds.mock.calls).toEqual([[[ardennArt]]]);
+    expect(io.canonical).toHaveBeenCalledWith(rograkh, [canon, etched]);
+    expect(io.resolveFinishes).toHaveBeenCalledWith([expect.objectContaining({ intent: "foil" })]);
     ardennBounds.resolve();
     await vi.advanceTimersByTimeAsync(1);
 
@@ -946,7 +909,7 @@ describe("ordered Commander submission", () => {
     await vi.advanceTimersByTimeAsync(10);
   });
 
-  it("publishes Ardenn's etched finish while Rograkh's face lookup is pending", async () => {
+  it("holds commander rows until both round-trip names are known", async () => {
     vi.useFakeTimers();
     const face = held<unknown>();
     const realLookup = io.face.getMockImplementation()!;
@@ -955,12 +918,12 @@ describe("ordered Commander submission", () => {
     const pending = submitParsedDeck(deck);
     await vi.advanceTimersByTimeAsync(0);
     expect(io.face).toHaveBeenCalledWith(rograkh);
-    expect(io.bounds).toHaveBeenCalledWith([row("commander", ardenn, 1, ardennEtched)]);
+    expect(io.resolveFinishes).toHaveBeenCalledWith([expect.objectContaining({ intent: "etched" })]);
+    expect(io.bounds).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(5000);
     const result = await pending;
     expect(result.commander).toEqual([ardenn, rograkh]);
-    expect(result.printings).toEqual([ardennRow]);
-    expect(io.bounds).toHaveBeenCalledWith([ardennRow]);
+    expect(result.printings).toBeUndefined();
     const returnedBytes = JSON.stringify(result);
     face.resolve(await realLookup(rograkh));
     await vi.advanceTimersByTimeAsync(0);
@@ -1052,103 +1015,37 @@ describe("ordered Commander submission", () => {
     expect(result.printings).toEqual(expected);
   });
 
-  it.each([rograkh, alias])("fills the unannotated first occurrence when both spellings identify Rograkh (%s)", async (first) => {
-    io.canonical.mockImplementation(async (name: string) => name === rograkh ? canon : undefined);
-    const deck = parsed(first);
-    expect(deck.commander?.[0]).toBe(first);
+  it.each([rograkh, alias])("uses default art for both commanders with the same round-trip name (%s)", async (first) => {
+    const deck = detectAndParseDeck(`Commander\n1 ${first} (CMR) 197 *F*\n1 ${rograkh} (CMR) 575 *E*\nDeck\n58 Mountain`);
     const submitted = await submitParsedDeck(deck);
     expect(submitted.commander).toEqual([first, rograkh]);
-    expect(submitted.printings).toEqual([row("commander", rograkh, 1, canon), etchedRow]);
-  });
-
-  it.each(["missing fill", "unknown identity", "art-only deadline"])("withholds the later annotation after %s", async (mode) => {
-    const realLookup = io.face.getMockImplementation()!;
-    if (mode !== "missing fill") io.face.mockImplementation(async (name) => name === alias ? null : realLookup(name));
-    const pending = held<unknown>();
-    if (mode === "art-only deadline") {
-      vi.useFakeTimers();
-      io.resolveFinishes.mockReturnValue(pending.promise);
-    }
-    const deck = parsed();
-    const submission = submitParsedDeck(deck);
-    if (mode === "art-only deadline") {
-      await vi.advanceTimersByTimeAsync(0);
-      expect(io.resolveFinishes).toHaveBeenCalledWith([expect.objectContaining({ intent: "etched" })]);
-      await vi.advanceTimersByTimeAsync(5000);
-    }
-    const payload = await submission;
-    expect(payload.commander).toEqual([alias, rograkh]);
-    expect(io.face).toHaveBeenCalledWith(rograkh);
+    expect(io.face).toHaveBeenCalledWith(first);
     expect(io.printings).toHaveBeenCalledWith(rograkh);
-    expect(io.resolveFinishes).toHaveBeenCalledWith([expect.objectContaining({ intent: "etched" })]);
-    expect(payload.printings).toBeUndefined();
-    expect(deck.commander?.[1]).toMatchObject({ name: rograkh, finishIntent: "etched" });
-    if (mode === "art-only deadline") {
-      pending.resolve(["etched"]);
-      await vi.advanceTimersByTimeAsync(0);
+    expect(submitted.printings).toBeUndefined();
+  });
+
+  it.each([4999, 5001])("publishes a canonical commander finish only before the deadline (%i ms)", async (replyTime) => {
+    vi.useFakeTimers();
+    io.canonical.mockImplementation(async (name: string) => name === rograkh ? canon : undefined);
+    io.resolveFinishes.mockImplementation(() => new Promise((resolve) => {
+      window.setTimeout(() => resolve([{ foil: "standard" }]), replyTime);
+    }));
+    const deck = detectAndParseDeck(`Commander\n1 ${rograkh} *F*\nDeck\n99 Mountain`);
+    const pending = submitParsedDeck(deck);
+    await vi.advanceTimersByTimeAsync(5001);
+
+    const result = await pending;
+    expect(result.commander).toEqual([rograkh]);
+    expect(io.canonical).toHaveBeenCalledWith(rograkh, [canon, etched]);
+    expect(io.resolveFinishes).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ intent: "foil" })]);
+    if (replyTime === 4999) {
+      expect(result.printings).toEqual([{
+        ...row("commander", rograkh, 1, canon),
+        printing: { set_code: "cmr", collector_number: "197", finish: { foil: "standard" } },
+      }]);
+    } else {
+      expect(result.printings).toBeUndefined();
       expect(io.bounds).not.toHaveBeenCalled();
-      expect(payload.printings).toBeUndefined();
     }
-  });
-
-  it.each(["published", "validating"] as const)("withdraws a newly ambiguous Commander stream while %s", async (stage) => {
-    vi.useFakeTimers();
-    const ambiguous = "The Wandering Minstrel";
-    const face = held<unknown>();
-    const catalog = held<PrintingEntry[]>();
-    const bounds = held<void>();
-    const nextBounds = held<void>();
-    const realLookup = io.face.getMockImplementation()!;
-    const realCatalog = io.printings.getMockImplementation()!;
-    io.face.mockImplementation((name) => name === ambiguous ? face.promise : realLookup(name));
-    io.printings.mockImplementation((id) => id === ambiguous ? catalog.promise : realCatalog(id));
-    io.bounds
-      .mockReturnValueOnce(stage === "validating" ? bounds.promise : Promise.resolve())
-      .mockReturnValueOnce(nextBounds.promise);
-    const deck = detectAndParseDeck(`Commander\n1 ${ardenn} (CMR) 549 *E*\n1 ${rograkh} (CMR) 575 *E*\n1 ${ambiguous}\nDeck\n58 Mountain`);
-    const pending = submitParsedDeck(deck);
-    const unaffected = row("commander", ardenn, 1, ardennEtched);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(io.bounds).toHaveBeenCalledWith([unaffected, row("commander", rograkh, 1, etched)]);
-    face.resolve({ name: rograkh, round_trip_name: `${rograkh} [different oracle]`, scryfall_oracle_id: ambiguous });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(io.printings).toHaveBeenCalledWith(ambiguous);
-    if (stage === "validating") bounds.resolve();
-    await vi.advanceTimersByTimeAsync(5000);
-    const result = await pending;
-    expect(result.commander).toEqual([ardenn, rograkh, ambiguous]);
-    expect(result.printings).toEqual([unaffected]);
-    bounds.resolve();
-    nextBounds.resolve();
-    catalog.resolve([]);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(result.printings).toEqual([unaffected]);
-  });
-
-  it.each(["selected finish", "art only"] as const)("retains the independently validated %s across the fill deadline", async (snapshot) => {
-    vi.useFakeTimers();
-    const canonical = held<PrintingEntry | undefined>();
-    const finishes = held<unknown>();
-    io.canonical.mockImplementation((name: string) => name === rograkh ? canonical.promise : Promise.resolve(undefined));
-    if (snapshot === "art only") io.resolveFinishes.mockReturnValue(finishes.promise);
-    const deck = parsed();
-    deck.commander!.push({
-      name: ardenn, sourcePrinting: { setCode: "cmr", collectorNumber: "549" }, finishIntent: "etched",
-    });
-    const pending = submitParsedDeck(deck);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(io.bounds).toHaveBeenNthCalledWith(1, [row("commander", ardenn, 1, ardennEtched)]);
-    expect(io.resolveFinishes).toHaveBeenCalledWith([
-      expect.objectContaining({ intent: "etched" }), expect.objectContaining({ intent: "etched" }),
-    ]);
-    if (snapshot === "selected finish") expect(io.bounds).toHaveBeenNthCalledWith(2, [ardennRow]);
-    await vi.advanceTimersByTimeAsync(5000);
-    const result = await pending;
-    const expected = [snapshot === "selected finish" ? ardennRow : row("commander", ardenn, 1, ardennEtched)];
-    expect(result.printings).toEqual(expected);
-    canonical.resolve(canon);
-    finishes.resolve(["etched", "etched"]);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(result.printings).toEqual(expected);
   });
 });

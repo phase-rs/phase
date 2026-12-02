@@ -1662,96 +1662,24 @@ it.each([
   }
 }, 60_000);
 
-it.each([
-  { label: "same spelling", first: rograkhName, mode: "fill", expected: [rograkhDefault, rograkhExpected] },
-  { label: "alias spelling", first: rograkhAlias, mode: "fill", expected: [rograkhDefault, rograkhExpected] },
-  { label: "bound foil then etched", first: rograkhName, mode: "foil", expected: [rograkhFoil, rograkhExpected] },
-  { label: "two etched copies", first: rograkhName, mode: "etched", expected: [rograkhExpected, rograkhExpected] },
-  { label: "missing canonical fill with the same spelling", first: rograkhName, mode: "gap", expected: [] },
-  { label: "missing canonical fill with an alias", first: rograkhAlias, mode: "gap", expected: [] },
-  { label: "inadmissible canonical fill", first: rograkhName, mode: "invalid-fill", expected: [] },
-  { label: "unknown preceding identity", first: rograkhAlias, mode: "unknown", expected: [] },
-  { label: "unknown preceding identity at the art-only deadline", first: rograkhAlias, mode: "deadline", expected: [] },
-])("places the dense Rograkh stream for $label", async ({ first, mode, expected }) => {
+it.each([rograkhName, rograkhAlias])("launches both copies of %s with default art in Commander Draft", async (first) => {
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
   load_card_database(JSON.stringify(await realFinishCards(rograkhName, "Mountain")));
-  const originalFace = adapter.getCardFaceData.bind(adapter);
-  for (const name of [first, rograkhName]) {
-    expect(await originalFace(name)).toMatchObject({ name: rograkhName, round_trip_name: rograkhName });
-  }
-  const firstCard = mode === "foil" ? `${first} (CMR) 197 *F*`
-    : mode === "etched" ? `${first} (CMR) 575 *E*` : first;
-  const parsed = parseMtgaDeck(`Commander\n1 ${firstCard}\n1 ${rograkhName} (CMR) 575 *E*\nDeck\n58 Mountain`);
-  const fault = mode === "unknown" || mode === "deadline"
-    ? vi.spyOn(adapter, "getCardFaceData").mockImplementation((name) => name === first ? Promise.resolve(null) : originalFace(name))
-    : undefined;
-  const originalCanonical = getCanonicalFinishPrinting;
-  const canonicalFault = mode === "gap" || mode === "invalid-fill"
-    ? vi.spyOn(await import("../../services/scryfall"), "getCanonicalFinishPrinting")
-      .mockImplementation((oracleId, printings) => oracleId === rograkhOracle
-        ? Promise.resolve(mode === "invalid-fill" ? { ...rograkhCanonical, set: "" } : undefined)
-        : originalCanonical(oracleId, printings))
-    : undefined;
-  let releaseCodec!: () => void;
-  const holdCodec = new Promise<void>((resolve) => { releaseCodec = resolve; });
-  let observedCodec: unknown;
-  const actualCodec = adapter.resolveDeckPrintingFinishes.bind(adapter);
-  const codec = fault || mode === "invalid-fill" ? vi.spyOn(adapter, "resolveDeckPrintingFinishes").mockImplementation(async (inputs) => {
-    const resolved = await actualCodec(inputs);
-    observedCodec = resolved;
-    if (mode === "deadline") await holdCodec;
-    return resolved;
-  }) : undefined;
   try {
-    if (mode === "deadline") vi.useFakeTimers();
-    const submission = submitParsedDeck(parsed, plain);
-    if (mode === "deadline") {
-      await vi.advanceTimersByTimeAsync(0);
-      expect(observedCodec).toEqual(["etched"]);
-      await vi.advanceTimersByTimeAsync(5000);
-    }
-    const player = await submission;
-    if (fault) {
-      expect(fault).toHaveBeenCalledWith(rograkhName);
-      expect(observedCodec).toEqual(["etched"]);
-      expect(await getCardPrintings(rograkhOracle)).toContainEqual(rograkhEtched);
-    }
-    if (mode === "invalid-fill") {
-      expect(canonicalFault).toHaveBeenCalledWith(rograkhOracle, expect.arrayContaining([rograkhEtched]));
-      expect(codec).toHaveBeenCalledWith([expect.objectContaining({ intent: "etched", finishes: ["etched"] })]);
-    }
-    if (mode === "deadline") {
-      const returnedBytes = JSON.stringify(player);
-      releaseCodec();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(JSON.stringify(player)).toBe(returnedBytes);
-      vi.useRealTimers();
-    }
-    fault?.mockRestore();
-    canonicalFault?.mockRestore();
+    expect(await adapter.getCardFaceData(first)).toMatchObject({ round_trip_name: rograkhName });
+    const parsed = parseMtgaDeck(`Commander\n1 ${first} (CMR) 197 *F*\n1 ${rograkhName} (CMR) 575 *E*\nDeck\n58 Mountain`);
+    const player = await submitParsedDeck(parsed, plain);
     expect(player.commander).toEqual([first, rograkhName]);
-    const rows = mode === "etched"
-      ? [{ section: "commander", count: 2, name: rograkhName, printing: rograkhExpected }]
-      : expected.map((printing) => ({ section: "commander", count: 1, name: rograkhName, printing }));
-    expect(parsed.commander?.[1]).toMatchObject({ name: rograkhName, finishIntent: "etched" });
+    expect(player.printings).toBeUndefined();
     await adapter.initializeGame({ player, opponent: player, ai_decks: [player] }, FORMAT_DEFAULTS.CommanderDraft, 3, undefined, 0);
     const placed = designatedObjects(commanderState(), "command_zone");
     expect(placed.map(({ name }) => name)).toEqual([rograkhName, rograkhName]);
     expect(placed[0].id).not.toBe(placed[1].id);
-    for (const [index, object] of placed.entries()) {
-      const printing = expected[index];
-      const image = printing?.collector_number === "575" ? rograkhEtched.id : rograkhCanonical.id;
-      await expectCommanderArt(object, printing, image, printing?.finish === "etched" ? "etched" :
-        printing?.finish ? "standard" : undefined);
+    for (const object of placed) {
+      await expectCommanderArt(object, undefined, rograkhCanonical.id, undefined);
     }
-    expect(player.printings ?? []).toEqual(rows);
   } finally {
-    releaseCodec();
-    vi.useRealTimers();
-    fault?.mockRestore();
-    codec?.mockRestore();
-    canonicalFault?.mockRestore();
     load_card_database(JSON.stringify({ forest }));
   }
 }, 60_000);
