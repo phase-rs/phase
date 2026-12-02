@@ -144,9 +144,9 @@ use crate::types::ability::{
     KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode, LingeringCastBudget,
     ManaProduction, ManaSpendPermission, ManaTargetRole, MultiTargetSpec, NameStickerSet,
     NumberDistinctness, ObjectProperty, ObjectScope, ObjectSelectionCardinality, OriginConstraint,
-    PerPlayerScope, PerpetualModification, PlayPermissionInvalidation, PlayerChoiceDistinctness,
-    PlayerFilter, PlayerRelation, PlayerScope, PreventionAmount, PreventionScope,
-    ProhibitedActivity, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
+    PerPlayerScope, PerpetualModification, PlayFromExileProvenance, PlayPermissionInvalidation,
+    PlayerChoiceDistinctness, PlayerFilter, PlayerRelation, PlayerScope, PreventionAmount,
+    PreventionScope, ProhibitedActivity, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
     ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition, ReplacementDefinition,
     ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition,
     RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition, SkipScope,
@@ -212,7 +212,7 @@ use self::subject::{
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, PendingTrackedSet,
-    ResolvedChainRoot, TrackedSetProducer,
+    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -255,6 +255,10 @@ pub(crate) enum PayloadMint {
 /// consume. This parser-local registry is scoped to one effect chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DelayedPayloadAntecedent {
+    /// CR 603.7a + CR 608.2c: the referent of the battlefield return that ends
+    /// the payload's sequential chain, if it ends in one; an entry-controller
+    /// guard nests only behind such a return.
+    battlefield_return_tail: Option<TargetFilter>,
     /// What the payload introduced; `None` means it introduced nothing relevant.
     mint: Option<PayloadMint>,
     /// CR 603.7a: the payload's own reflexive-result gate, if it has one.
@@ -307,6 +311,47 @@ fn payload_mint(payload: &AbilityDefinition) -> Option<PayloadMint> {
         current = definition.sub_ability.as_deref();
     }
     None
+}
+
+fn battlefield_return_subject(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::ChangeZone {
+            origin: Some(Zone::Exile),
+            destination: Zone::Battlefield,
+            target: target @ (TargetFilter::ParentTarget | TargetFilter::TrackedSet { .. }),
+            ..
+        }
+        | Effect::ChangeZone {
+            origin: None,
+            destination: Zone::Battlefield,
+            target: target @ TargetFilter::TrackedSet { .. },
+            ..
+        } => Some(target),
+        _ => None,
+    }
+}
+
+fn battlefield_return_tail(
+    effect: &Effect,
+    mut next: Option<&AbilityDefinition>,
+) -> Option<TargetFilter> {
+    let mut tail = effect;
+    while let Some(node) = next {
+        tail = &node.effect;
+        next = node.sub_ability.as_deref();
+    }
+    battlefield_return_subject(tail).cloned()
+}
+
+fn is_arrival_controller_guard(condition: Option<&AbilityCondition>) -> bool {
+    matches!(
+        condition,
+        Some(AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Any,
+            destination: Some(Zone::Battlefield),
+            arrival_controller: Some(_),
+        })
+    )
 }
 
 /// CR 603.7a: obtain the payload for either delayed-trigger producer shape.
@@ -433,6 +478,14 @@ fn classify_continuation_clause(
     let Some(antecedent) = open.iter().next_back() else {
         return ContinuationVerdict::Emit { veto: None };
     };
+    // CR 603.7a + CR 608.2c: this check reads the delayed return when it resolves.
+    if is_arrival_controller_guard(clause.condition.as_ref()) {
+        return if antecedent.battlefield_return_tail.is_some() {
+            ContinuationVerdict::Nest
+        } else {
+            ContinuationVerdict::Emit { veto: None }
+        };
+    }
     // CR 603.7a + CR 608.2c: "<instruction> at <time>, then <instruction>" — a
     // `Then` link orders the second instruction after the first, and the
     // first happens only when the delayed trigger resolves, so the
@@ -501,8 +554,10 @@ fn resolve_delayed_payload_placements(clauses: &mut [ClauseIr], kind: AbilityKin
     // `ClauseIr::boundary` is the boundary FOLLOWING a clause, so this clause's
     // link to its predecessor is the previous clause's `boundary`.
     let mut link = None;
+    let mut previous_move_destination = None;
     for (clause_index, clause) in clauses.iter_mut().enumerate() {
         let clause_link = std::mem::replace(&mut link, clause.boundary);
+        let previous_zone = previous_move_destination.take();
         // CR 603.7a: a continuation is relocated as a DEFINITION into the payload, so only a clause
         // that assembly emits as an independent sibling definition can be promoted. Every other
         // disposition is absorbed into, replaces, or patches a neighbour and emits no definition of
@@ -515,6 +570,7 @@ fn resolve_delayed_payload_placements(clauses: &mut [ClauseIr], kind: AbilityKin
             last_contiguous_clause = None;
             continue;
         }
+        previous_move_destination = delayed_return_origin_from_prior_effect(&clause.parsed.effect);
         let verdict = classify_continuation_clause(clause, &open, clause_link);
         // V2 → V3 → V4 → P-a/P-b: the classifier owns the decision; this table owns only the
         // registry transition. V2 opens an antecedent; the two vetoes preserve it but leave an
@@ -526,10 +582,18 @@ fn resolve_delayed_payload_placements(clauses: &mut [ClauseIr], kind: AbilityKin
             ContinuationVerdict::Emit {
                 veto: Some(ContinuationVeto::PeerDelayedTrigger),
             } => {
-                let payload = clause_delayed_payload(clause, kind)
+                let mut payload = clause_delayed_payload(clause, kind)
                     .expect("V2 only classifies delayed-trigger installer clauses");
+                // Use the same origin inference as assembly when examining the payload.
+                if let Some(zone) = previous_zone {
+                    stamp_inside_delayed(&mut payload.effect, zone);
+                }
                 open.push(DelayedPayloadAntecedent {
                     mint: payload_mint(&payload),
+                    battlefield_return_tail: battlefield_return_tail(
+                        &payload.effect,
+                        payload.sub_ability.as_deref(),
+                    ),
                     result: clause_reflexive_result(clause),
                     combat_step: clause_delayed_combat_step(clause),
                 });
@@ -545,6 +609,12 @@ fn resolve_delayed_payload_placements(clauses: &mut [ClauseIr], kind: AbilityKin
             ContinuationVerdict::Nest => {
                 if last_contiguous_clause.is_some_and(|last| last + 1 == clause_index) {
                     clause.placement = ClausePlacement::NestedInDelayedPayload;
+                    if let Some(antecedent) = open.last_mut() {
+                        antecedent.battlefield_return_tail = battlefield_return_tail(
+                            &clause.parsed.effect,
+                            clause.parsed.sub_ability.as_deref(),
+                        );
+                    }
                     last_contiguous_clause = Some(clause_index);
                 } else {
                     // A veto stays top-level, so it breaks the contiguous run the assembly
@@ -1222,6 +1292,7 @@ fn is_generic_cant_rider(condition: Option<&AbilityCondition>) -> bool {
                 AbilityCondition::ZoneChangedThisWay {
                     filter: TargetFilter::Any,
                     destination: None,
+                    arrival_controller: None,
                 }
             )
     )
@@ -1375,6 +1446,7 @@ fn rewrite_cost_paid_exiled_reflexive_for_effect_exile_parent(
         return Some(AbilityCondition::ZoneChangedThisWay {
             filter: filter.clone(),
             destination: None,
+            arrival_controller: None,
         });
     }
     condition
@@ -4246,6 +4318,7 @@ fn try_parse_enters_this_way_counter_rider_clause(
             let first_condition = AbilityCondition::ZoneChangedThisWay {
                 filter: first_filter,
                 destination: Some(Zone::Battlefield),
+                arrival_controller: None,
             };
             let first = AbilityDefinition::new(
                 AbilityKind::Spell,
@@ -20090,6 +20163,43 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
     let original_tp = tp;
     let (permission_text, explicit_duration) = strip_trailing_duration(tp.original);
     let permission_lower = permission_text.to_lowercase();
+    if all_consuming((
+        opt(tag::<_, _, OracleError<'_>>("you may ")),
+        tag("cast it"),
+        tag(" from your graveyard"),
+        tag(" as an adventure"),
+    ))
+    .parse(permission_lower.as_str())
+    .is_ok()
+    {
+        // CR 400.7e + CR 603.6c: the death trigger's "it" finds its own
+        // source in the destination graveyard. CR 715.3a: the permission
+        // exclusively authorizes the alternative spell face.
+        if ctx.trigger_zone_change.as_pair() == Some((Zone::Battlefield, Zone::Graveyard))
+            && ctx.trigger_condition_objects == TriggerConditionObjects::SourceOnly
+            && resolve_it_pronoun(ctx) == TargetFilter::SelfRef
+            && !ctx.parent_target_is_chosen
+        {
+            if let Some(
+                duration @ Duration::UntilEndOfNextTurnOf {
+                    player: PlayerScope::Controller,
+                },
+            ) = explicit_duration.or_else(|| ctx.stated_clause_duration.clone())
+            {
+                return Some(object_play_permission_clause(
+                    CardPlayMode::Cast,
+                    duration,
+                    PlayFromExileProvenance::GraveyardAdventure,
+                    TargetFilter::SelfRef,
+                    None,
+                ));
+            }
+        }
+        return Some(parsed_clause(Effect::unimplemented(
+            "graveyard_adventure_permission",
+            tp.original,
+        )));
+    }
     let owns_exile_lifetime = explicit_duration
         .as_ref()
         .is_some_and(is_play_from_exile_lifetime_duration);
@@ -20283,9 +20393,104 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
     };
     let has_source_invalidation = invalidation.is_some();
 
-    let clause = parsed_clause(Effect::GrantCastingPermission {
+    let clause = object_play_permission_clause(
+        mode,
+        duration,
+        PlayFromExileProvenance::Impulse,
+        // CR 400.7j: an impulse grant reaches the tracked exile set, while
+        // a grant naming "this card" reaches its own source in exile.
+        match self_grant {
+            Some(_) => TargetFilter::SelfRef,
+            None => tracked_set_filter(),
+        },
+        invalidation,
+    );
+
+    Some(match explicit_duration {
+        // Source invalidation is represented separately on the permission. Keep
+        // its established permanent embedded duration so the source event, not
+        // a duplicate duration patch, owns revocation.
+        Some(duration) if owns_exile_lifetime && !has_source_invalidation => {
+            with_clause_duration(clause, duration)
+        }
+        None => clause,
+        Some(_) => clause,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn graveyard_adventure_phrase_rejects_an_unproven_death_referent_or_duration() {
+    use crate::parser::oracle_ir::context::TriggerZoneChangeProvenance;
+
+    // SHAPE: both printed death triggers exercise the grant in the engine.
+    // These altered contexts exercise strict failure for their shared clause,
+    // derived from Mosswood Dreadknight ("When this creature dies, you may
+    // cast it from your graveyard as an Adventure until the end of your next
+    // turn.") and Hildibrand Manderville ("When Hildibrand Manderville dies,
+    // you may cast it from your graveyard as an Adventure until the end of your
+    // next turn.").
+    let printed =
+        "you may cast it from your graveyard as an Adventure until the end of your next turn.";
+    let death = ParseContext {
+        trigger_zone_change: TriggerZoneChangeProvenance::established(
+            Zone::Battlefield,
+            Zone::Graveyard,
+        ),
+        trigger_condition_objects: TriggerConditionObjects::SourceOnly,
+        ..Default::default()
+    };
+    for (clause, context) in [
+        (
+            printed,
+            ParseContext {
+                trigger_zone_change: TriggerZoneChangeProvenance::established(
+                    Zone::Hand,
+                    Zone::Graveyard,
+                ),
+                ..death.clone()
+            },
+        ),
+        (
+            printed,
+            ParseContext {
+                trigger_condition_objects: TriggerConditionObjects::NotSourceOnly,
+                object_pronoun_ref: Some(TargetFilter::TriggeringSource),
+                ..death.clone()
+            },
+        ),
+        (
+            printed,
+            ParseContext {
+                parent_target_is_chosen: true,
+                ..death.clone()
+            },
+        ),
+        (
+            "you may cast it from your graveyard as an Adventure until end of turn.",
+            death,
+        ),
+    ] {
+        let lower = clause.to_lowercase();
+        let parsed = try_parse_play_from_exile(TextPair::new(clause, &lower), &context)
+            .expect("the recognized clause must return a strict-failure marker");
+        let Effect::Unimplemented { name, .. } = parsed.effect else {
+            panic!("unsupported context produced {:?}", parsed.effect);
+        };
+        assert_eq!(name, "graveyard_adventure_permission");
+    }
+}
+
+fn object_play_permission_clause(
+    mode: CardPlayMode,
+    duration: Duration,
+    provenance: PlayFromExileProvenance,
+    target: TargetFilter,
+    invalidation: Option<PlayPermissionInvalidation>,
+) -> ParsedEffectClause {
+    parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
-            provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+            provenance,
             mode,
             duration,
             // Placeholder — `grant_permission::resolve` rewrites this to the
@@ -20304,28 +20509,8 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation,
         },
-        // CR 603.7 + CR 611.2a: The grant must reach the tracked exile set
-        // (the cards exiled by the prior clause) rather than fall back to the
-        // source object. `TargetFilter::Any` causes `grant_permission::resolve`
-        // to attach the permission to the source itself, which is wrong for
-        // impulse-draw chains like Act on Impulse, Light Up the Stage, etc.
-        // CR 400.7j: a "this card" grant attaches to the exiled card itself.
-        target: match self_grant {
-            Some(_) => TargetFilter::SelfRef,
-            None => tracked_set_filter(),
-        },
+        target,
         grantee: Default::default(),
-    });
-
-    Some(match explicit_duration {
-        // Source invalidation is represented separately on the permission. Keep
-        // its established permanent embedded duration so the source event, not
-        // a duplicate duration patch, owns revocation.
-        Some(duration) if owns_exile_lifetime && !has_source_invalidation => {
-            with_clause_duration(clause, duration)
-        }
-        None => clause,
-        Some(_) => clause,
     })
 }
 
@@ -46703,6 +46888,16 @@ fn stamp_delayed_returns(effect: &mut Effect, expected: Zone) {
     }
 }
 
+fn delayed_return_origin_from_prior_effect(effect: &Effect) -> Option<Zone> {
+    match effect {
+        Effect::ChangeZone { destination, .. } | Effect::ChangeZoneAll { destination, .. } => {
+            Some(*destination)
+        }
+        Effect::ExileTop { .. } => Some(Zone::Exile),
+        _ => None,
+    }
+}
+
 /// Stamps the expected origin zone onto every `ParentTarget`-targeted
 /// `ChangeZone`/`ChangeZoneAll` reached inside a `CreateDelayedTrigger` subtree
 /// whose `origin` is still unset, so the resolver's CR 400.7 `origin` guard
@@ -55650,6 +55845,7 @@ fn parse_effect_chain_ir_body(
                             condition: Box::new(AbilityCondition::ZoneChangedThisWay {
                                 filter,
                                 destination: None,
+                                arrival_controller: None,
                             }),
                         },
                         AbilityCondition::ScopedPlayerMatches { filter: scope },
@@ -57951,7 +58147,7 @@ fn parse_effect_chain_ir_body(
         // the "may" is the later activation, and the grant itself is mandatory
         // (`clause_is_extra_loyalty_activation_grant`).
         let is_optional = if matches!(&clause.effect, Effect::FreeCastFromZones { .. })
-            || crate::parser::oracle_ir::ast::is_graveyard_permission_grant(&clause.effect)
+            || graveyard_permission_may_is_later_cast(&clause.effect)
             || matches!(
                 &clause.effect,
                 Effect::CastFromZone {

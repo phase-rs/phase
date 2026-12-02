@@ -396,3 +396,31 @@ pub fn named_on_battlefield(state: &GameState, name: &str) -> usize {
         .filter(|id| state.objects[id].name == name)
         .count()
 }
+
+/// A v0.137.0-shaped persisted save of `state`: the current capture with every
+/// `resolving_stack_metadata` key removed, as the released writer omitted it.
+pub fn strip_resolving_stack_metadata_as_v0137(
+    state: &engine::types::game_state::GameState,
+) -> engine::types::game_state::PersistedGameState {
+    let persisted = engine::types::game_state::PersistedGameState::capture(state.clone());
+    let mut value = serde_json::to_value(&persisted).expect("serialize persisted state");
+    fn strip_key(val: &mut serde_json::Value) {
+        match val {
+            serde_json::Value::Object(map) => {
+                map.remove("resolving_stack_metadata");
+                for child in map.values_mut() {
+                    strip_key(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for child in items {
+                    strip_key(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    strip_key(&mut value);
+    serde_json::from_value(value)
+        .expect("v0.137.0 payload without resolving_stack_metadata decodes")
+}

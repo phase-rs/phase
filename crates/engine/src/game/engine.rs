@@ -61,6 +61,7 @@ use super::engine_payment_choices;
 use super::engine_priority;
 use super::engine_replacement;
 use super::engine_resolution_choices;
+use super::engine_resolution_choices::ResolutionChoiceOutcome;
 use super::engine_stack;
 use super::interaction;
 use super::keywords;
@@ -1100,7 +1101,7 @@ pub fn apply_verified_ai_priority_pass(
         ));
     };
     // CR 805.5a: the verified pass belongs to the window's team, which the
-    // representative parks on — a teammate's pass continues the same window,
+    // representative anchors — a teammate's pass continues the same window,
     // so the owner check admits every living team decision owner, not just
     // the holder. CR 805.5b: the authorization is recorded against the
     // semantic owner, never the parked representative — recording the
@@ -5176,9 +5177,9 @@ fn entry_announces(
 /// PROMPT-independence: it deliberately does **not** read `state.waiting_for`. The legal set is
 /// the one `ability_utils::build_target_slots` built for the accepted announcement slot, carried through verbatim — so the SAME authority answers
 /// how many choices exist and which targets each admits. That builder routes this filter
-/// shape to the native authority [`crate::game::targeting::find_legal_targets`] (via
-/// `ability_utils::legal_targets_for_ability_filter_uncapped`'s `relative_kind.is_none()`
-/// / `!needs_ability_context` arm), whose empty-`Typed` players branch already excludes
+/// shape to the native authority [`crate::game::targeting::find_legal_targets_for_ability`] (through
+/// `ability_utils::legal_targets_for_ability_filter_uncapped` into the `relative_kind.is_none()`
+/// arm of `legal_targets_for_relative_filter`), whose empty-`Typed` players branch already excludes
 /// departed seats — CR 800.4 (multiplayer games continue after players leave) + CR 102.1
 /// (a player is one of the people in the game): a seat that has left the game is no longer
 /// one of them, so it is not choosable by anything; player phasing per the CR 702.26b
@@ -9719,11 +9720,15 @@ pub(super) fn settle_resolving_stack_entry_before_trigger_selection(state: &mut 
     settle_finished_resolving_stack_entry(state);
 }
 
-/// CR 608.2n: an instant or sorcery whose final part is still owed is still
-/// resolving; its carrier may settle only after `run_spell_final_part_if_due`,
-/// which owns the event stream, has run that part.
+/// CR 608.2n + CR 104.1: an instant or sorcery whose final part is still owed
+/// is still resolving; its carrier may settle only after
+/// `run_spell_final_part_if_due`, which owns the event stream, has run that
+/// part, and never after the game has ended (`retire_finished_game_resolution`
+/// is the sole terminal settlement authority).
 fn resolving_stack_entry_can_settle(state: &GameState) -> bool {
-    resolution_instructions_are_done(state) && !super::stack::resolving_spell_owes_final_part(state)
+    state.game_end.is_none()
+        && resolution_instructions_are_done(state)
+        && !super::stack::resolving_spell_owes_final_part(state)
 }
 
 /// CR 608.2c + CR 608.2m: An object that has left the stack keeps resolving
@@ -9887,7 +9892,8 @@ pub(super) fn run_spell_final_part_if_due(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    if !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    if state.game_end.is_some()
+        || !matches!(state.waiting_for, WaitingFor::Priority { .. })
         || !super::stack::resolving_spell_owes_final_part(state)
         || !resolution_instructions_are_done(state)
     {
@@ -11012,18 +11018,24 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
         };
     }
 
-    // Shared team turn: the holder consults the live session seam only while
-    // it has not passed. A passed holder already took its cohort beat, so the
-    // runner scans the members' own preferences directly.
-    if !state.priority_passes.contains(&holder) {
+    // Shared team turn: the live session seam speaks for the team's
+    // representative only, and only while the representative has not passed.
+    // A passed representative already took its cohort beat, so the runner
+    // scans the members' own preferences directly. The window itself rotates
+    // across unpassed members (CR 805.5b), but sessions record
+    // representatives — the seat the session drives is always the
+    // representative, never a teammate without its own preference passed on
+    // the representative's consent.
+    let representative = super::topology::priority_pass_representative(state, holder);
+    if !state.priority_passes.contains(&representative) {
         match stack_resolution_session_priority_decision(
             state,
-            holder,
+            representative,
             StackResolutionSessionPassKind::Automatic,
         ) {
             StackResolutionSessionPriorityDecision::Resolve { limit } => {
                 return AutoPassDrive::Drive {
-                    seat: holder,
+                    seat: representative,
                     limit: Some(limit),
                 };
             }
@@ -12531,6 +12543,39 @@ fn team_priority_action_owner(
     }
 }
 
+/// CR 603.2 + CR 603.3: An answer's returned wait owns the exit. Construction
+/// already has a placed batch, and staged payment retains its own action buffer.
+fn settle_paused_resolution_choice_observers(
+    state: &mut GameState,
+    input_wait: &WaitingFor,
+    waiting_for: &WaitingFor,
+    events: &mut Vec<GameEvent>,
+    event_start: usize,
+) {
+    if matches!(
+        waiting_for,
+        WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+    ) || state.game_end.is_some()
+        || state.payment_transaction.is_some()
+        || state.payment_transaction_replay
+    {
+        return;
+    }
+    state.waiting_for = waiting_for.clone();
+    // CR 614.12a: The reveal-land answer is a child of its entry's owner.
+    if matches!(
+        input_wait,
+        WaitingFor::RevealChoice {
+            decline_runs_continuation: true,
+            ..
+        }
+    ) {
+        triggers::park_entry_observer_triggers_if_paused(state, events, event_start);
+    } else {
+        triggers::park_observer_triggers_if_paused(state, events, event_start);
+    }
+}
+
 fn apply_action(
     state: &mut GameState,
     actor: PlayerId,
@@ -13176,6 +13221,7 @@ fn apply_non_priority_pass_action(
 ) -> Result<ActionResult, EngineError> {
     let mut triggers_processed_inline = false;
     let mut completed_resolution = None;
+    let mut resolution_answer_event_start = None;
     let skip_deferred_trigger_drain = false;
     let action_for_divergence = action.clone();
 
@@ -13215,7 +13261,8 @@ fn apply_non_priority_pass_action(
     let parked_combat_damage_answer =
         super::combat_damage::ParkedCombatDamageAnswer::begin(state, events.len());
     // Validate and process action against current WaitingFor
-    let waiting_for = match (&state.waiting_for.clone(), action) {
+    let input_wait = state.waiting_for.clone();
+    let waiting_for = match (&input_wait, action) {
         (
             WaitingFor::Priority { player },
             GameAction::BeginResolveAll {
@@ -17313,50 +17360,45 @@ fn apply_non_priority_pass_action(
         (waiting_for, action) if engine_resolution_choices::handles(waiting_for) => {
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
             let action_event_start = events.len();
+            let payment_owns_answer = payment_transaction::owns_action(state, &action);
+            resolution_answer_event_start = Some(action_event_start);
             match engine_resolution_choices::handle_resolution_choice(
                 state,
                 waiting_for.clone(),
                 action,
                 &mut events,
             )? {
-                engine_resolution_choices::ResolutionChoiceOutcome::WaitingFor(waiting_for) => {
-                    if matches!(waiting_for, WaitingFor::Priority { .. }) {
-                        if state.game_end.is_none()
-                            && state.payment_transaction.is_none()
-                            && !state.payment_transaction_replay
-                            && state.resolving_stack_entry.is_none()
-                            && !triggers::is_pending_trigger_construction_active(state)
-                        {
-                            completed_resolution = carrier;
-                        }
-                    } else if state.pending_trigger.is_none()
-                        && state.pending_trigger_order.is_none()
+                ResolutionChoiceOutcome::ActionResult(mut result) => {
+                    // CR 514.3a: Cleanup already runs its own post-action scan.
+                    if result.disposition.is_applied()
+                        && !payment_owns_answer
+                        && !matches!(waiting_for, WaitingFor::DiscardToHandSize { .. })
                     {
-                        // CR 603.6a + CR 614.12a: an answer that puts an entrant onto the
-                        // battlefield and stops on a co-entrant's prompt (a copied
-                        // "as this creature enters, choose …" answered before the next
-                        // token's copy offer) reaches no pipeline; its battlefield entries
-                        // go to the entry gate, as a replacement or copy-choice answer's do.
-                        // An answer that already collected its slice and drained it to a
-                        // trigger prompt (a pending trigger, or an ordering choice) has had
-                        // it checked, and the queued-context witnesses are gone by now.
-                        state.waiting_for = waiting_for.clone();
-                        triggers::park_entry_observer_triggers_if_paused(
+                        settle_paused_resolution_choice_observers(
                             state,
-                            &mut events,
+                            waiting_for,
+                            &result.waiting_for,
+                            &mut result.events,
                             action_event_start,
                         );
                     }
-                    waiting_for
-                }
-                engine_resolution_choices::ResolutionChoiceOutcome::WaitingForWithInlineTriggers(
-                    waiting_for,
-                ) => {
-                    triggers_processed_inline = true;
-                    waiting_for
-                }
-                engine_resolution_choices::ResolutionChoiceOutcome::ActionResult(result) => {
                     return Ok(result);
+                }
+                ResolutionChoiceOutcome::WaitingFor(waiting) => {
+                    if matches!(waiting, WaitingFor::Priority { .. })
+                        && state.game_end.is_none()
+                        && state.payment_transaction.is_none()
+                        && !state.payment_transaction_replay
+                        && state.resolving_stack_entry.is_none()
+                        && !triggers::is_pending_trigger_construction_active(state)
+                    {
+                        completed_resolution = carrier;
+                    }
+                    waiting
+                }
+                ResolutionChoiceOutcome::WaitingForWithInlineTriggers(waiting) => {
+                    triggers_processed_inline = true;
+                    waiting
                 }
             }
         }
@@ -18392,6 +18434,18 @@ fn apply_non_priority_pass_action(
     }
 
     state.waiting_for = waiting_for.clone();
+
+    // A cast took the pipeline exit above. Other successful choice answers
+    // leaving a prompt close their own buffer here.
+    if let Some(event_start) = resolution_answer_event_start {
+        settle_paused_resolution_choice_observers(
+            state,
+            &input_wait,
+            &waiting_for,
+            &mut events,
+            event_start,
+        );
+    }
 
     // CR 603.2c + CR 603.7b: inside a staged payment, an answer that opens a
     // further prompt becomes processed replay history, which no later collector

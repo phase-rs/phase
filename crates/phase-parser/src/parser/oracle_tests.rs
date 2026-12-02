@@ -2122,6 +2122,7 @@ fn spelunking_etb_put_cave_gains_life_conditionally() {
     let Some(AbilityCondition::ZoneChangedThisWay {
         filter,
         destination: Some(Zone::Battlefield),
+        ..
     }) = &gain.condition
     else {
         panic!(
@@ -5379,6 +5380,7 @@ fn generic_cant_rider_after_zone_ledger_invisible_antecedents_is_a_strict_failur
         condition: Box::new(AbilityCondition::ZoneChangedThisWay {
             filter: TargetFilter::Any,
             destination: None,
+            arrival_controller: None,
         }),
     };
     /// The execute chain, head first, following `sub_ability`.
@@ -40650,4 +40652,102 @@ fn mr_house_rolls_per_treasure_mana_and_trades_up_on_a_six() {
     assert!(
         matches!(additional_members[0].effect(), Effect::Token { name, .. } if name == "Treasure")
     );
+}
+
+#[test]
+fn phelia_entry_controller_rider_stays_in_the_delayed_payload() {
+    let parsed = parse_oracle_text(
+        "Flash\nWhenever Phelia attacks, exile up to one other target nonland permanent. At the beginning of the next end step, return that card to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on Phelia.",
+        "Phelia, Exuberant Shepherd",
+        &[],
+        &["Legendary".into(), "Creature".into()],
+        &["Dog".into()],
+    );
+    let exile = parsed.triggers[0].execute.as_ref().unwrap();
+    let installer = exile
+        .sub_ability
+        .as_ref()
+        .expect("delayed return installer");
+    let Effect::CreateDelayedTrigger {
+        effect: returned, ..
+    } = installer.effect.as_ref()
+    else {
+        panic!("expected delayed return, got {installer:?}");
+    };
+    assert!(installer.sub_ability.is_none(), "{installer:?}");
+    assert!(matches!(
+        returned.effect.as_ref(),
+        Effect::ChangeZone {
+            origin: Some(Zone::Exile),
+            destination: Zone::Battlefield,
+            ..
+        }
+    ));
+    assert!(returned.forward_result, "{returned:?}");
+    let rider = returned
+        .sub_ability
+        .as_ref()
+        .expect("entry controller rider");
+    assert!(matches!(
+        rider.effect.as_ref(),
+        Effect::PutCounter {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+    assert!(matches!(
+        rider.condition,
+        Some(AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Any,
+            destination: Some(Zone::Battlefield),
+            arrival_controller: Some(crate::types::ability::ControllerRef::You),
+        })
+    ));
+}
+
+#[test]
+fn hallowed_respite_owns_both_entry_controller_branches() {
+    let parsed = parse_oracle_text(
+        "Exile target nonlegendary creature, then return it to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on it. Otherwise, tap it.\nFlashback {1}{W}{U}",
+        "Hallowed Respite",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    let returned = parsed.abilities[0].sub_ability.as_ref().expect("return");
+    assert!(matches!(
+        returned.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            ..
+        }
+    ));
+    assert!(returned.forward_result, "{returned:?}");
+    let rider = returned.sub_ability.as_ref().expect("positive branch");
+    assert!(matches!(
+        rider.effect.as_ref(),
+        Effect::PutCounter {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+    assert!(matches!(
+        rider.condition,
+        Some(AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Any,
+            destination: Some(Zone::Battlefield),
+            arrival_controller: Some(crate::types::ability::ControllerRef::You),
+        })
+    ));
+    let other = rider.else_ability.as_ref().expect("otherwise branch");
+    assert!(matches!(
+        other.effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            state: crate::types::ability::TapStateChange::Tap,
+            ..
+        }
+    ));
+    assert!(rider.sub_ability.is_none());
+    assert!(other.sub_ability.is_none());
 }

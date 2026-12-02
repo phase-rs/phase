@@ -30,12 +30,16 @@ vi.mock("../../services/fullTerminalResult", async (importOriginal) => ({
 }));
 
 import {
+  LOBBY_PROTOCOL_VERSION,
+  MIN_SUPPORTED_SERVER_LOBBY_PROTOCOL,
   NativeEngineVersionMismatchError,
   PROTOCOL_VERSION,
   WebSocketAdapter,
   acknowledgeFullTerminalDelivery,
   bootstrapFullTerminalDelivery,
   readFullTerminalResult,
+  serverProtocolRejection,
+  type ServerInfo,
 } from "../ws-adapter";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
@@ -55,6 +59,7 @@ import type {
 import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
 import { decodeJsonEnvelope, encodeJsonEnvelope } from "../../network/wireEnvelope";
+import { isTeammateSeat } from "../../viewmodel/gameStateView";
 
 // Minimal mock WebSocket. Latest-constructed instance is exposed via
 // `MockWebSocket.last` so tests can grab it synchronously — the adapter
@@ -2417,6 +2422,109 @@ describe("WebSocketAdapter", () => {
     });
   });
 
+  describe("teammates projection retention", () => {
+    // Engine-authored 2HG membership map, verbatim from the
+    // `teammates_survive_the_client_envelope` wire reading.
+    const teammates = { 0: [1], 1: [0], 2: [3], 3: [2] };
+    function teamState() {
+      return { ...createMockState(), format_config: { team_based: true } };
+    }
+    function stateChangedStates(listener: ReturnType<typeof vi.fn>): GameState[] {
+      return listener.mock.calls
+        .map(([event]) => event)
+        .filter((event: { type: string }) => event.type === "stateChanged")
+        .map((event: { snapshot: { state: GameState } }) => event.snapshot.state);
+    }
+
+    it("retains the engine teammates map across StateUpdate and GameStarted", () => {
+      const listener = vi.fn();
+      adapter.onEvent(listener);
+
+      // StateUpdate carries the projection as a `derived` sidecar.
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        data: { state: teamState(), derived: { teammates }, events: [], log_entries: [] },
+      }));
+      // GameStarted shares the same merge expression; a second bootstrap
+      // re-caches through it (init already resolved, so it emits stateChanged).
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "GameStarted",
+        data: { state: teamState(), derived: { teammates }, your_player: 0 },
+      }));
+
+      const states = stateChangedStates(listener);
+      expect(states).toHaveLength(2);
+      for (const state of states) {
+        expect(state.derived?.teammates).toEqual(teammates);
+        expect(isTeammateSeat(state, 0, 1)).toBe(true);
+      }
+    });
+
+    it("falls back to state-embedded derived, and tolerates both absent", () => {
+      const listener = vi.fn();
+      adapter.onEvent(listener);
+
+      // Sidecar absent, projection embedded in the state object: the `??`
+      // right side carries it.
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        data: { state: { ...teamState(), derived: { teammates } }, events: [], log_entries: [] },
+      }));
+      // Neither side carries derived: `undefined`, never a crash.
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        data: { state: teamState(), events: [], log_entries: [] },
+      }));
+
+      const states = stateChangedStates(listener);
+      expect(states).toHaveLength(2);
+      expect(states[0].derived?.teammates).toEqual(teammates);
+      expect(isTeammateSeat(states[0], 0, 1)).toBe(true);
+      expect(states[1].derived).toBeUndefined();
+      expect(isTeammateSeat(states[1], 0, 1)).toBe(false);
+    });
+  });
+
+  describe("serverProtocolRejection full-surface exact match", () => {
+    function fullServer(protocolVersion: number, extra?: Partial<ServerInfo>): ServerInfo {
+      return {
+        version: "test",
+        buildCommit: "test",
+        mode: "Full",
+        protocolVersion,
+        lobbyProtocolVersion: LOBBY_PROTOCOL_VERSION,
+        ...extra,
+      };
+    }
+
+    it("refuses full-surface skew in both directions and admits the exact match", () => {
+      // Derived from PROTOCOL_VERSION, never literals: the window moves with
+      // the registry, and this test must not become a second bump tripwire.
+      expect(serverProtocolRejection(fullServer(PROTOCOL_VERSION - 1), "full")).not.toBeNull();
+      expect(serverProtocolRejection(fullServer(PROTOCOL_VERSION), "full")).toBeNull();
+      expect(serverProtocolRejection(fullServer(PROTOCOL_VERSION + 1), "full")).not.toBeNull();
+    });
+
+    it("separates the lobby surface from the full window", () => {
+      // Matching lobby version admitted despite full skew (pins the
+      // caller-supplied surface).
+      expect(serverProtocolRejection(fullServer(PROTOCOL_VERSION - 1), "lobby")).toBeNull();
+      // A `LobbyOnly` server has no full surface: every socket to one is a
+      // lobby socket whatever the caller asked for.
+      expect(serverProtocolRejection(
+        fullServer(PROTOCOL_VERSION - 1, { mode: "LobbyOnly" }),
+        "full",
+      )).toBeNull();
+      // The floor still bites on the lobby surface.
+      expect(serverProtocolRejection(
+        fullServer(PROTOCOL_VERSION, {
+          lobbyProtocolVersion: MIN_SUPPORTED_SERVER_LOBBY_PROTOCOL - 1,
+        }),
+        "lobby",
+      )).not.toBeNull();
+    });
+  });
+
   describe("GameStarted identity event", () => {
     it("emits playerIdentity when GameStarted arrives", async () => {
       MockWebSocket.last = null;
@@ -4633,7 +4741,7 @@ function deltaFrame(envelope: string): string {
 }
 
 describe("WebSocketAdapter — negotiated StateCodecV1", () => {
-  it("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes", async () => {
+  it.each([undefined, 0, 2])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=%s)", async (normalTotal) => {
     const initial = createMockState();
     const changed = {
       ...initial,
@@ -4643,9 +4751,10 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
       derived: { marker: "old-derived" },
     };
     const removed = { ...initial, turn_number: 5 };
+    const derived = normalTotal === undefined ? undefined : { combat_damage_normal_total: normalTotal };
     const started = {
       type: "GameStarted",
-      data: { state: initial, your_player: 0, player_token: "codec-token",
+      data: { state: initial, derived, your_player: 0, player_token: "codec-token",
         full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 7 },
     };
     const enriched = {
@@ -4658,7 +4767,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
         spell_costs: { "12": { generic: 2 } },
         legal_actions_by_object: { "12": [{ marker: "object-action" }] },
         activation_block_reasons: { "12": [{ marker: "block" }] },
-        viewer_interaction: { marker: "viewer" }, derived: { marker: "envelope-derived" },
+        viewer_interaction: { marker: "viewer" }, derived: { marker: "envelope-derived", ...derived },
         events: [{ marker: "peer-event" }], log_entries: [{ marker: "peer-log" }],
         rewind_targets: [{ turn_number: 2, active_player: 1 }],
       },
@@ -4702,7 +4811,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
       try {
         deliver(started, true);
         await init;
-        expect((await adapter.getSnapshot()).state).toEqual({ ...initial, derived: undefined });
+        expect((await adapter.getSnapshot()).state).toEqual({ ...initial, derived });
         expect(states).toEqual([]); // Initial state is consumed through getSnapshot.
         deliver(enriched, true); // GameStarted is FullOnly; the first update is Full.
         await vi.waitFor(() => expect(states).toHaveLength(1));

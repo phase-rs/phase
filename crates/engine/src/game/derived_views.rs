@@ -21,7 +21,8 @@ use crate::analysis::resource::ResourceAxis;
 use crate::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
-    combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split, ExcessRoute,
+    combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
+    normal_assignment_total, ExcessRoute,
 };
 use crate::game::effects::deal_damage::DamageContext;
 use crate::game::filter::{matches_target_filter, FilterContext};
@@ -1188,6 +1189,21 @@ pub struct DerivedViews {
     /// outside that prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combat_damage_suggestion: Option<CombatDamageSplit>,
+
+    /// CR 510.1c + CR 702.19b: the total for normal assignment on the open
+    /// `WaitingFor::AssignCombatDamage` prompt, including zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat_damage_normal_total: Option<u32>,
+
+    /// CR 102.3 + CR 805.1: teammate membership per seat — the other seats on
+    /// the seat's side of the team grouping (`topology::sides`), in side
+    /// order. Departed seats stay listed (sides are stable across
+    /// elimination); Eliminated display stays owned by existing `eliminated`
+    /// styling. Seats with no mates are omitted, so formats without teams
+    /// omit the field entirely. Computed for every snapshot,
+    /// viewer-independent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub teammates: BTreeMap<PlayerId, Vec<PlayerId>>,
 }
 
 /// Serialize-only wrapper. The wire shape is
@@ -1249,6 +1265,7 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     root.remove("pending_trigger_firing");
     root.remove("stack_trigger_firings");
     root.remove("resolving_trigger_firing");
+    root.remove("resolving_stack_metadata");
     root.remove("resolved_rules_journal");
     root.remove("stack_resolution_session");
     // CR 605.4a + CR 117.3c: Defense in depth. Both are trusted persistence
@@ -1862,6 +1879,16 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
         unblocked_attack_previews: unblocked_attack_previews(state),
         attack_targets: attack_targets(state),
         combat_damage_suggestion: combat_damage_suggestion(state),
+        combat_damage_normal_total: match &state.waiting_for {
+            WaitingFor::AssignCombatDamage {
+                total_damage,
+                blockers,
+                trample,
+                ..
+            } => Some(normal_assignment_total(*total_damage, blockers, *trample)),
+            _ => None,
+        },
+        teammates: teammate_seats(state),
         ..DerivedViews::default()
     };
 
@@ -2766,6 +2793,29 @@ fn shared_piles(state: &GameState) -> Option<SharedPilesView> {
         graveyard: state.shared_zone_holder(Zone::Graveyard),
     };
     (view.library.is_some() || view.graveyard.is_some()).then_some(view)
+}
+
+/// CR 102.3 + CR 805.1: per-seat teammate lists from the team grouping.
+/// Iterates `topology::sides` directly — NOT `team_members`, which is
+/// living-only and would drop departed seats — emitting each side's mates
+/// minus the seat itself, in side order. Empty lists are omitted so
+/// individual formats carry no entries.
+fn teammate_seats(state: &GameState) -> BTreeMap<PlayerId, Vec<PlayerId>> {
+    let mut teammates = BTreeMap::new();
+    for side in crate::game::topology::sides(state) {
+        for &seat in &side.seats {
+            let mates: Vec<PlayerId> = side
+                .seats
+                .iter()
+                .copied()
+                .filter(|&mate| mate != seat)
+                .collect();
+            if !mates.is_empty() {
+                teammates.insert(seat, mates);
+            }
+        }
+    }
+    teammates
 }
 
 fn debug_library_cards(state: &GameState, viewer: Option<PlayerId>) -> Vec<DebugLibraryCardView> {
@@ -11365,5 +11415,115 @@ mod tests {
                 "filtered views collapse for viewer {viewer:?}"
             );
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // `teammates` — the engine-projected teammate membership.
+    //
+    // Every test below asserts through `derive_views` / `derive_filtered_views`
+    // / `ClientGameStateRef::wrap`, never through the private projector, so
+    // each one also covers the projection wiring: no test here can pass while
+    // the field is left unpopulated.
+    // ---------------------------------------------------------------------
+
+    /// CR 102.3: in Two-Headed Giant each seat's teammates are the other seat
+    /// on its side — both pairs, with no cross-team or self entries.
+    #[test]
+    fn teammates_pair_both_two_headed_giant_sides() {
+        let state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let expected: BTreeMap<PlayerId, Vec<PlayerId>> = [
+            (PlayerId(0), vec![PlayerId(1)]),
+            (PlayerId(1), vec![PlayerId(0)]),
+            (PlayerId(2), vec![PlayerId(3)]),
+            (PlayerId(3), vec![PlayerId(2)]),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(derive_views(&state, None).teammates, expected);
+    }
+
+    /// CR 102.3: on an Archenemy board the heroes are each other's teammates
+    /// and the archenemy seat stands alone.
+    #[test]
+    fn teammates_list_fellow_heroes_for_archenemy() {
+        let state = GameState::new(FormatConfig::archenemy(), 6, 42);
+        let teammates = derive_views(&state, None).teammates;
+        assert!(
+            !teammates.contains_key(&PlayerId(0)),
+            "the archenemy stands alone"
+        );
+        for hero in 1..6u8 {
+            let expected: Vec<PlayerId> = (1..6u8)
+                .filter(|&mate| mate != hero)
+                .map(PlayerId)
+                .collect();
+            assert_eq!(
+                teammates.get(&PlayerId(hero)),
+                Some(&expected),
+                "hero {hero}"
+            );
+        }
+    }
+
+    /// Omission rule: formats without teams carry no `teammates` entry on the
+    /// wire. Pinning row — it compiles and passes both before and after the
+    /// projection lands.
+    #[test]
+    fn teammates_omitted_for_individual_formats() {
+        for format in [FormatConfig::commander(), FormatConfig::freeform()] {
+            let state = GameState::new(format, 4, 42);
+            let json =
+                serde_json::to_string(&ClientGameStateRef::wrap(&state, None)).expect("serialize");
+            assert!(
+                !json.contains("teammates"),
+                "individual formats must omit teammates from the wire payload"
+            );
+        }
+    }
+
+    /// Sides-stability: a departed seat stays listed as its side's mate — the
+    /// projector reads `sides()`, not living-only `team_members()`.
+    #[test]
+    fn teammates_keep_a_departed_seat_listed() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.players[0].is_eliminated = true;
+        state.eliminated_players.push(PlayerId(0));
+        let teammates = derive_views(&state, None).teammates;
+        assert_eq!(teammates.get(&PlayerId(0)), Some(&vec![PlayerId(1)]));
+        assert_eq!(teammates.get(&PlayerId(1)), Some(&vec![PlayerId(0)]));
+    }
+
+    /// Membership is public seat information: every viewer receives the same
+    /// projection.
+    #[test]
+    fn teammates_are_identical_for_every_viewer() {
+        let state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let expected = derive_views(&state, None).teammates;
+        assert!(!expected.is_empty(), "reach: the team board projects mates");
+        for viewer in [None, Some(PlayerId(0)), Some(PlayerId(2))] {
+            assert_eq!(
+                derive_filtered_views(&state, &state, viewer).teammates,
+                expected,
+                "filtered views agree for viewer {viewer:?}"
+            );
+        }
+    }
+
+    /// The envelope carries the projection to the client, and snapshots that
+    /// predate the field still deserialize.
+    #[test]
+    fn teammates_survive_the_client_envelope() {
+        let state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, None))
+            .expect("serialize client state");
+        assert_eq!(
+            wire["derived"]["teammates"],
+            serde_json::json!({"0": [1], "1": [0], "2": [3], "3": [2]})
+        );
+        // Legacy snapshots predate the field: `#[serde(default)]` keeps them
+        // deserializing. Compares against `default()` rather than naming the
+        // field so this row compiles both before and after the projection lands.
+        let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
+        assert_eq!(legacy, DerivedViews::default());
     }
 }

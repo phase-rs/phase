@@ -2677,7 +2677,7 @@ fn lower_trigger_effect_chain_with_provenance(
     // made as the trigger resolves, as for the same grant in a spell or an
     // activated ability.
     if modifiers.optional
-        && !crate::parser::oracle_ir::ast::is_graveyard_permission_grant(&ability.effect)
+        && !crate::parser::oracle_ir::ast::graveyard_permission_may_is_later_cast(&ability.effect)
     {
         ability.optional = true;
     }
@@ -3399,7 +3399,9 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     if def.optional
         && def.execute.as_ref().is_some_and(|ability| {
             trigger_effect_requires_stack_time_targets(ability)
-                || crate::parser::oracle_ir::ast::is_graveyard_permission_grant(&ability.effect)
+                || crate::parser::oracle_ir::ast::graveyard_permission_may_is_later_cast(
+                    &ability.effect,
+                )
         })
     {
         def.optional = false;

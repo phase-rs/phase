@@ -7205,7 +7205,7 @@ fn parse_entered_this_turn_clause(input: &str) -> OracleResult<'_, (&str, Entere
                 pair(tag(" that entered"), opt(tag(" the battlefield"))),
                 alt((
                     map(
-                        parse_entry_event_controller,
+                        parse_entry_event_controller_this_turn,
                         EnteredControlBinding::EntryEvent,
                     ),
                     value(EnteredControlBinding::SubjectNoun, tag(" this turn")),
@@ -7217,7 +7217,7 @@ fn parse_entered_this_turn_clause(input: &str) -> OracleResult<'_, (&str, Entere
             preceded(
                 pair(tag(" you had enter"), opt(tag(" the battlefield"))),
                 map(
-                    parse_entry_event_controller,
+                    parse_entry_event_controller_this_turn,
                     EnteredControlBinding::EntryEvent,
                 ),
             ),
@@ -7237,12 +7237,13 @@ fn parse_entered_this_turn_clause(input: &str) -> OracleResult<'_, (&str, Entere
 // keeps `controller: You` on the ledger filter, and game/quantity.rs:3324/:3328 scopes records by
 // `scoped_player.id` while passing the ABILITY controller to the matcher, so a surviving `You`
 // contradicts a non-`Controller` scope and reads a constant 0.
-fn parse_entry_event_controller(input: &str) -> OracleResult<'_, PlayerScope> {
-    terminated(
-        value(PlayerScope::Controller, tag(" under your control")),
-        tag(" this turn"),
-    )
-    .parse(input)
+pub(crate) fn parse_entry_event_controller(input: &str) -> OracleResult<'_, ControllerRef> {
+    value(ControllerRef::You, tag(" under your control")).parse(input)
+}
+
+fn parse_entry_event_controller_this_turn(input: &str) -> OracleResult<'_, PlayerScope> {
+    let (rest, _) = terminated(parse_entry_event_controller, tag(" this turn")).parse(input)?;
+    Ok((rest, PlayerScope::Controller))
 }
 
 /// CR 111.2: Parse "[type] tokens you created this turn" into the shared

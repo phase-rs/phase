@@ -2094,9 +2094,9 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
 
     // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
     // gates returned above). Arm "until the end of that player's next turn"
-    // prohibitions now, not at the untap step: a skipped untap step (Stasis,
-    // SkipNextStep) still begins this turn. Idempotent.
+    // prohibitions and casting permissions here, even if untap is skipped.
     arm_next_turn_restrictions(state, state.active_player);
+    super::layers::arm_grantee_next_turn_casting_permissions(state, state.active_player);
 
     // CR 500: Track per-player turn count for "your Nth turn of the game" conditions.
     state.players[state.active_player.0 as usize].turns_taken += 1;
@@ -2902,11 +2902,8 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
             );
         }
     }
-    // CR 500.4 + CR 514.2 + CR 611.2a: the casting-permission seams of the
-    // untap step that begins a turn — arms "until the end of your next turn"
-    // grants, expires "until your next turn" (the turn start) and "until [its
-    // controller's] next untap step" (CR 500.4). See
-    // `layers::prune_untap_step_casting_permissions`.
+    // CR 500.4 + CR 611.2a: the opening untap expires casting permissions
+    // that last until the next turn or until the next untap step.
     super::layers::prune_untap_step_casting_permissions(state, active);
     expire_live_replacement_definitions(
         state,
@@ -3853,8 +3850,7 @@ pub fn execute_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Op
         // occurrences were claimed by the collector above).
         super::triggers::claim_events_for_ordinary_collection(state, events, reversion_start);
     }
-    // CR 514.2 + CR 611.2a: Expire `PlayFromExile` permissions whose duration
-    // was `UntilEndOfTurn` (impulse-draw "you may play it this turn").
+    // CR 514.2 + CR 611.2a: Expire casting permissions that end with this turn.
     super::layers::prune_end_of_turn_casting_permissions(state);
 
     // CR 514.2: Remove end-of-turn game restrictions (e.g., "this turn" damage
@@ -11843,6 +11839,41 @@ card into your hand at the beginning of your next end step.";
         permissions: Vec<Option<Duration>>,
     }
 
+    fn impulse_permission(duration: Duration, granted_to: PlayerId) -> CastingPermission {
+        CastingPermission::PlayFromExile {
+            provenance: PlayFromExileProvenance::Impulse,
+            mode: CardPlayMode::Play,
+            duration,
+            granted_to,
+            frequency: CastFrequency::Unlimited,
+            source_id: None,
+            invalidation: None,
+            exiled_by_ability_controller: None,
+            mana_spend_permission: None,
+            card_filter: None,
+            single_use_group: None,
+            single_use: false,
+            cast_cost_modifier: None,
+            alt_ability_cost: None,
+            without_paying_mana_cost: false,
+            land_enter_tapped: EtbTapState::Unspecified,
+        }
+    }
+
+    fn exile_with_next_turn_permission(state: &mut GameState, grantee: PlayerId) -> ObjectId {
+        let exiled = create_object(state, CardId(2), grantee, "Exiled".to_string(), Zone::Exile);
+        let duration = Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        };
+        state
+            .objects
+            .get_mut(&exiled)
+            .unwrap()
+            .casting_permissions
+            .push(impulse_permission(duration, grantee));
+        exiled
+    }
+
     /// P0's untap step on turn 3, with one of each duration whose deadline is
     /// P0's next turn in place, plus a play permission that lasts until the
     /// next untap step. Returns the state and the objects to read.
@@ -11944,24 +11975,7 @@ card into your hand at the beginning of your next end step.";
                 .get_mut(&exiled)
                 .unwrap()
                 .casting_permissions
-                .push(CastingPermission::PlayFromExile {
-                    provenance: PlayFromExileProvenance::Impulse,
-                    mode: CardPlayMode::Play,
-                    duration,
-                    granted_to: PlayerId(0),
-                    frequency: CastFrequency::Unlimited,
-                    source_id: None,
-                    invalidation: None,
-                    exiled_by_ability_controller: None,
-                    mana_spend_permission: None,
-                    card_filter: None,
-                    single_use_group: None,
-                    single_use: false,
-                    cast_cost_modifier: None,
-                    alt_ability_cost: None,
-                    without_paying_mana_cost: false,
-                    land_enter_tapped: EtbTapState::Unspecified,
-                });
+                .push(impulse_permission(duration, PlayerId(0)));
         }
         (state, foe, exiled)
     }
@@ -12035,10 +12049,8 @@ card into your hand at the beginning of your next end step.";
     /// and permission stay unarmed. CR 500.4: the permission that lasts until
     /// the next untap step still ends there.
     ///
-    /// The untap step that begins a turn ends the step/turn deadlines and the
-    /// casting-permission windows; it no longer arms the end-of-next-turn
-    /// prohibition (that is `begin_next_turn`). Paired positive: the same
-    /// board through `start_next_turn` arms it.
+    /// Opening untap expires the step and turn-start deadlines. The actual
+    /// turn transition arms both end-of-next-turn markers for cleanup.
     #[test]
     fn an_added_untap_step_ends_and_arms_no_next_turn_duration() {
         let (mut added, foe, exiled) = next_turn_durations_board();
@@ -12093,14 +12105,13 @@ card into your hand at the beginning of your next end step.";
                     player: PlayerId(0),
                 },
                 phased_out: false,
-                permissions: vec![Some(Duration::UntilEndOfTurn)],
+                permissions: vec![Some(Duration::UntilEndOfNextTurnOf {
+                    player: PlayerScope::Controller,
+                })],
             }
         );
 
-        // A real turn start is what arms the prohibition now. Read the marker
-        // straight off `state.restrictions` so this assertion does not depend on
-        // `next_turn_durations`' other expectations.
-        let (mut turn_start, _, _) = next_turn_durations_board();
+        let (mut turn_start, _, exiled) = next_turn_durations_board();
         turn_start.active_player = PlayerId(1);
         start_next_turn(&mut turn_start, &mut Vec::new());
         assert_eq!(
@@ -12126,6 +12137,17 @@ card into your hand at the beginning of your next end step.";
             RestrictionExpiry::EndOfTurn,
             "begin_next_turn arms the end-of-next-turn prohibition"
         );
+        assert_eq!(
+            turn_start.objects[&exiled].casting_permissions[1]
+                .lifetime()
+                .duration,
+            Some(&Duration::UntilEndOfTurn),
+            "begin_next_turn also arms the casting permission before untap"
+        );
+        execute_untap(&mut turn_start, &mut Vec::new());
+        assert_eq!(turn_start.objects[&exiled].casting_permissions.len(), 1);
+        assert!(execute_cleanup(&mut turn_start, &mut Vec::new()).is_none());
+        assert!(turn_start.objects[&exiled].casting_permissions.is_empty());
     }
 
     fn prohibit_attack(player: PlayerId, expiry: RestrictionExpiry) -> GameRestriction {
@@ -12299,6 +12321,16 @@ card into your hand at the beginning of your next end step.";
                 player: PlayerId(1),
             },
         ));
+        let exiled = exile_with_next_turn_permission(&mut state, PlayerId(1));
+        let unarmed = Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        };
+        assert_eq!(
+            state.objects[&exiled].casting_permissions[0]
+                .lifetime()
+                .duration,
+            Some(&unarmed)
+        );
 
         start_next_turn(&mut state, &mut Vec::new());
         assert_eq!(
@@ -12313,6 +12345,13 @@ card into your hand at the beginning of your next end step.";
             }],
             "a skipped turn must not arm the prohibition"
         );
+        assert_eq!(
+            state.objects[&exiled].casting_permissions[0]
+                .lifetime()
+                .duration,
+            Some(&unarmed),
+            "a skipped turn must leave the casting permission unarmed"
+        );
 
         start_next_turn(&mut state, &mut Vec::new());
         assert_eq!(
@@ -12324,6 +12363,13 @@ card into your hand at the beginning of your next end step.";
             specific_player_expiries(&state, PlayerId(1)),
             vec![RestrictionExpiry::EndOfTurn],
             "the real turn start arms the prohibition"
+        );
+        assert_eq!(
+            state.objects[&exiled].casting_permissions[0]
+                .lifetime()
+                .duration,
+            Some(&Duration::UntilEndOfTurn),
+            "the real turn start arms the casting permission"
         );
     }
 
@@ -15151,6 +15197,16 @@ card into your hand at the beginning of your next end step.";
         state.active_player = PlayerId(0);
         state.turn_number = 1;
         let starting_p0_turns_taken = state.players[0].turns_taken;
+        let exiled = exile_with_next_turn_permission(&mut state, PlayerId(0));
+        let unarmed = Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        };
+        assert_eq!(
+            state.objects[&exiled].casting_permissions[0]
+                .lifetime()
+                .duration,
+            Some(&unarmed)
+        );
 
         install_begin_turn_skip_permanent(
             &mut state,
@@ -15187,6 +15243,24 @@ card into your hand at the beginning of your next end step.";
                 GameEvent::ReplacementApplied { event_type, .. } if event_type == "BeginTurn"
             )),
             "ReplacementApplied BeginTurn event should be emitted on skip"
+        );
+        assert_eq!(
+            state.objects[&exiled].casting_permissions[0]
+                .lifetime()
+                .duration,
+            Some(&unarmed),
+            "the skipped extra turn must leave the casting permission unarmed"
+        );
+
+        start_next_turn(&mut state, &mut Vec::new());
+        assert_eq!(state.active_player, PlayerId(0));
+        assert_eq!(state.players[0].turns_taken, starting_p0_turns_taken + 1);
+        assert_eq!(
+            state.objects[&exiled].casting_permissions[0]
+                .lifetime()
+                .duration,
+            Some(&Duration::UntilEndOfTurn),
+            "the normal turn must arm the same casting permission"
         );
     }
 

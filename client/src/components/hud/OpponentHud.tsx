@@ -25,6 +25,7 @@ import {
   getWaitingForClickTargetRefs,
   getWaitingForPlayerChoiceIds,
   isOneOnOne,
+  isTeammateSeat,
   resolveFocusedOpponent,
 } from "../../viewmodel/gameStateView.ts";
 import { HordeClockReadout } from "../controls/HordeClockReadout.tsx";
@@ -76,7 +77,6 @@ export function OpponentHud({
   const isCompactHeight = useIsCompactHeight();
   const forceCompactHud = isMobileViewport || isCompactHeight;
 
-  const teamBased = gameState?.format_config?.team_based ?? false;
   // The Horde deck's engine-authored rules summary (undefined outside Horde).
   const hordeMeta = useHordeDeckMeta();
 
@@ -374,7 +374,7 @@ export function OpponentHud({
           playerId={opId}
           isFocused={focusedId === opId}
           isEliminated={eliminated.includes(opId)}
-          isTeammate={teamBased && isTeammate(playerId, opId)}
+          isTeammate={isTeammateSeat(gameState, playerId, opId)}
           isValidTarget={validPlayerTargetIds.includes(opId)}
           isTargeting={isTargeting}
           legalObjectTargetIds={legalObjectTargetsByController.get(opId) ?? EMPTY_OBJECT_IDS}
@@ -519,11 +519,6 @@ function DensityToggle({
       </span>
     </button>
   );
-}
-
-/** 2HG team pairing: players 0+1 are team A, 2+3 are team B. */
-function isTeammate(a: PlayerId, b: PlayerId): boolean {
-  return Math.floor(a / 2) === Math.floor(b / 2);
 }
 
 interface OpponentTabProps {
