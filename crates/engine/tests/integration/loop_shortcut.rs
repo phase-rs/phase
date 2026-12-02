@@ -3029,8 +3029,7 @@ fn object_growth_offer_survives_a_face_down_permanent_under_either_controller() 
 
 /// Kodama of the East Tree's growing-class-reading trigger (Scryfall / card-data).
 /// Its body puts a permanent "with equal or lesser mana value" from hand onto the
-/// battlefield — a `ChangeZone` whose target filter reads a mutable board aggregate,
-/// so `fire_time_conditions_read_growing_class` flags it IF it is scanned.
+/// battlefield — a `ChangeZone` whose target filter reads a mutable board aggregate.
 const KODAMA_TRIGGER_ORACLE: &str = "Whenever another permanent you control enters, if it wasn't put onto the battlefield with this ability, you may put a permanent card with equal or lesser mana value from your hand onto the battlefield.";
 
 /// The 51st fixture with Kodama relocated into `zone`, where its "another permanent you
@@ -3909,10 +3908,7 @@ fn sprout_shell_scenario(body: &str) -> (GameRunner, ObjectId, Vec<ObjectId>) {
 /// deterministically by one Saproling per cycle (so the fodder cover + sign-check pass), but the
 /// coin makes the loop outcome-dependent ⇒ NOT a legal CR 732.2a shortcut ⇒ NO offer.
 ///
-/// Why this fixture (not an external coin trigger): the fodder cover's
-/// `fire_time_conditions_read_growing_class` already rejects a randomness-bearing *permanent*
-/// ability (coin/die classify `Axes::CONSERVATIVE`), so an external coin trigger is caught by the
-/// cover regardless of A2 — it cannot discriminate A2. The cover does NOT scan the resolving
+/// The cover does NOT scan the resolving
 /// recast *spell's* body, so a coin flip there is exactly the gap A2 closes; MEASURED: with BOTH
 /// A2 halves reverted this fixture wrongly OFFERS (the coin advances the RNG 2→6 yet the cover
 /// passes).
@@ -4033,8 +4029,7 @@ fn object_growth_offer_schema_has_live_convoke_taps() {
     };
     // CR 732.2a + CR 732.2c: the object-growth mint overwrites the win-kind seed with the budget
     // and measures no threshold, so this offer's suggestion and capacity coincide — the frontend
-    // echoes this value verbatim and the accepted count caps the CR 500.5 collapse prompt, so a
-    // smaller seed would cap it too.
+    // echoes this value verbatim.
     assert_eq!(
         schema.iteration_count,
         IterationCount::Fixed(schema.deliverable_capacity)
@@ -6735,9 +6730,7 @@ fn phase_reachable_ledger_observer_whose_filter_matches_the_class_still_suppress
 }
 
 // ===========================================================================
-// R6a — the ∞ badge stays up while a collapse is merely SCHEDULED (the engine defers APPLYING
-// an accepted shortcut's growth to the CR 500.5 boundary, while advancing to the proposal's
-// ending point per CR 732.2c), and CR 732.2c bounds the boundary prompt by the accepted count.
+// R6a
 // ===========================================================================
 
 /// Sprout Swarm in P0's hand in the `witherbloom_sprout_lumaret_simple_4p` capture.
@@ -6790,22 +6783,16 @@ fn r6a_declare_and_accept_all(state: &mut GameState, proposer: PlayerId, n: u32)
 }
 
 /// MED-2 (CR 732.2a + CR 110.1): a pile member that has LEFT the battlefield is omitted from
-/// the WIRE while the STORE keeps it. Sibling of the oracle filter added to
-/// `scheduled_collapse_still_renders_the_unbounded_badge` above, which is a no-op on that
-/// fixture (nothing is stale there) — this test is what makes the distinction bite.
+/// the WIRE while the STORE keeps it.
 ///
 /// The store/wire split is the whole contract: `unbounded_loop_pile` must stay unfiltered
-/// because the boundary collapse reads it,
 /// so the liveness filter has to live in the projection.
 ///
 /// MUTATIONS (RUN, measured over the 164-test loop/∞ blast radius):
 /// - Delete `if state.battlefield.contains(id)` from `derive_views`' pile loop ⇒ row (1) reds
 ///   here ("the wire omits the stale member (viewer None)") and NOTHING else moves — 1 failed
 ///   / 163 passed. That zero collateral is the finding, not a footnote: before this test, the
-///   pile loop's liveness filter had no runnable guard at all. In particular the oracle filter
-///   added to `scheduled_collapse_still_renders_the_unbounded_badge` stays GREEN under this
-///   mutation, because no member is stale on that fixture — the filter there is latent
-///   correctness, and THIS test is what makes the distinction bite.
+///   pile loop's liveness filter had no runnable guard at all.
 /// - "Fix" it by pruning the STORE instead of the wire (drop the departing id from
 ///   `unbounded_loop_pile` in `zones::apply_zone_exit_cleanup`) ⇒ rows (1), (2) and (4) go
 ///   GREEN and only row (3) reds. Row (3) is the discriminator against that wrong fix.
@@ -6831,9 +6818,7 @@ fn stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store() {
     assert!(
         stored.len() >= 2,
         "reach-guard: this rig's pile has >= 2 members, so removing ONE leaves a non-empty \
-         wire — the case is about a STALE member, not about the whole backing set dying. The \
-         whole-set case is `accepted_object_growth_row_survives_losing_its_entire_pile`, which \
-         asserts the row SURVIVES it, because that rig's collapse has been accepted (CR 732.2c); \
+         wire — the case is about a STALE member, not about the whole backing set dying; \
          got {}",
         stored.len()
     );
@@ -6853,7 +6838,7 @@ fn stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store() {
 
     // (3) THE STORE IS NOT FILTERED. This is the discriminator against a "fix" that prunes
     //     `unbounded_loop_pile` itself: that mutation satisfies (1), (2) and (4) and reds only
-    //     this row. The store must survive because the boundary collapse reads it.
+    //     this row.
     assert!(
         state
             .unbounded_loop_pile
@@ -11138,9 +11123,7 @@ fn the_honest_count_reaches_the_cross_lethal_arm_when_the_crossing_takes_the_las
 /// runner nor a filter recorded beside it, so it named a shape nobody could reproduce; it is
 /// deleted rather than re-dressed, exactly as the same count was at
 /// `bounded_offer_conjunct_tests`' module doc. The reproducible claim is this row's own
-/// REVERT-PROBE line below.) Its sibling one screen away
-/// (`the_collapse_candidate_is_clamped_to_a_bound_restored_from_an_older_save`) sets the standard
-/// this row mirrors — generate the candidate through the production generator, then `apply()` it.
+/// REVERT-PROBE line below.)
 ///
 /// Without that candidate an AI proposer at a bounded offer can only decline. The block is the
 /// difference between an AI that can take this shortcut and one that structurally cannot.

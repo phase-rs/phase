@@ -181,17 +181,14 @@ fn p0_tapped_vanilla_saprolings(state: &GameState) -> BTreeSet<ObjectId> {
         .collect()
 }
 
-/// Drive the APNAP accept at the harness default of one cycle. CR 732.2c makes the
-/// accepted count BINDING on the boundary collapse prompt, so any test that later submits
-/// a larger N must declare that N here — use [`drive_all_accept_n`].
+/// Drive the APNAP accept at the harness default of one cycle.
 fn drive_all_accept(state: &mut GameState) {
     drive_all_accept_n(state, 1);
 }
 
 /// Drive the APNAP accept at `n`: P0 (the proposer) declares `Fixed(n)`, then every
 /// prompted opponent accepts in turn order until the protocol closes back to ordinary
-/// priority. CR 732.2c: `n` is the count the table agrees to, so it bounds the CR 500.5
-/// boundary collapse prompt — a test collapsing to N must accept at ≥ N.
+/// priority. CR 732.2c: `n` is the count the table agrees to.
 fn drive_all_accept_n(state: &mut GameState, n: u32) {
     apply(
         state,
@@ -727,12 +724,6 @@ fn build_fresh_4p_cast_offer_accept_writes_infinite_pile() {
     );
 
     // (2) DERIVED — derive_views projects the pile.
-    //
-    // The accept also scheduled a finite `TokensCreated` collapse, but the engine DEFERS applying
-    // it to the CR 500.5 boundary (advancing to the proposal's ending point, CR 732.2c), so nothing is
-    // minted yet and the ∞ pile stays PROJECTED while it is merely scheduled. The scheduling does
-    // not change the pile set, which is why the same `oracle` comparison now runs directly on the
-    // real post-accept state.
     let derived_set: BTreeSet<ObjectId> = derive_views(runner.state(), Some(P0))
         .unbounded_pile
         .iter()
@@ -1153,10 +1144,9 @@ fn debug_infinite_mana_take_pool_walk_is_flat_per_cycle() {
 // ("Whenever ~ or another creature you control enters, you gain 1 life"). The accept registered
 // the BATCHED pair `[Tokens(Saproling), Life { player: P0, per_cycle_delta: 1 }]`.
 // `SubmitPayAmount(50)` took P0 from 546 to 596 (the batched +50) and left 50 real token-ETB
-// triggers on the stack; draining them paid the SAME life a SECOND time, ending at 646. The
-// batched arithmetic is not wrong — the ROUTE is: the collapse's own `Tokens` minting re-earns an
-// ETB-sourced life axis, so the accept pays twice. On the concrete replay the real ETB triggers
-// are the ONLY life source, which is what the board actually does.
+// triggers on the stack; draining them paid the SAME life a SECOND time, ending at 646. On the
+// concrete replay the real ETB triggers are the ONLY life source, which is what the board
+// actually does.
 //
 // `combo_infinite_pile_4p_offer.json.gz` is a capture of the same game with NO life gainer on the
 // battlefield (MEASURED: accept ⇒ `unbounded == {TokensCreated}`, route `["Tokens"]`), so these
@@ -1183,11 +1173,9 @@ fn innkeeper_etb_life_trigger(state: &GameState) -> TriggerDefinition {
 }
 
 /// MEASURED (revert-probe round 1): this dump carries Mortality Spear, whose life-conditional
-/// cost static makes `fire_time_conditions_read_projected_resource` true — so
-/// `life_growth_is_observed` already routes ANY life axis on this board to the replay, and a
-/// route test built on it passes with the fix reverted. Strip those statics (the honest analogue
-/// of a deck without that card, and exactly what the `combofb_probe e no_spear_accept` variant
-/// does on the live dump) so the ONLY thing that can flip the route is the ETB source.
+/// cost static makes `fire_time_conditions_read_projected_resource` true. Strip those statics
+/// (the honest analogue of a deck without that card, and exactly what the
+/// `combofb_probe e no_spear_accept` variant does on the live dump).
 fn strip_life_conditional_cost_static(state: &mut GameState) {
     let ids: Vec<ObjectId> = state
         .objects
@@ -1244,8 +1232,7 @@ fn life_of(state: &GameState, player: PlayerId) -> i32 {
         .life
 }
 
-/// Resolve everything the take left on the stack — the step that EXPOSED the double-count
-/// (the batched route's 50 leftover token-ETB triggers paid the life a second time on the drain).
+/// Resolve everything the take left on the stack.
 fn drain_stack(state: &mut GameState) {
     for _ in 0..8192 {
         if state.stack.is_empty() {
@@ -1267,8 +1254,8 @@ fn take_at(state: &mut GameState, n: u32) -> usize {
     p0_saproling_ids(state).len() - saps_before
 }
 
-/// MIXED-CAUSE (CR 732.2a): TWO ETB life gainers on P0's board ⇒ a batched route would carry
-/// `per_cycle_delta == 2`. The take must perform the period for the WHOLE axis.
+/// MIXED-CAUSE (CR 732.2a): TWO ETB life gainers on P0's board. The take must perform the
+/// period for the WHOLE axis.
 #[test]
 fn mixed_cause_life_axis_is_paid_in_full_once() {
     const N: u32 = 5;
@@ -1340,18 +1327,13 @@ fn opponents_etb_life_gainer_does_not_suppress_your_axis() {
     );
 }
 
-/// R4-C1 COMBINED GATE (4a + 4b together; per-commit green is explicitly insufficient).
-///
 /// The Innkeeper ETB life gainer (`innkeeper_etb_life_trigger`) with `batched: true` — the
 /// "Whenever ONE OR MORE creatures you control enter, you gain 1 life" shape (CR 603.2c).
-/// Collapsing at N now produces N SEPARATE same-turn token batches (one per replayed cycle), so
-/// the total is right only if BOTH fixes hold:
+/// Collapsing at N now produces N SEPARATE same-turn token batches (one per replayed cycle).
 ///
 /// * 4b (index): each replayed cycle's entry must carry its OWN zone-change index. Reverting it
 ///   leaves every entry on the `0` placeholder, so `batched_zone_change_already_collected` keys
 ///   all N batches to `(def, 0)` and only the FIRST fires ⇒ the trigger-count assertion fails.
-///
-/// Both revert-probes were RUN; observed values are in the assertion messages.
 #[test]
 fn combined_batched_etb_gainer_fires_once_per_replayed_cycle() {
     const N: u32 = 5;
@@ -1367,8 +1349,8 @@ fn combined_batched_etb_gainer_fires_once_per_replayed_cycle() {
 
     // POSITIVE reach-guard: N cycles really replayed.
     assert_eq!(minted, N as usize, "the replay minted one token per cycle");
-    // DISCRIMINATOR (needs BOTH fixes): N distinct same-turn batches ⇒ N fires ⇒ +N.
-    // revert 4b ⇒ all N batches collide on `(def, 0)` ⇒ +1. revert 4a ⇒ batched Life on top ⇒ >N.
+    // DISCRIMINATOR: N distinct same-turn batches ⇒ N fires ⇒ +N.
+    // revert 4b ⇒ all N batches collide on `(def, 0)` ⇒ +1.
     assert_eq!(
         life_of(&state, P0) - life_before,
         N as i32,
@@ -1428,9 +1410,7 @@ fn lifelink_etb_damage_life_is_paid_once() {
         -(N as i32),
         "each replayed cycle pings every opponent once"
     );
-    // DISCRIMINATOR: the lifelink life is paid ONCE across collapse+drain. The batched route pays
-    // the `Life { per_cycle_delta: 3 }` at the collapse AND the N real token ETBs pay it again on
-    // the drain ⇒ 2 × 3N.
+    // DISCRIMINATOR: the lifelink life is paid ONCE.
     assert_eq!(
         life_of(&state, P0) - p0_before,
         N as i32 * LIFELINK_PER_CYCLE,

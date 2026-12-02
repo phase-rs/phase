@@ -167,8 +167,7 @@ fn declare_and_accept_all(state: &mut GameState, n: u32) {
 /// cycles, declining each offer. Arm E: one real cycle, then accept N = 3, performed at the take.
 /// Both cover 1 + 3 cycles and must land on the same board. The DISCRIMINATING
 /// QUANTITY is how many times the `Times{factor: 2}` replacement applies: once per cycle in both
-/// arms. A batched arm would propose `per_cycle_delta * N = 6` and let the doubler multiply it to
-/// 12.
+/// arms.
 #[test]
 fn doubled_board_elision_equals_performance() {
     const N: u32 = 3;

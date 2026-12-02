@@ -16729,8 +16729,7 @@ mod tests {
     /// carve-out only a reviewer could apply. This is the executable form.
     ///
     /// MEASURED, not feared: at `BASE_SHA` this file already carried five line anchors, and four of
-    /// them pointed at unrelated code — `derived_fodder_class` was cited ~2500 lines from where it
-    /// lives, `try_offer_object_growth_shortcut` ~4200. Each was accurate when it was written.
+    /// them pointed at unrelated code. Each was accurate when it was written.
     /// That is the whole argument for symbol anchors, and it is why the rule needed a gate rather
     /// than a stricter sentence.
     ///

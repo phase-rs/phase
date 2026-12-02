@@ -19387,7 +19387,7 @@ mod tests {
                 .into()));
     }
 
-    /// CR 732.2a: `counter_is_beneficial_materializable` is the wildcard-free batched-collapse
+    /// CR 732.2a: `counter_is_beneficial_materializable` is the wildcard-free
     /// partition — Generic / +1/+1 / loyalty / defense are materializable; every harmful /
     /// duration / SBA-gating counter is NOT. REVERT-PROBE: flip the `{Plus1Plus1, Loyalty,
     /// Defense}` arms to false ⇒ the beneficial rows flip (the probe-proven +1/+1 / loyalty /

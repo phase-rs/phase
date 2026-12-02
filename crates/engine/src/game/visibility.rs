@@ -1216,8 +1216,7 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// proposer loses no information by the omission — what the reveal writes is derived from
 /// `back_face`, which this clone still carries unredacted.
 ///
-/// DETECTION ONLY. `analysis`'s boundary collapse is the shortcut being TAKEN
-/// (CR 732.2c) and runs on authoritative state; it must never call this. And this is
+/// DETECTION ONLY. And this is
 /// deliberately NOT [`filter_state_for_viewer`], which additionally clears
 /// rules-execution carriers, zeroes the RNG, and RETAINS `cards_drawn_this_turn` only for the players the viewer holds private
 /// access to — deleting every opponent's entry from the very journal an instructed-

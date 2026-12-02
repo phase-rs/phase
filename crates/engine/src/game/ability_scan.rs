@@ -3948,8 +3948,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             // Per the ⛔ INVARIANT on `scan_target_filter`'s `Typed` arm, this
             // board-AGGREGATE caller self-asserts `sibling: true` rather than
             // delegating: the `Typed` arm's `LoopFirewall` relaxation would otherwise
-            // erase the signal at `fire_time_conditions_read_growing_class`, which has
-            // no `projected` twin. The CR 603.3b ordering gate is unaffected (it scans
+            // erase the signal. The CR 603.3b ordering gate is unaffected (it scans
             // `Conservative`), and the `filter` census intent stays `SnapshotOrEvent`:
             // it is matched against a `BattlefieldEntryRecord`, never a live board.
             let mut acc = Axes {
@@ -5322,12 +5321,7 @@ fn scan_object_scope(x: &ObjectScope) -> Axes<'_> {
 /// `ContinuousModification::GrantTrigger`), and the firing condition of a DELAYED triggered
 /// ability created by an effect (CR 603.7, via `scan_delayed_trigger_condition`).
 ///
-/// FOR THE GRANTED CARRIER, the growing-class scan already reads an INSTALLED
-/// trigger's `condition` + `execute` on the same layer-flushed frame (`analysis::resource`
-/// `fire_time_conditions_read_growing_class`), so the blanket `Axes::CONSERVATIVE`
-/// this replaces was a redundant SECOND
-/// veto on content already read; a DELAYED trigger is attached to no object, is never reached
-/// by that scan, and the descent there is a FIRST read. Descending is what lets the firewall
+/// Descending is what lets the firewall
 /// NOT over-veto a granted trigger whose body reads nothing (Bello, Bard of the Brambles'
 /// "Whenever this creature deals combat damage to a player, draw a card") — the same reason the
 /// sibling `GrantAbility` arm descends.
@@ -12820,12 +12814,8 @@ mod tests {
 
     /// A `Pump` whose magnitude reads a PROJECTED player resource keeps its veto, in a
     /// form the consuming firewall can see. `scan_quantity_ref` classifies
-    /// `QuantityRef::LifeTotal` as `{event: false, sibling: false, projected: true}`,
-    /// and that precision is a veto only because block (2) of
-    /// `analysis::resource`'s `fire_time_conditions_read_growing_class` consults
-    /// [`ability_definition_reads_growing_class_for_loop`], whose `projected` half sees
-    /// it (CR 608.2h: the answer is "determined only once, when the effect is
-    /// applied"). The fixture is Loxodon Lifechanter's shipped `abilities[0]` body,
+    /// `QuantityRef::LifeTotal` as `{event: false, sibling: false, projected: true}`.
+    /// The fixture is Loxodon Lifechanter's shipped `abilities[0]` body,
     /// verbatim, with `Ref(LifeTotal{Controller})` on BOTH load-bearing `PtValue`
     /// halves; axis isolation is asserted first and two paired controls keep it narrow.
     ///
@@ -14796,8 +14786,7 @@ mod tests {
     ///
     /// VACUITY TRAP: assertion (1) is `ScanMode::Conservative`, where the
     /// `TargetFilter::Typed` arm already forces `sibling: true`, so it is NOT the
-    /// discriminator. Assertion (2) is `ScanMode::LoopFirewall` — the mode
-    /// `analysis::resource::fire_time_conditions_read_growing_class` uses — and asks
+    /// discriminator. Assertion (2) is `ScanMode::LoopFirewall` and asks
     /// the `sibling` axis ALONE. `Axes::reads_growing_class` cannot discriminate here:
     /// this arm's `projected: true` keeps the disjunction green either way.
     ///
@@ -14866,10 +14855,8 @@ mod tests {
         );
     }
 
-    /// The non-vacuity instrument for the row above. Proves the SHIPPED
-    /// Park Heights Pegasus face is what
-    /// `analysis::resource::fire_time_conditions_read_growing_class`
-    /// visits, and that the flip lands on the trigger `execute` scan rather than
+    /// The non-vacuity instrument for the row above. Proves
+    /// that the flip lands on the trigger `execute` scan rather than
     /// on the Conservative trigger-`condition` path that already forces
     /// `sibling: true` (the Gargoyle Flock trap: `true → true`, non-discriminating).
     ///
