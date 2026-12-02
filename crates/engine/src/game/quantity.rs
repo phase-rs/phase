@@ -5334,6 +5334,118 @@ pub(crate) fn commander_mana_value_candidates(
     ids
 }
 
+/// Count a publication's members using its own recorded causes and departures.
+fn filtered_tracked_set_size(
+    state: &GameState,
+    set_id: crate::types::identifiers::TrackedSetId,
+    ids: &[ObjectId],
+    filter: &TargetFilter,
+    caused_by: Option<ThisWayCause>,
+    destination: Option<Zone>,
+    filter_ctx: &FilterContext<'_>,
+) -> i32 {
+    // MED1: `QuantityRef` deserialization is derived, so this peer
+    // of the `TrackedSet` member filter has no decode gate — the
+    // parser builds only selected-free shapes, and this fail-closed
+    // skip covers hand-built in-memory values. Its zero must never
+    // count as support.
+    if crate::types::ability::member_filter_has_unsupported_selected_ref(filter) {
+        return 0;
+    }
+    let count = ids
+        .iter()
+        .filter(|&&oid| {
+            // CR 608.2c + CR 614.6: an action-bound count ("the number of
+            // creatures sacrificed this way") tallies only members whose
+            // recorded producer action equals the bound cause —
+            // independent of final zone; `None` counts every filtered
+            // member (legacy parity).
+            let cause_ok = match caused_by {
+                None => true,
+                Some(cause) => state
+                    .tracked_set_member_causes
+                    .get(&set_id)
+                    .and_then(|causes| causes.get(&oid))
+                    .is_some_and(|member_cause| *member_cause == cause),
+            };
+            // CR 608.2h + CR 400.7: a member stamped with its producing
+            // departure reads that departure's snapshot; one stamped from a
+            // zone that records no LKI reads live. An unstamped member that
+            // is now in a library was never moved by the producing action
+            // (a reveal, CR 701.20b), so its live characteristics are
+            // authoritative and any cached snapshot is an earlier,
+            // unrelated departure.
+            let read_live =
+                |oid| crate::game::filter::matches_target_filter(state, oid, filter, filter_ctx);
+            let read_snapshot = |oid, lki| {
+                crate::game::filter::matches_target_filter_on_lki_snapshot(
+                    state, oid, lki, filter, filter_ctx,
+                )
+            };
+            let matches_filter = match tracked_member_read_authority(state, Some(set_id), oid) {
+                TrackedMemberRead::Snapshot(lki) => read_snapshot(oid, lki),
+                TrackedMemberRead::Live => read_live(oid),
+                TrackedMemberRead::Legacy
+                    if state.battlefield.contains(&oid)
+                        || state
+                            .objects
+                            .get(&oid)
+                            .is_some_and(|obj| obj.zone == Zone::Library) =>
+                {
+                    read_live(oid)
+                }
+                // CR 608.2h: an unstamped member that left the
+                // battlefield is filtered by last-known information.
+                TrackedMemberRead::Legacy => state
+                    .lki_cache
+                    .get(&oid)
+                    .map_or_else(|| read_live(oid), |lki| read_snapshot(oid, lki)),
+            };
+            // CR 614.6 + CR 701.17c: a destination-named count ("put into
+            // a graveyard this way") counts only members that actually
+            // arrived there — a replaced move never happened, so a card a
+            // replacement sent to exile instead is not counted. The
+            // member's CURRENT zone is the authority; the departure
+            // snapshot above describes the zone it LEFT.
+            let destination_ok = destination
+                .is_none_or(|zone| state.objects.get(&oid).is_some_and(|obj| obj.zone == zone));
+            cause_ok && matches_filter && destination_ok
+        })
+        .count();
+    usize_to_i32_saturating(count)
+}
+
+/// CR 608.2c: count from the preceding mill's publication when the delayed
+/// trigger is created, before another instruction can publish a different set.
+/// CR 701.17a + CR 614.6: only members that reached the graveyard count.
+pub(super) fn creating_mill_graveyard_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+    caused_by: Option<ThisWayCause>,
+) -> i32 {
+    let Some((id, members)) = state
+        .chain_tracked_set_id
+        .and_then(|id| state.tracked_object_sets.get_key_value(&id))
+    else {
+        return 0;
+    };
+    let mut ctx = FilterContext::from_ability_with_controller(
+        ability,
+        ability.original_controller.unwrap_or(ability.controller),
+    );
+    ctx.scoped_iteration_player = ability.scoped_player;
+    filtered_tracked_set_size(
+        state,
+        *id,
+        members,
+        filter,
+        caused_by,
+        Some(Zone::Graveyard),
+        &ctx,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_ref(
     state: &GameState,
@@ -6581,14 +6693,6 @@ fn resolve_ref(
             caused_by,
             destination,
         } => {
-            // MED1: `QuantityRef` deserialization is derived, so this peer
-            // of the `TrackedSet` member filter has no decode gate — the
-            // parser builds only selected-free shapes, and this fail-closed
-            // skip covers hand-built in-memory values. Its zero must never
-            // count as support.
-            if crate::types::ability::member_filter_has_unsupported_selected_ref(filter) {
-                return 0;
-            }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
                 ctx.scoped_player.and_then(|player| {
                     state
@@ -6602,90 +6706,21 @@ fn resolve_ref(
             } else {
                 None
             };
-            let (set_id, ids): (crate::types::identifiers::TrackedSetId, &[ObjectId]) =
-                if let Some(ids) = scoped_ids {
-                    let Some((set_id, _)) =
-                        state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0)
-                    else {
-                        return 0;
-                    };
-                    (*set_id, ids)
-                } else {
-                    let Some((set_id, ids)) =
-                        state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0)
-                    else {
-                        return 0;
-                    };
-                    (*set_id, ids.as_slice())
-                };
-            let count = ids
-                .iter()
-                .filter(|&&oid| {
-                    // CR 608.2c + CR 614.6: an action-bound count ("the number of
-                    // creatures sacrificed this way") tallies only members whose
-                    // recorded producer action equals the bound cause —
-                    // independent of final zone; `None` counts every filtered
-                    // member (legacy parity).
-                    let cause_ok = match caused_by {
-                        None => true,
-                        Some(cause) => state
-                            .tracked_set_member_causes
-                            .get(&set_id)
-                            .and_then(|causes| causes.get(&oid))
-                            .is_some_and(|member_cause| member_cause == cause),
-                    };
-                    // CR 608.2h + CR 400.7: a member stamped with its producing
-                    // departure reads that departure's snapshot; one stamped from a
-                    // zone that records no LKI reads live. An unstamped member that
-                    // is now in a library was never moved by the producing action
-                    // (a reveal, CR 701.20b), so its live characteristics are
-                    // authoritative and any cached snapshot is an earlier,
-                    // unrelated departure.
-                    let read_live = |oid| {
-                        crate::game::filter::matches_target_filter(state, oid, filter, &filter_ctx)
-                    };
-                    let read_snapshot = |oid, lki| {
-                        crate::game::filter::matches_target_filter_on_lki_snapshot(
-                            state,
-                            oid,
-                            lki,
-                            filter,
-                            &filter_ctx,
-                        )
-                    };
-                    let matches_filter =
-                        match tracked_member_read_authority(state, Some(set_id), oid) {
-                            TrackedMemberRead::Snapshot(lki) => read_snapshot(oid, lki),
-                            TrackedMemberRead::Live => read_live(oid),
-                            TrackedMemberRead::Legacy
-                                if state.battlefield.contains(&oid)
-                                    || state
-                                        .objects
-                                        .get(&oid)
-                                        .is_some_and(|obj| obj.zone == Zone::Library) =>
-                            {
-                                read_live(oid)
-                            }
-                            // CR 608.2h: an unstamped member that left the
-                            // battlefield is filtered by last-known information.
-                            TrackedMemberRead::Legacy => state
-                                .lki_cache
-                                .get(&oid)
-                                .map_or_else(|| read_live(oid), |lki| read_snapshot(oid, lki)),
-                        };
-                    // CR 614.6 + CR 701.17c: a destination-named count ("put into
-                    // a graveyard this way") counts only members that actually
-                    // arrived there — a replaced move never happened, so a card a
-                    // replacement sent to exile instead is not counted. The
-                    // member's CURRENT zone is the authority; the departure
-                    // snapshot above describes the zone it LEFT.
-                    let destination_ok = destination.is_none_or(|zone| {
-                        state.objects.get(&oid).is_some_and(|obj| obj.zone == zone)
-                    });
-                    cause_ok && matches_filter && destination_ok
-                })
-                .count();
-            usize_to_i32_saturating(count)
+            let Some((set_id, members)) =
+                state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0)
+            else {
+                return 0;
+            };
+            let ids = scoped_ids.unwrap_or(members.as_slice());
+            filtered_tracked_set_size(
+                state,
+                *set_id,
+                ids,
+                filter,
+                *caused_by,
+                *destination,
+                &filter_ctx,
+            )
         }
         // CR 400.7 + CR 608.2c: Read the per-resolution counter populated by
         // ChangeZoneAll when it exiles cards from a hand. Used by "draws a card
@@ -9427,8 +9462,16 @@ fn trigger_event_source_identity(
             .find(|record| record.object_id == object_id)
             .and_then(|record| record.incarnation)
             .map(|incarnation| (incarnation, Zone::Battlefield)),
-        // CR 400.7: the remaining stamped events (tapped, blocked, combat
-        // damage source) name a permanent's battlefield incarnation.
+        // CR 608.2h + CR 400.7: a cast spell's expected live zone is the stack;
+        // once it leaves the stack (e.g., countered before the trigger resolves),
+        // `read_object_characteristic_for_incarnation` reads its stack exit LKI.
+        crate::types::events::GameEvent::SpellCast {
+            object_id: event_object,
+            cast_incarnation: Some(incarnation),
+            ..
+        } if *event_object == object_id => Some((*incarnation, Zone::Stack)),
+        // CR 400.7: the remaining stamped events (tapped, blocked, turned face
+        // up, combat damage source) name a permanent's battlefield incarnation.
         _ => crate::game::targeting::event_context_incarnation(
             &crate::types::ability::TargetFilter::TriggeringSource,
             &event,
@@ -9444,8 +9487,9 @@ fn trigger_event_source_identity(
 /// information, which is exact after the step's `lki_cache` is cleared and
 /// after a same-id object has returned. Other zone-change events read their
 /// pinned incarnation. Mana value uses the record's destination zone, while
-/// power and toughness retain their battlefield lookup. Unpinned events use
-/// the characteristic's usual reader.
+/// power and toughness retain their battlefield lookup except when the pinned
+/// event lives on the stack (CR 608.2h: a cast spell's expected zone is
+/// `Zone::Stack`). Unpinned events use the characteristic's usual reader.
 fn read_trigger_event_source_characteristic<F, G>(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
@@ -9466,11 +9510,19 @@ where
     }
     let (id, pin) = trigger_event_source_identity(state, ability, trigger_context)?;
     if let Some((incarnation, destination)) = pin {
+        // CR 608.2h: a stack-pinned event (`SpellCast`) expects its live object on
+        // the stack, so a battlefield zone override for `ZoneChanged` P/T reads
+        // must never clobber `Zone::Stack`.
+        let expected_zone = match (destination, live_zone_override) {
+            (Zone::Stack, _) => Zone::Stack,
+            (_, Some(override_zone)) => override_zone,
+            (zone, None) => zone,
+        };
         read_object_characteristic_for_incarnation(
             state,
             id,
             Some(incarnation),
-            live_zone_override.unwrap_or(destination),
+            expected_zone,
             obj_extract,
             lki_extract,
         )
@@ -9809,6 +9861,9 @@ where
                                 damage_source: Some(crate::types::ability::DamageSource::Target),
                                 ..
                             } | crate::types::ability::Effect::DamageAll {
+                                damage_source: Some(crate::types::ability::DamageSource::Target),
+                                ..
+                            } | crate::types::ability::Effect::DamageEachPlayer {
                                 damage_source: Some(crate::types::ability::DamageSource::Target),
                                 ..
                             }
@@ -15812,6 +15867,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
 
         let expr = QuantityExpr::Ref {
@@ -24089,6 +24145,7 @@ mod tests {
             local_target_pins: captured.local_pins,
             keyed_target_incarnations: captured.keyed_target_incarnations,
             declared_player: Some(captured.declared_player),
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         crate::game::effects::roll_die::resume_after_ignore(
@@ -24281,6 +24338,7 @@ mod tests {
             local_target_pins: captured.local_pins,
             keyed_target_incarnations: captured.keyed_target_incarnations,
             declared_player: Some(captured.declared_player),
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         crate::game::effects::roll_die::resume_after_ignore(
@@ -24437,6 +24495,7 @@ mod tests {
                 local_target_pins: captured.local_pins.clone(),
                 keyed_target_incarnations: captured.keyed_target_incarnations.clone(),
                 declared_player: Some(captured.declared_player),
+                chain_tracked_set_id: None,
             };
             let mut events = Vec::new();
             crate::game::effects::roll_die::resume_after_ignore(
@@ -24549,6 +24608,7 @@ mod tests {
                 local_target_pins: captured.local_pins.clone(),
                 keyed_target_incarnations: captured.keyed_target_incarnations.clone(),
                 declared_player: Some(captured.declared_player),
+                chain_tracked_set_id: None,
             };
             let mut events = Vec::new();
             crate::game::effects::roll_die::resume_after_ignore(
@@ -24721,6 +24781,7 @@ mod tests {
             local_target_pins: captured.local_pins,
             keyed_target_incarnations: captured.keyed_target_incarnations,
             declared_player: Some(captured.declared_player),
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         crate::game::effects::roll_die::resume_after_ignore(
@@ -24946,6 +25007,7 @@ mod tests {
             local_target_pins: captured.local_pins,
             keyed_target_incarnations: captured.keyed_target_incarnations,
             declared_player: Some(captured.declared_player),
+            chain_tracked_set_id: None,
         };
         let mut events = Vec::new();
         crate::game::effects::roll_die::resume_after_ignore(
@@ -25881,6 +25943,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
@@ -25966,6 +26029,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
@@ -25988,6 +26052,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
@@ -26023,6 +26088,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
@@ -26046,6 +26112,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
@@ -26070,6 +26137,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
@@ -26175,6 +26243,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         state.last_effect_count = Some(5);
         let expr = QuantityExpr::Ref {
@@ -26304,6 +26373,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::Power {
@@ -26531,6 +26601,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
 
         let mut ability = ResolvedAbility::new(
@@ -26622,6 +26693,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
 
         let mut ability = ResolvedAbility::new(
@@ -28942,6 +29014,37 @@ mod tests {
             4,
             "None must count every member of the set (legacy parity)"
         );
+
+        // The delayed reader keeps the creating publication, even with a newer
+        // publication available. The ordinary reader above chooses the latest.
+        let later = TrackedSetId(state.next_tracked_set_id);
+        state.tracked_object_sets.insert(later, vec![exiled]);
+        let ability = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            ObjectId(999),
+            PlayerId(0),
+        );
+        let count = |state: &GameState, filter: &TargetFilter, cause| {
+            super::creating_mill_graveyard_count(state, &ability, filter, cause)
+        };
+        assert_eq!(count(&state, &creature_filter, None), 2);
+        assert_eq!(
+            count(&state, &creature_filter, Some(ThisWayCause::Milled)),
+            1
+        );
+        let land = TargetFilter::Typed(TypedFilter::new(TypeFilter::Land));
+        assert_eq!(count(&state, &land, None), 0);
+        state.chain_tracked_set_id = Some(later);
+        assert_eq!(count(&state, &creature_filter, None), 0);
+        state.tracked_object_sets.insert(later, Vec::new());
+        assert_eq!(count(&state, &creature_filter, None), 0);
+        state.tracked_object_sets.insert(later, vec![milled]);
+        state.chain_tracked_set_id = None;
+        assert_eq!(count(&state, &creature_filter, None), 0);
     }
 
     /// H3 (issue #6943) — MULTI-AUTHORITY. CR 109.4: for a member that has left
@@ -30051,6 +30154,7 @@ mod tests {
             local_target_pins: Vec::new(),
             keyed_target_incarnations: Vec::new(),
             declared_player: None,
+            chain_tracked_set_id: None,
         };
 
         let mut events = Vec::new();
@@ -30283,6 +30387,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
 
         // No targets: an untargeted damage trigger, which is exactly the shape

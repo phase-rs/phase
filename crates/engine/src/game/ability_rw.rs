@@ -106,13 +106,13 @@ use crate::types::ability::FilterProp;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AttachCardinality, AttachSelection, AttachmentReferent,
     AttackSubject, AttackedYouScope, CardTypeSetSource, CombatRelationSubject,
-    ContinuousModification, ControllerRef, CountScope, Duration, Effect, EffectScope, GuessSubject,
-    KeeperConstraint, LibraryInstructionActor, ModalChoice, MultiTargetSpec, NameStickerSet,
-    ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition, ResolvedAbility,
-    StaticCondition, StaticDefinition, TargetFilter, TokenAttackDestination, TriggerCondition,
-    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, ZoneChoiceCandidateSource,
-    ZoneRef,
+    ContinuousModification, ControllerRef, CountScope, DamageSource, Duration, Effect, EffectScope,
+    GuessSubject, KeeperConstraint, LibraryInstructionActor, ModalChoice, MultiTargetSpec,
+    NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr,
+    QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition,
+    ResolvedAbility, StaticCondition, StaticDefinition, TargetFilter, TokenAttackDestination,
+    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneRef,
 };
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -765,6 +765,16 @@ pub(crate) struct RwProfile {
     /// members' per-player fixed points compose symmetrically, Canopy Gargantuan
     /// RwProfile doc), unioned back into `reads_player` when ungated (byte-identical).
     reads_player_fused: KindSet,
+    /// CR 603.3b + CR 704.5a + CR 120.3f: the ability deals player-directed
+    /// damage attributed to a per-event object (`DamageSource::TriggeringSource`
+    /// or `DamageSource::EventTarget`). Across distinct firing events
+    /// (`!s.same_event`), different dealers can carry different source
+    /// characteristics (lifelink, infect, color, damage replacements), so
+    /// ordering decides whether an opponent drops to 0 before or after a
+    /// lifelink/infect/replacement dealer resolves. Narrower than
+    /// `reads_event_live && player_life`, so event-reading life-gain effects
+    /// like Fruit of the First Tree or Bounty Board stay order-invariant.
+    writes_event_sourced_player_damage: bool,
 }
 
 impl RwProfile {
@@ -797,6 +807,7 @@ impl RwProfile {
             reads_membership_ctrl: PlayerSpan::None,
             writes_membership_external_ctrl: PlayerSpan::None,
             reads_player_fused: KindSet::EMPTY,
+            writes_event_sourced_player_damage: false,
         }
     }
 
@@ -863,6 +874,7 @@ impl RwProfile {
             .writes_membership_external_ctrl
             .merge(o.writes_membership_external_ctrl);
         self.reads_player_fused = self.reads_player_fused.union(o.reads_player_fused);
+        self.writes_event_sourced_player_damage |= o.writes_event_sourced_player_damage;
     }
 
     /// CR 405: whether the resolution reads the stack's shape, or anything it cannot classify.
@@ -944,6 +956,7 @@ impl RwProfile {
         self.writes_pool = false;
         self.writes_player_span = PlayerSpan::None;
         self.writes_membership_external_ctrl = PlayerSpan::None;
+        self.writes_event_sourced_player_damage = false;
     }
 }
 
@@ -1272,6 +1285,19 @@ pub(crate) fn profiles_conflict(p: &RwProfile, s: &GroupStructure) -> bool {
         && !freeze_valid
         && (p.reads_frozen.any() || p.reads_src.any() || p.reads_event_live)
     {
+        return true;
+    }
+
+    // CR 603.3b + CR 704.5a + CR 120.3f: distinct firing events whose resolution
+    // deals player-directed damage attributed to an event-bound damage source
+    // (`DamageSource::TriggeringSource | EventTarget`, e.g. Ingris Stingerquill
+    // with Healer's Hawk + Grizzly Bears) do not commute — ordering decides
+    // whether an opponent drops to 0 before or after a lifelink/infect/replacement
+    // dealer resolves. Narrowed specifically to event-sourced player damage so
+    // event-reading life-gain triggers (Fruit of the First Tree, Bounty Board),
+    // same-event triggers (`s.same_event`), self-sourced `DamageEachPlayer`, and
+    // non-player damage effects remain unaffected.
+    if !s.same_event && p.writes_event_sourced_player_damage {
         return true;
     }
 
@@ -3446,8 +3472,20 @@ fn legacy_effect(x: &Effect) -> bool {
                 || otf(object_source)
                 || ocr(enters_under)
         }
-        Effect::SetLifeTotal { target, amount } | Effect::DealDamage { amount, target, .. } => {
+        Effect::SetLifeTotal { target, amount } => {
             legacy_quantity_expr(amount) || legacy_target_filter(target)
+        }
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source,
+            ..
+        } => {
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
+                || legacy_target_filter(target)
         }
         // The second contestant is the only filter the contest reads.
         Effect::PhysicalContest {
@@ -3619,16 +3657,26 @@ fn legacy_effect(x: &Effect) -> bool {
             amount,
             target,
             player_filter,
-            ..
+            damage_source,
         } => {
-            legacy_quantity_expr(amount)
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
                 || legacy_target_filter(target)
                 || player_filter.as_ref().is_some_and(legacy_player_filter)
         }
         Effect::DamageEachPlayer {
             amount,
             player_filter,
-        } => legacy_quantity_expr(amount) || legacy_player_filter(player_filter),
+            damage_source,
+        } => {
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
+                || legacy_player_filter(player_filter)
+        }
         Effect::Discard {
             count,
             target,
@@ -5238,7 +5286,7 @@ fn rw_effect(
         Effect::DealDamage {
             amount,
             target,
-            damage_source: _,
+            damage_source,
             excess,
         } => {
             let mut p = damage_writes(target);
@@ -5249,13 +5297,25 @@ fn rw_effect(
             if excess.is_some() {
                 p.merge(life_writes());
             }
+            // CR 608.2h + CR 603.3b: an event-bound damage source reads the
+            // event object's live characteristics (lifelink, infect, color,
+            // damage replacements) at resolution.
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                p.reads_event_live = true;
+                if p.writes_external.player_life {
+                    p.writes_event_sourced_player_damage = true;
+                }
+            }
             (p, None)
         }
         Effect::DamageAll {
             amount,
             target,
             player_filter,
-            damage_source: _,
+            damage_source,
         } => {
             let mut p = RwProfile::empty();
             p.writes_external.set(StateKind::SetMembership);
@@ -5268,8 +5328,18 @@ fn rw_effect(
             // (Cathedral Membrane's "each creature it blocked this combat") is
             // per member.
             flag_source_combat_pairing(&mut p, target);
+            let event_bound_dealer = matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            );
+            if event_bound_dealer {
+                p.reads_event_live = true;
+            }
             if player_filter.is_some() {
                 p.merge(life_writes());
+                if event_bound_dealer {
+                    p.writes_event_sourced_player_damage = true;
+                }
             }
             p.merge(rw_quantity_expr(amount));
             (p, None)
@@ -5277,8 +5347,16 @@ fn rw_effect(
         Effect::DamageEachPlayer {
             amount,
             player_filter: _,
+            damage_source,
         } => {
             let mut p = life_writes();
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                p.reads_event_live = true;
+                p.writes_event_sourced_player_damage = true;
+            }
             p.merge(rw_quantity_expr(amount));
             (p, None)
         }
@@ -10362,6 +10440,7 @@ mod tests {
             legacy(&ra(Effect::DamageEachPlayer {
                 amount: qfix(1),
                 player_filter: PlayerFilter::TriggeringPlayer,
+                damage_source: None,
             })),
             "DamageEachPlayer player_filter TriggeringPlayer"
         );

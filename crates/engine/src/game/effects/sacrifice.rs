@@ -803,6 +803,9 @@ pub fn resolve(
                 .get(id)
                 .cloned()
                 .unwrap_or_default(),
+            TargetFilter::TrackedSetFiltered { .. } => {
+                crate::game::targeting::resolved_object_ids_for_filter(state, ability, filter)
+            }
             TargetFilter::None
             | TargetFilter::Any
             | TargetFilter::Player
@@ -832,7 +835,6 @@ pub fn resolve(
             | TargetFilter::CostPaidObject
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
-            | TargetFilter::TrackedSetFiltered { .. }
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -1907,6 +1909,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         let ability = make_scoped_sacrifice_ability(ControllerRef::ParentTargetController, vec![]);
         let mut events = Vec::new();
