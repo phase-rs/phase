@@ -449,6 +449,30 @@ fn resolve_counter_placement_target<'a>(
     if let Some(bound) = counter_anaphor_created_token_binding(on_rest, ctx) {
         return (bound, parsed_remainder, None);
     }
+    // CR 608.2c + CR 611.2c + CR 122.1: a distributive "each of them" with no
+    // target antecedent behind a mass-population clause binds that clause's
+    // population — the pump-population fourth case (Age of Ultron III:
+    // "Artifact creatures you control gain deathtouch until end of turn. Put
+    // a +1/+1 counter on each of them."). Chosen-target antecedents (Heroic
+    // Feast), just-created tokens (Recursive Recruitment, caught above), and
+    // tracked-set populations (a zone-crossing set keeps its tracked
+    // identity) all keep their existing routes: only a non-tracked-set
+    // broadcast population rebinds, and the `PutCounterAll` fork below takes
+    // the `Typed` filter without further change.
+    if anaphor_is_distributive_them(on_rest)
+        && !ctx.parent_target_available
+        && ctx.declared_target_slots.is_empty()
+        && ctx.chain_prior_chosen_target.is_none()
+        && !ctx.token_created_in_chain
+    {
+        if let Some(population) = ctx.chain_prior_mass_population.clone() {
+            if !population.is_tracked_set_population()
+                && super::is_broadcast_population_filter(&population)
+            {
+                return (population, parsed_remainder, None);
+            }
+        }
+    }
     // CR 107.1c + CR 115.1 + CR 115.6: a recipient quantifier ("[each of ]up
     // to N target …", "each of N target …", "[each of ]one or two target …",
     // article-less "up to N <noun>") sets the size of the recipient set, zero

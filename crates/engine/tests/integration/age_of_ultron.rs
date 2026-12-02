@@ -1,0 +1,483 @@
+//! Age of Ultron chapters I and III through the production Saga pipeline.
+//!
+//! Chapter I ("For each opponent, destroy up to one target nonartifact
+//! creature that player controls.") is a per-opponent targeted imperative:
+//! each opponent's creature is chosen without targeting any player
+//! (CR 115.10a: an affected opponent is not a target). Before the fix the
+//! chapter parsed as a per-opponent target fanout announcing a companion
+//! player slot per opponent, so a hexproof opponent could not be served at
+//! all. Chapter III ("Artifact creatures you control gain deathtouch until
+//! end of turn. Put a +1/+1 counter on each of them.") binds "each of them"
+//! to the pump's population (CR 608.2c + CR 611.2c).
+//!
+//! All four tests drive the lore-counter chapter triggers (CR 714.2b,
+//! CR 714.3c) on a three-seat table and assert completion boundaries
+//! (`Priority` with an empty stack).
+
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::targeting::player_is_legal_target;
+use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+
+// Verbatim Oracle text (MTGJSON). The `\u{2014}` escapes are the printed
+// em-dashes.
+const AGE_OF_ULTRON: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI \u{2014} For each opponent, destroy up to one target nonartifact creature that player controls.\nII \u{2014} For each opponent, you create a 2/2 colorless Robot Villain artifact creature token.\nIII \u{2014} Artifact creatures you control gain deathtouch until end of turn. Put a +1/+1 counter on each of them.";
+
+const LEYLINE_OF_SANCTITY: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou have hexproof. (You can't be the target of spells or abilities your opponents control.)";
+
+fn lore_count(runner: &GameRunner, saga: ObjectId) -> u32 {
+    runner.state().objects[&saga]
+        .counters
+        .get(&CounterType::Lore)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// One target prompt answered while firing a chapter: the legal set offered
+/// and the choice submitted.
+#[derive(Debug)]
+struct TargetVisit {
+    legal: Vec<TargetRef>,
+    picked: Option<TargetRef>,
+}
+
+/// What firing one chapter asked for.
+#[derive(Debug)]
+struct ChapterOutcome {
+    visits: Vec<TargetVisit>,
+    player_ever_offered: bool,
+}
+
+/// Seed `lore_before` lore counters on the saga, park in P0's upkeep, advance
+/// to precombat main (CR 714.3c adds the next counter and fires the chapter),
+/// and resolve the stack. `pick` decides each target prompt from its legal
+/// set (`None` declines an optional slot). Every prompt is recorded so the
+/// test can prove which objects were offered — and that no player was.
+fn fire_chapter(
+    runner: &mut GameRunner,
+    saga: ObjectId,
+    lore_before: u32,
+    mut pick: impl FnMut(usize, &[TargetRef]) -> Option<TargetRef>,
+) -> ChapterOutcome {
+    if lore_before > 0 {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&saga)
+            .unwrap()
+            .counters
+            .insert(CounterType::Lore, lore_before);
+    }
+    {
+        let state = runner.state_mut();
+        state.turn_number = 2;
+        state.active_player = P0;
+        state.phase = Phase::Upkeep;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(
+        lore_count(runner, saga),
+        lore_before + 1,
+        "CR 714.3c must add the next lore counter and fire the chapter"
+    );
+
+    let mut outcome = ChapterOutcome {
+        visits: Vec::new(),
+        player_ever_offered: false,
+    };
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::TargetSelection { selection, .. }
+            | WaitingFor::TriggerTargetSelection { selection, .. } => {
+                let current_legal_targets = selection.current_legal_targets.clone();
+                if current_legal_targets
+                    .iter()
+                    .any(|t| matches!(t, TargetRef::Player(_)))
+                {
+                    outcome.player_ever_offered = true;
+                }
+                let visit = outcome.visits.len();
+                let picked = pick(visit, &current_legal_targets);
+                outcome.visits.push(TargetVisit {
+                    legal: current_legal_targets,
+                    picked: picked.clone(),
+                });
+                runner
+                    .act(GameAction::ChooseTarget { target: picked })
+                    .expect("answer the target prompt");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while resolving the chapter: {other:?}"),
+        }
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "the chapter must resolve, waiting_for={:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "completion boundary is Priority with an empty stack, got {:?}",
+        runner.state().waiting_for
+    );
+    outcome
+}
+
+fn object_ids(refs: &[TargetRef]) -> Vec<ObjectId> {
+    let mut ids: Vec<ObjectId> = refs
+        .iter()
+        .filter_map(|t| match t {
+            TargetRef::Object(id) => Some(*id),
+            TargetRef::Player(_) => None,
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn sorted_pair(a: ObjectId, b: ObjectId) -> Vec<ObjectId> {
+    let mut pair = vec![a, b];
+    pair.sort();
+    pair
+}
+
+fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner
+        .state()
+        .objects
+        .get(&id)
+        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .unwrap_or(0)
+}
+
+fn has_deathtouch(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id]
+        .keywords
+        .iter()
+        .any(|keyword| matches!(keyword, Keyword::Deathtouch))
+}
+
+/// Two bears per opponent: with a single candidate per slot, auto-selection
+/// would take them all with no prompt raised, and an untargeted sweep would
+/// be indistinguishable from correct per-opponent play.
+fn two_bears_each(scenario: &mut GameScenario) -> (ObjectId, ObjectId, ObjectId, ObjectId) {
+    let bear1a = scenario.add_creature(P1, "P1 Bear A", 2, 2).id();
+    let bear1b = scenario.add_creature(P1, "P1 Bear B", 2, 2).id();
+    let bear2a = scenario.add_creature(P2, "P2 Bear A", 2, 2).id();
+    let bear2b = scenario.add_creature(P2, "P2 Bear B", 2, 2).id();
+    (bear1a, bear1b, bear2a, bear2b)
+}
+
+fn add_ultron_saga(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Age of Ultron", 0, 0)
+        .as_enchantment()
+        .with_subtypes(vec!["Saga"])
+        .from_oracle_text(AGE_OF_ULTRON)
+        .id()
+}
+
+fn three_seat_table() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn top_libraries(scenario: &mut GameScenario) {
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Plains"; 10]);
+    }
+}
+
+/// CR 115.1 + CR 115.10a: chapter I destroys one creature per opponent and
+/// never offers a player as a target. Each prompt offers exactly its own
+/// opponent's creatures. Under the old fanout shape a companion player slot
+/// was announced instead.
+#[test]
+fn chapter_one_destroys_one_creature_per_opponent_without_targeting_a_player() {
+    let mut scenario = three_seat_table();
+    let saga = add_ultron_saga(&mut scenario);
+    let (bear1a, bear1b, bear2a, bear2b) = two_bears_each(&mut scenario);
+    top_libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    let outcome = fire_chapter(&mut runner, saga, 0, |visit, legal| {
+        let want = [bear1a, bear2a][visit.min(1)];
+        if legal.contains(&TargetRef::Object(want)) {
+            Some(TargetRef::Object(want))
+        } else {
+            object_ids(legal).first().map(|id| TargetRef::Object(*id))
+        }
+    });
+
+    assert!(
+        !outcome.player_ever_offered,
+        "CR 115.10a: no player may be offered as a target; visits: {:?}",
+        outcome.visits
+    );
+    assert_eq!(
+        outcome.visits.len(),
+        2,
+        "one prompt per opponent; visits: {:?}",
+        outcome.visits
+    );
+    assert_eq!(
+        object_ids(&outcome.visits[0].legal),
+        sorted_pair(bear1a, bear1b),
+        "the first prompt offers exactly P1's creatures"
+    );
+    assert_eq!(
+        object_ids(&outcome.visits[1].legal),
+        sorted_pair(bear2a, bear2b),
+        "the second prompt offers exactly P2's creatures"
+    );
+
+    let state = runner.state();
+    for (label, id) in [("P1-A", bear1a), ("P2-A", bear2a)] {
+        assert_eq!(
+            state.objects[&id].zone,
+            Zone::Graveyard,
+            "{label} was chosen and must be destroyed"
+        );
+    }
+    for (label, id) in [("P1-B", bear1b), ("P2-B", bear2b)] {
+        assert_eq!(
+            state.objects[&id].zone,
+            Zone::Battlefield,
+            "{label} was not chosen and must survive — one target per opponent, not a sweep"
+        );
+    }
+}
+
+/// CR 115.1 + CR 702.11c + CR 115.10a: hexproof stops spells and abilities
+/// from targeting the player — but chapter I targets only creatures, so the
+/// hexproof opponent's creature is still destroyed. Under the old shape the
+/// companion player slot could not legally choose the hexproof opponent, and
+/// their creature survived.
+#[test]
+fn chapter_one_destroys_the_hexproof_opponents_creature() {
+    let mut scenario = three_seat_table();
+    let saga = add_ultron_saga(&mut scenario);
+    scenario
+        .add_creature(P1, "Leyline of Sanctity", 0, 0)
+        .as_enchantment()
+        .from_oracle_text(LEYLINE_OF_SANCTITY);
+    let (bear1a, bear1b, bear2a, bear2b) = two_bears_each(&mut scenario);
+    top_libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    // Reach-guard: P1 actually has hexproof, P2 does not.
+    assert!(
+        !player_is_legal_target(runner.state(), P1, saga, P0),
+        "reach: P1 must have hexproof against P0's saga ability"
+    );
+    assert!(
+        player_is_legal_target(runner.state(), P2, saga, P0),
+        "reach: P2 must be targetable (control)"
+    );
+
+    let outcome = fire_chapter(&mut runner, saga, 0, |visit, legal| {
+        let want = [bear1a, bear2a][visit.min(1)];
+        if legal.contains(&TargetRef::Object(want)) {
+            Some(TargetRef::Object(want))
+        } else {
+            object_ids(legal).first().map(|id| TargetRef::Object(*id))
+        }
+    });
+
+    assert!(
+        !outcome.player_ever_offered,
+        "CR 115.10a: no player may be offered as a target; visits: {:?}",
+        outcome.visits
+    );
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&bear1a].zone,
+        Zone::Graveyard,
+        "the hexproof opponent's chosen creature must still be destroyed"
+    );
+    assert_eq!(
+        state.objects[&bear2a].zone,
+        Zone::Graveyard,
+        "control: the other opponent's chosen creature is destroyed"
+    );
+    for (label, id) in [("P1-B", bear1b), ("P2-B", bear2b)] {
+        assert_eq!(
+            state.objects[&id].zone,
+            Zone::Battlefield,
+            "{label} was not chosen and must survive"
+        );
+    }
+}
+
+/// CR 115.6: each opponent's "up to one" slot may choose zero targets (The
+/// Dead Shall Serve R30; Mass Mutiny R117/R94: "You simply won't choose a
+/// target for that opponent."). Declining P2's slot destroys only P1's
+/// creature and still completes cleanly.
+#[test]
+fn chapter_one_decline_leaves_that_opponents_creatures_alive() {
+    let mut scenario = three_seat_table();
+    let saga = add_ultron_saga(&mut scenario);
+    let (bear1a, bear1b, bear2a, bear2b) = two_bears_each(&mut scenario);
+    top_libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    let outcome = fire_chapter(&mut runner, saga, 0, |visit, legal| match visit {
+        0 => Some(TargetRef::Object(bear1a)),
+        _ if legal.is_empty() => None,
+        _ => None,
+    });
+
+    assert!(
+        !outcome.player_ever_offered,
+        "CR 115.10a: no player may be offered as a target; visits: {:?}",
+        outcome.visits
+    );
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&bear1a].zone,
+        Zone::Graveyard,
+        "P1's chosen creature must be destroyed"
+    );
+    for (label, id) in [("P1-B", bear1b), ("P2-A", bear2a), ("P2-B", bear2b)] {
+        assert_eq!(
+            state.objects[&id].zone,
+            Zone::Battlefield,
+            "{label} must survive the declined slot"
+        );
+    }
+}
+
+/// CR 115.6: an opponent with no creatures simply offers no target for their
+/// slot (Mass Mutiny R117) — the chapter still destroys the other opponent's
+/// creature and completes cleanly.
+#[test]
+fn chapter_one_skips_an_opponent_with_no_creatures() {
+    let mut scenario = three_seat_table();
+    let saga = add_ultron_saga(&mut scenario);
+    let bear1a = scenario.add_creature(P1, "P1 Bear A", 2, 2).id();
+    let bear1b = scenario.add_creature(P1, "P1 Bear B", 2, 2).id();
+    top_libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    let outcome = fire_chapter(&mut runner, saga, 0, |visit, legal| match visit {
+        0 => Some(TargetRef::Object(bear1a)),
+        _ => object_ids(legal).first().map(|id| TargetRef::Object(*id)),
+    });
+
+    assert!(
+        !outcome.player_ever_offered,
+        "CR 115.10a: no player may be offered as a target; visits: {:?}",
+        outcome.visits
+    );
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&bear1a].zone,
+        Zone::Graveyard,
+        "P1's chosen creature must be destroyed"
+    );
+    assert_eq!(
+        state.objects[&bear1b].zone,
+        Zone::Battlefield,
+        "P1's unchosen creature must survive"
+    );
+}
+
+/// CR 608.2c + CR 611.2c: chapter III puts a +1/+1 counter on exactly the
+/// pump set — the artifact creatures you control — and grants them
+/// deathtouch. Nonartifact creatures, noncreature artifacts, and the
+/// opponent's artifact creatures are excluded. Under the old shape the
+/// counters never landed (unbound `ParentTarget`).
+#[test]
+fn chapter_three_counters_land_exactly_on_the_pump_set() {
+    let mut scenario = three_seat_table();
+    let saga = add_ultron_saga(&mut scenario);
+    let robo1 = scenario
+        .add_creature(P0, "P0 Robo A", 2, 2)
+        .as_artifact_creature()
+        .id();
+    let robo2 = scenario
+        .add_creature(P0, "P0 Robo B", 2, 2)
+        .as_artifact_creature()
+        .id();
+    let bear = scenario.add_creature(P0, "P0 Bear", 2, 2).id();
+    let orb = scenario.add_creature(P0, "P0 Orb", 0, 0).as_artifact().id();
+    let enemybot = scenario
+        .add_creature(P1, "P1 Enemybot", 2, 2)
+        .as_artifact_creature()
+        .id();
+    top_libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    let outcome = fire_chapter(&mut runner, saga, 2, |_, _| None);
+
+    assert!(
+        outcome.visits.is_empty(),
+        "chapter III is untargeted and must raise no target prompt; visits: {:?}",
+        outcome.visits
+    );
+    for (label, id) in [("robo1", robo1), ("robo2", robo2)] {
+        assert_eq!(
+            plus_one_counters(&runner, id),
+            1,
+            "{label} is in the pump set and must hold one counter"
+        );
+        assert!(
+            has_deathtouch(&runner, id),
+            "{label} is in the pump set and must have deathtouch"
+        );
+    }
+    for (label, id) in [("bear", bear), ("orb", orb), ("enemybot", enemybot)] {
+        assert_eq!(
+            plus_one_counters(&runner, id),
+            0,
+            "{label} is outside the pump set and must hold no counters"
+        );
+        assert!(
+            !has_deathtouch(&runner, id),
+            "{label} is outside the pump set and must not gain deathtouch"
+        );
+    }
+}
+
+/// CR 608.2c: with no artifact creatures, chapter III is a clean no-op — no
+/// counters anywhere, no prompts, clean completion.
+#[test]
+fn chapter_three_with_no_artifacts_is_a_clean_noop() {
+    let mut scenario = three_seat_table();
+    let saga = add_ultron_saga(&mut scenario);
+    let bear = scenario.add_creature(P0, "P0 Bear", 2, 2).id();
+    top_libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    let outcome = fire_chapter(&mut runner, saga, 2, |_, _| None);
+
+    assert!(
+        outcome.visits.is_empty(),
+        "no target prompt may be raised; visits: {:?}",
+        outcome.visits
+    );
+    assert_eq!(plus_one_counters(&runner, bear), 0);
+    assert!(!has_deathtouch(&runner, bear));
+    assert_eq!(plus_one_counters(&runner, saga), 0);
+}

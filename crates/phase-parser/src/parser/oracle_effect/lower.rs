@@ -7393,6 +7393,17 @@ pub(super) fn strip_each_player_subject(
                 ),
                 value(PlayerFilter::All, tag("each player ")),
                 value(PlayerFilter::Opponent, tag("for each opponent, you ")),
+                // CR 101.4 + CR 608.2c + CR 109.4: comma-prefixed per-opponent
+                // imperative scope — "For each opponent, <imperative> ... that
+                // player controls" (Age of Ultron I). Sibling of the "for each
+                // player, " arm below (Curse of Fenric I); ordered after the
+                // longer "for each opponent, you " arm so the longest prefix
+                // wins. The shared post-`alt` bails scope it: may-play/may-cast,
+                // who-last-chose, and the residual-based choose-headed bail keep
+                // count-forms ("for each opponent, you create ...") and
+                // choose-forms ("for each opponent, choose ...") on their
+                // dedicated routes.
+                value(PlayerFilter::Opponent, tag("for each opponent, ")),
                 value(PlayerFilter::All, tag("for each player, you ")),
                 // CR 101.4 + CR 608.2c: comma-prefixed per-player imperative scope —
                 // "For each player, <imperative> ... that player controls" (Curse of

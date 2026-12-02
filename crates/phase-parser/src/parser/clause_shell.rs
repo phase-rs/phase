@@ -310,9 +310,12 @@ fn peel_inner(text: String, mut ctx: ClauseContext) -> (String, ClauseContext) {
     // Repeat-for: "for each [qty], " leading prefix (CR 608.2c: the instruction is
     // followed as written, once per counted iteration). "for each opponent,
     // choose … that player controls" is a per-opponent choice, not a repeat
-    // count, and keeps its prefix.
+    // count, and keeps its prefix; "for each opponent, <imperative> … that
+    // player controls" is a per-opponent targeted imperative and likewise
+    // keeps its prefix (CR 102.2 + CR 608.2c).
     if ctx.repeat_for.is_none()
         && !super::oracle_effect::is_for_each_opponent_choose_controlled(&text.to_lowercase())
+        && !super::oracle_effect::is_for_each_opponent_target_controlled(&text.to_lowercase())
         && !super::oracle_effect::is_object_exiler_play_grant(&text.to_lowercase())
     {
         let (qty, rest) = peel_for_each_prefix(&text);

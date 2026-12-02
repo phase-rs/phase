@@ -11875,6 +11875,16 @@ pub(crate) fn is_for_each_opponent_choose_controlled(lower: &str) -> bool {
     imperative::is_for_each_opponent_choose_controlled(lower)
 }
 
+#[tracing::instrument(level = "debug")]
+/// CR 102.2 + CR 608.2c: Is this clause a per-opponent targeted imperative
+/// ("for each opponent, <imperative> … that player controls")? The two `for
+/// each` repeat peels (the chunk loop and `clause_shell::peel_clause`) consult
+/// it alongside `is_for_each_opponent_choose_controlled` so the opponent
+/// population is not reduced to a bare repeat count.
+pub(crate) fn is_for_each_opponent_target_controlled(text: &str) -> bool {
+    imperative::is_for_each_opponent_target_controlled(text)
+}
+
 /// CR 608.2c: only a proven fresh damage head can authorize its population.
 /// `InheritedTargets` also represents unknown provenance: recursive defaults
 /// withhold parent-target binding. Refusal leaves the pre-existing broad,
@@ -56020,6 +56030,11 @@ fn parse_effect_chain_ir_body(
             // controls" is a per-opponent choice, not a repeat count; peeling
             // the prefix would lose the population "that player" refers to.
             || is_for_each_opponent_choose_controlled(&text.to_lowercase())
+            // CR 102.2 + CR 608.2c: "for each opponent, <imperative> … that
+            // player controls" is a per-opponent targeted imperative, not a
+            // repeat count; peeling the prefix would lose the population "that
+            // player" refers to.
+            || is_for_each_opponent_target_controlled(&text.to_lowercase())
             // CR 608.2c: "for each card exiled this way, the player who
             // exiled it may play it" is one per-card grant.
             || is_object_exiler_play_grant(&text.to_lowercase())

@@ -1,7 +1,8 @@
 use super::assembly::bind_repeat_directives;
 use super::gap_diagnosis::diagnose_clause_gap;
 use super::lower::{
-    rewrite_parent_target_to_last_created, target_filter_is_explicit_target_player_graveyard_card,
+    rewrite_parent_target_to_last_created, strip_each_player_subject,
+    target_filter_is_explicit_target_player_graveyard_card,
 };
 use super::sequence::{split_clause_sequence, starts_bare_and_clause};
 use super::test_helpers::{
@@ -7597,37 +7598,29 @@ fn target_subject_damage_inherited_self_leg_binds_root_slot() {
     assert!(self_damage.sub_ability.is_none());
 }
 
-/// CR 608.2c + CR 115.1a: "for each opponent, you create a token that's a copy of
-/// up to one target creature that player controls" uses the per-opponent target
-/// fanout: each target slot pairs with an opponent (`TargetPlayer`), the optional
-/// "up to one" becomes a min-0 slot count bounded by the opponent count, and no
-/// `repeat_for` count is left behind that would drop the player binding.
+/// CR 102.2 + CR 608.2c + CR 115.1a (Age of Ultron I shape): "for each
+/// opponent, you create a token that's a copy of [up to one] target creature
+/// that player controls" is a player-scoped targeted imperative, not a
+/// per-opponent target fanout: `player_scope Opponent` with "that player
+/// controls" bound to `ScopedPlayer`. The "up to one" form keeps an optional
+/// (min 0) slot; the mandatory form announces its single slot without a multi
+/// spec. SHAPE.
 #[test]
-fn for_each_opponent_copy_token_of_that_players_creature_uses_target_fanout() {
-    for (text, min) in [
+fn for_each_opponent_copy_token_of_that_players_creature_uses_per_opponent_scope() {
+    for (text, multi) in [
         (
             "For each opponent, you create a token that's a copy of up to one target creature that player controls.",
-            0,
+            Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 })),
         ),
         (
             "For each opponent, you create a token that's a copy of target creature that player controls.",
-            1,
+            None,
         ),
     ] {
         let def = parse_effect_chain(text, AbilityKind::Spell);
         assert!(def.repeat_for.is_none(), "{text}");
-        assert_eq!(
-            def.multi_target,
-            Some(MultiTargetSpec::bounded(
-                min,
-                QuantityExpr::Ref {
-                    qty: QuantityRef::PlayerCount {
-                        filter: PlayerFilter::Opponent,
-                    },
-                },
-            )),
-            "{text}"
-        );
+        assert_eq!(def.player_scope, Some(PlayerFilter::Opponent), "{text}");
+        assert_eq!(def.multi_target, multi, "{text}");
         let Effect::CopyTokenOf { target, .. } = def.effect.as_ref() else {
             panic!("{text}: expected CopyTokenOf, got {:?}", def.effect);
         };
@@ -7635,11 +7628,11 @@ fn for_each_opponent_copy_token_of_that_players_creature_uses_target_fanout() {
             matches!(
                 target,
                 TargetFilter::Typed(TypedFilter {
-                    controller: Some(ControllerRef::TargetPlayer),
+                    controller: Some(ControllerRef::ScopedPlayer),
                     ..
                 })
             ),
-            "{text}: 'that player controls' must bind to the paired opponent, got {target:?}"
+            "{text}: 'that player controls' must bind to the iterated opponent, got {target:?}"
         );
     }
 }
@@ -50325,63 +50318,464 @@ fn opponent_gains_control_rewrites_to_give_control() {
     }
 }
 
+/// CR 102.2 + CR 608.2c (Age of Ultron I shape): Blatant Thievery's
+/// mandatory per-opponent slot — "For each opponent, gain control of target
+/// permanent that player controls." — is a player-scoped targeted imperative,
+/// not a per-opponent target fanout: `player_scope Opponent` with the target's
+/// controller bound to `ScopedPlayer`. No `TargetPlayer` companion slot is
+/// announced (CR 115.10a: the iterated opponent is affected, not targeted).
+/// SHAPE: the runtime slot structure is witnessed by the integration suite.
 #[test]
-fn effect_for_each_opponent_gain_control_uses_per_opponent_target_fanout() {
+fn effect_for_each_opponent_gain_control_uses_per_opponent_scope() {
     let def = parse_effect_chain(
         "For each opponent, gain control of target permanent that player controls.",
         AbilityKind::Spell,
     );
 
     assert!(def.repeat_for.is_none());
+    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
     assert!(!def.optional_targeting);
-    assert_eq!(
-        def.multi_target,
-        Some(MultiTargetSpec::bounded(
-            1,
-            QuantityExpr::Ref {
-                qty: QuantityRef::PlayerCount {
-                    filter: PlayerFilter::Opponent,
-                },
-            },
-        ))
-    );
+    // A mandatory single target announces one slot without a multi spec.
+    assert!(def.multi_target.is_none());
     match &*def.effect {
         Effect::GainControl {
             target: TargetFilter::Typed(tf),
         } => {
-            assert_eq!(tf.controller, Some(ControllerRef::TargetPlayer));
+            assert_eq!(tf.controller, Some(ControllerRef::ScopedPlayer));
             assert!(tf
                 .type_filters
                 .iter()
                 .any(|filter| matches!(filter, TypeFilter::Permanent)));
         }
-        other => panic!("expected GainControl TargetPlayer permanent, got {other:?}"),
+        other => panic!("expected GainControl ScopedPlayer permanent, got {other:?}"),
     }
 }
 
-/// #5994: Riptide Gearhulk's ETB — "for each opponent, put up to one target
-/// nonland permanent that player controls into its owner's library third
-/// from the top." The per-opponent fanout already binds the target's
-/// controller to `TargetPlayer` correctly here (`Effect::PutAtLibraryPosition`
-/// is wired into `Effect::target_filter()`, and the noun phrase is structurally
-/// identical to the working `GainControl`/`ChangeZone` fanout precedents), so
-/// the caster-vs-opponent aliasing half of the bug was already fixed upstream.
-/// What survived was `MultiTargetSpec.min`: `per_opponent_target_fanout_min`
-/// only recognized the min-0 ("up to") shape after a literal "gain control of "
-/// prefix, so every other per-opponent-fanout verb ("put", "exile", …) fell
-/// back to `min: 1` — forcing a target from every opponent's permanents even
-/// though "up to one" should allow skipping — which is the "fizzles if
-/// skipped" half of the report.
+// CR 101.4 + CR 608.2c + CR 109.4: the comma-prefixed per-opponent imperative
+// scope ("for each opponent, <imperative> ... that player controls") strips to
+// PlayerFilter::Opponent plus the bare imperative residual. Sibling of
+// `for_each_player_comma_prefix_strips_to_all_scope` (Curse of Fenric I);
+// building block for Age of Ultron I.
 #[test]
-fn effect_for_each_opponent_put_at_library_position_uses_optional_per_opponent_fanout() {
+fn for_each_opponent_comma_prefix_strips_to_opponent_scope() {
+    let (scope, residual) = strip_each_player_subject(
+        "for each opponent, destroy up to one target nonartifact creature that player controls",
+        false,
+    );
+    assert_eq!(scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        residual, "destroy up to one target nonartifact creature that player controls",
+        "residual must be the bare imperative"
+    );
+}
+
+// CR 608.2c + CR 608.2d + CR 701.21a: the residual-based choose-headed bail is
+// prefix-agnostic, so "for each opponent, choose ..." survives as
+// `(None, full_text)` for the dedicated choose dispatcher — the new arm never
+// steals the Decoy Gambit class.
+#[test]
+fn for_each_opponent_choose_prefix_bails_for_dedicated_dispatcher() {
+    let text = "for each opponent, choose up to one target creature that player controls";
+    let (scope, residual) = strip_each_player_subject(text, false);
+    assert_eq!(scope, None);
+    assert_eq!(residual, text);
+}
+
+// CR 102.2 + CR 608.2c: the seeded guard fires on Age of Ultron I's verbatim
+// first chapter. (Call sites pass the lowercased chunk, as here.)
+#[test]
+fn for_each_opponent_target_guard_fires_on_ultron_chapter_one() {
+    assert!(is_for_each_opponent_target_controlled(
+        "for each opponent, destroy up to one target nonartifact creature that player controls"
+    ));
+}
+
+// The guard fires on a multi-sentence card's opening chunk (Mass Mutiny:
+// "For each opponent, gain control of up to one target creature that player
+// controls until end of turn. Untap those creatures. ...").
+#[test]
+fn for_each_opponent_target_guard_fires_on_mass_mutiny_chunk() {
+    assert!(is_for_each_opponent_target_controlled(
+        "for each opponent, gain control of up to one target creature that player controls until end of turn"
+    ));
+}
+
+// The guard fires on the mandatory (no "up to") slot (Blatant Thievery).
+#[test]
+fn for_each_opponent_target_guard_fires_on_mandatory_slot() {
+    assert!(is_for_each_opponent_target_controlled(
+        "for each opponent, gain control of target permanent that player controls"
+    ));
+}
+
+// The guard fires through the "they control" anaphor (Shy Town), which binds
+// via the same seeded third-person rung as "that player controls".
+#[test]
+fn for_each_opponent_target_guard_fires_on_they_anaphor() {
+    assert!(is_for_each_opponent_target_controlled(
+        "for each opponent, put a shy counter on up to one target creature they control"
+    ));
+}
+
+// The guard fires on a nested occurrence (The Balrog of Moria's reflexive
+// "When you do, for each opponent, exile up to one target creature that
+// player controls").
+#[test]
+fn for_each_opponent_target_guard_fires_on_nested_occurrence() {
+    assert!(is_for_each_opponent_target_controlled(
+        "for each opponent, exile up to one target creature that player controls"
+    ));
+}
+
+// Strip succeeds on Ultron II ("for each opponent, you create ...") but the
+// untargeted body declines the guard, so the chapter keeps its repeat route.
+#[test]
+fn for_each_opponent_target_guard_declines_untargeted_body() {
+    assert!(!is_for_each_opponent_target_controlled(
+        "for each opponent, you create a 2/2 colorless robot villain artifact creature token"
+    ));
+}
+
+// The choose-headed strip bail feeds the guard `(None, full_text)`, so the
+// Decoy Gambit class declines and keeps its dedicated choose route.
+#[test]
+fn for_each_opponent_target_guard_declines_choose_form() {
+    assert!(!is_for_each_opponent_target_controlled(
+        "for each opponent, choose up to one target creature that player controls"
+    ));
+}
+
+// Sepulchral Primordial declines on the controller conjunct: the
+// zone-possessive "that player's graveyard" binds no controller (None, not
+// ScopedPlayer).
+#[test]
+fn for_each_opponent_target_guard_declines_graveyard_controller_none() {
+    assert!(!is_for_each_opponent_target_controlled(
+        "for each opponent, you may put up to one target creature card from that player's graveyard onto the battlefield under your control"
+    ));
+}
+
+// Diluvian Primordial declines on the zone conjunct: its graveyard-zone
+// filter fails the single-object requirement, so the fanout's graveyard arm
+// keeps serving it unchanged.
+#[test]
+fn for_each_opponent_target_guard_declines_graveyard_zone() {
+    assert!(!is_for_each_opponent_target_controlled(
+        "for each opponent, you may cast up to one target instant or sorcery card from that player's graveyard without paying its mana cost"
+    ));
+}
+
+/// CR 102.2 + CR 608.2c + CR 115.6 (Age of Ultron I shape): Dismantling
+/// Wave's verbatim opening sentence parses to `Destroy` + `ScopedPlayer` +
+/// `multi 0..1` + `player_scope Opponent`. SHAPE.
+#[test]
+fn dismantling_wave_parses_to_per_opponent_scope() {
     let def = parse_effect_chain(
-        "for each opponent, put up to one target nonland permanent that player controls into its owner's library third from the top.",
+        "For each opponent, destroy up to one target artifact or enchantment that player controls.",
         AbilityKind::Spell,
     );
-
     assert!(def.repeat_for.is_none());
+    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
     assert_eq!(
         def.multi_target,
+        Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }))
+    );
+    assert!(
+        !tree_has_unimplemented(&def),
+        "reach: the sentence parses with zero Unimplemented"
+    );
+    let Effect::Destroy { target, .. } = def.effect.as_ref() else {
+        panic!("expected Destroy, got {:?}", def.effect);
+    };
+    let legs = typed_legs(target);
+    assert!(
+        !legs.is_empty(),
+        "destroy target must be typed, got {target:?}"
+    );
+    for leg in &legs {
+        assert_eq!(
+            leg.controller,
+            Some(ControllerRef::ScopedPlayer),
+            "every leg binds the iterated opponent, got {leg:?}"
+        );
+    }
+    assert!(
+        legs.iter().any(|leg| has_type(leg, TypeFilter::Artifact)),
+        "artifact leg present, got {target:?}"
+    );
+    assert!(
+        legs.iter()
+            .any(|leg| has_type(leg, TypeFilter::Enchantment)),
+        "enchantment leg present, got {target:?}"
+    );
+}
+
+/// CR 102.2 + CR 608.2c + CR 115.6 (Age of Ultron I shape): Mass Mutiny's
+/// verbatim head parses to `GainControl` + `ScopedPlayer` + `multi 0..1` +
+/// `player_scope Opponent`, with its untap + haste riders intact. SHAPE.
+#[test]
+fn mass_mutiny_head_parses_to_per_opponent_scope() {
+    let def = parse_effect_chain(
+        "For each opponent, gain control of up to one target creature that player controls until end of turn. Untap those creatures. They gain haste until end of turn.",
+        AbilityKind::Spell,
+    );
+    assert!(def.repeat_for.is_none());
+    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        def.multi_target,
+        Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }))
+    );
+    match &*def.effect {
+        Effect::GainControl {
+            target: TargetFilter::Typed(tf),
+            ..
+        } => {
+            assert_eq!(tf.controller, Some(ControllerRef::ScopedPlayer));
+            assert!(has_type(tf, TypeFilter::Creature));
+        }
+        other => panic!("expected GainControl ScopedPlayer creature, got {other:?}"),
+    }
+    // Reach-guard: both riders survive the migration (no new gaps).
+    let nodes = chain_nodes(&def);
+    assert_eq!(nodes.len(), 3, "head + untap + haste riders");
+    assert!(
+        !tree_has_unimplemented(&def),
+        "reach: riders intact with zero Unimplemented"
+    );
+}
+
+/// CR 102.2 + CR 608.2c + CR 115.6 (Age of Ultron I shape): The True
+/// Scriptures chapter I parses to `Destroy` + `ScopedPlayer` + `multi 0..1` +
+/// `player_scope Opponent`. SHAPE.
+#[test]
+fn true_scriptures_chapter_one_parses_to_per_opponent_scope() {
+    let def = parse_effect_chain(
+        "For each opponent, destroy up to one target creature or planeswalker that player controls.",
+        AbilityKind::Spell,
+    );
+    assert!(def.repeat_for.is_none());
+    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        def.multi_target,
+        Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }))
+    );
+    assert!(
+        !tree_has_unimplemented(&def),
+        "reach: the sentence parses with zero Unimplemented"
+    );
+    let Effect::Destroy { target, .. } = def.effect.as_ref() else {
+        panic!("expected Destroy, got {:?}", def.effect);
+    };
+    let legs = typed_legs(target);
+    assert!(
+        !legs.is_empty(),
+        "destroy target must be typed, got {target:?}"
+    );
+    for leg in &legs {
+        assert_eq!(
+            leg.controller,
+            Some(ControllerRef::ScopedPlayer),
+            "every leg binds the iterated opponent, got {leg:?}"
+        );
+    }
+    assert!(
+        legs.iter().any(|leg| has_type(leg, TypeFilter::Creature)),
+        "creature leg present, got {target:?}"
+    );
+    assert!(
+        legs.iter()
+            .any(|leg| has_type(leg, TypeFilter::Planeswalker)),
+        "planeswalker leg present, got {target:?}"
+    );
+}
+
+/// Verbatim Age of Ultron Oracle text (MTGJSON): the saga shell plus all three
+/// chapters. The `\u{2014}` escapes are the printed em-dashes.
+const AGE_OF_ULTRON_ORACLE: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI \u{2014} For each opponent, destroy up to one target nonartifact creature that player controls.\nII \u{2014} For each opponent, you create a 2/2 colorless Robot Villain artifact creature token.\nIII \u{2014} Artifact creatures you control gain deathtouch until end of turn. Put a +1/+1 counter on each of them.";
+
+/// CR 102.2 + CR 608.2c + CR 115.6 (Age of Ultron I shape): chapter I of the
+/// verbatim saga parses to `Destroy` + `ScopedPlayer` + `multi 0..1` +
+/// `player_scope Opponent`, with all three saga chapters intact (CR 714.2b).
+/// SHAPE: the 3-seat runtime behavior is witnessed by the integration suite.
+#[test]
+fn ultron_chapter_one_parses_to_per_opponent_scope() {
+    let parsed = parse_oracle_text(
+        AGE_OF_ULTRON_ORACLE,
+        "Age of Ultron",
+        &[],
+        &["Enchantment".to_string()],
+        &["Saga".to_string()],
+    );
+    for chapter in [1, 2, 3] {
+        assert!(
+            parsed
+                .triggers
+                .iter()
+                .any(|t| t.saga_chapter == Some(chapter)),
+            "reach: saga chapter {chapter} intact (CR 714.2b)"
+        );
+    }
+    let chapter_i = parsed
+        .triggers
+        .iter()
+        .find(|t| t.saga_chapter == Some(1))
+        .expect("chapter I trigger");
+    let execute = chapter_i.execute.as_deref().expect("chapter I executes");
+    assert!(
+        !tree_has_unimplemented(execute),
+        "reach: chapter I parses with zero Unimplemented"
+    );
+    assert!(execute.repeat_for.is_none());
+    assert_eq!(execute.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        execute.multi_target,
+        Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }))
+    );
+    match execute.effect.as_ref() {
+        Effect::Destroy {
+            target: TargetFilter::Typed(tf),
+            ..
+        } => {
+            assert_eq!(tf.controller, Some(ControllerRef::ScopedPlayer));
+            assert!(has_type(tf, TypeFilter::Creature));
+            assert!(
+                tf.type_filters.iter().any(|ty| matches!(
+                    ty,
+                    TypeFilter::Non(inner) if **inner == TypeFilter::Artifact
+                )),
+                "nonartifact negation present, got {:?}",
+                tf.type_filters
+            );
+        }
+        other => panic!("expected Destroy ScopedPlayer nonartifact creature, got {other:?}"),
+    }
+}
+
+/// Horn (a): the printed-`target` choose-forms decline the dedicated choose
+/// dispatcher (which rejects a printed `target`, demanding announced slots it
+/// cannot build per-player) and keep their repeat route with a `TargetOnly`
+/// declaration head — no scope stamp. (The plan's partition calls this the
+/// "Choose route"; measured, it is the repeat-plus-`TargetOnly` route — the
+/// exclusion itself holds either way.)
+#[test]
+fn for_each_opponent_choose_sentences_keep_repeat_target_shape() {
+    for (name, text) in [
+        (
+            "Decoy Gambit",
+            "For each opponent, choose up to one target creature that player controls.",
+        ),
+        (
+            "Disorienting Choice",
+            "For each opponent, choose up to one target artifact or enchantment that player controls.",
+        ),
+        (
+            "Mega Flare",
+            "For each opponent, choose up to one target creature that player controls.",
+        ),
+        (
+            "Shellshock",
+            "For each opponent, choose up to one target creature that player controls.",
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_eq!(def.player_scope, None, "{name}");
+        assert_eq!(
+            def.repeat_for,
+            Some(QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent,
+                },
+            }),
+            "{name}: keeps its repeat route"
+        );
+        assert!(
+            matches!(&*def.effect, Effect::TargetOnly { .. }),
+            "{name}: reach — the target-declaration head is intact, got {:?}",
+            def.effect
+        );
+    }
+}
+
+/// Horn (a): the full choose-form texts keep their scope-free shapes —
+/// Decoy Gambit's same-sentence rider folds to the bounce head, the other
+/// three keep the `TargetOnly` node in-chain.
+#[test]
+fn for_each_opponent_choose_full_texts_keep_scope_free_shape() {
+    for (name, text) in [
+        (
+            "Decoy Gambit",
+            "For each opponent, choose up to one target creature that player controls, then return that creature to its owner's hand unless its controller has you draw a card.",
+        ),
+        (
+            "Disorienting Choice",
+            "For each opponent, choose up to one target artifact or enchantment that player controls. For each permanent chosen this way, its controller may exile it. Then if one or more of the chosen permanents are still on the battlefield, you search your library for up to that many land cards, put them onto the battlefield tapped, then shuffle.",
+        ),
+        (
+            "Mega Flare",
+            "Kicker {3}{R}{R}\nIf this spell was kicked, create a 6/6 red Dragon creature token with flying.\nFor each opponent, choose up to one target creature that player controls. Mega Flare deals damage equal to the greatest power among creatures you control to each of the chosen creatures.",
+        ),
+        (
+            "Shellshock",
+            "For each opponent, choose up to one target creature that player controls. Shellshock deals X damage to each of those creatures. You create a Mutagen token for each creature dealt damage this way. (They're artifacts with \"{1}, {T}, Sacrifice this token: Put a +1/+1 counter on target creature. Activate only as a sorcery.\")",
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let nodes = chain_nodes(&def);
+        assert!(
+            nodes.iter().all(|node| node.player_scope.is_none()),
+            "{name}: no node may take a player scope"
+        );
+        let player_count = || {
+            Some(QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent,
+                },
+            })
+        };
+        if name == "Decoy Gambit" {
+            assert_eq!(def.repeat_for, player_count());
+            assert!(
+                matches!(
+                    &*def.effect,
+                    Effect::Bounce {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                ),
+                "reach: the bounce head is intact, got {:?}",
+                def.effect
+            );
+        } else {
+            assert!(
+                nodes.iter().any(|node| {
+                    matches!(node.effect.as_ref(), Effect::TargetOnly { .. })
+                        && node.repeat_for == player_count()
+                }),
+                "{name}: reach — the repeat-routed target-declaration node is present"
+            );
+        }
+    }
+}
+
+/// Horn (a): Diluvian Primordial is the sole client of the fanout's graveyard
+/// arm and keeps its shape byte-identically: `CastFromZone` over an
+/// explicitly TargetPlayer-scoped graveyard disjunction + `multi
+/// 0..PlayerCount(Opponent)`, with no scope stamp and no leftover repeat.
+#[test]
+fn diluvian_primordial_keeps_graveyard_fanout_shape() {
+    let parsed = parse_named_face(
+        "Flying\nWhen this creature enters, for each opponent, you may cast up to one target instant or sorcery card from that player's graveyard without paying its mana cost. If a spell cast this way would be put into a graveyard, exile it instead.",
+        "Diluvian Primordial",
+        &["Creature"],
+    );
+    let execute = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Diluvian ETB executes");
+    assert!(execute.repeat_for.is_none());
+    assert_eq!(execute.player_scope, None);
+    assert_eq!(
+        execute.multi_target,
         Some(MultiTargetSpec::bounded(
             0,
             QuantityExpr::Ref {
@@ -50389,7 +50783,333 @@ fn effect_for_each_opponent_put_at_library_position_uses_optional_per_opponent_f
                     filter: PlayerFilter::Opponent,
                 },
             },
-        )),
+        ))
+    );
+    match execute.effect.as_ref() {
+        Effect::CastFromZone { target, .. } => {
+            assert!(
+                target_filter_is_explicit_target_player_graveyard_card(target),
+                "reach: the target keeps its fully-scoped graveyard binding, got {target:?}"
+            );
+        }
+        other => panic!("expected CastFromZone, got {other:?}"),
+    }
+}
+
+/// Horn (a): the six non-Diluvian graveyard members keep their repeat route —
+/// `repeat_for PlayerCount(Opponent)` with no scope stamp. The trigger- and
+/// loyalty-wrapped members pin their operative for-each sentence (the route
+/// decision is per-chunk and trigger-independent); full-text byte-identity is
+/// proven by the corpus parse comparison.
+#[test]
+fn for_each_opponent_graveyard_members_keep_repeat_route() {
+    for (name, text) in [
+        (
+            "Sepulchral Primordial",
+            "For each opponent, you may put up to one target creature card from that player's graveyard onto the battlefield under your control.",
+        ),
+        (
+            "Assimilate the Wounded",
+            "For each opponent, assimilate up to one target creature card from that player's graveyard that was put there from the battlefield this turn.",
+        ),
+        (
+            "Tasha the Witch Queen",
+            "For each opponent, exile up to one target instant or sorcery card from that player's graveyard and put a page counter on it.",
+        ),
+        (
+            "The Dead Shall Serve",
+            "For each opponent, put up to one target creature card from that player's graveyard onto the battlefield under your control.",
+        ),
+        (
+            "Orzhova",
+            "For each opponent, exile up to one target creature card from that player's graveyard.",
+        ),
+        (
+            "The Moonbase",
+            "For each opponent, choose up to one target creature card in that player's graveyard.",
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_eq!(def.player_scope, None, "{name}");
+        assert_eq!(
+            def.repeat_for,
+            Some(QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent,
+                },
+            }),
+            "{name}: keeps its repeat route"
+        );
+    }
+}
+
+/// Rot Hulk carries an X-count ("where X is the number of opponents"), not a
+/// "for each opponent, " prefix, so the strip arm and guard cannot reach it.
+/// The X resolves to a `PlayerCount(Opponent)` multi max on the `ChangeZone`
+/// node (the positive reach-guard); no node takes a scope or a repeat.
+#[test]
+fn rot_hulk_keeps_x_count_shape() {
+    let def = parse_effect_chain(
+        "When this creature enters, return up to X target Zombie cards from your graveyard to the battlefield, where X is the number of opponents you have.",
+        AbilityKind::Spell,
+    );
+    let nodes = chain_nodes(&def);
+    assert!(
+        nodes.iter().all(|node| node.player_scope.is_none()),
+        "no node may take a player scope"
+    );
+    assert!(
+        nodes.iter().all(|node| node.repeat_for.is_none()),
+        "no node may take a repeat count"
+    );
+    let zone_node = nodes
+        .iter()
+        .find(|node| matches!(node.effect.as_ref(), Effect::ChangeZone { .. }))
+        .expect("reach: the return verb still parses");
+    assert_eq!(
+        zone_node
+            .multi_target
+            .as_ref()
+            .and_then(|spec| spec.max.as_ref()),
+        Some(&QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount {
+                filter: PlayerFilter::Opponent,
+            },
+        }),
+        "X stays the opponent count"
+    );
+}
+
+/// Collect every `PutCounter` target in a chain, plus whether any
+/// `PutCounterAll` node is present.
+fn put_counter_targets(def: &AbilityDefinition) -> (Vec<TargetFilter>, bool) {
+    let mut targets = Vec::new();
+    let mut has_all = false;
+    for node in chain_nodes(def) {
+        match node.effect.as_ref() {
+            Effect::PutCounter { target, .. } => targets.push(target.clone()),
+            Effect::PutCounterAll { .. } => has_all = true,
+            _ => {}
+        }
+    }
+    (targets, has_all)
+}
+
+/// The trigger in a parsed face whose chain places +1/+1 counters.
+fn trigger_with_put_counter(parsed: &crate::parser::oracle::ParsedAbilities) -> &AbilityDefinition {
+    parsed
+        .triggers
+        .iter()
+        .find(|t| {
+            t.execute.as_deref().is_some_and(|exec| {
+                let (targets, has_all) = put_counter_targets(exec);
+                !targets.is_empty() || has_all
+            })
+        })
+        .and_then(|t| t.execute.as_deref())
+        .expect("a trigger placing counters")
+}
+
+/// CR 608.2c + CR 611.2c + CR 122.1 (Age of Ultron III shape): chapter III of
+/// the verbatim saga rebinds "each of them" to the pump's population —
+/// `PutCounterAll` over artifact creatures you control — while the pump
+/// `GenericEffect` head is unchanged. SHAPE: counter placement is witnessed by
+/// the integration suite.
+#[test]
+fn ultron_chapter_three_rebinds_counter_to_pump_population() {
+    let parsed = parse_oracle_text(
+        AGE_OF_ULTRON_ORACLE,
+        "Age of Ultron",
+        &[],
+        &["Enchantment".to_string()],
+        &["Saga".to_string()],
+    );
+    let chapter_iii = parsed
+        .triggers
+        .iter()
+        .find(|t| t.saga_chapter == Some(3))
+        .expect("chapter III trigger");
+    let execute = chapter_iii
+        .execute
+        .as_deref()
+        .expect("chapter III executes");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::GenericEffect { .. }),
+        "reach: the pump head is unchanged, got {:?}",
+        execute.effect
+    );
+    let sub = execute
+        .sub_ability
+        .as_deref()
+        .expect("the counter sub-ability");
+    match sub.effect.as_ref() {
+        Effect::PutCounterAll {
+            counter_type,
+            count,
+            target,
+        } => {
+            assert_eq!(*counter_type, CounterType::Plus1Plus1);
+            assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
+            let tf = typed_leg(target).expect("the pump population filter");
+            assert!(has_type(tf, TypeFilter::Artifact));
+            assert!(has_type(tf, TypeFilter::Creature));
+            assert_eq!(tf.controller, Some(ControllerRef::You));
+        }
+        other => panic!("expected PutCounterAll, got {other:?}"),
+    }
+}
+
+/// Sentence-level unit for the same rebind: a pump sentence followed by "Put
+/// a +1/+1 counter on each of them." binds the pump's population.
+#[test]
+fn counter_each_of_them_after_pump_binds_pump_population() {
+    let def = parse_effect_chain(
+        "Artifact creatures you control gain deathtouch until end of turn. Put a +1/+1 counter on each of them.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(&*def.effect, Effect::GenericEffect { .. }),
+        "reach: the pump head is unchanged, got {:?}",
+        def.effect
+    );
+    let sub = def.sub_ability.as_deref().expect("the counter clause");
+    match sub.effect.as_ref() {
+        Effect::PutCounterAll {
+            counter_type,
+            count,
+            target,
+        } => {
+            assert_eq!(*counter_type, CounterType::Plus1Plus1);
+            assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
+            let tf = typed_leg(target).expect("the pump population filter");
+            assert!(has_type(tf, TypeFilter::Artifact));
+            assert!(has_type(tf, TypeFilter::Creature));
+            assert_eq!(tf.controller, Some(ControllerRef::You));
+        }
+        other => panic!("expected PutCounterAll, got {other:?}"),
+    }
+}
+
+/// The chosen-targets antecedent keeps `ParentTarget`: Heroic Feast's "Put a
+/// +1/+1 counter on each of them" names the chosen creatures, not a mass
+/// population.
+#[test]
+fn heroic_feast_counter_keeps_parent_target() {
+    let parsed = parse_named_face(
+        "When this enchantment enters, create a Food token.\nWhenever you gain life, choose up to that many target creatures you control. Put a +1/+1 counter on each of them.",
+        "Heroic Feast",
+        &["Enchantment"],
+    );
+    let (targets, has_all) = put_counter_targets(trigger_with_put_counter(&parsed));
+    assert!(!has_all, "no mass placement without a mass antecedent");
+    assert_eq!(targets, vec![TargetFilter::ParentTarget]);
+}
+
+/// Clay Champion keeps its current shape byte-identically: the "for each
+/// {W}{W} spent" mana-prefix gap (`unparsed_quantity`) sits upstream of
+/// counter-target resolution, so the rebind cannot reach it. No `PutCounter`
+/// and no `PutCounterAll` node is present; the `TargetOnly` head pins the
+/// chosen-creatures declaration. (The plan's partition lists Clay Champion as
+/// ParentTarget-correct-today; measured against the parser and the committed
+/// export, the counter clause is honestly gapped — this pin guards the gap.)
+#[test]
+fn clay_champion_counter_clause_keeps_current_shape() {
+    let parsed = parse_named_face(
+        "This creature enters with three +1/+1 counters on it for each {G}{G} spent to cast it.\nWhen this creature enters, choose up to two other target creatures you control. For each {W}{W} spent to cast this creature, put a +1/+1 counter on each of them.",
+        "Clay Champion",
+        &["Creature"],
+    );
+    let execute = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("Clay Champion ETB executes");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::TargetOnly { .. }),
+        "reach: the chosen-creatures head is intact, got {:?}",
+        execute.effect
+    );
+    let sub = execute.sub_ability.as_deref().expect("the counter clause");
+    match sub.effect.as_ref() {
+        Effect::Unimplemented { name, .. } => {
+            assert_eq!(name, "unparsed_quantity");
+        }
+        other => panic!("expected the honest quantity gap, got {other:?}"),
+    }
+    let (targets, has_all) = put_counter_targets(execute);
+    assert!(targets.is_empty() && !has_all);
+}
+
+/// Nature's Panoply's "each of them" names the strive-chosen creatures.
+#[test]
+fn natures_panoply_counter_keeps_parent_target() {
+    let def = parse_effect_chain(
+        "Strive — This spell costs {2}{G} more to cast for each target beyond the first.\nChoose any number of target creatures. Put a +1/+1 counter on each of them.",
+        AbilityKind::Spell,
+    );
+    let (targets, has_all) = put_counter_targets(&def);
+    assert!(!has_all, "no mass placement without a mass antecedent");
+    assert_eq!(targets, vec![TargetFilter::ParentTarget]);
+}
+
+/// Scout for Survivors' "each of them" names the returned creatures.
+#[test]
+fn scout_for_survivors_counter_keeps_parent_target() {
+    let def = parse_effect_chain(
+        "Return up to three target creature cards with total mana value 3 or less from your graveyard to the battlefield. Put a +1/+1 counter on each of them.",
+        AbilityKind::Spell,
+    );
+    let (targets, has_all) = put_counter_targets(&def);
+    assert!(!has_all, "no mass placement without a mass antecedent");
+    assert_eq!(targets, vec![TargetFilter::ParentTarget]);
+}
+
+/// The just-created-tokens antecedent keeps `LastCreated`: Recursive
+/// Recruitment's "each of them" names the Cadet tokens.
+#[test]
+fn recursive_recruitment_counter_keeps_last_created() {
+    let def = parse_effect_chain(
+        "Create two 2/2 colorless Wizard Soldier creature tokens named Cadet. If this spell was cast from a graveyard, put a +1/+1 counter on each of them for every three cards in your graveyard.",
+        AbilityKind::Spell,
+    );
+    let (targets, has_all) = put_counter_targets(&def);
+    assert!(!has_all, "no mass placement for a bounded token set");
+    assert_eq!(targets, vec![TargetFilter::LastCreated]);
+}
+
+/// The attacking-batch antecedent keeps `ParentTarget`: Vrestin's "each of
+/// them" names the attacking Insects.
+#[test]
+fn vrestin_counter_keeps_parent_target() {
+    let parsed = parse_named_face(
+        "Flying\nVrestin enters with X +1/+1 counters on it.\nWhen Vrestin enters, create X 1/1 green and white Alien Insect creature tokens with flying.\nWhenever you attack with one or more Insects, put a +1/+1 counter on each of them.",
+        "Vrestin, Menoptra Leader",
+        &["Creature"],
+    );
+    let (targets, has_all) = put_counter_targets(trigger_with_put_counter(&parsed));
+    assert!(!has_all, "no mass placement for the attack batch");
+    assert_eq!(targets, vec![TargetFilter::ParentTarget]);
+}
+
+/// #5994 + CR 102.2 + CR 608.2c: Riptide Gearhulk's ETB — "for each opponent,
+/// put up to one target nonland permanent that player controls into its
+/// owner's library third from the top." — is a player-scoped targeted
+/// imperative (the Age of Ultron I shape): `player_scope Opponent` with the
+/// target's controller bound to `ScopedPlayer`, and the "up to one" slot stays
+/// optional (min 0, CR 115.6), which is the "fizzles if skipped" half of the
+/// #5994 report. SHAPE: the runtime slot structure is witnessed by the
+/// integration suite.
+#[test]
+fn effect_for_each_opponent_put_at_library_position_uses_optional_per_opponent_scope() {
+    let def = parse_effect_chain(
+        "for each opponent, put up to one target nonland permanent that player controls into its owner's library third from the top.",
+        AbilityKind::Spell,
+    );
+
+    assert!(def.repeat_for.is_none());
+    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        def.multi_target,
+        Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 })),
         "an \"up to one\" per-opponent slot must be optional (min 0), not mandatory"
     );
     match &*def.effect {
@@ -50400,7 +51120,7 @@ fn effect_for_each_opponent_put_at_library_position_uses_optional_per_opponent_f
         } => {
             assert_eq!(
                 tf.controller,
-                Some(ControllerRef::TargetPlayer),
+                Some(ControllerRef::ScopedPlayer),
                 "target must be scoped to the iterated opponent, not the caster"
             );
             assert!(tf
@@ -50410,7 +51130,7 @@ fn effect_for_each_opponent_put_at_library_position_uses_optional_per_opponent_f
             assert_eq!(*n, 3);
         }
         other => {
-            panic!("expected PutAtLibraryPosition TargetPlayer nonland permanent, got {other:?}")
+            panic!("expected PutAtLibraryPosition ScopedPlayer nonland permanent, got {other:?}")
         }
     }
 }
@@ -50499,36 +51219,34 @@ fn modal_single_graveyard_target_constraint_survives_mode_parsing() {
     );
 }
 
+/// CR 102.2 + CR 608.2c + CR 115.6 (Age of Ultron I shape): "For each
+/// opponent, gain control of up to one target creature that player controls."
+/// is a player-scoped targeted imperative with an optional (min 0) slot, not
+/// a per-opponent target fanout. SHAPE.
 #[test]
-fn effect_for_each_opponent_up_to_one_gain_control_has_optional_fanout_slots() {
+fn effect_for_each_opponent_up_to_one_gain_control_has_optional_scope_slot() {
     let def = parse_effect_chain(
         "For each opponent, gain control of up to one target creature that player controls.",
         AbilityKind::Spell,
     );
 
     assert!(def.repeat_for.is_none());
+    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
     assert_eq!(
         def.multi_target,
-        Some(MultiTargetSpec::bounded(
-            0,
-            QuantityExpr::Ref {
-                qty: QuantityRef::PlayerCount {
-                    filter: PlayerFilter::Opponent,
-                },
-            },
-        ))
+        Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }))
     );
     match &*def.effect {
         Effect::GainControl {
             target: TargetFilter::Typed(tf),
         } => {
-            assert_eq!(tf.controller, Some(ControllerRef::TargetPlayer));
+            assert_eq!(tf.controller, Some(ControllerRef::ScopedPlayer));
             assert!(tf
                 .type_filters
                 .iter()
                 .any(|filter| matches!(filter, TypeFilter::Creature)));
         }
-        other => panic!("expected GainControl TargetPlayer creature, got {other:?}"),
+        other => panic!("expected GainControl ScopedPlayer creature, got {other:?}"),
     }
 }
 
@@ -50687,37 +51405,35 @@ fn per_opponent_graveyard_fanout_requires_every_or_branch_to_be_fully_scoped() {
     );
 }
 
+/// CR 102.2 + CR 608.2c + CR 115.6 (Age of Ultron I shape): "For each
+/// opponent, exile up to one target permanent that player controls." is a
+/// player-scoped targeted imperative with an optional (min 0) slot, not a
+/// per-opponent target fanout. SHAPE.
 #[test]
-fn effect_for_each_opponent_exile_up_to_one_preserves_optional_fanout_slots() {
+fn effect_for_each_opponent_exile_up_to_one_preserves_optional_scope_slot() {
     let def = parse_effect_chain(
         "For each opponent, exile up to one target permanent that player controls.",
         AbilityKind::Spell,
     );
 
     assert!(def.repeat_for.is_none());
+    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
     assert_eq!(
         def.multi_target,
-        Some(MultiTargetSpec::bounded(
-            0,
-            QuantityExpr::Ref {
-                qty: QuantityRef::PlayerCount {
-                    filter: PlayerFilter::Opponent,
-                },
-            },
-        ))
+        Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }))
     );
     match &*def.effect {
         Effect::ChangeZone {
             target: TargetFilter::Typed(tf),
             ..
         } => {
-            assert_eq!(tf.controller, Some(ControllerRef::TargetPlayer));
+            assert_eq!(tf.controller, Some(ControllerRef::ScopedPlayer));
             assert!(tf
                 .type_filters
                 .iter()
                 .any(|filter| matches!(filter, TypeFilter::Permanent)));
         }
-        other => panic!("expected ChangeZone TargetPlayer permanent, got {other:?}"),
+        other => panic!("expected ChangeZone ScopedPlayer permanent, got {other:?}"),
     }
 }
 
