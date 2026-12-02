@@ -4583,14 +4583,16 @@ fn n1_donatello_departure_keeps_an_announced_player() {
     assert_donatello_draws_only_for_p2(&mut runner, spell);
 }
 
-fn donatello_regrowth_prompt() -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]) {
+fn donatello_regrowth_prompt(
+    creature_owner: PlayerId,
+) -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]) {
     let db = shared_card_db().expect("printed Donatello test card database");
     let mut scenario = three_player_game();
     for _ in 0..3 {
         scenario.add_basic_land(P0, ManaColor::Blue);
     }
     let spell = scenario.add_real_card(P0, "Donatello's Science Lesson", Zone::Hand, db);
-    let p1_creature = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
+    let creature = scenario.add_real_card(creature_owner, VICTIM, Zone::Battlefield, db);
     let p2_bears: [ObjectId; 2] =
         std::array::from_fn(|_| scenario.add_real_card(P2, VICTIM, Zone::Battlefield, db));
     let moons: [ObjectId; 2] = std::array::from_fn(|_| {
@@ -4611,8 +4613,8 @@ fn donatello_regrowth_prompt() -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]
     cast_spell(&mut runner, spell, CastPaymentMode::Auto);
     let (slots, selection) = announcing_targets(&runner, spell, None);
     assert_eq!(slots.len(), 3, "one creature slot, two player slots");
-    assert_live_choices(selection, &[TargetRef::Object(p1_creature)]);
-    (runner, spell, p1_creature, p2_bears)
+    assert_live_choices(selection, &[TargetRef::Object(creature)]);
+    (runner, spell, creature, p2_bears)
 }
 
 fn finish_regrown_donatello_announcement(
@@ -4657,7 +4659,7 @@ fn finish_regrown_donatello_announcement(
 /// The creature declaration reopens and P0 can finish the original cast.
 #[test]
 fn n1_donatello_departure_that_regrows_the_creature_declaration_stays_answerable() {
-    let (mut runner, spell, p1_creature, p2_bears) = donatello_regrowth_prompt();
+    let (mut runner, spell, p1_creature, p2_bears) = donatello_regrowth_prompt(P1);
     answer_target_slot(&mut runner, Some(TargetRef::Object(p1_creature)));
     let (_, selection) = announcing_targets(&runner, spell, None);
     assert_live_choices(selection, &[P0, P1, P2].map(TargetRef::Player));
@@ -4667,11 +4669,31 @@ fn n1_donatello_departure_that_regrows_the_creature_declaration_stays_answerable
     finish_regrown_donatello_announcement(&mut runner, spell, p2_bears);
 }
 
-/// CR 601.2c + CR 800.4a: a decline cannot precede a new answer within the
-/// same declaration. Reopen at the first slot, not at the gained slot.
+fn finish_regrown_donatello_player_declaration(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    creature: Option<ObjectId>,
+) {
+    let (slots, selection) = announcing_targets(runner, spell, None);
+    assert_eq!(slots.len(), 4, "two creature slots, two player slots");
+    assert_eq!(
+        selection.current_slot, 2,
+        "only the player declaration is owed"
+    );
+    assert_eq!(
+        selection.selected_slots,
+        [creature.map(TargetRef::Object), None]
+    );
+    assert_live_choices(selection, &[P0, P2].map(TargetRef::Player));
+    answer_target_slot(runner, Some(TargetRef::Player(P2)));
+    answer_target_slot(runner, None);
+}
+
+/// CR 601.2c + CR 800.4a: newly eligible creatures do not change the
+/// announced count of zero for the creature declaration.
 #[test]
-fn n1_donatello_departure_reopens_a_declined_creature_declaration_that_regrows() {
-    let (mut runner, spell, _, p2_bears) = donatello_regrowth_prompt();
+fn n1_donatello_departure_keeps_a_declined_creature_declaration_that_regrows() {
+    let (mut runner, spell, _, p2_bears) = donatello_regrowth_prompt(P1);
     answer_target_slot(&mut runner, None);
     let (_, selection) = announcing_targets(&runner, spell, None);
     assert_eq!(selection.current_slot, 1);
@@ -4679,14 +4701,53 @@ fn n1_donatello_departure_reopens_a_declined_creature_declaration_that_regrows()
     assert_live_choices(selection, &[P0, P1, P2].map(TargetRef::Player));
 
     concede_p1(&mut runner);
-    finish_regrown_donatello_announcement(&mut runner, spell, p2_bears);
+    finish_regrown_donatello_player_declaration(&mut runner, spell, None);
+    assert_donatello_draws_only_for_p2(&mut runner, spell);
+    assert!(p2_bears
+        .iter()
+        .all(|bear| !runner.state().objects[bear].tapped));
+}
+
+/// CR 601.2c + CR 800.4a: a legal announced creature stays chosen, and the
+/// creature declaration does not gain a second target when P1's Auras leave.
+#[test]
+fn n1_donatello_departure_keeps_a_legal_creature_declaration_that_regrows() {
+    let (mut runner, spell, creature, p2_bears) = donatello_regrowth_prompt(P0);
+    assert!(!runner.state().objects[&creature].tapped);
+    answer_target_slot(&mut runner, Some(TargetRef::Object(creature)));
+    let (_, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(selection.current_slot, 1);
+    assert_eq!(
+        selection.selected_slots,
+        [Some(TargetRef::Object(creature))]
+    );
+    assert_live_choices(selection, &[P0, P1, P2].map(TargetRef::Player));
+
+    concede_p1(&mut runner);
+    finish_regrown_donatello_player_declaration(&mut runner, spell, Some(creature));
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "the original cast completed");
+    assert_eq!(stack[0].source_id, spell);
+    assert_eq!(
+        declared_targets_in_chain(stack[0].ability().expect("the completed spell")),
+        [TargetRef::Object(creature), TargetRef::Player(P2)]
+    );
+    assert_priority(&runner, P0);
+
+    resolve_stack(&mut runner);
+    assert!(runner.state().objects[&creature].tapped);
+    assert!(p2_bears
+        .iter()
+        .all(|bear| !runner.state().objects[bear].tapped));
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert_priority(&runner, P0);
 }
 
 /// CR 601.2c + CR 800.4a: reopening the creature declaration also drops answers
 /// from any later declaration that was only partially answered.
 #[test]
 fn n1_donatello_departure_that_regrows_creature_slots_reasks_a_partial_player_declaration() {
-    let (mut runner, spell, p1_creature, p2_bears) = donatello_regrowth_prompt();
+    let (mut runner, spell, p1_creature, p2_bears) = donatello_regrowth_prompt(P1);
     let creature = TargetRef::Object(p1_creature);
     answer_target_slot(&mut runner, Some(creature.clone()));
     answer_target_slot(&mut runner, Some(TargetRef::Player(P2)));

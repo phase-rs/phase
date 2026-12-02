@@ -2863,8 +2863,10 @@ fn answer_player_is_live(state: &GameState, target: Option<&TargetRef>) -> bool 
 /// CR 601.2c + CR 115.3: a hole reopens its own declaration, not a later,
 /// complete declaration. Prove each later run together with the ones already kept.
 ///
-/// CR 601.2c + CR 800.4a: if a departure makes more slots available in an
-/// existing declaration, reopen it from its first slot, even for legal answers.
+/// CR 800.4a: recheck saved answers after a player and their objects leave.
+/// CR 601.2c: the announced target count does not change. Newly available
+/// optional slots extend a completed declaration with declines, including
+/// when its original slots were auto-skipped for lack of legal targets.
 fn rebuild_checked_progress(
     view: AbilityTargetingView<'_>,
     receipt: Option<&KeyedAnnouncingTargetReceipt>,
@@ -2872,6 +2874,20 @@ fn rebuild_checked_progress(
     let Some(receipt) = receipt else {
         return build_target_selection_progress_with_specs(view, 0, Vec::new(), &[]).map(Some);
     };
+    enum MappedAnswer<'a> {
+        Recorded(&'a HeldTargetAnswer),
+        DeclinedTail,
+    }
+
+    impl MappedAnswer<'_> {
+        fn target(&self) -> Option<&TargetRef> {
+            match self {
+                Self::Recorded(answer) => answer.target.as_ref(),
+                Self::DeclinedTail => None,
+            }
+        }
+    }
+
     let mut old = target_declaration_addresses(&receipt.specs)
         .enumerate()
         .filter(|(_, (_, spec))| matches!(spec.instance, TargetInstanceId::Ordinary(_)))
@@ -2889,7 +2905,6 @@ fn rebuild_checked_progress(
         .collect();
     let mut old_answers = receipt.answers.iter().peekable();
     let mut mapped = Vec::with_capacity(view.specs.len());
-    let mut reopened = None;
     for (address, spec) in target_declaration_addresses(view.specs) {
         let answer = match spec.instance {
             TargetInstanceId::Ordinary(declaration) => {
@@ -2909,12 +2924,9 @@ fn rebuild_checked_progress(
                         key.instance_position.0.declaration() > declaration
                     })
                 {
-                    if reopened != Some(declaration) {
-                        let start = mapped.len() - instance_position;
-                        mapped[start..].fill(None);
-                        reopened = Some(declaration);
-                    }
-                    mapped.push(None);
+                    let answer = (spec.optional && mapped.last().is_some_and(Option::is_some))
+                        .then_some(MappedAnswer::DeclinedTail);
+                    mapped.push(answer);
                     continue;
                 }
                 let Some((position, (old_address, old_spec))) = old.next() else {
@@ -2944,13 +2956,14 @@ fn rebuild_checked_progress(
                     .map(|index| &receipt.answers[index])
             }
         }
-        .filter(|answer| answer_player_is_live(view.state, answer.target.as_ref()));
+        .filter(|answer| answer_player_is_live(view.state, answer.target.as_ref()))
+        .map(MappedAnswer::Recorded);
         mapped.push(answer);
     }
 
     let mut prefix: Vec<_> = mapped
         .iter()
-        .map_while(|answer| answer.map(|answer| answer.target.clone()))
+        .map_while(|answer| answer.as_ref().map(|answer| answer.target().cloned()))
         .collect();
     let unpinned = loop {
         match build_target_selection_progress_with_specs(view, prefix.len(), prefix.clone(), &[]) {
@@ -2973,12 +2986,13 @@ fn rebuild_checked_progress(
         if start <= prefix.len()
             || start < unpinned.current_slot
             || mapped[start..position].iter().any(Option::is_none)
-            || mapped[position - 1].is_some_and(|last| {
-                receipt
+            || matches!(
+                &mapped[position - 1],
+                Some(MappedAnswer::Recorded(last)) if receipt
                     .specs
                     .get(last.position + 1)
                     .is_some_and(|next| next.instance == run[0].instance)
-            })
+            )
         {
             continue;
         }
@@ -2988,9 +3002,9 @@ fn rebuild_checked_progress(
                 .iter()
                 .enumerate()
                 .filter_map(|(offset, answer)| {
-                    answer.map(|answer| HeldTargetAnswer {
+                    answer.as_ref().map(|answer| HeldTargetAnswer {
                         position: start + offset,
-                        target: answer.target.clone(),
+                        target: answer.target().cloned(),
                     })
                 }),
         );
@@ -33691,12 +33705,36 @@ mod tests {
         ));
     }
 
+    fn rebuild_regrown_declaration(
+        state: &GameState,
+        ability: &ResolvedAbility,
+        receipt: &KeyedAnnouncingTargetReceipt,
+    ) -> (usize, TargetSelectionProgress) {
+        let live = checked_departure_target_slots(state, ability, None)
+            .ok()
+            .flatten()
+            .expect("checked live target slots");
+        let selection = rebuild_checked_progress(
+            AbilityTargetingView {
+                state,
+                ability,
+                specs: &live.specs,
+                target_slots: &live.slots,
+                constraints: &[],
+            },
+            Some(receipt),
+        )
+        .unwrap()
+        .expect("the existing declaration can be rebuilt");
+        (live.specs.len(), selection)
+    }
+
     /// CR 601.2c + CR 800.4a: synthetic fixture (fictional "Bear" names); no printed card
     /// has a three-target declaration this board can grow by two, the nearest printed
     /// shape being Donatello's Science Lesson ("up to two target creatures"), which the
     /// departure_completed_announcement_settlement rows exercise.
     #[test]
-    fn rebuild_checked_progress_reopens_a_declaration_that_gains_two_tail_slots() {
+    fn rebuild_checked_progress_keeps_a_completed_declaration_that_gains_two_tail_slots() {
         let mut state = GameState::new_two_player(601);
         let first = create_creature(&mut state, P0, CardId(2), "Original Bear");
         let mut ability = up_to_two_self_creature_target_slots(ObjectId(100), P0);
@@ -33706,34 +33744,76 @@ mod tests {
             .flatten()
             .expect("checked target slots");
         assert_eq!(old.specs.len(), 1);
-        let receipt =
-            park_announcing_receipt(old.specs, vec![Some(TargetRef::Object(first))], None);
+        let first = Some(TargetRef::Object(first));
+        let receipt = park_announcing_receipt(old.specs, vec![first.clone()], None);
 
         create_creature(&mut state, P0, CardId(3), "New Bear");
         create_creature(&mut state, P0, CardId(4), "Another Bear");
-        let live = checked_departure_target_slots(&state, &ability, None)
+        let (slot_count, selection) = rebuild_regrown_declaration(&state, &ability, &receipt);
+        assert_eq!(slot_count, 3);
+        assert_eq!(selection.current_slot, 3);
+        assert_eq!(selection.selected_slots, [first, None, None]);
+    }
+
+    /// Synthetic fixture: no printed card exhibits this shape; nearest printed
+    /// shape is Donatello's Science Lesson.
+    #[test]
+    fn rebuild_checked_progress_keeps_the_prefix_of_a_partial_regrown_declaration() {
+        let mut state = GameState::new_two_player(601);
+        let first = create_creature(&mut state, P0, CardId(2), "Original Bear");
+        let second = create_creature(&mut state, P0, CardId(3), "Second Bear");
+        let mut ability = up_to_two_self_creature_target_slots(ObjectId(100), P0);
+        ability.multi_target = Some(MultiTargetSpec::fixed(0, 3));
+        let old = checked_departure_target_slots(&state, &ability, None)
             .ok()
             .flatten()
             .expect("checked target slots");
-        assert_eq!(live.specs.len(), 3);
-        let selection = rebuild_checked_progress(
-            AbilityTargetingView {
-                state: &state,
-                ability: &ability,
-                specs: &live.specs,
-                target_slots: &live.slots,
-                constraints: &[],
-            },
-            Some(&receipt),
-        )
-        .unwrap()
-        .expect("the existing declaration can be reopened");
-        assert_eq!(selection.current_slot, 0);
-        assert!(selection.selected_slots.is_empty());
-        assert_eq!(selection.current_legal_targets.len(), 3);
-        assert!(selection
-            .current_legal_targets
-            .contains(&TargetRef::Object(first)));
+        assert_eq!(old.specs.len(), 2);
+        let first = Some(TargetRef::Object(first));
+        let receipt = park_announcing_receipt(old.specs, vec![first.clone()], None);
+
+        let third = create_creature(&mut state, P0, CardId(4), "New Bear");
+        let (slot_count, selection) = rebuild_regrown_declaration(&state, &ability, &receipt);
+        assert_eq!(slot_count, 3);
+        assert_eq!(selection.current_slot, 1);
+        assert_eq!(selection.selected_slots, [first]);
+        assert_eq!(selection.current_legal_targets.len(), 2);
+        for creature in [second, third] {
+            assert!(selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(creature)));
+        }
+    }
+
+    /// Totality fallback: no printed card exhibits this shape; nearest printed
+    /// shape is Donatello's Science Lesson.
+    #[test]
+    fn rebuild_checked_progress_leaves_a_hole_for_a_new_required_slot() {
+        let mut state = GameState::new_two_player(601);
+        let first = create_creature(&mut state, P0, CardId(2), "Original Bear");
+        let mut ability = up_to_two_self_creature_target_slots(ObjectId(100), P0);
+        ability.multi_target = Some(MultiTargetSpec::fixed(1, 1));
+        let old = checked_departure_target_slots(&state, &ability, None)
+            .ok()
+            .flatten()
+            .expect("checked target slots");
+        assert_eq!(old.specs.len(), 1);
+        let first = Some(TargetRef::Object(first));
+        let receipt = park_announcing_receipt(old.specs, vec![first.clone()], None);
+
+        let second = create_creature(&mut state, P0, CardId(3), "New Bear");
+        let third = create_creature(&mut state, P0, CardId(4), "Another Bear");
+        ability.multi_target = Some(MultiTargetSpec::fixed(2, 2));
+        let (slot_count, selection) = rebuild_regrown_declaration(&state, &ability, &receipt);
+        assert_eq!(slot_count, 2);
+        assert_eq!(selection.current_slot, 1);
+        assert_eq!(selection.selected_slots, [first]);
+        assert_eq!(selection.current_legal_targets.len(), 2);
+        for creature in [second, third] {
+            assert!(selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(creature)));
+        }
     }
 
     /// CR 601.2c + CR 800.4a: synthetic fixture (fictional "Bear" names); the printed
