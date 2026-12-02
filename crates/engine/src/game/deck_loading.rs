@@ -150,6 +150,13 @@ pub struct PlayerDeckPayload {
         deserialize_with = "crate::types::card_printing::deserialize_deck_printings"
     )]
     pub printings: Vec<DeckPrinting>,
+    /// Display sleeve selected for the seat submitting this list.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::sleeve::deserialize_optional"
+    )]
+    pub sleeve: Option<crate::types::sleeve::SleeveRef>,
     /// Required correspondence for nonempty normalized printing streams.
     /// Legacy annotated payloads must be normalized with a database before loading.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -216,6 +223,13 @@ pub struct PlayerDeckList {
         deserialize_with = "crate::types::card_printing::deserialize_deck_printings"
     )]
     pub printings: Vec<DeckPrinting>,
+    /// Display sleeve selected for the seat submitting this list.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::sleeve::deserialize_optional"
+    )]
+    pub sleeve: Option<crate::types::sleeve::SleeveRef>,
 }
 
 /// `DeckData` (the wire deck) and `PlayerDeckList` (the engine's name-only seat list)
@@ -238,6 +252,7 @@ impl From<DeckData> for PlayerDeckList {
             bracket_tier,
             combo_declaration,
             printings,
+            sleeve,
         } = deck;
         Self {
             main_deck,
@@ -253,6 +268,7 @@ impl From<DeckData> for PlayerDeckList {
             bracket_tier,
             combo_declaration,
             printings,
+            sleeve,
         }
     }
 }
@@ -273,6 +289,7 @@ impl From<PlayerDeckList> for DeckData {
             bracket_tier,
             combo_declaration,
             printings,
+            sleeve,
         } = list;
         Self {
             main_deck,
@@ -288,6 +305,7 @@ impl From<PlayerDeckList> for DeckData {
             bracket_tier,
             combo_declaration,
             printings,
+            sleeve,
         }
     }
 }
@@ -808,6 +826,7 @@ fn resolve_seat_deck_list(
         bracket_tier: list.bracket_tier,
         estimated_bracket_tier,
         printings: list.printings.clone(),
+        sleeve: list.sleeve,
         printing_entry_names: Vec::new(),
     };
     normalize_deck_printings(db, &mut payload);
@@ -1051,6 +1070,7 @@ fn main_deck_only_payload(main_deck: Vec<DeckEntry>) -> PlayerDeckPayload {
         estimated_bracket_tier: None,
         // Synthetic decks have no submitted printing choices or bindings.
         printings: Vec::new(),
+        sleeve: None,
         printing_entry_names: Vec::new(),
     }
 }
@@ -1954,6 +1974,15 @@ impl PrintingRecordSource<'_> {
     }
 }
 
+fn bind_submitted_sleeves(state: &mut GameState, payload: &DeckPayload) {
+    let submitted = std::iter::once(&payload.player)
+        .chain(std::iter::once(&payload.opponent))
+        .chain(&payload.ai_decks);
+    for (player, deck) in state.players.iter_mut().zip(submitted) {
+        player.set_setup_sleeve(deck.sleeve);
+    }
+}
+
 /// Load deck data into a GameState, creating GameObjects in each player's library and shuffling.
 ///
 /// Panics before mutating state if printing streams lack consistent retained
@@ -1961,6 +1990,7 @@ impl PrintingRecordSource<'_> {
 /// printing-free legacy payloads need no bindings.
 pub fn load_deck_into_state(state: &mut GameState, payload: &DeckPayload) {
     load_decks(state, payload, PrintingRecordSource::Payload);
+    bind_submitted_sleeves(state, payload);
 }
 
 /// CR 100.4 + CR 203.1 + CR 206.1: load the next game of a match. Each seat's pool
@@ -2775,6 +2805,7 @@ fn assign_basic_land_art(copies: &mut [DeckCardCopy<'_>]) {
         copy.printing = Some(Cow::Owned(CardPrinting {
             set_code: choice.set_code.clone(),
             collector_number: choice.collector_number.clone(),
+            finish: None,
             automatic_art_catalog_version: Some(catalog.version),
         }));
         rotation.next = (rotation.next + 1) % rotation.choices.len();
@@ -3045,6 +3076,7 @@ pub fn load_and_hydrate_decks(
     payload: &DeckPayload,
     db: Option<&CardDatabase>,
 ) {
+    bind_submitted_sleeves(state, payload);
     // Momir's Madness supplies a fixed deck (CR-defined: 12× each snow basic) for
     // every seat — players never build it. Synthesize it here, in the canonical
     // init path shared by all transports, so web/server/tauri and every AI seat
@@ -3123,7 +3155,7 @@ pub fn load_and_hydrate_decks(
     } else {
         payload
     };
-    load_deck_into_state(state, payload);
+    load_decks(state, payload, PrintingRecordSource::Payload);
     match db {
         Some(db) => {
             // Horde Magic: inject the Horde seat's engine-supplied library
@@ -3759,6 +3791,29 @@ mod tests {
     }
 
     #[test]
+    fn submitted_deck_sleeve_is_optional_and_lenient() {
+        let mut wire = serde_json::json!({"main_deck": ["Forest"]});
+        for (sleeve, expected) in [
+            (
+                serde_json::json!({"type": "Pattern", "pattern": "Waves", "color": "#12AbEF"}),
+                serde_json::json!({"type": "Pattern", "pattern": "Waves", "color": "#12abef"}),
+            ),
+            (
+                serde_json::json!({"type": "Pattern", "pattern": "Waves", "color": 7}),
+                serde_json::Value::Null,
+            ),
+            (
+                serde_json::json!(["Pattern", "Waves", "#12abef"]),
+                serde_json::Value::Null,
+            ),
+        ] {
+            wire["sleeve"] = sleeve;
+            let deck: PlayerDeckList = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(deck).unwrap()["sleeve"], expected);
+        }
+    }
+
+    #[test]
     fn momir_auto_supplies_fixed_deck_for_every_seat() {
         // The bug: starting a Momir's Madness game failed deck validation because
         // no Momir-legal deck was selected. The engine now supplies the fixed
@@ -3768,14 +3823,31 @@ mod tests {
         let mut state = GameState::new(crate::types::format::FormatConfig::momir(), 3, 42);
         let db = snow_basics_db();
 
-        // Submit nothing — just a seat for one AI deck (3 players total).
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        let sleeve = |pattern, color| {
+            Some(SleeveRef::Pattern {
+                pattern,
+                color: SleeveColor::from_rgb(color),
+            })
+        };
         let submitted = DeckPayload {
+            player: PlayerDeckPayload {
+                sleeve: sleeve(SleevePattern::Panel, 0x171e2a),
+                ..Default::default()
+            },
+            opponent: PlayerDeckPayload {
+                sleeve: sleeve(SleevePattern::Slash, 0x763137),
+                ..Default::default()
+            },
             ai_decks: vec![PlayerDeckPayload::default()],
             ..Default::default()
         };
 
         load_and_hydrate_decks(&mut state, &submitted, Some(&db));
 
+        assert_eq!(*state.players[0].sleeve.get(), submitted.player.sleeve);
+        assert_eq!(*state.players[1].sleeve.get(), submitted.opponent.sleeve);
+        assert_eq!(*state.players[2].sleeve.get(), None);
         for player in 0..3 {
             let library = &state.players[player].library;
             assert_eq!(

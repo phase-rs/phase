@@ -1412,7 +1412,7 @@ describe("releaseHostSession", () => {
     expect(mockWorkerClient.dispose).not.toHaveBeenCalled();
   });
 
-  it("disposes a private host engine outright, as teardown always did", async () => {
+  it("releases a private worker in queue order before disposing it", async () => {
     const host = new WasmAdapter();
     await host.initialize();
 
@@ -1420,8 +1420,10 @@ describe("releaseHostSession", () => {
 
     expect(mockWorkerClient.dispose).toHaveBeenCalledOnce();
     await expect(host.getState()).rejects.toThrow(AdapterError);
-    // A private release must never post the shared engine's flag clear.
-    expect(mockWorkerClient.setMultiplayerMode).not.toHaveBeenCalled();
+    expect(mockWorkerClient.setMultiplayerMode).toHaveBeenCalledWith(false);
+    expect(mockWorkerClient.resetGame).toHaveBeenCalledOnce();
+    expect(mockWorkerClient.resetGame.mock.invocationCallOrder[0])
+      .toBeLessThan(mockWorkerClient.dispose.mock.invocationCallOrder[0]);
   });
 
   it("clears a claimed private main-thread fallback before disposing it", async () => {

@@ -787,10 +787,16 @@ export type DeckSection =
   | "main_deck" | "sideboard" | "commander" | "companion" | "attraction_deck"
   | "planar_deck" | "scheme_deck" | "contraption_deck" | "signature_spell" | "unknown";
 
+export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
+
 /** Mirrors the engine's `CardPrinting`. */
 export interface CardPrinting {
   set_code: string;
   collector_number: string;
+  /** Opaque metadata retained for round trips. */
+  finish?: unknown;
+  /** Engine-resolved finish for gameplay display. */
+  resolved_finish?: CardFinish;
   automatic_art_catalog_version?: number;
 }
 
@@ -799,7 +805,7 @@ export interface DeckPrinting {
   section: DeckSection;
   name: string;
   count: number;
-  printing: Pick<CardPrinting, "set_code" | "collector_number">;
+  printing: Pick<CardPrinting, "set_code" | "collector_number" | "finish">;
 }
 
 /** Name-only per-player deck list, mirroring the engine's `PlayerDeckList`. */
@@ -817,6 +823,7 @@ export interface ReplayPlayerDeckList {
   combo_declaration?: import("../types/bracketEstimate").ComboDeclaration;
   /** The owner's explicit printing choices; display-only. Absent when empty. */
   printings?: DeckPrinting[];
+  sleeve?: import("../services/sleeves.ts").SleeveRef;
 }
 
 /** Mirrors the engine's `DeckList` — the name-only deck payload `initializeGame` accepts. */
@@ -2363,6 +2370,7 @@ export type PlayerStatus =
   | { type: "PhasedOut" };
 
 export interface Player {
+  sleeve?: import("../services/sleeves.ts").SleeveRef;
   id: PlayerId;
   life: number;
   /**
@@ -4074,7 +4082,7 @@ export type GameEvent =
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
-  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone } }
+  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
   // `new_total` is the player's life total once this change is applied, supplied
   // by the engine (`LifeTotalReading`, serialized transparently) so a mid-animation
   // display can show intermediate totals. Absent on an event from a peer older than
@@ -4121,7 +4129,7 @@ export type GameEvent =
   | { type: "GameOver"; data: { winner: PlayerId | null } }
   | { type: "ResolutionHalted"; data: { involved: ObjectId[] } }
   | { type: "ShortcutRepetition"; data: { controller: PlayerId; repetition: number } }
-  | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number } }
+  | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number } }
   | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
   | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number } }
@@ -4155,7 +4163,7 @@ export type GameEvent =
   // `object_id` is the melded permanent; `partner_id` is the pair's other card.
   | { type: "Melded"; data: { object_id: ObjectId; partner_id: ObjectId; controller: PlayerId } }
   | { type: "DayNightChanged"; data: { new_state: string; previous?: DayNight | null } }
-  | { type: "TurnedFaceUp"; data: { object_id: ObjectId } }
+  | { type: "TurnedFaceUp"; data: { object_id: ObjectId; incarnation?: number; zone?: Zone } }
   | { type: "TurnedFaceDown"; data: { object_id: ObjectId } }
   | { type: "CardsRevealed"; data: { player: PlayerId; card_ids?: ObjectId[]; card_names: string[] } }
   | { type: "Regenerated"; data: { object_id: ObjectId } }
@@ -4735,6 +4743,7 @@ export interface DecisionBinding {
 }
 
 export interface DerivedViews {
+  stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
   unique_authorized_submitter?: PlayerId;
@@ -5131,6 +5140,7 @@ export interface GameState {
   active_player: PlayerId;
   phase: Phase;
   players: Player[];
+  card_back_seats?: Record<ObjectId, PlayerId>;
   priority_player: PlayerId;
   turn_decision_controller?: PlayerId | null;
   active_library_searches?: ActiveLibrarySearches;
@@ -6243,7 +6253,8 @@ export interface EngineAdapter {
   ): Promise<AiLlmProposalResult | null>;
   /** The engine-owned LLM provider/model catalog for the settings UI. */
   llmProviderCatalog?(): Promise<unknown>;
-  restoreState(state: PersistedGameState): void | Promise<void>;
+  /** Use the external source for user-imported files or text, including trusted-format envelopes. */
+  restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

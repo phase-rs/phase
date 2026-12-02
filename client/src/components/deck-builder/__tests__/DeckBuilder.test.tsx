@@ -27,6 +27,9 @@ import {
   writeDraftAutosaveDeck,
   writeSavedDeckData,
 } from "../../../constants/storage";
+import * as deckStorage from "../../../constants/storage";
+import { sleeveAsset } from "../../../services/sleeves";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { useAppNotificationStore } from "../../../stores/appToastStore";
 import {
   setSavedDeckTxnGateForTests,
@@ -144,6 +147,75 @@ describe("DeckBuilder", () => {
     vi.mocked(useIsMobile).mockReturnValue(false);
     uninstallWebLocks();
     localStorage.clear();
+  });
+
+  it("opens the sleeve popover, restores trigger focus and persists one sleeve change", async () => {
+    const user = userEvent.setup();
+    const name = "Sleeve Deck";
+    const inherited = { pattern: "Orbit", color: "#1b183e" } as const;
+    const previousProfile = usePreferencesStore.getState().defaultSleeve;
+    usePreferencesStore.setState({ defaultSleeve: inherited });
+    localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({
+      main: [{ name: "Forest", count: 4 }], sideboard: [], format: "Standard",
+    }));
+    const setDeckSleeve = vi.spyOn(deckStorage, "setDeckSleeve");
+    try {
+      render(
+        <DeckBuilder
+          format="Standard"
+          initialDeckName={name}
+          onFormatChange={vi.fn()}
+          searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+          onSearchFiltersChange={vi.fn()}
+          onResetSearch={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue(name));
+      const trigger = screen.getByRole("button", { name: "Sleeves" });
+      expect(trigger.querySelector("img")).toHaveAttribute("src", sleeveAsset(inherited.pattern, inherited.color));
+      expect(screen.queryByRole("dialog", { name: "Deck sleeve" })).toBeNull();
+
+      await user.click(trigger);
+      const dialog = screen.getByRole("dialog", { name: "Deck sleeve" });
+      const close = within(dialog).getByRole("button", { name: /close deck sleeve/i });
+      await waitFor(() => expect(close).toHaveFocus());
+      await user.tab({ shift: true });
+      expect(within(dialog).getByRole("radio", { name: "None" })).toHaveFocus();
+
+      await user.click(within(dialog).getByRole("radio", { name: "Slash" }));
+      await waitFor(() => expect(getDeckMeta(name)?.sleeve?.choice).toEqual({
+        pattern: "Slash", color: "#171e2a",
+      }));
+      expect(setDeckSleeve).toHaveBeenCalledExactlyOnceWith(expect.anything(), name, {
+        choice: { pattern: "Slash", color: "#171e2a" }, updatedAt: expect.any(Number),
+      });
+      expect(trigger.querySelector("img")).toHaveAttribute("src", sleeveAsset("Slash", "#171e2a"));
+
+      await user.click(within(dialog).getByRole("button", { name: "Custom color" }));
+      const hex = within(dialog).getByRole("textbox", { name: "Hex color" });
+      await user.clear(hex);
+      await user.type(hex, "abc");
+      await user.keyboard("{Escape}");
+      expect(setDeckSleeve).toHaveBeenCalledOnce();
+      expect(dialog).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+
+      await user.click(trigger);
+      await user.click(screen.getByRole("button", { name: /close deck sleeve/i }));
+      expect(screen.queryByRole("dialog", { name: "Deck sleeve" })).toBeNull();
+      expect(trigger).toHaveFocus();
+
+      await user.click(trigger);
+      const reopened = screen.getByRole("dialog", { name: "Deck sleeve" });
+      await waitFor(() => expect(within(reopened).getByRole("button", { name: /close deck sleeve/i })).toHaveFocus());
+      const backdrop = reopened.previousElementSibling!;
+      await user.click(backdrop);
+      expect(reopened).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    } finally {
+      setDeckSleeve.mockRestore();
+      usePreferencesStore.setState({ defaultSleeve: previousProfile });
+    }
   });
 
   it("increments only the second Forest printing from the stack view", async () => {

@@ -109,6 +109,16 @@ export function legalActionsFromWire(wire: LegalActionsWire): LegalActionsResult
  * seat or adopts reconnect state.
  *
  * Record incompatible changes: `node scripts/protocol-versions.mjs bump game --reason "description"`.
+ * Registry history: `protocol/changes/aa76d51e-f680-4177-b2d5-bda243c9e8bb.json`
+ * selects wire only. P2P action/interaction requests and their state_update,
+ * state_withheld, action_noop, action_rejected and action_failed completions
+ * carry requestId, echoed only to the submitting session. Later state frames
+ * carry completedRequestId for payload-free recovery; state_ack echoes the
+ * received completion id separately from its applied revision. Id-less
+ * publications cannot settle a stamped submission. Exact-match first contact
+ * rejects older peers. The existing unreleased wire record covers this
+ * contract; versions are registry-generated, not manually allocated below.
+ *
  * Historical introductions:
  *  141 — game_setup and state_update carry GameState whose effects carry
  *       Effect::FlipCoins { flips, .. } in place of FlipCoin, FlipCoins { count }
@@ -769,14 +779,14 @@ export type P2PMessage = P2PAuthorityWire & (
       events: GameEvent[];
       playerNames?: Record<number, string>;
     } & LegalActionsWire)
-  | { type: "action"; senderPlayerId: number; action: GameAction }
+  | { type: "action"; senderPlayerId: number; action: GameAction; requestId?: number }
   /** One click in the running Eye to Eye / Mouth to Mouth contest. No `senderPlayerId`
    *  and no timestamp: the host reads the seat from the authenticated connection and
    *  stamps the instant on its own clock, so a guest can claim neither. `contest` is
    *  the engine-authored identity of the contest the click was made in, so a frame
    *  delayed from an earlier contest is never counted in a later one. */
   | { type: "contest_click"; contest: number; seq: number }
-  | { type: "interaction"; senderPlayerId: number; submission: InteractionSubmission }
+  | { type: "interaction"; senderPlayerId: number; submission: InteractionSubmission; requestId?: number }
   | { type: "preview_mana_payment"; requestId: number; action: GameAction }
   /** Carries the request VERBATIM. No `senderPlayerId`: the host reads the
    *  seat from the authenticated connection, exactly as `preview_mana_payment`
@@ -785,6 +795,10 @@ export type P2PMessage = P2PAuthorityWire & (
   | { type: "preview_interaction"; request: InteractionPreviewRequest }
   | ({
       type: "state_update";
+      /** Echoed only to the session whose command this publication answers. */
+      requestId?: number;
+      /** An older command applied; its empty completion does not own this frame's events/logs. */
+      completedRequestId?: number;
       revision?: number;
       state: GameState;
       events: GameEvent[];
@@ -794,14 +808,15 @@ export type P2PMessage = P2PAuthorityWire & (
    * host ledger recording transmission cannot otherwise observe. Sent from
    * every arm that accepts a state-bearing frame, and from the stale-drop
    * branch of `state_update` — where it reports the newer revision the guest
-   * already holds, not the stale one it discarded. */
-  | { type: "state_ack"; revision: number }
+   * already holds, not the stale one it discarded. A completion id confirms
+   * receipt of that command's answer, independently of state progress. */
+  | { type: "state_ack"; revision: number; completedRequestId?: number }
   /** Host → guest: the host applied this revision for the recipient but could
    * not send it; it answers a pending action as applied. */
-  | { type: "state_withheld"; revision: number }
-  | { type: "action_rejected"; rejection: ActionRejection }
-  | { type: "action_failed"; message: string }
-  | { type: "action_noop" }
+  | { type: "state_withheld"; revision: number; requestId?: number; completedRequestId?: number }
+  | { type: "action_rejected"; rejection: ActionRejection; requestId?: number }
+  | { type: "action_failed"; message: string; requestId?: number }
+  | { type: "action_noop"; requestId?: number }
   | { type: "mana_payment_preview"; requestId: number; sourceIds: ObjectId[] }
   | { type: "mana_payment_preview_rejected"; requestId: number; rejection: ActionRejection }
   | { type: "mana_payment_preview_failed"; requestId: number; message: string }
@@ -987,9 +1002,32 @@ export function validateMessage(raw: unknown): P2PMessage {
   if (typeof raw !== "object" || raw === null || !("type" in raw)) {
     throw new Error("Invalid message: missing type field");
   }
-  const msg = raw as { type: string };
+  const msg = raw as { type: string; requestId?: unknown; completedRequestId?: unknown };
   if (!VALID_TYPES.has(msg.type)) {
     throw new Error(`Invalid message type: ${msg.type}`);
+  }
+  switch (msg.type) {
+    case "action":
+    case "interaction":
+    case "state_update":
+    case "state_withheld":
+    case "state_ack":
+    case "action_rejected":
+    case "action_failed":
+    case "action_noop":
+    case "preview_mana_payment":
+    case "mana_payment_preview":
+    case "mana_payment_preview_rejected":
+    case "mana_payment_preview_failed":
+      // Completion receipts must survive JSON round trips with value identity.
+      // Interaction previews have a separate, string-valued request ID contract.
+      for (const field of ["requestId", "completedRequestId"] as const) {
+        const id = msg[field];
+        if (id !== undefined && (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)) {
+          throw new Error(`Invalid message: ${field} must be a positive safe integer`);
+        }
+      }
+      break;
   }
   return raw as P2PMessage;
 }

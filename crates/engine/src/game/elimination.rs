@@ -21,6 +21,158 @@ use crate::types::zones::Zone;
 
 use super::players;
 
+fn open_fanout_seats(state: &GameState, leaving: &HashSet<PlayerId>) -> Option<Vec<PlayerId>> {
+    let (player, ability) = match &state.waiting_for {
+        WaitingFor::TargetSelection {
+            player,
+            pending_cast,
+            ..
+        } => (*player, &*pending_cast.ability),
+        WaitingFor::TriggerTargetSelection { player, .. } => {
+            (*player, &*state.pending_trigger.as_ref()?.ability)
+        }
+        _ => return None,
+    };
+    if leaving.contains(&player) || leaving.contains(&ability.controller) {
+        return None;
+    }
+    super::ability_utils::optional_fanout_announcement_seats(state, ability)
+}
+
+/// CR 800.4a: Reconcile the surviving announcer's prompt after the sweep.
+/// If no choice remains, use the ordinary cast or trigger finisher.
+fn reconcile_fanout_announcement_after_departure(
+    state: &mut GameState,
+    old_seats: &[PlayerId],
+    events: &mut Vec<GameEvent>,
+) -> Result<(), super::engine::EngineError> {
+    use super::ability_utils::rebuild_fanout_announcement;
+
+    let mut waiting = state.waiting_for.clone();
+    match &mut waiting {
+        WaitingFor::TargetSelection {
+            player,
+            pending_cast,
+            target_slots,
+            mode_labels,
+            selection,
+        } => {
+            let announcement = rebuild_fanout_announcement(
+                state,
+                &pending_cast.ability,
+                old_seats,
+                target_slots,
+                mode_labels,
+                selection,
+                &pending_cast.target_constraints,
+            )
+            .and_then(|()| {
+                super::casting_costs::validate_pending_activation_cost_prerequisites(
+                    state,
+                    pending_cast,
+                )
+            });
+            if let Err(super::engine::EngineError::ActionNotAllowed(_)) = announcement {
+                // CR 733.1: an announcement with no legal completion is reversed.
+                state.waiting_for = super::engine_casting::cancel_pending_cast(
+                    state,
+                    pending_cast.ability.controller,
+                    pending_cast,
+                    events,
+                )?;
+                return Ok(());
+            }
+            announcement?;
+            *player = target_slots
+                .get(selection.current_slot)
+                .and_then(|slot| slot.chooser)
+                .unwrap_or(pending_cast.ability.controller);
+            if selection.current_slot != target_slots.len() {
+                state.waiting_for = waiting;
+                return Ok(());
+            }
+
+            let pending_cast = pending_cast.clone();
+            let controller = pending_cast.ability.controller;
+            // CR 733.1 + CR 800.4a: a failed completion reverses the
+            // announcement. The departure has already taken effect.
+            let after_departure = state.clone();
+            let event_start = events.len();
+            let lifecycle = super::lifecycle::enter_action_frame();
+            state.waiting_for = waiting;
+            match super::engine_casting::handle_target_selection_choose_target(
+                state, controller, None, events,
+            ) {
+                Ok(next) => {
+                    state.waiting_for = next;
+                    lifecycle.commit_into_parent();
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "reversing an announcement after player departure");
+                    lifecycle.discard();
+                    *state = after_departure;
+                    events.truncate(event_start);
+                    state.waiting_for = super::engine_casting::cancel_pending_cast(
+                        state,
+                        controller,
+                        &pending_cast,
+                        events,
+                    )?;
+                }
+            }
+        }
+        WaitingFor::TriggerTargetSelection {
+            target_slots,
+            mode_labels,
+            selection,
+            target_constraints,
+            ..
+        } => {
+            let Some(trigger) = state.pending_trigger.as_ref() else {
+                return Ok(());
+            };
+            let controller = trigger.controller;
+            let ability = trigger.ability.clone();
+            let event = trigger.trigger_event.clone();
+            let events_for_trigger = state.pending_trigger_event_batch.clone();
+            let match_count = trigger.subject_match_count;
+            let context = super::triggers::push_trigger_event_context(
+                state,
+                event.as_ref(),
+                &events_for_trigger,
+                match_count,
+            );
+            let rebuilt = rebuild_fanout_announcement(
+                state,
+                &ability,
+                old_seats,
+                target_slots,
+                mode_labels,
+                selection,
+                target_constraints,
+            );
+            super::triggers::restore_trigger_event_context(state, context);
+            if let Err(super::engine::EngineError::ActionNotAllowed(_)) = rebuilt {
+                // CR 603.3d: a trigger with no legal announcement is removed.
+                super::engine::drop_mid_construction_pending_trigger(state);
+                state.waiting_for = WaitingFor::Priority { player: controller };
+                return Ok(());
+            }
+            rebuilt?;
+            if selection.current_slot == target_slots.len() {
+                state.waiting_for =
+                    super::engine_stack::handle_trigger_target_selection_choose_target(
+                        state, waiting, None, events,
+                    )?;
+            } else {
+                state.waiting_for = waiting;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// CR 800.4a: A spell that has been announced but not yet cast can be parked in
 /// several replacement-aware cost continuations. Once its controller leaves,
 /// none may resume into finalization after the announcement stack entry has
@@ -598,6 +750,11 @@ pub(crate) fn eliminate_players(
         }
     }
     let leaving_set: HashSet<PlayerId> = leaving.iter().map(|&(player, _)| player).collect();
+    let open_fanout = if leaving_set.is_empty() {
+        None
+    } else {
+        open_fanout_seats(state, &leaving_set)
+    };
     // CR 104.3: every leaving player loses the game. Emitted inside
     // `events[first_event..]`, which a concession's own trigger collection
     // scans (CR 603.2).
@@ -1209,18 +1366,22 @@ pub(crate) fn eliminate_players(
         }
         super::effects::finish_player_scope_reveal_if_complete(state, events);
 
-        // CR 800.4a + CR 800.4g: a copy announcement is reconciled with the
-        // players still in the game: its prefix is replayed on the current
-        // board, and the copy's controller chooses the replacement announcer
-        // (`reconcile_copy_announcement_after_departure`). Runs before the
-        // generic dead-actor repoint below, which would otherwise replace the
+        let cleared_spell_copy_prompt =
+            super::effects::copy_choice::reconcile_staged_spell_copy_batch_after_departure(
+                state,
+                &leaving_set,
+            );
+
+        // CR 800.4a + CR 115.7d + CR 800.4g: replay the copy's target
+        // choices on the current board and replace a departed announcer.
+        // Reconcile before the generic dead-actor repoint can replace the
         // walk with unrelated priority. CR 601.2e: when no legal announcement
         // remains, the copy's cast is illegal; CR 704.5e: the copy ceases to
         // exist (`abandon_copy_walk`).
         let announcement =
             super::effects::copy_choice::walk_of(&state.waiting_for).map(|(walk, _)| walk);
         let unannounceable =
-            match super::effects::copy_choice::reconcile_copy_announcement_after_departure(state) {
+            match super::effects::copy_choice::reconcile_copy_target_walk_after_departure(state) {
                 Ok(Some((walk, picks))) => {
                     super::engine::advance_copy_walk(state, &walk, picks, events)
                         .is_err()
@@ -1281,6 +1442,28 @@ pub(crate) fn eliminate_players(
                 staged_event_start,
                 None,
             );
+        }
+
+        // CR 800.4a: A live trigger announcement can carry a priority
+        // recipient other than the announcer. If that recipient leaves, pass
+        // their priority to the next survivor in turn order before fanout
+        // reconciliation can finish the announcement and consume the recipient.
+        if let Some(recipient) = state.pending_trigger_construction_priority_recipient {
+            if !players::is_alive(state, recipient) {
+                state.pending_trigger_construction_priority_recipient =
+                    Some(players::next_player_in_turn_order(state, recipient));
+            }
+        }
+
+        if let Some(seats) = open_fanout {
+            if let Err(error) = reconcile_fanout_announcement_after_departure(state, &seats, events)
+            {
+                tracing::error!(%error, "fanout announcement was not reconciled after departure");
+                debug_assert!(
+                    false,
+                    "fanout announcement elimination resume failed: {error}"
+                );
+            }
         }
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
@@ -1426,20 +1609,6 @@ pub(crate) fn eliminate_players(
             }
         }
 
-        // CR 800.4a: A live trigger-construction batch can carry a priority
-        // recipient who is not the prompt's controller, so neither cursor-
-        // clearing site above fires when that recipient alone leaves. Priority
-        // passes to the next player in turn order who is still in the game, so
-        // the carried recipient is re-pointed rather than stranded — the same
-        // authority and remedy the `waiting_for` re-point directly above uses
-        // for a dead acting player.
-        if let Some(recipient) = state.pending_trigger_construction_priority_recipient {
-            if !players::is_alive(state, recipient) {
-                state.pending_trigger_construction_priority_recipient =
-                    Some(players::next_player_in_turn_order(state, recipient));
-            }
-        }
-
         // CR 800.4a + CR 608.2c: a payer who leaves cannot finish the staged
         // payment, but a surviving ability controller still owns the printed
         // continuation. The transaction descriptor was retired before the
@@ -1490,7 +1659,7 @@ pub(crate) fn eliminate_players(
                 .is_none();
         if state.pending_replacement.is_none()
             && matches!(state.waiting_for, WaitingFor::Priority { .. })
-            && (settled_interrupted_resolution || unpaused_zone_tail)
+            && (settled_interrupted_resolution || unpaused_zone_tail || cleared_spell_copy_prompt)
         {
             resume = DepartureResume::ResolutionTail;
         }

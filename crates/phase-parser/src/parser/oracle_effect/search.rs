@@ -550,6 +550,10 @@ fn parse_filter_region_terminator(input: &str) -> Option<&str> {
         ", then ",
         ", shuffle ",
         ", exile ",
+        // CR 701.23a: "search ... for <filter> and put <referent> <dest>" stays
+        // unsplit as one search compound so " and put " terminates the filter
+        // region cleanly.
+        " and put ",
         " and exile ",
         " and reveal ",
         " with different names",
@@ -2865,22 +2869,32 @@ pub(super) fn is_zone_pair_search_split_clause(lower: &str) -> bool {
 }
 
 pub(super) fn parse_search_destination(lower: &str) -> Zone {
+    parse_stated_search_destination(lower).unwrap_or(Zone::Hand)
+}
+
+/// CR 701.23a: Searching finds a card; it never moves it. CR 701.23e + CR 701.20b:
+/// a reveal instruction in the same effect shows the found card without moving it.
+/// A destination exists only when the text states one ("put it into your hand",
+/// "exile it", …). `None` means no delivery destination was recognized, so the
+/// found card stays where it is (Grim Reminder: "Search your library for a nonland
+/// card and reveal it. … Then shuffle.").
+pub(super) fn parse_stated_search_destination(lower: &str) -> Option<Zone> {
     if scan_contains_phrase(lower, "onto the battlefield") {
-        Zone::Battlefield
+        Some(Zone::Battlefield)
     } else if scan_contains_phrase(lower, "exile it")
         || scan_contains_phrase(lower, "exile them")
         || scan_contains_phrase(lower, "exile that card")
         || scan_contains_phrase(lower, "exile the card")
     {
-        Zone::Exile
+        Some(Zone::Exile)
     } else if contains_possessive(lower, "into", "hand") {
-        Zone::Hand
+        Some(Zone::Hand)
     } else if contains_possessive(lower, "on top of", "library") {
-        Zone::Library
+        Some(Zone::Library)
     } else if contains_possessive(lower, "into", "graveyard") {
-        Zone::Graveyard
+        Some(Zone::Graveyard)
     } else {
-        Zone::Hand
+        None
     }
 }
 

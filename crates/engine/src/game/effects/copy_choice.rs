@@ -59,8 +59,13 @@ pub(crate) enum CopyWalkStep {
     Complete(Vec<RetargetPick>),
 }
 
-fn copy_stack_index(state: &GameState, copy_id: ObjectId) -> Option<usize> {
-    state.stack.iter().position(|entry| entry.id == copy_id)
+/// Only the latest staged entry can own the active retarget walk.
+pub(crate) fn staged_copy(
+    state: &GameState,
+    copy_id: ObjectId,
+) -> Option<&crate::types::game_state::StackEntry> {
+    let copy = state.active_repeat_for()?.staged_copies.as_ref()?.last()?;
+    (copy.entry.id == copy_id).then_some(&copy.entry)
 }
 
 /// The copy's spell ability. `Err` when the copy is no longer on the stack;
@@ -120,7 +125,9 @@ pub(crate) fn copy_retarget_search(
     state: &GameState,
     copy_id: ObjectId,
 ) -> Option<RetargetSearch<'_>> {
-    RetargetSearch::for_stack_entry(state, copy_stack_index(state, copy_id)?)
+    let entry = staged_copy(state, copy_id)
+        .or_else(|| state.stack.iter().find(|entry| entry.id == copy_id))?;
+    RetargetSearch::for_entry(state, entry)
 }
 
 /// Build the prompt (or completion) for `walk` with decided prefix `picks`.
@@ -176,7 +183,7 @@ pub(crate) fn walk_step(
                 // An announcer is elected before any target is announced. The
                 // one later election is CR 800.4g's replacement for an
                 // announcer who left the game
-                // (`reconcile_copy_announcement_after_departure`), which keeps
+                // (`reconcile_copy_target_walk_after_departure`), which keeps
                 // the decided prefix.
                 // CR 601.2c + CR 707.12: the election is published only for a
                 // feasible announcement; a copy with no legal announcement
@@ -354,10 +361,11 @@ fn replay_decided_picks(
     accepted
 }
 
-/// CR 800.4a + CR 800.4g + CR 601.2c + CR 115.1: reconcile a copy
-/// announcement with the players still in the game. `None` when the prompt
-/// is not a copy announcement or the copy's controller has left; otherwise
-/// the walk and the decided prefix to re-derive the prompt from:
+/// Reconcile a surviving live or staged copy's target walk after departure.
+/// CR 800.4a + CR 115.7d + CR 115.7e: replay retarget picks against the
+/// remaining game and re-ask from the first pick with no legal completion.
+///
+/// CR 800.4a + CR 800.4g + CR 601.2c + CR 115.1: for copy announcements:
 /// - CR 800.4a: the departed player's objects left the game, so the decided
 ///   prefix is replayed on the current board (`replay_decided_picks`) and is
 ///   re-asked from the first pick it refuses.
@@ -368,14 +376,21 @@ fn replay_decided_picks(
 ///   re-derived walk asks the copy's controller through the
 ///   announcing-opponent election, rebuilt against the remaining opponents.
 ///   A group whose slots are all decided is not re-asked.
-pub(crate) fn reconcile_copy_announcement_after_departure(
+pub(crate) fn reconcile_copy_target_walk_after_departure(
     state: &mut GameState,
 ) -> Result<Option<(CopyWalk, Vec<RetargetPick>)>, EngineError> {
     let Some((walk, picks)) = walk_of(&state.waiting_for) else {
         return Ok(None);
     };
-    if walk.mode != CopyChoiceMode::Announce || !is_alive(state, walk.player) {
+    if !is_alive(state, walk.player) {
         return Ok(None);
+    }
+    if walk.mode == CopyChoiceMode::Retarget {
+        if copy_retarget_search(state, walk.copy_id).is_none() {
+            return Ok(None);
+        }
+        let picks = replay_decided_picks(state, &walk, &picks);
+        return Ok(Some((walk, picks)));
     }
     let Some(ability) = copy_ability(state, walk.copy_id)? else {
         return Ok(None);
@@ -426,6 +441,70 @@ pub(crate) fn reconcile_copy_announcement_after_departure(
         }
     }
     Ok(Some((walk, picks)))
+}
+
+/// CR 800.4d + CR 707.10: unpublished spell copies owned by a player who
+/// left are never created. Return whether the batch prompt was cleared so the
+/// normal resolution drain can resume the remaining instructions.
+pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
+    state: &mut GameState,
+    leaving: &std::collections::HashSet<PlayerId>,
+) -> bool {
+    let chooser = match state.waiting_for {
+        WaitingFor::CopyRetarget {
+            player, copy_id, ..
+        } if staged_copy(state, copy_id).is_some() => Some(player),
+        WaitingFor::MemberOrderChoice {
+            player,
+            purpose: crate::types::game_state::MemberOrderPurpose::SpellCopies,
+            ..
+        } => Some(player),
+        _ => None,
+    };
+    let Some(frame) = state.active_repeat_for_mut() else {
+        return false;
+    };
+    let Some(copies) = frame.staged_copies.as_mut() else {
+        return false;
+    };
+    copies.retain(|copy| !leaving.contains(&copy.entry.controller));
+    let Some(player) = chooser else {
+        return false;
+    };
+    let chooser_left = leaving.contains(&player);
+    // CR 800.4a + CR 608.2c: if the departing copier had stolen the
+    // resolving spell, its restored controller orders and creates the
+    // remaining copies.
+    let restored_controller = if chooser_left {
+        super::rebind_parked_ability_to_live_controller(state, |state| {
+            Some(state.active_repeat_for_mut()?.ability.as_mut())
+        })
+    } else {
+        None
+    };
+    // CR 800.4a + CR 614.1 + CR 707.10: departures can change which
+    // replacement effects apply to a surviving copier's unpublished copies.
+    if !chooser_left || restored_controller.is_some() {
+        super::refresh_spell_copy_counts(state, restored_controller.is_some());
+    }
+    if !chooser_left {
+        let prompt_survives = match state.waiting_for {
+            WaitingFor::CopyRetarget { copy_id, .. } => staged_copy(state, copy_id).is_some(),
+            WaitingFor::MemberOrderChoice { .. } => super::reopen_spell_copy_order_choice(state),
+            _ => unreachable!("the active spell-copy prompt was matched above"),
+        };
+        if prompt_survives {
+            return false;
+        }
+    }
+    let next = if chooser_left {
+        crate::game::players::next_player(state, player)
+    } else {
+        player
+    };
+    state.waiting_for = WaitingFor::Priority { player: next };
+    state.priority_player = next;
+    true
 }
 
 /// CR 707.10c / CR 601.2c: THE gate and advance for `ChooseTarget` — the
@@ -621,9 +700,9 @@ pub(crate) fn walk_of(waiting_for: &WaitingFor) -> Option<(CopyWalk, Vec<Retarge
     ))
 }
 
-/// CR 707.10c: open the "may choose new targets" walk for a copy already on
-/// the stack. Returns whether a prompt was armed: `false` when the copy has no
-/// addressed position (B5: the chain census, not the root's `targets`, decides).
+/// CR 707.10c: open the "may choose new targets" walk for a live or staged
+/// copy. Returns whether a prompt was armed, using the chain's addressed
+/// positions to determine whether the copy has targets.
 pub(crate) fn open_copy_retarget_walk(
     state: &mut GameState,
     player: PlayerId,
@@ -707,9 +786,11 @@ pub(crate) fn restore_copy_target_walk(state: &mut GameState) -> Result<(), Pers
         paradigm_remaining_offers: paradigm_remaining_offers.clone(),
         mode,
     };
-    if copy_ability(state, walk.copy_id).is_err() {
+    if copy_ability(state, walk.copy_id).is_err()
+        && !(mode == CopyChoiceMode::Retarget && staged_copy(state, walk.copy_id).is_some())
+    {
         return Err(malformed(format!(
-            "copy target walk names {:?}, which is not a copy on the stack",
+            "copy target walk names {:?}, which is neither a live nor an active staged copy",
             walk.copy_id
         )));
     }

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import initDraft, { start_quick_cube_draft } from "@wasm/draft";
+import initDraft, { apply_draft_action, export_draft_session, start_quick_cube_draft } from "@wasm/draft";
 import initEngine, { export_game_state_json, initialize_game, load_card_database } from "@wasm/engine";
 
 import fixture from "../../test/fixtures/draftMatchProof.json";
@@ -147,6 +147,24 @@ describe("Set draft to real bot match", () => {
         ...Array<string>(40 - view.pool.length).fill("Forest"),
       ];
       expect(humanDeck).toHaveLength(40);
+
+      const deckbuildingSession = export_draft_session();
+      const artRow = {
+        section: "main_deck", name: view.pool[0].name, count: 1,
+        printing: { set_code: view.pool[0].set_code, collector_number: view.pool[0].collector_number },
+      };
+      apply_draft_action(JSON.stringify({
+        type: "SubmitDeck",
+        data: {
+          seat: 0, main_deck: humanDeck, commanders: [],
+          printings: [{ ...artRow, printing: { ...artRow.printing, finish: "etched" } }],
+        },
+      }));
+      const submitted = JSON.parse(export_draft_session()).submitted_decks["0"];
+      expect(submitted.main_deck).toEqual(humanDeck);
+      expect(submitted.printings).toEqual([artRow]);
+      // Restore the draft before the host path submits the same deck.
+      await adapter.importSession(deckbuildingSession, 0);
 
       const host = new P2PDraftHost(
         { id: "host" } as never, () => () => {}, source, "Premier", 2, "Host", "Swiss", "Competitive",

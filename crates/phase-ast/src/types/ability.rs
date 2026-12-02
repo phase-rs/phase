@@ -10575,7 +10575,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -11445,7 +11445,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -12068,6 +12068,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         | Effect::DamageEachPlayer {
             amount: _,
             player_filter: _,
+            damage_source: None,
         }
         | Effect::GainEnergy { amount: _ }
         | Effect::GivePlayerCounter {
@@ -12165,6 +12166,10 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         // A damage source other than the instruction's own source is a second
         // object slot.
         Effect::DealDamage {
+            damage_source: Some(_),
+            ..
+        }
+        | Effect::DamageEachPlayer {
             damage_source: Some(_),
             ..
         }
@@ -13907,7 +13912,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::PlayerCounter { .. }
         | QuantityRef::NameStickerLetterCount { .. }
         | QuantityRef::SelfManaValue
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
@@ -15098,11 +15103,19 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restrict: Option<SubtypeSet>,
     },
-    /// CR 406.6 + CR 607.1: Count of cards currently in exile that are linked to the source
-    /// via its exile-linked ability. Used by "as long as there are N or more cards exiled
-    /// with ~" conditional statics (Veteran Survivor, etc.) — composes with
+    /// CR 406.6 + CR 607.1 + CR 205.2a: Count of cards currently in exile that are linked
+    /// to the source via its exile-linked ability. Used by "as long as there are N or more
+    /// cards exiled with ~" conditional statics (Veteran Survivor, etc.) — composes with
     /// `StaticCondition::QuantityComparison` rather than requiring a dedicated variant.
-    CardsExiledBySource,
+    /// `card_types` narrows the count to matching card types ("four or more creature cards
+    /// exiled with ~" — Negative Zone Portal); empty counts every linked card, mirroring
+    /// `ZoneCardCount`'s `card_types` axis (OR semantics). The field is serde-defaulted and
+    /// skipped when empty, so pre-parameterization payloads (`{"type":"CardsExiledBySource"}`)
+    /// still load and re-serialize byte-identically.
+    CardsExiledBySource {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        card_types: Vec<TypeFilter>,
+    },
     /// Turtle Team-Up: the number of Bosses currently deployed (face-up Boss
     /// cards in the command zone). Chrome Dome's "+1/+0 for each boss in play"
     /// reads this live so the bonus tracks stage transitions without
@@ -15884,7 +15897,7 @@ impl QuantityRef {
             | QuantityRef::DistinctCardTypes { .. }
             | QuantityRef::SharedCardTypes { .. }
             | QuantityRef::DistinctSubtypes { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::ZoneCardCount { .. }
@@ -16043,7 +16056,7 @@ impl QuantityRef {
             | QuantityRef::SelfManaValue
             | QuantityRef::TargetZoneCardCount { .. }
             | QuantityRef::Devotion { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::BasicLandTypeCount { .. }
@@ -16160,7 +16173,7 @@ impl QuantityRef {
             | QuantityRef::DistinctCardTypes { .. }
             | QuantityRef::SharedCardTypes { .. }
             | QuantityRef::DistinctSubtypes { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::ZoneCardCount { .. }
@@ -17086,7 +17099,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::CardsCycled { .. }
         | QuantityRef::SpellsCastThisGame { .. } | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::TargetZoneCardCount { .. } | QuantityRef::Devotion { .. }
-        | QuantityRef::BasicLandTypeCount { .. } | QuantityRef::CardsExiledBySource | QuantityRef::DeployedBossCount
+        | QuantityRef::BasicLandTypeCount { .. } | QuantityRef::CardsExiledBySource { .. } | QuantityRef::DeployedBossCount
         // Numbers, counters on players, and resolution/turn records.
         | QuantityRef::LifeAboveStarting | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount | QuantityRef::TriggeringScryBottomCount
@@ -22878,6 +22891,17 @@ pub enum DamageSource {
     /// CR 120.3 + CR 603.7c: The triggering event's source object is the
     /// damage source.
     TriggeringSource,
+    /// CR 120.1 + CR 120.2b + CR 608.2k: The triggering event's object
+    /// recipient is the damage source — e.g., Pain for All's "Whenever
+    /// enchanted creature is dealt damage, it deals that much damage to each
+    /// opponent."
+    EventTarget,
+    /// CR 120.1 + CR 608.2h: An earlier instruction's object refers to the
+    /// same incarnation at resolution. The parsed clause receives its pin
+    /// when the instruction's reflexive trigger is created.
+    Referent {
+        object: Option<ObjectIncarnationRef>,
+    },
     /// CR 120.1 + CR 601.2c: Every leading object target is an independent
     /// damage source; each deals damage to the shared recipient (the final
     /// object target). The amount (`QuantityExpr::Power { scope: Target }`) is
@@ -22904,6 +22928,24 @@ pub enum DamageSource {
     /// preserved (`stash_remaining_each_source_damage`, no flattening to a single
     /// source id).
     EachTarget,
+}
+
+/// Reject `DamageSource::EachTarget` during deserialization of single-source
+/// batch damage effects (`Effect::DamageAll`, `Effect::DamageEachPlayer`).
+/// Multi-source per-target power damage is only valid on `Effect::DealDamage`.
+fn deserialize_single_damage_source<'de, D>(
+    deserializer: D,
+) -> Result<Option<DamageSource>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let source = Option::<DamageSource>::deserialize(deserializer)?;
+    if matches!(source, Some(DamageSource::EachTarget)) {
+        return Err(de::Error::custom(
+            "DamageSource::EachTarget is only valid on Effect::DealDamage",
+        ));
+    }
+    Ok(source)
 }
 
 /// CR 120.1: Who each independently-sourced damage instance in an
@@ -24879,7 +24921,11 @@ pub enum Effect {
         /// chosen creature, not the spell, is the source for the purpose of
         /// protection (CR 702.16), wither/infect (CR 120.3b/d), and damage-source
         /// replacements (CR 614). `None` keeps the ability's source attribution.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_single_damage_source"
+        )]
         damage_source: Option<DamageSource>,
     },
     /// CR 120.3: Deal damage to each player matching a filter, with per-player quantity.
@@ -24888,6 +24934,17 @@ pub enum Effect {
     DamageEachPlayer {
         amount: QuantityExpr,
         player_filter: PlayerFilter,
+        /// CR 120.1 + CR 120.2b + CR 608.2k: Damage source override. Mirrors
+        /// `DealDamage::damage_source` and `DamageAll::damage_source` for non-self
+        /// each-player damage (Ingris Stingerquill, Champion of the Path, Sorcerer
+        /// Class, Kediss, Hawkeye's Bow, Origin of Thor, Pain for All). `None`
+        /// attributes damage to the ability's source (`ability.source_id`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_single_damage_source"
+        )]
+        damage_source: Option<DamageSource>,
     },
     DestroyAll {
         #[serde(default = "default_target_filter_none")]
@@ -29680,6 +29737,11 @@ pub fn one_sided_fight_source_supplies_quantity_creature(effect: &Effect) -> boo
             damage_source: Some(DamageSource::Target),
             amount,
             ..
+        }
+        | Effect::DamageEachPlayer {
+            damage_source: Some(DamageSource::Target),
+            amount,
+            ..
         } => amount,
         _ => return false,
     };
@@ -30548,7 +30610,7 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -51216,6 +51278,44 @@ mod tests {
     }
 
     #[test]
+    fn cards_exiled_by_source_card_types_serde_defaults_to_empty() {
+        // Pre-parameterization payloads (saved games, stale card-data) carry
+        // no card_types key; they must load as the unfiltered count,
+        // preserving observed behavior on every printed card.
+        let old: QuantityRef = serde_json::from_value(serde_json::json!({
+            "type": "CardsExiledBySource",
+        }))
+        .expect("old payload loads");
+        assert_eq!(
+            old,
+            QuantityRef::CardsExiledBySource {
+                card_types: Vec::new()
+            }
+        );
+        // Empty is the default: skipped on serialize, so existing entries
+        // re-serialize byte-identically.
+        let value = serde_json::to_value(&old).expect("serialize");
+        assert!(
+            value.get("card_types").is_none(),
+            "default card_types must be skipped, got {value}"
+        );
+        // A filtered count round-trips.
+        let filtered = QuantityRef::CardsExiledBySource {
+            card_types: vec![TypeFilter::Creature],
+        };
+        let value = serde_json::to_value(&filtered).expect("serialize");
+        assert_eq!(
+            value
+                .get("card_types")
+                .and_then(|t| t.as_array())
+                .map(|t| t.len()),
+            Some(1)
+        );
+        let back: QuantityRef = serde_json::from_value(value).expect("round-trip");
+        assert_eq!(back, filtered);
+    }
+
+    #[test]
     fn per_counter_cost_delegates_categories_to_base() {
         let base = AbilityCost::Mana {
             cost: ManaCost::generic(1),
@@ -57075,6 +57175,85 @@ mod trigger_condition_traversal_tests {
             seen,
             vec![TriggerCondition::LostLife, TriggerCondition::Descended],
             "the walk stops at the breaking leaf and never visits the later sibling"
+        );
+    }
+}
+
+#[cfg(test)]
+mod single_damage_source_serde_tests {
+    use super::*;
+
+    /// CR 120.1: `DamageSource::EachTarget` is only valid on `Effect::DealDamage`.
+    /// Deserializing `Effect::DamageEachPlayer` or `Effect::DamageAll` with
+    /// `"damage_source": "EachTarget"` must return a serde `Err` without panicking,
+    /// while omitting `damage_source` preserves `None` (self-sourced damage) and
+    /// `EventTarget` round-trips cleanly.
+    #[test]
+    fn damage_each_player_and_damage_all_reject_each_target_and_default_absent() {
+        let each_player_bad = r#"{
+            "type": "DamageEachPlayer",
+            "amount": { "type": "Fixed", "value": 2 },
+            "player_filter": { "type": "Opponent" },
+            "damage_source": "EachTarget"
+        }"#;
+        let err = serde_json::from_str::<Effect>(each_player_bad)
+            .expect_err("DamageEachPlayer must reject DamageSource::EachTarget");
+        assert!(
+            err.to_string().contains("DamageSource::EachTarget"),
+            "error should explain why EachTarget is rejected: {err}"
+        );
+
+        let damage_all_bad = r#"{
+            "type": "DamageAll",
+            "amount": { "type": "Fixed", "value": 2 },
+            "damage_source": "EachTarget"
+        }"#;
+        let err = serde_json::from_str::<Effect>(damage_all_bad)
+            .expect_err("DamageAll must reject DamageSource::EachTarget");
+        assert!(
+            err.to_string().contains("DamageSource::EachTarget"),
+            "error should explain why EachTarget is rejected: {err}"
+        );
+
+        let each_player_default = r#"{
+            "type": "DamageEachPlayer",
+            "amount": { "type": "Fixed", "value": 1 },
+            "player_filter": { "type": "Opponent" }
+        }"#;
+        assert_eq!(
+            serde_json::from_str::<Effect>(each_player_default)
+                .expect("omitted damage_source on DamageEachPlayer defaults to None"),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        );
+
+        let damage_all_default = r#"{
+            "type": "DamageAll",
+            "amount": { "type": "Fixed", "value": 1 }
+        }"#;
+        assert_eq!(
+            serde_json::from_str::<Effect>(damage_all_default)
+                .expect("omitted damage_source on DamageAll defaults to None"),
+            Effect::DamageAll {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::None,
+                player_filter: None,
+                damage_source: None,
+            }
+        );
+
+        let event_target = Effect::DamageEachPlayer {
+            amount: QuantityExpr::Fixed { value: 3 },
+            player_filter: PlayerFilter::Opponent,
+            damage_source: Some(DamageSource::EventTarget),
+        };
+        let encoded = serde_json::to_string(&event_target).expect("EventTarget serializes");
+        assert_eq!(
+            serde_json::from_str::<Effect>(&encoded).expect("EventTarget deserializes"),
+            event_target
         );
     }
 }
