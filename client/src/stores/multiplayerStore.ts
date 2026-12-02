@@ -1966,25 +1966,23 @@ function pendingHostedSlotValues(pendingFrom: string | readonly string[] | undef
 function recordHostedAiSleeve(
   room: HostSession, seat: number, deck: DeckChoice, hashes: readonly string[], prior?: HostedSlot,
 ): void {
-  const identityKey = hostedAiSleeveKey(deck);
-  if (identityKey !== undefined && hashes.length) {
-    const previous = room.aiSleeves?.[seat];
-    const pendingFrom = [...pendingHostedSlotValues(previous?.pendingFrom)];
-    const published = prior && hostedSlotValue(prior);
-    if (!pendingFrom.length && published !== undefined && published !== identityKey) {
-      pendingFrom.push(published);
-    }
-    if (previous && previous.identityKey !== identityKey && previous.identityKey !== published) {
-      pendingFrom.push(previous.identityKey);
-    }
-    (room.aiSleeves ??= {})[seat] = {
-      identityKey,
-      hashes,
-      ...(pendingFrom.length && { pendingFrom }),
-    };
-  } else {
-    delete room.aiSleeves?.[seat];
+  const sleeveKey = hostedAiSleeveKey(deck);
+  const identityKey = sleeveKey ?? "Ai";
+  const previous = room.aiSleeves?.[seat];
+  const pendingFrom = [...pendingHostedSlotValues(previous?.pendingFrom)];
+  const published = prior && hostedSlotValue(prior);
+  if (!pendingFrom.length && published !== undefined && published !== identityKey) {
+    pendingFrom.push(published);
   }
+  if (previous && previous.identityKey !== identityKey && previous.identityKey !== published) {
+    pendingFrom.push(previous.identityKey);
+  }
+  // A hashless submission can still publish before the next deck selection.
+  (room.aiSleeves ??= {})[seat] = {
+    identityKey,
+    hashes: sleeveKey === undefined ? [] : hashes,
+    ...(pendingFrom.length && { pendingFrom }),
+  };
 }
 
 function captureHostSession(settings: HostingSettings, aiSeats: AiSeatConfig[]): HostSession {
@@ -2018,13 +2016,13 @@ function reconcileHostedAiSleeves(
   if (!room || !slots.length) return false;
   const oldSize = room.sleeveLayoutSize;
   room.sleeveLayoutSize = slots.length;
-  if (!room.aiSleeves) return false;
-
-  let previous = room.aiSleeves;
   const shrink = Math.max(0, (oldSize ?? slots.length) - slots.length);
   // A shrink confirms a removal. Its submitted index distinguishes adjacent
   // identical AI decks, whose public slots alone cannot identify the survivor.
   const removals = room.sleeveRemovals?.splice(0, shrink) ?? [];
+  if (!room.aiSleeves) return removals.length > 0;
+
+  let previous = room.aiSleeves;
   for (const removed of removals) {
     const shifted: HostedAiSleeveBindings = {};
     for (const [seat, binding] of Object.entries(previous)) {
@@ -2051,7 +2049,7 @@ function reconcileHostedAiSleeves(
         const seat = after[index].playerId;
         occupied.add(seat);
         const binding = previous[slot.playerId];
-        if (binding?.identityKey !== key) return;
+        if (binding?.identityKey !== key || !binding.hashes.length) return;
         next[seat] = binding;
         assigned.add(slot.playerId);
       });
@@ -2068,8 +2066,10 @@ function reconcileHostedAiSleeves(
       // Keep the last observed value for subsequent snapshots of the same deck.
       next[seat] = earlier === 0 ? binding : { ...binding, pendingFrom: pending.slice(earlier) };
     } else if (binding.identityKey === value) {
-      next[seat] = binding.pendingFrom === undefined
-        ? binding : { identityKey: binding.identityKey, hashes: binding.hashes };
+      if (binding.hashes.length) {
+        next[seat] = binding.pendingFrom === undefined
+          ? binding : { identityKey: binding.identityKey, hashes: binding.hashes };
+      }
     } else {
       continue;
     }
@@ -2078,7 +2078,7 @@ function reconcileHostedAiSleeves(
   }
   if (shrink > removals.length) {
     for (const [seat, binding] of Object.entries(previous)) {
-      if (!binding || binding.pendingFrom !== undefined || assigned.has(Number(seat))) continue;
+      if (!binding?.hashes.length || binding.pendingFrom !== undefined || assigned.has(Number(seat))) continue;
       const match = published.find((slot) =>
         !occupied.has(slot.playerId) && hostedSlotSleeveKey(slot) === binding.identityKey);
       if (match) {
@@ -2103,14 +2103,14 @@ function bindHostedGameSleeves(
     reconcileHostedAiSleeves(room, slots);
     for (const slot of slots) {
       const binding = room.aiSleeves?.[slot.playerId];
-      if (binding && binding.identityKey === hostedSlotSleeveKey(slot)) {
+      if (binding?.hashes.length && binding.identityKey === hostedSlotSleeveKey(slot)) {
         bindings[slot.playerId] = binding.hashes;
       }
     }
-  } else {
-    // A started-game reconnect skips the lobby snapshot.
+  } else if (!room.sleeveRemovals?.length) {
+    // A started-game reconnect skips the snapshot that would confirm seat indices.
     for (const [seat, binding] of Object.entries(room.aiSleeves ?? {})) {
-      if (binding && binding.pendingFrom === undefined) bindings[Number(seat)] = binding.hashes;
+      if (binding?.hashes.length && binding.pendingFrom === undefined) bindings[Number(seat)] = binding.hashes;
     }
   }
   activateGameSleeve(gameId, bindings);
@@ -3815,7 +3815,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         if (room) {
           const projectedSize = (room.sleeveLayoutSize ?? playerSlots.length)
             - (room.sleeveRemovals?.length ?? 0);
-          if (room.aiSleeves && removal !== undefined && removal > 0 && removal < projectedSize) {
+          if (removal !== undefined && removal > 0 && removal < projectedSize) {
             (room.sleeveRemovals ??= []).push(removal);
           }
           // Deck selections supply hashes or an empty list. Difficulty edits omit them.
