@@ -4945,6 +4945,7 @@ fn player_filter_reads_zone(filter: &PlayerFilter, zone: Zone) -> bool {
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -5562,6 +5563,7 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster => false,
     }
 }
@@ -8253,9 +8255,9 @@ impl ModificationAdmission {
 /// Whether the continuous-effect gather drops this modification before
 /// producing an effect for it. The single skip predicate shared by the static
 /// loop (top-level modifications), `expand_granted_static_effects` (a granted
-/// definition's inner modifications) and the admission scan in
-/// `ModificationAdmission::reaches_admitted`, which tests it before the
-/// admission predicate.
+/// definition's inner modifications), the admission scan in
+/// `ModificationAdmission::reaches_admitted`, and the write scan in
+/// `granted_inner_writes_at_or_before`.
 fn continuous_gather_skips(modification: &ContinuousModification) -> bool {
     is_combat_assignment_rule_modification(modification)
         || matches!(
@@ -8860,14 +8862,12 @@ fn active_continuous_effects_from_static_definitions(
         // to the shared `functioning_abilities::static_functions_in_zone`
         // authority — the same predicate
         // `active_combat_assignment_rule_effects_from_static_definitions`
-        // (below) already uses — so a definition with empty `active_zones`
-        // correctly defaults to battlefield-only even when this source was
+        // uses through `object_functioning_statics` — so a definition with
+        // empty `active_zones` defaults to battlefield-only when this source was
         // only visited because a DIFFERENT definition on it opts into a
         // non-battlefield zone, UNLESS the definition is itself a CDA, which
         // `static_functions_in_zone` admits unconditionally per CR 604.3
-        // (checked there, not duplicated here, so all six call sites that
-        // delegate to it — not just this one — get the CDA exception; see
-        // that function's doc comment for the full three-way split). A source
+        // (see that function's doc comment for the full three-way split). A source
         // that has since vanished from `state.objects` (`source_obj: None`)
         // is treated as functioning nowhere, same as the door check above.
         // `PreFilteredBaseStatic` already had this screening applied by its
@@ -9350,6 +9350,7 @@ impl LateGrantPassSteps {
 /// CR 613.1 + CR 613.6: the kinds a granted static's inner parts at or before
 /// `start` can write, recursing through nested `GrantStaticAbility` up to
 /// `depth` (`ALL` past it, as `modification_characteristic_writes_at` does).
+/// CR 613.11: post-layer rules contribute no writes in this window.
 fn granted_inner_writes_at_or_before(
     def: &StaticDefinition,
     start: Layer,
@@ -9360,6 +9361,7 @@ fn granted_inner_writes_at_or_before(
     };
     def.modifications
         .iter()
+        .filter(|m| !continuous_gather_skips(m))
         .fold(CharacteristicKinds::EMPTY, |acc, m| {
             let own = if m.layer() <= start {
                 modification_characteristic_writes(m)
@@ -10630,79 +10632,41 @@ fn apply_cant_have_keyword_denials(
     }
 }
 
+/// CR 613.1f + CR 613.11: Layer 6 can grant a static to an object that had no
+/// continuous statics when the layer pass built its source index. Read live
+/// definitions after layer evaluation to include those sources.
 fn collect_active_combat_assignment_rule_effects(
     state: &GameState,
 ) -> Vec<ActiveCombatAssignmentRuleEffect> {
-    let mut effects = Vec::new();
-
-    for_each_static_effect_source(state, |state, obj| {
-        effects.extend(active_combat_assignment_rule_effects_from_static_source(
-            state, obj,
-        ));
-    });
+    let mut effects = state
+        .objects
+        .values()
+        .flat_map(active_combat_assignment_rule_effects_from_static_definitions)
+        .collect();
 
     collect_transient_combat_assignment_rule_effects(state, &mut effects);
     effects
 }
 
-fn active_combat_assignment_rule_effects_from_static_source(
-    state: &GameState,
-    source: &crate::game::game_object::GameObject,
-) -> Vec<ActiveCombatAssignmentRuleEffect> {
-    active_combat_assignment_rule_effects_from_static_definitions(
-        state,
-        source.id,
-        source.controller,
-        source.timestamp,
-        source.static_definitions.as_slice(),
-    )
-}
-
 fn active_combat_assignment_rule_effects_from_static_definitions(
-    state: &GameState,
-    source_id: ObjectId,
-    controller: PlayerId,
-    timestamp: u64,
-    static_definitions: &[StaticDefinition],
-) -> Vec<ActiveCombatAssignmentRuleEffect> {
-    let mut effects = Vec::new();
-    let Some(source_obj) = state.objects.get(&source_id) else {
-        return effects;
-    };
-
-    for def in static_definitions {
-        if def.mode != StaticMode::Continuous {
-            continue;
-        }
-
-        // CR 113.6 + CR 113.6b: shared zone-of-function gate, matching
-        // `active_static_definitions`. Combat-assignment-rule effects are
-        // `StaticMode::Continuous`-only (checked above), so the CR 113.6g
-        // stack exception is irrelevant here.
-        if !super::functioning_abilities::static_functions_in_zone(source_obj, def) {
-            continue;
-        }
-
-        let retained_condition = def.condition.clone();
-
-        let affected_filter = static_affected_filter(def).into_owned();
-        effects.extend(
+    source: &GameObject,
+) -> impl Iterator<Item = ActiveCombatAssignmentRuleEffect> + '_ {
+    super::functioning_abilities::object_functioning_statics(source)
+        .filter(|def| def.mode == StaticMode::Continuous)
+        .flat_map(move |def| {
             def.modifications
                 .iter()
                 .filter(|modification| is_combat_assignment_rule_modification(modification))
-                .map(|modification| ActiveCombatAssignmentRuleEffect {
-                    source_id,
-                    controller,
+                .map(move |modification| ActiveCombatAssignmentRuleEffect {
+                    source_id: source.id,
+                    controller: source.controller,
                     transient_id: None,
-                    timestamp,
+                    timestamp: source.timestamp,
                     modification: modification.clone(),
-                    affected_filter: affected_filter.clone(),
-                    condition: retained_condition.clone(),
-                }),
-        );
-    }
-
-    effects
+                    affected_filter: static_affected_filter(def).into_owned(),
+                    condition: def.condition.clone(),
+                })
+        })
 }
 
 fn collect_transient_combat_assignment_rule_effects(
@@ -11949,6 +11913,7 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::MaxUntapPerType { .. }
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountersCantBeRemoved { .. }

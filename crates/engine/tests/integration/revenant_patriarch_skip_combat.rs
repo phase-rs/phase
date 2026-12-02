@@ -782,6 +782,13 @@ fn pass_team_turn_to(runner: &mut GameRunner, active: PlayerId, phase: Phase) ->
                 // CR 805.5b: the holding team passes together.
                 let _ = runner.pass_holding_team();
             }
+            WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    })
+                    .expect("CR 121.2d: order shared-team draw step");
+            }
             other => panic!("unexpected waiting state: {other:?}"),
         }
     }

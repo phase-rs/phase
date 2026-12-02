@@ -2871,6 +2871,94 @@ fn quest_for_renewal_inverted_conditional_seedborn_untap() {
     );
 }
 
+/// CR 102.2 + CR 102.3 + CR 502.3: the Seedborn-class step owner is a typed
+/// scope. "Each other player's" (Seedborn Muse) carries no gate, so a
+/// teammate's untap step still counts; "each opponent's" (Teferi, Who Slows the
+/// Sunset's emblem; I Know All, I See All) carries `DuringOpponentsTurn`, for
+/// every subject form, and composes with a leading "as long as" gate.
+#[test]
+fn untap_step_owner_scope_is_typed_per_possessive() {
+    let seedborn = parse_static_line(
+        "Untap all permanents you control during each other player's untap step.",
+    )
+    .expect("Seedborn Muse");
+    assert_eq!(
+        seedborn.mode,
+        StaticMode::UntapsDuringEachOtherPlayersUntapStep
+    );
+    assert_eq!(
+        seedborn.condition, None,
+        "printed scope: every other player"
+    );
+
+    for line in [
+        "Untap all permanents you control during each opponent's untap step.",
+        "Untap all permanents you control during each opponent\u{2019}s untap step.",
+        "Untap each creature you control during each opponent's untap step.",
+        "Untap this artifact during each opponent's untap step.",
+    ] {
+        let def = parse_static_line(line).unwrap_or_else(|| panic!("static def for {line:?}"));
+        assert_eq!(
+            def.mode,
+            StaticMode::UntapsDuringEachOtherPlayersUntapStep,
+            "{line}"
+        );
+        assert_eq!(
+            def.condition,
+            Some(StaticCondition::DuringOpponentsTurn),
+            "{line}"
+        );
+    }
+
+    let gated = parse_static_line(
+        "As long as there are four or more quest counters on this enchantment, untap all creatures you control during each opponent's untap step.",
+    )
+    .expect("inverted conditional");
+    let Some(StaticCondition::And { conditions }) = gated.condition else {
+        panic!("both gates must survive, got {:?}", gated.condition);
+    };
+    assert!(conditions.contains(&StaticCondition::DuringOpponentsTurn));
+    assert!(conditions
+        .iter()
+        .any(|c| matches!(c, StaticCondition::HasCounters { minimum: 4, .. })));
+}
+
+/// CR 504.1 + CR 604.1: the draw-step grant composes the shared draw-instruction
+/// grammar with the step-owner scope. Teferi's "You draw a card during each
+/// opponent's draw step." is a one-card controller draw gated to opponents; the
+/// "each other player's" owner carries no gate. An instruction the mode cannot
+/// represent (more than one card, another player drawing) is not claimed.
+#[test]
+fn draw_step_grant_composes_draw_instruction_with_step_owner() {
+    for line in [
+        "You draw a card during each opponent's draw step.",
+        "You draw a card during each opponent\u{2019}s draw step",
+    ] {
+        let def = parse_static_line(line).unwrap_or_else(|| panic!("static def for {line:?}"));
+        assert_eq!(def.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep);
+        assert_eq!(def.condition, Some(StaticCondition::DuringOpponentsTurn));
+    }
+
+    let other = parse_static_line("You draw a card during each other player's draw step.")
+        .expect("other-player owner");
+    assert_eq!(other.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep);
+    assert_eq!(other.condition, None);
+
+    for unsupported in [
+        "You draw two cards during each opponent's draw step.",
+        "Each opponent draws a card during each opponent's draw step.",
+        "You may draw a card during each opponent's draw step.",
+        "You draw a card and gain 1 life during each opponent's draw step.",
+        "If you have no cards in hand, you draw a card during each opponent's draw step.",
+    ] {
+        assert!(
+            parse_static_line(unsupported)
+                .is_none_or(|def| def.mode != StaticMode::DrawsDuringEachOtherPlayersDrawStep),
+            "{unsupported} must not lower to a one-card controller draw grant"
+        );
+    }
+}
+
 /// CR 509.1b: Copper Carapace — "Equipped creature gets +2/+2 and can't block."
 /// must decompose into BOTH the P/T grant AND a `CantBlock` static affecting the
 /// equipped creature. Previously the "can't block" drawback was dropped, making
@@ -26747,6 +26835,106 @@ fn secret_arcade_compound_additive_type_static_spans_battlefield_and_stack() {
     }
 }
 
+fn assert_shared_spell_subject(
+    filter: &TargetFilter,
+    types: [TypeFilter; 2],
+    color: Option<ManaColor>,
+) {
+    let TargetFilter::Or { filters } = filter else {
+        panic!("expected a disjunction of spell types, got {filter:?}");
+    };
+    assert_eq!(filters.len(), types.len());
+    let properties: Vec<_> = color
+        .into_iter()
+        .map(|color| FilterProp::HasColor { color })
+        .collect();
+    for ty in types {
+        assert!(filters.iter().any(|branch| matches!(branch,
+            TargetFilter::And { filters }
+                if matches!(filters.as_slice(), [TargetFilter::StackSpell, TargetFilter::Typed(tf)]
+                    if tf.type_filters.as_slice() == std::slice::from_ref(&ty)
+                        && tf.controller == Some(ControllerRef::You)
+                        && tf.properties == properties)
+        )), "missing {ty:?} spell branch with controller You and {properties:?}: {filter:?}");
+    }
+}
+
+#[test]
+fn continuous_grant_shares_spell_scope_controller_and_color_across_types() {
+    for (oracle, keyword, color) in [
+        (
+            "Instant and sorcery spells you control have split second. (As long as a spell with split second is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)",
+            Keyword::SplitSecond,
+            None,
+        ),
+        (
+            "Red instant and sorcery spells you control have lifelink.",
+            Keyword::Lifelink,
+            Some(ManaColor::Red),
+        ),
+    ] {
+        let defs = parse_static_line_multi(oracle);
+        let [def] = defs.as_slice() else {
+            panic!("expected one static for {oracle}, got {defs:?}");
+        };
+        assert_eq!(def.mode, StaticMode::Continuous);
+        assert_eq!(def.modifications, [ContinuousModification::AddKeyword { keyword }]);
+        assert_shared_spell_subject(
+            def.affected.as_ref().expect("affected spells"),
+            [TypeFilter::Instant, TypeFilter::Sorcery],
+            color,
+        );
+    }
+
+    // Destiny Spinner exercises the same subject grammar with different card types.
+    assert_shared_spell_subject(
+        &parse_continuous_subject_filter("Creature and enchantment spells you control").unwrap(),
+        [TypeFilter::Creature, TypeFilter::Enchantment],
+        None,
+    );
+}
+
+#[test]
+fn continuous_grant_keeps_independently_controlled_subject_heads() {
+    // Lo and Li, Twin Tutors uses separate heads with their own controller suffixes.
+    let def = parse_static_line(
+        "Noble creatures you control and Lesson spells you control have lifelink.",
+    )
+    .expect("printed keyword grant");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(
+        def.modifications,
+        [ContinuousModification::AddKeyword {
+            keyword: Keyword::Lifelink
+        }]
+    );
+
+    let Some(TargetFilter::Or { filters }) = def.affected else {
+        panic!("expected two subject branches, got {:?}", def.affected);
+    };
+    assert_eq!(filters.len(), 2);
+    assert!(
+        filters
+            .iter()
+            .any(|branch| matches!(branch, TargetFilter::Typed(tf)
+                if tf.type_filters.contains(&TypeFilter::Creature)
+                    && tf.type_filters.contains(&TypeFilter::Subtype("Noble".into()))
+                    && tf.controller == Some(ControllerRef::You)
+            )),
+        "missing battlefield Noble creatures: {filters:?}"
+    );
+    assert!(
+        filters
+            .iter()
+            .any(|branch| matches!(branch, TargetFilter::And { filters }
+                if matches!(filters.as_slice(), [TargetFilter::StackSpell, TargetFilter::Typed(tf)]
+                    if tf.type_filters.contains(&TypeFilter::Subtype("Lesson".into()))
+                        && tf.controller == Some(ControllerRef::You))
+            )),
+        "missing stack-scoped Lesson spells: {filters:?}"
+    );
+}
+
 // Issue #5740 (no-regression): a single-subject additive-type static with no
 // "spell" word in its subject must be completely unaffected by the new
 // stack-scoping — still a plain battlefield `Typed` filter.
@@ -31304,6 +31492,7 @@ fn cant_search_library_ashiok() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::CauseController,
         }
     );
 }
@@ -31319,6 +31508,7 @@ fn cant_search_library_controller_variant() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Controller,
+            subject: SearchProhibitionSubject::CauseController,
         }
     );
 }
@@ -31333,6 +31523,7 @@ fn cant_search_library_mindlock_orb_players() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
@@ -31346,6 +31537,7 @@ fn cant_search_library_each_player_may_not_variant() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
@@ -31360,6 +31552,7 @@ fn cant_search_library_opponents_form() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 
@@ -31369,6 +31562,7 @@ fn cant_search_library_opponents_form() {
         each.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }

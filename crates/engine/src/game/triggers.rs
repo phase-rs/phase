@@ -796,9 +796,10 @@ enum AsEntersRollScan {
 impl AsEntersRollScan {
     /// CR 614.12a + CR 603.6d + CR 603.2c: is `event` withheld from this scan? A
     /// parked entry is collected only by its replay, release or owner; an
-    /// as-enters roll only by the scan made when it was rolled.
+    /// unsettled entry cohort waits for instruction completion; an as-enters
+    /// roll is collected by the scan made when it was rolled.
     fn withholds(self, state: &GameState, event: &GameEvent) -> bool {
-        crate::game::engine_replacement::entry_event_is_parked(state, event)
+        entry_event_is_held(state, event)
             || match self {
                 Self::Held => crate::game::engine_replacement::is_as_enters_roll(event),
                 Self::AtEmission => false,
@@ -1292,6 +1293,12 @@ pub fn install_delayed_trigger(
     mut trigger: DelayedTrigger,
     _events: &mut Vec<GameEvent>,
 ) {
+    // CR 603.7 + CR 608.2c: a delayed triggered ability resolves as its own ability, so a
+    // player action the creating resolution performed ("this way") must never satisfy a
+    // guard in the delayed body. The payload is normally built from a fresh definition
+    // context; this clear is the single install boundary that also covers a caller which
+    // cloned a resolving ability into the payload.
+    trigger.ability.context.performed_actions_this_way.clear();
     // CR 603.7a: a caller that did not stamp the origin is identified by what it installs.
     if trigger.ability.delayed_origin.is_none() {
         trigger.ability.delayed_origin = delayed_ability_origin(
@@ -7349,6 +7356,23 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority_for(
     collector: EntryOccurrenceCollector,
     scope: ConsumedTriggerEventScope,
 ) {
+    mark_logical_zone_events_consumed_before_priority_from(
+        state, group, events, 0, collector, scope,
+    );
+}
+
+/// CR 603.2c: Record a completed owner's part of a shared action buffer using
+/// the original occurrence ordinals. Handed-off entries remain available to
+/// the ordinary collector, and an ordinary claim leaves delayed observers
+/// their view of the occurrence.
+pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
+    state: &mut GameState,
+    group: &LogicalZoneChangeGroup,
+    events: &[GameEvent],
+    event_start: usize,
+    collector: EntryOccurrenceCollector,
+    scope: ConsumedTriggerEventScope,
+) {
     let mut unclaimed_owned_zone_events: Vec<_> = group
         .all_origin_occurrences
         .iter()
@@ -7359,6 +7383,7 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority_for(
     let occurrences: Vec<_> = events
         .iter()
         .enumerate()
+        .skip(event_start)
         .filter_map(|(index, event)| {
             matches!(event, GameEvent::ZoneChanged { .. })
                 .then(|| {
@@ -7375,6 +7400,11 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority_for(
                         scope,
                     }
                 })
+        })
+        .filter(|claim| {
+            !state
+                .consumed_before_priority_trigger_events
+                .contains(claim)
         })
         .collect();
     // CR 603.2c + CR 603.7b: an owner that closes the occurrence for both
@@ -13009,18 +13039,9 @@ fn co_departed_observer_record(
     })
 }
 
-/// CR 603.2 + CR 603.3b: Park observer triggers emitted during a resolution-time
-/// player choice that pauses on another prompt before the action settles.
-/// Mirrors `batch_or_drain_observer_triggers`' B2 branch: events are queued in
-/// `deferred_triggers` for dispatch once the outer action reaches Priority.
-///
-/// Used by handlers that return `ActionResult` directly and therefore bypass
-/// `run_post_action_pipeline` (e.g. `OpponentMayChoice`, and the
-/// `OptionalEffectChoice` accept handler, whose resolution can pause on a
-/// further prompt such as a player-scope iteration's next offer or an entering
-/// permanent's as-enters choice). Copy-sensitive events such as `SpellCopied`
-/// are excluded: their dedicated resolution owners (`copy_spell.rs`) collect
-/// them.
+/// CR 603.2 + CR 603.3b + CR 603.7: The next answer gets a new event buffer.
+/// Collect this answer's finished ordinary and delayed occurrences while the
+/// observers still have their event context. Placement waits for priority.
 pub(crate) fn park_observer_triggers_if_paused(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -13035,14 +13056,9 @@ pub(crate) fn park_observer_triggers_if_paused(
     );
 }
 
-/// CR 603.2 + CR 603.6a + CR 616.1f: the park for a replacement or copy-choice
-/// answer that pauses on the next prompt. Only this answer's battlefield entries
-/// are scanned: the replacement handler's inner discard collectors already own
-/// its `Discarded` events, and queued-context witnesses deduplicate only zone
-/// changes, so a whole-slice pass here would collect those observers twice.
-///
-/// The entries are not matched here while their entering instruction is still
-/// suspended: [`settle_entry_batch_scan`] holds them until it has completed.
+/// CR 603.6a + CR 616.1f: A replacement or copy answer's generic exit owns
+/// only its battlefield entry occurrences. The owner of a completed discard,
+/// damage or similar segment collects its own observers.
 pub(crate) fn park_entry_observer_triggers_if_paused(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -13111,7 +13127,15 @@ fn park_observer_triggers_if_paused_matching(
     if triggered_mana_sidecar_owns_local_collection(state) {
         return;
     }
-    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+    if state.game_end.is_some()
+        || state.pending_trigger.is_some()
+        || state.pending_trigger_order.is_some()
+        || is_pending_trigger_construction_active(state)
+        || matches!(
+            state.waiting_for,
+            WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+        )
+    {
         return;
     }
     collect_answer_slice_matching(state, events, slice_start, keep, delayed);
@@ -13136,33 +13160,31 @@ fn collect_answer_slice_matching(
     // CR 601.2h + CR 602.2b + CR 603.3: under a live announcement these events
     // wait in its carrier; only the span it does not own is parked here.
     let owned = super::announcement_triggers::take_inline_trigger_span(state, events, slice_start);
-    let slice = &events[..owned.end.min(events.len())];
-    collect_unclaimed_ordinary_observers_matching(
+    collect_observers_matching(
         state,
-        slice,
-        slice_start,
-        &keep,
+        &events[..owned.end],
+        owned.start,
+        |_, event| keep(event),
         ObserverCollection::ThroughEntryGate,
+        delayed,
     );
-    match delayed {
-        DelayedObservers::Collect => {
-            // CR 603.7 + CR 603.3: an action that pauses here is not scanned by the
-            // post-action pipeline, and the answer runs on a new event buffer, so a
-            // delayed trigger watching these events ("When that creature dies this
-            // turn") is collected now, by the paused-exit collector's delayed half.
-            collect_unclaimed_delayed_observers(state, slice, slice_start, &keep);
-        }
-        DelayedObservers::Skip => {}
-    }
 }
 
-/// Whether an answer's paused collection also queues the delayed triggers watching its events.
+/// CR 603.2c + CR 603.3b: An owner such as a paused discard or damage
+/// instruction can have a completed ordinary segment even while its answer
+/// waits for a replacement. Its own release remains responsible for delayed
+/// triggers. Claims keep any enclosing answer scan from repeating the segment.
+pub(crate) fn defer_observer_triggers_for_paused_choice(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    event_start: usize,
+) {
+    collect_answer_slice_matching(state, events, event_start, |_| true, DelayedObservers::Skip);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DelayedObservers {
-    /// Every paused observer park: the delayed half is collected beside the ordinary one.
     Collect,
-    /// The entry-only collectors of the replacement, copy-choice, Tribute and Aura-host
-    /// answers: they own battlefield entries only, as before.
     Skip,
 }
 
@@ -13176,9 +13198,10 @@ enum DelayedObservers {
 /// action has settled, so the caller must have installed the wait it is about to
 /// return: entries are held only while that wait is not `Priority`, and are
 /// released by the first collector that runs once it is.
-pub(crate) fn collect_action_end_triggers_into_deferred(
+fn collect_action_end_triggers_into_deferred(
     state: &mut GameState,
     events: &[GameEvent],
+    buffer: &[GameEvent],
 ) {
     if action_has_settled(state) && state.unsettled_entry_batch_events.is_empty() {
         collect_triggers_into_deferred(state, events);
@@ -13186,6 +13209,7 @@ pub(crate) fn collect_action_end_triggers_into_deferred(
     }
     let scan = settle_entry_batch_scan(state, events.to_vec());
     collect_triggers_into_deferred(state, &scan);
+    collect_released_entry_delayed_observers(state, &scan, buffer);
 }
 
 /// CR 603.6a + CR 603.6b + CR 611.3c + CR 603.2c: the entry event of an instruction that was
@@ -13193,8 +13217,9 @@ pub(crate) fn collect_action_end_triggers_into_deferred(
 /// not after the later instructions of the same resolution have changed which permanents
 /// observe or suppress it. The whole event is collected once: the held entries and the entries
 /// of the same instruction in `events` (ledger rows `first_row..` below the new instruction
-/// mark). Those in `events` are claimed for ordinary collectors, so the action's own scan does
-/// not collect them again, while delayed triggers keep their view of them (CR 603.7). The
+/// mark). Both ordinary and delayed observers match a held cohort here. A repeated
+/// occurrence without held entries still leaves delayed matching to the action's scan.
+/// Claims keep the action's own scan from collecting the same observers again. The
 /// triggers are queued, not put on the stack: that waits for a player to receive priority
 /// (CR 603.3b). An instruction whose entries were never held is left to the action's scan, as
 /// it is for every other resolution (`CompletedEntryCollection::HeldInstruction`), unless the
@@ -13248,6 +13273,7 @@ pub(crate) fn collect_completed_entry_instruction(
     }
     note_released_entry_cohorts(state, &scan, &held_keys);
     collect_triggers_into_deferred(state, &scan);
+    collect_released_entry_delayed_observers(state, &scan, events);
     resolve_and_apply_trigger_collection(
         state,
         ResolvedTriggerCollection::ConsumeBeforePriority {
@@ -13284,6 +13310,19 @@ fn battlefield_entry_key(event: &GameEvent) -> Option<(u32, usize, ObjectId)> {
         )),
         _ => None,
     }
+}
+
+/// CR 603.6a: neither trigger collector can observe an unfinished entry cohort.
+/// An entry parked for its own continuation retains its separate replay owner.
+fn entry_event_is_held(state: &GameState, event: &GameEvent) -> bool {
+    crate::game::engine_replacement::entry_event_is_parked(state, event)
+        || (!state.unsettled_entry_batch_events.is_empty()
+            && battlefield_entry_key(event).is_some_and(|key| {
+                state
+                    .unsettled_entry_batch_events
+                    .iter()
+                    .any(|held| battlefield_entry_key(held) == Some(key))
+            }))
 }
 
 /// CR 117.5 + CR 614.12a + CR 616.1f: has the action settled? `Priority` with no
@@ -13393,7 +13432,7 @@ fn battlefield_entry_instruction_completed(state: &GameState, event: &GameEvent)
 }
 
 /// CR 603.6a + CR 603.6b + CR 611.3c: the one gate between battlefield-entry
-/// events and the ordinary observer scan.
+/// events and their observer scans.
 ///
 /// Each time an event puts one or more permanents onto the battlefield, all
 /// permanents on the battlefield, including the newcomers, are checked for
@@ -13433,8 +13472,8 @@ fn battlefield_entry_instruction_completed(state: &GameState, event: &GameEvent)
 /// unheld here), the replay of an entry parked for its own mid-entry choice
 /// (`engine_replacement::collect_deferred_entry_replay`), the initial collection
 /// of a payment transaction's events
-/// (`payment_transaction::collect_initial_payment_events`), and the delayed-trigger
-/// scans (which read the acting buffer only). `meld::refresh_meld_entry_records`
+/// (`payment_transaction::collect_initial_payment_events`). Delayed scans leave
+/// held cohorts to their release. `meld::refresh_meld_entry_records`
 /// rewrites the records parked in `deferred_entry_events` and not the held ones; a
 /// meld result is not an entry the gate holds today.
 pub(crate) fn settle_entry_batch_scan(
@@ -13535,6 +13574,47 @@ fn note_released_entry_cohorts(
     state.released_entry_rows = rows;
 }
 
+/// CR 603.6a + CR 603.7: observe the settled cohort, including the entries
+/// released from earlier answers. Claim its occurrences in this action's raw
+/// buffer, which can still carry a copy of a released entry.
+pub(crate) fn collect_released_entry_delayed_observers(
+    state: &mut GameState,
+    scan: &[GameEvent],
+    buffer: &[GameEvent],
+) {
+    if state.released_entry_rows.is_empty() {
+        return;
+    }
+    let mut keys = HashSet::new();
+    let released: Vec<_> = scan
+        .iter()
+        .filter(|event| {
+            battlefield_entry_key(event).is_some_and(|key @ (turn, row, _)| {
+                turn == state.turn_number
+                    && state.released_entry_rows.contains(&row)
+                    && keys.insert(key)
+            })
+        })
+        .cloned()
+        .collect();
+    collect_delayed_trigger_contexts_into_deferred(state, &released);
+    let occurrences = buffer
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| battlefield_entry_key(event).is_some_and(|key| keys.contains(&key)))
+        .map(|(index, event)| ConsumedTriggerEventOccurrence {
+            event: event.clone(),
+            occurrence: trigger_event_occurrence(buffer, index),
+            scope: ConsumedTriggerEventScope::AllCollectors,
+        })
+        .collect();
+    resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::ConsumeBeforePriority { occurrences },
+    )
+    .expect("an entry-cohort claim must have a live journal cause");
+}
+
 /// CR 117.5 + CR 603.3b: a settled action still holds entries whose observers
 /// have not been checked. They must be before any player receives priority, so
 /// the action boundary runs the scan for handlers that reach no pipeline.
@@ -13571,8 +13651,50 @@ pub(crate) fn collect_paused_exit_triggers_matching(
     matches: impl Fn(&GameEvent) -> bool,
     collection: ObserverCollection,
 ) {
-    collect_unclaimed_ordinary_observers_matching(state, events, event_start, &matches, collection);
-    collect_unclaimed_delayed_observers(state, events, event_start, &matches);
+    collect_observers_matching(
+        state,
+        events,
+        event_start,
+        |_, event| matches(event),
+        collection,
+        DelayedObservers::Collect,
+    );
+}
+
+fn collect_observers_matching(
+    state: &mut GameState,
+    events: &[GameEvent],
+    event_start: usize,
+    keep: impl Fn(usize, &GameEvent) -> bool,
+    collection: ObserverCollection,
+    delayed: DelayedObservers,
+) {
+    if event_start >= events.len() {
+        return;
+    }
+    collect_unclaimed_ordinary_observers_matching(state, events, event_start, &keep, collection);
+    if delayed == DelayedObservers::Collect {
+        collect_unclaimed_delayed_observers(state, events, event_start, keep);
+    }
+}
+
+/// CR 603.2c + CR 608.2c: Queue an instruction's ordinary observers for its
+/// bounded slice before the enclosing answer collects the rest. The caller
+/// provides the positions within the announcement's unowned span.
+pub(super) fn collect_answer_ordinary_observers_matching(
+    state: &mut GameState,
+    events: &[GameEvent],
+    span: std::ops::Range<usize>,
+    keep: impl Fn(usize, &GameEvent) -> bool,
+) {
+    collect_observers_matching(
+        state,
+        &events[..span.end.min(events.len())],
+        span.start,
+        keep,
+        ObserverCollection::ThroughEntryGate,
+        DelayedObservers::Skip,
+    );
 }
 
 /// CR 603.2c + CR 603.7: the delayed half of every paused exit: the delayed
@@ -13582,7 +13704,7 @@ fn collect_unclaimed_delayed_observers(
     state: &mut GameState,
     events: &[GameEvent],
     event_start: usize,
-    matches: impl Fn(&GameEvent) -> bool,
+    keep: impl Fn(usize, &GameEvent) -> bool,
 ) {
     let retained = paused_exit_retained_events(state);
     let mut delayed = unclaimed_trigger_events_from(
@@ -13591,8 +13713,14 @@ fn collect_unclaimed_delayed_observers(
         TriggerCollectionRequester::Delayed,
         &state.consumed_before_priority_trigger_events,
     );
-    delayed.retain(|event| matches(event) && !retained.contains(event));
-    collect_unclaimed_delayed_triggers_into_deferred(state, events, &delayed);
+    delayed.retain_with_positions(|position, event| {
+        keep(position, event)
+            && !matches!(event, GameEvent::PhaseChanged { .. })
+            && !retained.contains(event)
+    });
+    if !delayed.events.is_empty() {
+        collect_unclaimed_delayed_triggers_into_deferred(state, events, &delayed);
+    }
 }
 
 /// Events a live owner still holds and collects itself: logical zone moves,
@@ -13626,56 +13754,30 @@ fn collect_unclaimed_ordinary_observers_matching(
     state: &mut GameState,
     events: &[GameEvent],
     event_start: usize,
-    keep: impl Fn(&GameEvent) -> bool,
+    keep: impl Fn(usize, &GameEvent) -> bool,
     collection: ObserverCollection,
 ) {
     let retained = paused_exit_retained_events(state);
-    let mut zone_change_witnesses: Vec<GameEvent> = state
-        .deferred_triggers
-        .iter()
-        .flat_map(|context| context.trigger_events.iter())
-        .filter(|event| matches!(event, GameEvent::ZoneChanged { .. }))
-        .cloned()
-        .collect();
-    let mut ordinary = unclaimed_trigger_events_from(
+    let mut ordinary = uncollected_trigger_events_from(
+        state,
         events,
         event_start,
-        TriggerCollectionRequester::Ordinary,
         &state.consumed_before_priority_trigger_events,
     );
-    ordinary.retain(|event| {
-        if !keep(event) {
-            return false;
-        }
-        // CR 707.10: `copy_spell` collects `SpellCopied` observers at
-        // announcement and drains them after CopyRetarget finalization.
-        if matches!(
-            event,
-            GameEvent::PhaseChanged { .. } | GameEvent::SpellCopied { .. }
-        ) || retained.contains(event)
-        {
-            return false;
-        }
-        if let Some(index) = zone_change_witnesses
-            .iter()
-            .position(|witness| witness == event)
-        {
-            zone_change_witnesses.remove(index);
-            return false;
-        }
-        true
+    ordinary.retain_with_positions(|position, event| {
+        // CR 707.10: `copy_spell` owns settlement of its SpellCopied occurrences.
+        keep(position, event)
+            && !matches!(
+                event,
+                GameEvent::PhaseChanged { .. } | GameEvent::SpellCopied { .. }
+            )
+            && !retained.contains(event)
     });
     if ordinary.events.is_empty() {
         return;
     }
-    match collection {
-        ObserverCollection::Direct => collect_triggers_into_deferred(state, &ordinary.events),
-        ObserverCollection::ThroughEntryGate => {
-            collect_action_end_triggers_into_deferred(state, &ordinary.events)
-        }
-    }
     let occurrences = ordinary
-        .positions
+        .positions()
         .iter()
         .map(|&position| ConsumedTriggerEventOccurrence {
             event: events[position].clone(),
@@ -13683,33 +13785,25 @@ fn collect_unclaimed_ordinary_observers_matching(
             scope: ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
         })
         .collect();
+    match collection {
+        ObserverCollection::Direct => collect_triggers_into_deferred(state, &ordinary.events),
+        ObserverCollection::ThroughEntryGate => {
+            let scan = ordinary.settle_entry_batch(state);
+            let departures = ActionDepartures::from_positions(
+                events,
+                event_start,
+                scan.positions(),
+                scan.leading(),
+            );
+            collect_triggers_into_deferred_observing(state, &scan.events, Some(departures));
+            collect_released_entry_delayed_observers(state, &scan.events, events);
+        }
+    }
     resolve_and_apply_trigger_collection(
         state,
         ResolvedTriggerCollection::ConsumeBeforePriority { occurrences },
     )
     .expect("a paused-exit claim must have a live journal cause");
-}
-
-/// CR 603.2 + CR 603.7: Park delayed observer triggers if the action paused
-/// before reaching priority.
-pub(crate) fn park_delayed_observer_triggers_if_paused(
-    state: &mut GameState,
-    events: &[GameEvent],
-    slice_start: usize,
-) {
-    if triggered_mana_sidecar_owns_local_collection(state) {
-        return;
-    }
-    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-        return;
-    }
-    let unclaimed = unclaimed_trigger_events_from(
-        events,
-        slice_start,
-        TriggerCollectionRequester::Delayed,
-        &state.consumed_before_priority_trigger_events,
-    );
-    collect_unclaimed_delayed_triggers_into_deferred(state, events, &unclaimed);
 }
 
 /// CR 603.2c + CR 614.12a: of the already-unclaimed `candidates`, the observer
@@ -13764,7 +13858,7 @@ pub(crate) fn collect_and_drain_observer_triggers_if_settled(
         &state.consumed_before_priority_trigger_events,
     );
     let candidates = paused_observer_trigger_events(state, candidates);
-    collect_action_end_triggers_into_deferred(state, &candidates);
+    collect_action_end_triggers_into_deferred(state, &candidates, &events[..owned.end]);
     if !state.deferred_triggers.is_empty() {
         // CR 603.2c: the drain's windows run on the action buffer; claim them.
         let _ = drain_on_action_buffer(state, events, drain_deferred_trigger_queue);
@@ -13974,11 +14068,21 @@ fn parent_target_seeding_blocked(ability: &ResolvedAbility) -> bool {
         return false;
     }
     // CR 608.2c: skip when real propagated targets exist — a lone source
-    // fallback from `resolved_targets` use_self must be overwritable.
+    // fallback from `resolved_targets` use_self must be overwritable. But a
+    // lone source-ID target that already carries its firing pin is a real
+    // binding (a self-block seed), not a fallback placeholder: resolution
+    // must not replace it with the live incarnation (CR 400.7), or a pending
+    // trigger would modify a different object reusing the storage id.
     ability
         .targets
         .iter()
         .any(|t| !matches!(t, TargetRef::Object(id) if *id == ability.source_id))
+        || (ability.targets.len() == 1
+            && matches!(ability.targets[0], TargetRef::Object(id) if id == ability.source_id)
+            && ability
+                .target_incarnations
+                .iter()
+                .any(|pin| pin.object_id == ability.source_id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14033,6 +14137,46 @@ pub(crate) fn seed_event_context_parent_targets(
         // object the trigger condition named, never the permanent this source is
         // attached to; `copy_spell::copy_source_entry` resolves it from the event.
         _ if ability.effect.parent_target_is_copy_referent() => (None, None),
+        // CR 509.3 + CR 608.2c + CR 400.7: a block trigger's pump "it" /
+        // "that creature" (Magemark, General Marhault Elsdragon shapes) is the
+        // blocked attacker, resolved through the same
+        // `blocked_attacker_from_event` authority the effect target and the
+        // count share — bound BEFORE the attachment fallback so an Aura's
+        // host never steals a block anaphor. Scoped to pump effects on
+        // purpose: return/exile anaphors ("return it", Saprazzan Raider) must
+        // keep resolving through the event fallback, which fails closed on
+        // departed subjects — seeding them would bypass that guard. The
+        // per-blocker `AttackerBecameBlockedByFilteredBlocker` form likewise
+        // keeps legacy behavior: there "that creature" is the blocker, not
+        // the attacker.
+        // The pin is the firing incarnation: the event stamp wins when the
+        // emitter carries one (`AttackerBecameBlocked`), else live at seed
+        // (no priority passes between firing and stack push, so live equals
+        // firing then; resolution-fallback pins best-effort like the
+        // attachment arm below).
+        GameEvent::BlockersDeclared { .. } | GameEvent::AttackerBecameBlocked { .. }
+            if pump_uses_parent_target(&ability.effect)
+                && crate::game::targeting::blocked_attacker_from_event(
+                    event,
+                    ability.source_id,
+                )
+                .is_some() =>
+        {
+            let attacker =
+                crate::game::targeting::blocked_attacker_from_event(event, ability.source_id)
+                    .expect("guarded resolvable");
+            let pin = match event {
+                GameEvent::AttackerBecameBlocked {
+                    attacker_incarnation: Some(incarnation),
+                    ..
+                } => Some(ObjectIncarnationRef::of(attacker, *incarnation)),
+                _ => state
+                    .objects
+                    .get(&attacker)
+                    .map(ObjectIncarnationRef::from_object),
+            };
+            (Some(attacker), pin)
+        }
         _ => {
             // CR 301.5a + CR 303.4b + CR 608.2k: Aura/Equipment triggers referencing ParentTarget/AttachedTo
             // (e.g. Slow Motion's upkeep sacrifice trigger) bind to the source's attached host permanent
@@ -14087,6 +14231,21 @@ pub(crate) fn seed_event_context_parent_targets(
 /// the same storage id has already left and returned as a different object.
 pub(crate) fn zone_change_parent_target_pin(event: &GameEvent) -> Option<ObjectIncarnationRef> {
     crate::game::targeting::zone_change_parent_target_pin(event)
+}
+
+/// CR 509.3 + CR 608.2c: the block-anaphor seed scope — pump effects whose
+/// recipient is the parent anaphor (Magemark, General shapes). Return, exile,
+/// and counter shapes keep their legacy resolution (event fallback with its
+/// departed-subject guards), which seeding would bypass.
+pub(crate) fn pump_uses_parent_target(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Pump { target, .. } | Effect::PumpAll { target, .. }
+        if matches!(
+            target,
+            TargetFilter::ParentTarget | TargetFilter::AttachedTo
+        )
+    )
 }
 
 fn effect_uses_parent_target(effect: &Effect) -> bool {
@@ -14393,6 +14552,7 @@ pub(crate) fn seed_event_referent_pins(
                 | Effect::VentureIntoDungeon
                 | Effect::VentureInto { .. }
                 | Effect::TakeTheInitiative
+                | Effect::ArrangeLibraryTop { .. }
                 | Effect::ArrangePlanarDeckTop { .. }
                 | Effect::Planeswalk
                 | Effect::AbandonScheme
@@ -18365,10 +18525,14 @@ impl UnclaimedTriggerEvents {
 
     /// Keep full-buffer positions when a live owner retains an occurrence.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&GameEvent) -> bool) {
+        self.retain_with_positions(|_, event| keep(event));
+    }
+
+    fn retain_with_positions(&mut self, mut keep: impl FnMut(usize, &GameEvent) -> bool) {
         let (positions, events) = std::mem::take(&mut self.positions)
             .into_iter()
             .zip(std::mem::take(&mut self.events))
-            .filter(|(_, event)| keep(event))
+            .filter(|(position, event)| keep(*position, event))
             .unzip();
         self.positions = positions;
         self.events = events;
@@ -18407,7 +18571,8 @@ pub(crate) fn unclaimed_trigger_events_from(
     requester: TriggerCollectionRequester,
     consumed: &[ConsumedTriggerEventOccurrence],
 ) -> UnclaimedTriggerEvents {
-    let (positions, events): (Vec<usize>, Vec<GameEvent>) = events[event_start..]
+    let suffix = events.get(event_start..).unwrap_or_default();
+    let (positions, events): (Vec<usize>, Vec<GameEvent>) = suffix
         .iter()
         .enumerate()
         .filter_map(|(offset, event)| {
@@ -18469,8 +18634,8 @@ pub(crate) fn filter_consumed_trigger_events(
 /// 1. `consumed` — occurrences explicitly claimed by
 ///    [`mark_logical_zone_events_consumed_before_priority`]. Required wherever an
 ///    intervening `drain_deferred_trigger_queue` has already emptied
-///    `deferred_triggers`. Four sites mark, and their ordinals are NOT
-///    uniformly exact: `effects/mod.rs` passes the whole action buffer (exact);
+///    `deferred_triggers`. The marking sites do not all use full-buffer ordinals:
+///    `effects/mod.rs` passes the whole action buffer (exact);
 ///    `zone_pipeline.rs`'s two synchronous-completion sites pass sub-slices, so
 ///    their ordinals are rebased; its batch-drain site passes the whole buffer
 ///    only after `drain_pending_batch_deliveries` has moved it out and
@@ -18483,8 +18648,7 @@ pub(crate) fn filter_consumed_trigger_events(
 /// 2. `state.deferred_triggers` — the `ZoneChanged` values carried by contexts
 ///    that [`complete_logical_zone_trigger_collection`] and
 ///    [`append_and_collect_logical_zone_trigger_segment`] already queued. This is
-///    the only witness for the four owners that deliberately do NOT mark
-///    (`effects/change_zone.rs` x2, `engine_resolution_choices.rs` x2). Do NOT
+///    the witness for a logical owner that has queued a zone change without recording an ordinary claim. Do NOT
 ///    add an `AllCollectors` claim where only ordinary triggers were collected:
 ///    it also hides the occurrence from `check_delayed_triggers`
 ///    (`engine_priority.rs`), silently killing the CR 603.7b
@@ -18633,7 +18797,7 @@ pub(crate) fn filter_consumed_trigger_events(
 /// `zone_pipeline::move_objects_simultaneously_then`, which completes and marks),
 /// and applies the ledger half ONLY, not the queued-context witness. It is safe
 /// today solely because that owner marks; if `zone_pipeline` ever stops marking —
-/// which is the right call for four of the seven owners, per witness 2 above —
+/// without another occurrence witness —
 /// that collector is exposed. Any remaining raw-slice collector newly placed
 /// after `complete_logical_zone_trigger_collection` must route through here.
 pub(crate) fn filter_already_collected_trigger_events_from(
@@ -20311,6 +20475,7 @@ pub(crate) fn player_filter_binding_diverges(player: &PlayerFilter, reader: Bind
         PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::ChosenPlayer { .. }
         // CR 608.2c: ledgers a RESOLUTION publishes — the zone-change and action
@@ -20426,6 +20591,10 @@ fn combat_relation_subject_binding_diverges(
         // both legs — the same authority `ObjectScope::Source` is adjudicated
         // non-divergent under.
         CombatRelationSubject::Source => false,
+        // CR 603.2: reads `state.current_trigger_event` alone, like
+        // `PlayerFilter::TriggeringPlayer` — the fire-time leg sees `None`,
+        // so the hoist must decline.
+        CombatRelationSubject::EventParentTarget => true,
     }
 }
 
@@ -22147,7 +22316,7 @@ fn delayed_zone_change_event_with_index(
     events
         .iter()
         .enumerate()
-        .filter(|(_, e)| !crate::game::engine_replacement::entry_event_is_parked(state, e))
+        .filter(|(_, e)| !entry_event_is_held(state, e))
         .find(|(_, event)| {
             matches!(
                 event,
@@ -23737,6 +23906,7 @@ fn evaluate_trigger_condition_with_source(
             // predicates — no "whose turn" semantic. Fail-closed.
             | PlayerFilter::ParentObjectTargetOwner
             | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
             | PlayerFilter::GrantingObjectCaster
             | PlayerFilter::ChosenPlayer { .. }
             // CR 102.1: a controls-a-permanent population predicate is
