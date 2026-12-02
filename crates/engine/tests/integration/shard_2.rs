@@ -142,6 +142,7 @@ mod bartz_and_boko_each_source_damage;
 mod base_pt_dynamic_set_std_base_pt;
 mod batroc_the_leaper_multikicker_counters;
 mod battle_of_wits;
+mod battlefield_arrival_controller;
 mod bbfu10_entered_this_turn_snapshot;
 mod become_choice_trailing_duration;
 mod become_chosen_subtype;

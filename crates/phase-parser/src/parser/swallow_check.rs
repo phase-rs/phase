@@ -15601,7 +15601,10 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         assert!(
             edge.replacements.iter().any(|r| {
                 r.event == ReplacementEvent::Untap
-                    && r.condition == Some(ReplacementCondition::DuringUntapStep)
+                    && r.condition
+                        == Some(ReplacementCondition::DuringUntapStep {
+                            step_owner: Some(crate::types::ability::PlayerScope::Controller),
+                        })
                     && r.execute.is_some()
             }),
             "expected untap-step replacement AST, got {:#?}",

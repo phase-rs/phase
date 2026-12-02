@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Spieler — {{life}} Leben)",
     "playerTargetProjected": "{{name}} (Spieler — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Spieler — {{life}} → {{projectedLife}} · Tödlich)",
+    "hordeTarget": "{{name}} (Horde — {{library}} Karten)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Schlacht)",
     "you": "Du",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
     "libraryLabel": "KARTEN",
-    "libraryTooltip": "Die Horde hat keine Lebenspunkte. Schaden und Lebensverlust lassen sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen – sie ist besiegt, wenn ihre Bibliothek leer ist. Diese Zahl ist ihre echte Uhr."
+    "libraryTooltip": "Die Horde hat keine Lebenspunkte — Schaden lässt sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen. Die Horde verliert, wenn ihre Bibliotheken leer sind und sie keine Kreaturen kontrolliert (dieses Deck: {{library}} Karten, {{creatures}} Kreaturen).",
+    "creaturesLeft_one": "{{count}} Kreatur übrig",
+    "creaturesLeft_few": "{{count}} Kreaturen übrig",
+    "creaturesLeft_many": "{{count}} Kreaturen übrig",
+    "creaturesLeft_other": "{{count}} Kreaturen übrig"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
@@ -833,8 +838,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "{{amount}} Kampfschaden zuteilen",
+    "noDamageToAssignTitle": "Kein Kampfschaden zuzuteilen",
     "assignDamageSubtitle": "{{name}} — Verbleibend: {{remaining}}",
     "assignDamageButton": "Schaden zuteilen",
+    "damageAssignmentMode": "Art der Schadenszuteilung",
+    "assignDamageNormally": "Schaden wie üblich zuteilen",
+    "assignDamageAsThoughUnblocked": "Schaden zuteilen, als wäre die Kreatur nicht geblockt worden",
     "lethalLabel": "tödlich: {{amount}}",
     "lethalBadge": "Tödlich",
     "planeswalkerLoyalty": "Planeswalker (Loyalität: {{loyalty}})",
@@ -865,7 +874,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Stapel",
     "collapsePanel": "Stapelleiste einklappen",
-    "expandPanel": "Stapelleiste ausklappen",
+    "expandPanelWithCount": "Stapel anzeigen ({{count}}), als Nächstes: {{next}}",
+    "allTargets": "Alle Ziele",
+    "moreTargets_one": "+{{count}} weiteres",
+    "moreTargets_other": "+{{count}} weitere",
+    "moreTargets_few": "+{{count}} weitere",
+    "moreTargets_many": "+{{count}} weitere",
     "dockLeft": "Stapel links andocken",
     "dockRight": "Stapel rechts andocken",
     "casting": "Wird gewirkt…",
@@ -874,10 +888,6 @@
     "activated": "Aktiviert",
     "triggered": "Ausgelöst",
     "triggeredFrom": "Ausgelöst — von {{source}}",
-    "controllerYou": "Du",
-    "controllerOpp": "Geg",
-    "controllerInitialYou": "D",
-    "controllerInitialOpp": "S{{seat}}",
     "targetingLabel": "Visiert {{label}} an",
     "titleTargets": "Ziele: {{targets}}",
     "titlePaid": "Bezahlt: {{paid}}",
@@ -2189,6 +2199,10 @@
   "entryController": {
     "title": "Kontrolleur beim Eintreten wählen",
     "subtitle": "Wähle, welcher Gegner diese bleibende Karte beim Eintreten kontrolliert."
+  },
+  "drawStepOrder": {
+    "title": "Ziehreihenfolge wählen",
+    "subtitle": "Wähle, welches Teammitglied in diesem Ziehsegment als Nächstes zieht."
   },
   "replacementDecisionOrder": {
     "title": "Wähle die erste Entscheidung",
