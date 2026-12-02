@@ -116,7 +116,7 @@ describe("HostSetup — Horde seat reservation", () => {
     vi.restoreAllMocks();
   });
 
-  it("reserves the last seat as the AI Horde with a locked badge", async () => {
+  it("reserves the first seat after the host as the AI Horde with a locked badge", async () => {
     const user = userEvent.setup();
     renderHostSetup();
     await selectHorde(user);
@@ -137,7 +137,7 @@ describe("HostSetup — Horde seat reservation", () => {
     expect(screen.queryByRole("button", { name: "Deck" })).not.toBeInTheDocument();
   });
 
-  it("keeps the reservation on the last seat as the count grows for co-op", async () => {
+  it("keeps the reservation on the first seat after the host as the count grows for co-op", async () => {
     const user = userEvent.setup();
     renderHostSetup();
     await selectHorde(user);
