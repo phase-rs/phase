@@ -336,6 +336,10 @@ fn titan_of_littjara_attacks_draws_for_sharing_creatures() {
     scenario.at_phase(Phase::PreCombatMain);
     let titan = scenario.add_real_card(P0, "Titan of Littjara", Zone::Hand, db);
     scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    // Fodder: without it the 1-card post-draw hand makes the if-you-do
+    // discard forced (the engine auto-discards with no prompt when the hand
+    // holds no more cards than the discard count), hiding the draw count.
+    scenario.with_cards_in_hand(P0, &["Fodder 1", "Fodder 2"]);
     scenario.with_library_top(P0, &["Draw 1", "Draw 2", "Draw 3", "Draw 4"]);
     scenario.with_mana_pool(
         P0,
@@ -393,16 +397,18 @@ fn titan_of_littjara_attacks_draws_for_sharing_creatures() {
         hand_before,
         "draw 1 then discard 1 nets +0 cards"
     );
-    // Combat proceeds normally past the resolved trigger.
+    // Combat proceeds normally past the resolved trigger. With no possible
+    // blockers the engine skips the DeclareBlockers prompt, so assert on the
+    // phase itself rather than the prompt.
     for _ in 0..8 {
-        if runner.waiting_for_kind() == "DeclareBlockers" {
+        if runner.state().phase == Phase::DeclareBlockers {
             break;
         }
         runner
             .act(GameAction::PassPriority)
             .expect("pass toward declare blockers");
     }
-    assert_eq!(runner.waiting_for_kind(), "DeclareBlockers");
+    assert_eq!(runner.state().phase, Phase::DeclareBlockers);
 }
 
 /// Let Titan's ETB trigger reach the stack without resolving it, so the

@@ -72,19 +72,22 @@ fn cast_tajuru(runner: &mut GameRunner, tajuru: ObjectId, kicked: bool) {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Tajuru Paragon is castable");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::OptionalCostChoice { .. }
+    // The kicker is offered only when payable (CR 601.2h): the unkicked
+    // setup funds exactly the base cost, so no prompt appears there and the
+    // cast proceeds directly. A kicked cast must see the prompt.
+    match runner.state().waiting_for.clone() {
+        WaitingFor::OptionalCostChoice { .. } => {
+            runner
+                .act(GameAction::DecideOptionalCost {
+                    index: if kicked { 0 } else { 1 },
+                })
+                .expect("deciding the kicker must succeed");
+        }
+        other => assert!(
+            !kicked,
+            "kicked Tajuru requires the kicker prompt, got {other:?}"
         ),
-        "the kicker must be offered, got {:?}",
-        runner.state().waiting_for
-    );
-    runner
-        .act(GameAction::DecideOptionalCost {
-            index: if kicked { 0 } else { 1 },
-        })
-        .expect("deciding the kicker must succeed");
+    }
     for _ in 0..32 {
         if runner
             .state()
@@ -339,9 +342,10 @@ fn tajuru_paragon_unkicked_does_not_search() {
     );
 }
 
-/// V10 kicked whiff: with no sharing card in the top six, the reveal
-/// auto-resolves (no `DigChoice` — an empty selectable set is unpromptable),
-/// all six go to the bottom, and the hand is unchanged.
+/// V10 kicked whiff: with no sharing card in the top six, the reveal still
+/// prompts a `DigChoice` with an empty selectable set (the only legal
+/// selection is empty); answering it empty sends all six to the bottom and
+/// the hand is unchanged.
 #[test]
 fn tajuru_paragon_kicked_whiffs_with_no_sharing_card() {
     let Some(db) = load_db() else {
@@ -369,8 +373,9 @@ fn tajuru_paragon_kicked_whiffs_with_no_sharing_card() {
 
     cast_tajuru(&mut runner, tajuru, true);
     let hand_before = hand_size(&runner);
-    // The trigger fires (kicked) but finds nothing: drive to completion,
-    // failing if a DigChoice ever surfaces for the empty set.
+    // The trigger fires (kicked) but finds nothing: the reveal still prompts
+    // a `DigChoice`, with an empty selectable set. Answer it empty.
+    let mut saw_dig_choice = false;
     for _ in 0..64 {
         if runner.state().stack.is_empty()
             && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
@@ -387,12 +392,28 @@ fn tajuru_paragon_kicked_whiffs_with_no_sharing_card() {
                     .act(GameAction::OrderTriggers { order })
                     .expect("ordering triggers must succeed");
             }
-            WaitingFor::DigChoice { .. } => {
-                panic!("a whiffed reveal must auto-resolve without a DigChoice prompt");
+            WaitingFor::DigChoice {
+                cards,
+                selectable_cards,
+                ..
+            } => {
+                assert_eq!(cards.len(), 6, "kicked Tajuru reveals the top six cards");
+                assert!(
+                    selectable_cards.is_empty(),
+                    "no sharing card means an empty selectable set, got {selectable_cards:?}"
+                );
+                saw_dig_choice = true;
+                runner
+                    .act(GameAction::SelectCards { cards: vec![] })
+                    .expect("answering the whiffed reveal with an empty selection must succeed");
             }
             other => panic!("unexpected waiting state resolving the whiff: {other:?}"),
         }
     }
+    assert!(
+        saw_dig_choice,
+        "the kicked trigger must fire and reveal its six cards (firing proof)"
+    );
     assert!(
         runner.state().stack.is_empty()
             && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
