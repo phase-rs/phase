@@ -42443,24 +42443,32 @@ pub enum TriggerCondition {
     /// CR 702.30a: Echo intervening-if for a permanent that has not yet had
     /// its next-controller-upkeep echo payment handled.
     EchoDue,
-    /// CR 506.5 + CR 508.1m: "Whenever [a creature] attacks alone" /
-    /// "Whenever ~ and at least N other creatures attack". True when combat is
-    /// active and at least `minimum` other creatures controlled by the same
-    /// player are also attacking.
+    /// CR 506.5 + CR 506.6 + CR 508.1m + CR 702.149a: "Whenever [a creature]
+    /// attacks [a player] alone" / "Whenever ~ and at least N other creatures
+    /// attack". True when combat is active and at least `minimum` other
+    /// qualifying creatures are also attacking.
+    ///
+    /// `scope` controls which other attackers qualify:
+    /// - [`CoAttackerScope::Any`] (CR 506.5 + CR 702.83a + CR 702.149a): other
+    ///   attackers controlled by the trigger's controller across combat.
+    /// - [`CoAttackerScope::SameAttackTarget`] (CR 506.6 + CR 508.1b + CR 805.10b):
+    ///   other attackers attacking the exact same `AttackTarget` (player vs
+    ///   planeswalker vs battle), regardless of controller.
     ///
     /// `filter` optionally narrows which co-attackers count toward `minimum`
     /// (the matched attacking creature is excluded; source-creature triggers
     /// fall back to the source when no narrowed attack event is available).
-    /// `None` counts every same-controller co-attacker ("attacks alone" checks);
-    /// `Some(f)` counts only co-attackers matching `f`, resolved via
-    /// `target_filter_matches_object` with the trigger source as the filter's
-    /// source object. CR 702.149a (Training) uses
-    /// `Some(creature with power > source power)` so only a higher-power
-    /// co-attacker satisfies the trigger.
+    /// `None` counts every qualifying co-attacker; `Some(f)` counts only
+    /// co-attackers matching `f`, resolved via `target_filter_matches_object`
+    /// with the trigger source as the filter's source object. CR 702.149a
+    /// (Training) uses `Some(creature with power > source power)` so only a
+    /// higher-power co-attacker satisfies the trigger.
     MinCoAttackers {
         minimum: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<TargetFilter>,
+        #[serde(default, skip_serializing_if = "CoAttackerScope::is_any")]
+        scope: CoAttackerScope,
     },
     /// CR 719.2: Intervening-if for Case auto-solve.
     /// True when the source Case is unsolved AND its solve condition is met.
@@ -42993,6 +43001,27 @@ pub const DEFENDING_PLAYER_SCOPE: PlayerScope = PlayerScope::DefendingPlayer {
     reading: AttackRelationReading::Current,
 };
 
+/// CR 506.5 + CR 506.6: Which other declared attackers count as co-attackers
+/// for [`TriggerCondition::MinCoAttackers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CoAttackerScope {
+    /// CR 506.5 + CR 702.83a + CR 702.149a: Any other declared attacker
+    /// controlled by the trigger's controller across combat ("attacks alone",
+    /// Exalted, Battalion, Training).
+    #[default]
+    Any,
+    /// CR 506.6 + CR 508.1b + CR 805.10b: Any other declared attacker
+    /// attacking the exact same `AttackTarget` (player vs planeswalker vs
+    /// battle), regardless of controller ("attacks a player alone").
+    SameAttackTarget,
+}
+
+impl CoAttackerScope {
+    pub fn is_any(&self) -> bool {
+        matches!(self, Self::Any)
+    }
+}
+
 /// CR 603.4: what must resolve before a leaf is answerable at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerConditionAnchor<'a> {
@@ -43008,6 +43037,12 @@ pub enum TriggerConditionAnchor<'a> {
     OwnTriggerDefinition,
     /// CR 603.4: the exact loyalty activation event and its completed payment result.
     LoyaltyActivationEvent,
+    /// CR 506.6 + CR 508.1b + CR 603.4: a same-attack-target co-attacker leaf
+    /// requires active combat AND a resolvable `AttackTarget` for the excluded
+    /// attacking creature; without both, the leaf is unanswerable (never false),
+    /// so `TriggerCondition::Not` cannot invert missing combat or target context
+    /// into a firing trigger.
+    SameAttackTargetCoAttacker,
 }
 
 impl TriggerCondition {
@@ -43147,13 +43182,15 @@ impl TriggerCondition {
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
-    /// Four anchor kinds exist. A designation leaf (CR 109.4) tests a player's
+    /// Five anchor kinds exist. A designation leaf (CR 109.4) tests a player's
     /// designation, so it needs its [`PlayerScope`] resolved. A combat-role
     /// identity leaf (CR 508.5) compares two scopes, so it needs both resolved.
     /// A self-linked leaf (CR 607.1c) reads this triggered ability's own
     /// history, so it needs the identity of the trigger occurrence it gates.
     /// A loyalty-removal threshold leaf (CR 603.4) requires the exact loyalty
-    /// activation event and its completed payment result.
+    /// activation event and its completed payment result. A same-attack-target
+    /// co-attacker leaf (CR 506.6 + CR 508.1b) requires active combat and a
+    /// resolvable `AttackTarget` for the excluded attacking creature.
     ///
     /// Exhaustive by design — there is deliberately no wildcard arm. This is
     /// the guard that makes the polarity boundary gate in `game::triggers`
@@ -43180,6 +43217,10 @@ impl TriggerCondition {
             TriggerCondition::LoyaltyCountersRemovedAtLeast { .. } => {
                 Some(TriggerConditionAnchor::LoyaltyActivationEvent)
             }
+            TriggerCondition::MinCoAttackers {
+                scope: CoAttackerScope::SameAttackTarget,
+                ..
+            } => Some(TriggerConditionAnchor::SameAttackTargetCoAttacker),
             TriggerCondition::GainedLife { .. }
             | TriggerCondition::LostLife
             | TriggerCondition::Descended
@@ -43192,7 +43233,10 @@ impl TriggerCondition {
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
             | TriggerCondition::EchoDue
-            | TriggerCondition::MinCoAttackers { .. }
+            | TriggerCondition::MinCoAttackers {
+                scope: CoAttackerScope::Any,
+                ..
+            }
             | TriggerCondition::SolveConditionMet
             | TriggerCondition::ClassLevelGE { .. }
             | TriggerCondition::SourceIsHarnessed
@@ -55768,6 +55812,27 @@ mod monarch_subject_axis_tests {
         // CR 725.1: vacancy is a different predicate and carries no subject.
         assert_eq!(TriggerCondition::NoMonarch.evaluation_anchor(), None);
         assert_eq!(StaticCondition::NoMonarch.designation_anchor(), None);
+        // CR 506.6 + CR 508.1b + CR 603.4: SameAttackTarget requires active
+        // combat and a resolvable attack target for the excluded attacker; Any
+        // keeps CR 506.5's unanchored behavior.
+        assert_eq!(
+            TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::SameAttackTarget,
+            }
+            .evaluation_anchor(),
+            Some(TriggerConditionAnchor::SameAttackTargetCoAttacker)
+        );
+        assert_eq!(
+            TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::Any,
+            }
+            .evaluation_anchor(),
+            None
+        );
         // A quantity tests a quantity, not a designation — by definition.
         assert_eq!(
             TriggerCondition::QuantityComparison {

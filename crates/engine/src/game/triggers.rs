@@ -7,7 +7,7 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AdditionalCostOrigin,
-    AttachmentReferent, CardTypeSetSource, CastManaSpentMetric, ChosenAttribute,
+    AttachmentReferent, CardTypeSetSource, CastManaSpentMetric, ChosenAttribute, CoAttackerScope,
     CommanderOwnership, Comparator, ControllerRef, CopyRetargetPermission, DamageAmountScope,
     DamageAmountThreshold, DamageReceivedGrouping, DelayedAbilityOrigin, DelayedTriggerCondition,
     DurationEvent, Effect, EffectOutcomeSignal, FilterProp, IndicatedActionLimit, ModalChoice,
@@ -23071,6 +23071,55 @@ fn check_trigger_condition_at(
     )
 }
 
+/// CR 506.5 + CR 506.6 + CR 508.1b: Resolve the attacking creature excluded
+/// from `TriggerCondition::MinCoAttackers` — the narrowed `AttackersDeclared`
+/// event's single attacker for observer triggers, falling back to `source_id`
+/// for self-creature triggers (Training / Battalion).
+fn min_co_attackers_excluded_attacker(
+    source_id: Option<ObjectId>,
+    trigger_event: Option<&GameEvent>,
+) -> Option<ObjectId> {
+    match trigger_event {
+        Some(GameEvent::AttackersDeclared { attacker_ids, .. }) if attacker_ids.len() == 1 => {
+            attacker_ids.first().copied()
+        }
+        _ => source_id,
+    }
+}
+
+/// CR 506.6 + CR 508.1b: Single authority resolving `(combat, excluded_attacker,
+/// excluded_target)` for `CoAttackerScope::SameAttackTarget`. Shared by
+/// `trigger_condition_anchors_resolvable` (polarity-safe fail-closed boundary)
+/// and `evaluate_trigger_condition_with_source` so anchor checking and leaf
+/// evaluation never diverge.
+fn resolve_same_attack_target_anchor<'a>(
+    state: &'a GameState,
+    source_context: Option<&TriggerSourceContext>,
+    trigger_event: Option<&GameEvent>,
+) -> Option<(
+    &'a crate::game::combat::CombatState,
+    ObjectId,
+    crate::game::combat::AttackTarget,
+)> {
+    let combat = state.combat.as_ref()?;
+    let source_id = source_context.map(|source| source.identity.reference.object_id);
+    let excluded_attacker = min_co_attackers_excluded_attacker(source_id, trigger_event)?;
+    let target = match trigger_event {
+        Some(GameEvent::AttackersDeclared { attacks, .. }) => attacks
+            .iter()
+            .find_map(|&(id, t)| (id == excluded_attacker).then_some(t)),
+        _ => None,
+    }
+    .or_else(|| {
+        combat
+            .attackers
+            .iter()
+            .find(|a| a.object_id == excluded_attacker)
+            .map(|a| a.attack_target)
+    })?;
+    Some((combat, excluded_attacker, target))
+}
+
 /// CR 603.4 + CR 109.4 + CR 607.1c: boundary predicate — does every anchored
 /// leaf in this tree have a resolvable anchor?
 ///
@@ -23136,6 +23185,13 @@ fn trigger_condition_anchors_resolvable(
                     ..
                 })
             );
+        }
+        // CR 506.6 + CR 508.1b + CR 603.4: a same-attack-target co-attacker leaf
+        // needs active combat and a resolvable `AttackTarget` for the excluded
+        // attacker, or the leaf is unanswerable (never false under `Not`).
+        Some(TriggerConditionAnchor::SameAttackTargetCoAttacker) => {
+            return resolve_same_attack_target_anchor(state, source_context, trigger_event)
+                .is_some();
         }
         None => {}
     }
@@ -23241,46 +23297,73 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::EchoDue => {
             source_context.is_some_and(|source| source.source_read(state).echo_due())
         }
-        // CR 506.5 + CR 508.1m + CR 603.2c: Count co-attackers excluding the
-        // matched attacking creature. Attack matchers narrow ordinary Attacks
-        // trigger events to one attacker; observer triggers (HYDRA
-        // Infiltration) use that event attacker, while source-creature triggers
-        // (Training) fall back to the trigger source.
+        // CR 506.5 + CR 506.6 + CR 508.1m + CR 603.2c: Count co-attackers
+        // excluding the matched attacking creature. Attack matchers narrow
+        // ordinary Attacks trigger events to one attacker; observer triggers
+        // (HYDRA Infiltration, Yuriko, Jiang Yanggu) use that event attacker,
+        // while source-creature triggers (Training) fall back to the trigger
+        // source.
         // CR 702.149a: when `filter` is present, only co-attackers matching it
         // count (e.g. Training's "another creature with power greater than this
         // creature's power"); the filter is resolved with the trigger source as
         // its source object so source-relative comparisons read the source, not
         // the excluded attacker.
-        TriggerCondition::MinCoAttackers { minimum, filter } => {
-            state.combat.as_ref().is_some_and(|combat| {
-                let excluded_attacker = match trigger_event {
-                    Some(GameEvent::AttackersDeclared { attacker_ids, .. })
-                        if attacker_ids.len() == 1 =>
-                    {
-                        attacker_ids.first().copied()
-                    }
-                    _ => source_id,
+        TriggerCondition::MinCoAttackers {
+            minimum,
+            filter,
+            scope,
+        } => {
+            let filter_context = source_context.map_or_else(FilterContext::neutral, |source| {
+                FilterContext::from_trigger_source_with_controller(source, controller)
+            });
+            match scope {
+                // CR 506.5 + CR 702.83a + CR 702.149a: Same-controller co-attackers
+                // anywhere in combat.
+                CoAttackerScope::Any => state.combat.as_ref().is_some_and(|combat| {
+                    let excluded_attacker =
+                        min_co_attackers_excluded_attacker(source_id, trigger_event)
+                            .unwrap_or(ObjectId(0));
+                    let co_attacker_count = combat
+                        .attackers
+                        .iter()
+                        .filter(|a| {
+                            a.object_id != excluded_attacker
+                                && state
+                                    .objects
+                                    .get(&a.object_id)
+                                    .is_some_and(|obj| obj.controller == controller)
+                                && filter.as_ref().is_none_or(|f| {
+                                    matches_target_filter(state, a.object_id, f, &filter_context)
+                                })
+                        })
+                        .count();
+                    co_attacker_count >= *minimum as usize
+                }),
+                // CR 506.6 + CR 508.1b + CR 805.10b: Any other declared attacker
+                // attacking the exact same `AttackTarget` (Player vs Planeswalker
+                // vs Battle — never collapsed via `defending_player`), regardless
+                // of controller. Missing combat or target anchor is already
+                // rejected polarity-safely by `trigger_condition_anchors_resolvable`.
+                CoAttackerScope::SameAttackTarget => {
+                    let Some((combat, excluded_attacker, excluded_target)) =
+                        resolve_same_attack_target_anchor(state, source_context, trigger_event)
+                    else {
+                        return false;
+                    };
+                    let co_attacker_count = combat
+                        .attackers
+                        .iter()
+                        .filter(|a| {
+                            a.object_id != excluded_attacker
+                                && a.attack_target == excluded_target
+                                && filter.as_ref().is_none_or(|f| {
+                                    matches_target_filter(state, a.object_id, f, &filter_context)
+                                })
+                        })
+                        .count();
+                    co_attacker_count >= *minimum as usize
                 }
-                .unwrap_or(ObjectId(0));
-                let filter_context = source_context.map_or_else(FilterContext::neutral, |source| {
-                    FilterContext::from_trigger_source_with_controller(source, controller)
-                });
-                let co_attacker_count = combat
-                    .attackers
-                    .iter()
-                    .filter(|a| {
-                        a.object_id != excluded_attacker
-                            && state
-                                .objects
-                                .get(&a.object_id)
-                                .is_some_and(|obj| obj.controller == controller)
-                            && filter.as_ref().is_none_or(|f| {
-                                matches_target_filter(state, a.object_id, f, &filter_context)
-                            })
-                    })
-                    .count();
-                co_attacker_count >= *minimum as usize
-            })
+            }
         }
         // CR 508.1a + CR 508.1b + CR 603.4: Compare the scoped declaration count.
         TriggerCondition::AttackersDeclaredCount {
@@ -24976,6 +25059,10 @@ fn condition_is_attack_event_only(
     condition: &TriggerCondition,
 ) -> bool {
     match condition {
+        // CR 506.5 + CR 506.6 + CR 603.4: Both global "attacks alone" (`Any`)
+        // and "attacks a player alone" (`SameAttackTarget`) are attack-declaration
+        // event qualifiers (not intervening-if clauses) and are stripped before
+        // stack placement so combat mutations before resolution never cancel them.
         TriggerCondition::MinCoAttackers { .. } => matches!(trigger.mode, TriggerMode::Attacks),
         TriggerCondition::Not { condition } => {
             matches!(condition.as_ref(), TriggerCondition::MinCoAttackers { .. })
@@ -29429,6 +29516,7 @@ pub mod tests {
         TriggerCondition::MinCoAttackers {
             minimum: 1,
             filter: None,
+            scope: CoAttackerScope::Any,
         }
     }
 
@@ -29573,6 +29661,281 @@ pub mod tests {
         assert_eq!(
             stack_condition_for_trigger(&non_attacks, &negated),
             Some(negated)
+        );
+    }
+
+    #[test]
+    fn stack_condition_strips_same_attack_target_min_co_attackers_only_for_attacks() {
+        let attacks = make_trigger(TriggerMode::Attacks);
+        let non_attacks = make_trigger(TriggerMode::SpellCast);
+        let condition = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let negated = TriggerCondition::Not {
+            condition: Box::new(condition.clone()),
+        };
+
+        // CR 506.6 + CR 603.4: "attacks a player alone" is an attack-declaration
+        // qualifier, never an intervening-if recheck on resolution.
+        assert_eq!(stack_condition_for_trigger(&attacks, &condition), None);
+        assert_eq!(stack_condition_for_trigger(&attacks, &negated), None);
+        assert_eq!(
+            stack_condition_for_trigger(&non_attacks, &condition),
+            Some(condition.clone())
+        );
+        assert_eq!(
+            stack_condition_for_trigger(&non_attacks, &negated),
+            Some(negated)
+        );
+    }
+
+    /// CR 506.6 + CR 508.1b + CR 805.10b: `CoAttackerScope::SameAttackTarget`
+    /// compares full `AttackTarget` equality (player vs planeswalker vs battle,
+    /// never collapsing via `defending_player`) and counts co-attackers
+    /// regardless of controller (2HG combined attack declarations and
+    /// opponent-controlled observers).
+    #[test]
+    fn min_co_attackers_same_attack_target_distinguishes_targets_and_multi_controller_cr_506_6() {
+        use crate::game::combat::{AttackTarget, AttackerInfo, CombatState};
+
+        let (mut state, p0_observer) = monarch_setup();
+        let p0_attacker = make_creature(&mut state, PlayerId(0), "P0 Attacker", 2, 2);
+        let p2_attacker = make_creature(&mut state, PlayerId(2), "P2 Teammate Attacker", 2, 2);
+        let p0_other = make_creature(&mut state, PlayerId(0), "P0 Second Attacker", 2, 2);
+        let p1_observer = make_creature(&mut state, PlayerId(1), "P1 Observer", 2, 2);
+        let p1_pw = ObjectId(9001);
+        let p1_battle = ObjectId(9002);
+
+        let condition = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let event_p0_on_p1 = GameEvent::AttackersDeclared {
+            attacker_ids: vec![p0_attacker],
+            defending_player: PlayerId(1),
+            attacks: vec![(p0_attacker, AttackTarget::Player(PlayerId(1)))],
+            declaration_records: Vec::new(),
+        };
+
+        // 2HG CR 805.10b: P0's creature and P2's creature both attack P1 ->
+        // co-attacker exists regardless of differing controllers.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p2_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6 + CR 805.10b: a co-attacker controlled by P2 attacking the same player P1 must count"
+        );
+
+        // Opponent-controlled observer (P1) watching P0's two creatures both
+        // attack P1 -> co-attacker still counts even though observer's controller
+        // differs from both attackers' controllers.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(1),
+                Some(p1_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: opponent-controlled observer must count P0's co-attacker attacking P1"
+        );
+
+        // Distinct AttackTargets with the SAME defending_player (P1's planeswalker
+        // and P1's battle) and another player (P2) must NOT count as co-attackers
+        // of P0's attacker attacking Player(P1).
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Planeswalker(p1_pw), PlayerId(1)),
+                AttackerInfo::new(p2_attacker, AttackTarget::Battle(p1_battle), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: attackers targeting P1's planeswalker or battle must not count as co-attackers of Player(P1)"
+        );
+
+        // Distinct player target (P2) also does not count.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Player(PlayerId(2)), PlayerId(2)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: an attacker targeting P2 must not count as a co-attacker of Player(P1)"
+        );
+    }
+
+    /// CR 506.6 + CR 508.1b + CR 603.4: an unresolvable same-attack-target
+    /// anchor (missing `state.combat` OR missing `AttackTarget` for the excluded
+    /// attacker) is UNANSWERABLE — it must return `false` in BOTH bare and
+    /// `TriggerCondition::Not` polarities.
+    ///
+    /// Revert-failing: removing `TriggerConditionAnchor::SameAttackTargetCoAttacker`
+    /// causes `Not(MinCoAttackers { scope: SameAttackTarget })` below to invert
+    /// the leaf's `false` into `true` and fail open.
+    #[test]
+    fn unresolvable_same_attack_target_anchor_is_false_in_both_polarities_cr_506_6() {
+        use crate::game::combat::{AttackTarget, AttackerInfo, CombatState};
+
+        let mut state = setup();
+        let observer = make_creature(&mut state, PlayerId(0), "Observer", 2, 2);
+        let attacker = make_creature(&mut state, PlayerId(0), "Attacker", 2, 2);
+        let co_attacker = make_creature(&mut state, PlayerId(0), "Co-Attacker", 2, 2);
+
+        let bare = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let negated = TriggerCondition::Not {
+            condition: Box::new(bare.clone()),
+        };
+        let event_with_target = GameEvent::AttackersDeclared {
+            attacker_ids: vec![attacker],
+            defending_player: PlayerId(1),
+            attacks: vec![(attacker, AttackTarget::Player(PlayerId(1)))],
+            declaration_records: Vec::new(),
+        };
+        let event_without_target = GameEvent::AttackersDeclared {
+            attacker_ids: vec![attacker],
+            defending_player: PlayerId(1),
+            attacks: Vec::new(),
+            declaration_records: Vec::new(),
+        };
+
+        // Case 1: `state.combat` is None -> unanswerable in BOTH polarities.
+        state.combat = None;
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &bare,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target)
+            ),
+            "bare SameAttackTarget must be false when state.combat is None"
+        );
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "NEGATED SameAttackTarget must also be false when state.combat is None"
+        );
+
+        // Case 2: `state.combat` is Some, but excluded attacker's target is
+        // absent from both `event.attacks` and `combat.attackers` -> unanswerable
+        // in BOTH polarities.
+        state.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::new(
+                co_attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            )],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &bare,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_without_target),
+            ),
+            "bare SameAttackTarget must be false when excluded attacker target is missing"
+        );
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_without_target),
+            ),
+            "NEGATED SameAttackTarget must also be false when excluded attacker target is missing"
+        );
+
+        // Paired positive reach-guard: once active combat AND the excluded
+        // attacker's target are present, `Not(MinCoAttackers)` answers `true`
+        // when solo and `false` when a co-attacker attacks the same player.
+        state.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::new(
+                attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            )],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "reach-guard: solo attacker with resolvable anchor must satisfy Not(SameAttackTarget)"
+        );
+        state
+            .combat
+            .as_mut()
+            .unwrap()
+            .attackers
+            .push(AttackerInfo::new(
+                co_attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            ));
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "reach-guard: second attacker on same player P1 must falsify Not(SameAttackTarget)"
         );
     }
 
@@ -30086,6 +30449,7 @@ pub mod tests {
             filter: Some(TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::PowerGTSource]),
             )),
+            scope: CoAttackerScope::Any,
         };
         let event = GameEvent::AttackersDeclared {
             attacker_ids: vec![matched_attacker],
