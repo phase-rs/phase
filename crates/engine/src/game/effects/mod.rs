@@ -23340,7 +23340,8 @@ pub(crate) fn defending_player_reads_attack_authority(
 ///
 /// CR 608.2b: `None` for an unavailable parent announcement, a
 /// [`TargetFilter::DeclaredPlayer`] whose target was illegal (or never
-/// announced), a source owner whose identity is unavailable, or a filter
+/// announced), a [`TargetFilter::ParentTargetSlot`] whose slot is absent,
+/// illegal or holds an object, a source owner whose identity is unavailable, or a filter
 /// declaring its own slot when no player was announced into it. The effect
 /// then affects no one; other filters retain their fallback.
 pub(crate) fn resolve_player_for_context_ref(
@@ -23360,6 +23361,15 @@ pub(crate) fn resolve_player_for_context_ref(
         }
         TargetFilter::DeclaredPlayer { group } => {
             crate::game::targeting::resolve_live_declared_player(state, ability, *group)
+        }
+        // CR 608.2b + CR 608.2c: a numbered player reference reads its own
+        // declared slot, never an inherited companion or the controller fallback.
+        TargetFilter::ParentTargetSlot { index } => {
+            crate::game::targeting::resolve_live_parent_slot_from_root(state, ability, *index)
+                .and_then(|target| match target {
+                    TargetRef::Player(player) => Some(player),
+                    TargetRef::Object(_) => None,
+                })
         }
         TargetFilter::Owner | TargetFilter::SpecificPlayer { .. } => {
             crate::game::targeting::resolve_effect_player_ref(state, ability, target_filter)
@@ -23391,27 +23401,6 @@ fn resolve_context_player(
 ) -> PlayerId {
     if matches!(target_filter, TargetFilter::ScopedPlayer) {
         return ability.scoped_player.unwrap_or(ability.controller);
-    }
-
-    // CR 608.2c: a `ParentTargetSlot` anaphor names a specific DECLARED slot of
-    // the resolving chain. A player-valued slot must resolve from the chain root
-    // (not the node's locally-propagated targets), mirroring
-    // `collect_player_targets`' top-level slot arm; an object-valued slot yields
-    // nothing here and is handled by the caller's object path. CR 608.2b: a
-    // player slot that was an illegal target at resolution names no player
-    // either, and falls through to the fallbacks below because this resolver
-    // must return some player; a caller that must affect no one for an illegal
-    // slot resolves the slot itself (`force_attack::defender_referent`).
-    if let TargetFilter::ParentTargetSlot { index } = target_filter {
-        if let Some(player) =
-            crate::game::targeting::resolve_live_parent_slot_from_root(state, ability, *index)
-                .and_then(|target| match target {
-                    TargetRef::Player(player) => Some(player),
-                    TargetRef::Object(_) => None,
-                })
-        {
-            return player;
-        }
     }
 
     // CR 608.2c + CR 109.4: A player-only reference to the Nth chosen player
@@ -27798,6 +27787,93 @@ fn rebind_reveal_population(
         allocate_reveal_population(state, cards_revealed_in(window))
     });
     rewrote.then(|| Box::new(owned))
+}
+
+/// CR 608.2c: only Boolean operands of this instruction's target are hand
+/// consumers. Do not enter properties, quantities, or later instructions.
+fn is_revealed_hand_operand(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::Typed(typed)
+            if matches!(
+                typed.controller,
+                Some(ControllerRef::TargetPlayer | ControllerRef::TargetOpponent)
+            ) && typed.properties.contains(&FilterProp::InZone { zone: Zone::Hand })
+    )
+}
+
+fn has_revealed_hand_operand(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter().any(has_revealed_hand_operand)
+        }
+        TargetFilter::Not { filter } => has_revealed_hand_operand(filter),
+        _ => is_revealed_hand_operand(filter),
+    }
+}
+
+/// CR 608.2b + CR 608.2c: an empty or unavailable revealed hand disables only its operand;
+/// independent alternatives (Cloak and Dagger's chosen creature) remain intact.
+fn bind_revealed_hand_operand(filter: &mut TargetFilter, player: Option<PlayerId>) {
+    match filter {
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            for operand in filters {
+                bind_revealed_hand_operand(operand, player);
+            }
+        }
+        TargetFilter::Not { filter } => bind_revealed_hand_operand(filter, player),
+        _ if is_revealed_hand_operand(filter) => {
+            if let (TargetFilter::Typed(typed), Some(id)) = (&mut *filter, player) {
+                typed.controller = Some(ControllerRef::SpecificPlayer { id });
+            } else {
+                *filter = TargetFilter::None;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// CR 608.2c + CR 608.2d + CR 701.20a: bind a direct hand move to the player THIS numbered
+/// full-hand reveal actually revealed. The concrete controller survives optional
+/// and card-choice pauses; an absent record cannot reuse an earlier reveal.
+#[inline(never)]
+fn rebind_revealed_hand_consumer(
+    producer: &ResolvedAbility,
+    child: &ResolvedAbility,
+    window: &[GameEvent],
+) -> Option<Box<ResolvedAbility>> {
+    if producer.scoped_player.is_some()
+        || !matches!(
+            &producer.effect,
+            Effect::RevealHand {
+                target: TargetFilter::ParentTargetSlot { .. },
+                card_filter: TargetFilter::None,
+                count: None,
+                selection,
+                reveal: true,
+                ..
+            } if !selection.is_random()
+        )
+        || effect_parks_reveal_card_choice(&producer.effect)
+        || child.target_choice_timing != TargetChoiceTiming::Resolution
+    {
+        return None;
+    }
+    let Effect::ChangeZone { target, .. } = &child.effect else {
+        return None;
+    };
+    if !has_revealed_hand_operand(target) {
+        return None;
+    }
+    let player = window.iter().find_map(|event| match event {
+        GameEvent::CardsRevealed { player, .. } => Some(*player),
+        _ => None,
+    });
+    Some(rebound_ability(child, |owned| {
+        if let Effect::ChangeZone { target, .. } = &mut owned.effect {
+            bind_revealed_hand_operand(target, player);
+        }
+    }))
 }
 
 /// CR 608.2c: bind every reveal-population reference in a reveal-until's
@@ -32415,6 +32491,9 @@ fn resolve_chain_body(
             bind_inherited_search_delivery(&mut delivery, searcher, &[]).then_some(delivery)
         });
         let sub = rebound_search_delivery.as_ref().unwrap_or(sub);
+        let rebound_hand_consumer =
+            rebind_revealed_hand_consumer(ability, sub, &events[events_before..]);
+        let sub = rebound_hand_consumer.as_ref().unwrap_or(sub);
         // CR 603.10 + CR 608.2c: the parent instruction completed; its entries are observed
         // before the next instruction can change the entrant (S-a). The boundary is the next
         // WRITTEN instruction, judged after the metadata splice: a consumed rider modifies only
@@ -34027,6 +34106,14 @@ fn resolve_chain_body(
             && ability.targets.is_empty()
             && effect_refs_parent_target(&sub.effect)
             && optional_head_declined_all_object_targets(ability)
+            // CR 608.2b + CR 608.2c: an empty optional node does not erase
+            // a legal numbered referent declared elsewhere in the chain.
+            && !matches!(
+                sub.effect.target_filter(),
+                Some(TargetFilter::ParentTargetSlot { index })
+                    if crate::game::targeting::resolve_live_parent_slot_from_root(state, sub, *index)
+                        .is_some()
+            )
             // CR 608.2c: publish the selected operation's empty owner set before
             // its terminal shuffle can read a previous instruction's owners.
             && !is_selected_owner_library_shuffle_operation(sub)
@@ -50767,6 +50854,211 @@ mod tests {
             }
             other => panic!("Expected ChooseFromZoneChoice, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parent_target_slot_player_reference_fails_closed() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            P0,
+            "Slot reference source".to_string(),
+            Zone::Battlefield,
+        );
+        let mut object_slot = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Any,
+            },
+            vec![TargetRef::Object(source)],
+            source,
+            P0,
+        );
+        object_slot.chosen_target_slots = ChosenTargetSlots::Recorded(vec![0]);
+        let mut root = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Player,
+            },
+            vec![TargetRef::Player(P1)],
+            source,
+            P0,
+        );
+        root.chosen_target_slots = ChosenTargetSlots::Recorded(vec![0]);
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(500),
+            source_id: source,
+            controller: P0,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: source,
+                ability: Box::new(root.sub_ability(object_slot.clone())),
+            },
+        });
+
+        // CR 608.2c: the root's declared player, not the local object or controller.
+        assert_eq!(
+            resolve_player_for_context_ref(
+                &state,
+                &object_slot,
+                &TargetFilter::ParentTargetSlot { index: 0 },
+            ),
+            Some(P1),
+        );
+        assert_eq!(
+            resolve_player_for_context_ref(
+                &state,
+                &object_slot,
+                &TargetFilter::ParentTargetSlot { index: 2 },
+            ),
+            None,
+        );
+
+        state
+            .resolving_stack_entry
+            .as_mut()
+            .unwrap()
+            .ability_mut()
+            .unwrap()
+            .illegal_target_slots = vec![0];
+        // CR 608.2b: an illegal player slot must not fall back to the controller.
+        assert_eq!(
+            resolve_player_for_context_ref(
+                &state,
+                &object_slot,
+                &TargetFilter::ParentTargetSlot { index: 0 },
+            ),
+            None,
+        );
+
+        // Reach guard: slot one still names a live object, not a missing referent.
+        assert_eq!(
+            crate::game::targeting::resolve_live_parent_slot_from_root(&state, &object_slot, 1),
+            Some(TargetRef::Object(source)),
+        );
+        assert_eq!(
+            resolve_player_for_context_ref(
+                &state,
+                &object_slot,
+                &TargetFilter::ParentTargetSlot { index: 1 },
+            ),
+            None,
+        );
+    }
+
+    #[test]
+    fn revealed_hand_consumer_binds_only_the_direct_dependent_operand() {
+        use crate::game::ability_utils::build_resolved_from_def;
+        use crate::parser::oracle::parse_oracle_text;
+
+        // Real printed producer/consumer; the TargetPlayer and no-consumer
+        // perturbations below exercise the same runtime building block.
+        let parsed = parse_oracle_text(
+            "Deathtouch, lifelink\nWhen Cloak and Dagger enter, choose target opponent and up to one target creature they control. They reveal their hand. You may exile a nonland card from their hand or the chosen creature until Cloak and Dagger leave the battlefield.",
+            "Cloak and Dagger, Entwined",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Hero".to_string()],
+        );
+        let root = build_resolved_from_def(
+            parsed.triggers[0].execute.as_deref().expect("Cloak ETB"),
+            ObjectId(1),
+            P0,
+        );
+        let producer = root
+            .sub_ability
+            .as_deref()
+            .unwrap()
+            .sub_ability
+            .as_deref()
+            .unwrap();
+        let child = producer.sub_ability.as_deref().unwrap();
+        let event = GameEvent::CardsRevealed {
+            player: P1,
+            occurrences: vec![],
+            card_ids: vec![ObjectId(9)],
+            card_names: vec!["Lightning Bolt".to_string()],
+        };
+        for controller in [ControllerRef::TargetOpponent, ControllerRef::TargetPlayer] {
+            let mut child = child.clone();
+            let Effect::ChangeZone {
+                target: TargetFilter::Or { filters },
+                ..
+            } = &mut child.effect
+            else {
+                panic!("Cloak hand/creature union");
+            };
+            let TargetFilter::Typed(hand) = &mut filters[0] else {
+                panic!("dependent hand operand");
+            };
+            hand.controller = Some(controller);
+            let hand_before = hand.clone();
+            let creature_before = filters[1].clone();
+            let bound =
+                rebind_revealed_hand_consumer(producer, &child, std::slice::from_ref(&event))
+                    .expect("dependent hand is bound");
+            let Effect::ChangeZone {
+                target: TargetFilter::Or { filters },
+                ..
+            } = &bound.effect
+            else {
+                unreachable!()
+            };
+            let mut expected = hand_before;
+            expected.controller = Some(ControllerRef::SpecificPlayer { id: P1 });
+            assert_eq!(filters[0], TargetFilter::Typed(expected));
+            assert_eq!(filters[1], creature_before);
+            assert_eq!(bound.duration, child.duration);
+            assert_eq!(bound.sub_ability, child.sub_ability);
+
+            // CR 608.2b + CR 608.2c: completed-empty has no record, not a fallback player.
+            let empty = rebind_revealed_hand_consumer(producer, &child, &[]).unwrap();
+            let Effect::ChangeZone {
+                target: TargetFilter::Or { filters },
+                ..
+            } = &empty.effect
+            else {
+                unreachable!()
+            };
+            assert_eq!(filters[0], TargetFilter::None);
+            assert_eq!(filters[1], creature_before);
+        }
+
+        let mut unrelated = child.clone();
+        let Effect::ChangeZone {
+            target: TargetFilter::Or { filters },
+            ..
+        } = &mut unrelated.effect
+        else {
+            unreachable!()
+        };
+        let TargetFilter::Typed(hand) = &mut filters[0] else {
+            unreachable!()
+        };
+        hand.controller = Some(ControllerRef::You);
+        assert!(rebind_revealed_hand_consumer(producer, &unrelated, &[]).is_none());
+        let mut later = unrelated.clone();
+        later.sub_ability = Some(Box::new(child.clone()));
+        assert!(rebind_revealed_hand_consumer(producer, &later, &[]).is_none());
+        let mut announced = child.clone();
+        announced.target_choice_timing = TargetChoiceTiming::Stack;
+        assert!(rebind_revealed_hand_consumer(producer, &announced, &[]).is_none());
+        let mut private = producer.clone();
+        let Effect::RevealHand { reveal, .. } = &mut private.effect else {
+            unreachable!()
+        };
+        *reveal = false;
+        assert!(rebind_revealed_hand_consumer(&private, child, &[]).is_none());
+        let mut partial = producer.clone();
+        let Effect::RevealHand { count, .. } = &mut partial.effect else {
+            unreachable!()
+        };
+        *count = Some(QuantityExpr::Fixed { value: 1 });
+        assert!(rebind_revealed_hand_consumer(&partial, child, &[]).is_none());
+        let mut selection = producer.clone();
+        let Effect::RevealHand { cardinality, .. } = &mut selection.effect else {
+            unreachable!()
+        };
+        *cardinality = ObjectSelectionCardinality::AnyNumber;
+        assert!(rebind_revealed_hand_consumer(&selection, child, &[]).is_none());
     }
 
     /// CR 115.1d: With inherited object targets, `ParentTargetController` must

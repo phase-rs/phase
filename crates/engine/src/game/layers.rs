@@ -336,6 +336,38 @@ fn subtype_set_of(subtype: &str) -> SubtypeSet {
     noncreature_subtype_set(subtype).unwrap_or(SubtypeSet::Creature)
 }
 
+/// CR 702.73a + CR 613.3: A Changeling CDA has already applied in layer 4.
+/// Expand keyword-only grants, but don't undo a type replacement after a CDA.
+fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<Item = ObjectId>) {
+    let all_types = &state.all_creature_types;
+    if all_types.is_empty() {
+        return;
+    }
+    for id in ids {
+        let needs_fixup = state.objects.get(&id).is_some_and(|obj| {
+            // CR 205.3d + CR 205.3m: The derived types must still own the creature set.
+            obj.has_keyword(&Keyword::Changeling)
+                && obj.card_types.core_types.iter().any(|core_type| {
+                    core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
+                })
+                && !obj.static_definitions.iter_all().any(|def| {
+                    def.characteristic_defining
+                        && def
+                            .modifications
+                            .contains(&ContinuousModification::AddAllCreatureTypes)
+                })
+        });
+        if needs_fixup {
+            let obj = state.objects.get_mut(&id).expect("Changeling still exists");
+            for subtype in all_types {
+                if !obj.card_types.subtypes.contains(subtype) {
+                    obj.card_types.subtypes.push(subtype.clone());
+                }
+            }
+        }
+    }
+}
+
 // CR 205.3c: Each subtype is correlated to its appropriate card type.
 /// CR 205.1a + CR 205.3d: Whether a subtype correlates to at least one of the
 /// given core types - i.e. whether it survives a card-type replacement or
@@ -4241,32 +4273,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
         }
     }
 
-    // CR 702.73a: Changeling — object has all creature types.
-    // Step 3b: Changeling post-fixup — if Changeling was granted via AddKeyword
-    // in Layer 6 (Ability), the CDA in Layer 4 (Type) was already processed.
-    // Expand creature types for any object that now has Changeling but wasn't
-    // covered by its own CDA static definition.
-    if !state.all_creature_types.is_empty() {
-        for &id in &bf_ids {
-            let has_changeling = state.objects.get(&id).is_some_and(|o| {
-                // CR 205.3d/m: the derived types must still own the creature set.
-                o.has_keyword(&Keyword::Changeling)
-                    && o.card_types.core_types.iter().any(|core_type| {
-                        core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
-                    })
-            });
-            if has_changeling {
-                let all_types = state.all_creature_types.clone();
-                if let Some(obj) = state.objects.get_mut(&id) {
-                    for subtype in &all_types {
-                        if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                            obj.card_types.subtypes.push(subtype.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    apply_changeling_keyword_fixup(state, bf_ids.iter().copied());
 
     // CR 122.1b + CR 613.1f: Keyword counters grant their keyword at layer 6.
     // The CR enumerates the keyword counters a permanent can gain a keyword from:
@@ -7978,29 +7985,7 @@ fn apply_layers_incremental(
         }
     }
 
-    // CR 702.73a: Changeling — entered object gains all creature types if it now
-    // has Changeling but no CDA covered it.
-    if !state.all_creature_types.is_empty() {
-        for &id in &recipient_ids {
-            let has_changeling = state.objects.get(&id).is_some_and(|o| {
-                // CR 205.3d/m: the derived types must still own the creature set.
-                o.has_keyword(&Keyword::Changeling)
-                    && o.card_types.core_types.iter().any(|core_type| {
-                        core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
-                    })
-            });
-            if has_changeling {
-                let all_types = state.all_creature_types.clone();
-                if let Some(obj) = state.objects.get_mut(&id) {
-                    for subtype in &all_types {
-                        if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                            obj.card_types.subtypes.push(subtype.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    apply_changeling_keyword_fixup(state, recipient_ids.iter().copied());
 
     // CR 122.1b + CR 613.1f: Keyword counters grant their keyword (Layer 6).
     // CR 306.5c: loyalty re-derives from loyalty counters. Per-entered fixups
