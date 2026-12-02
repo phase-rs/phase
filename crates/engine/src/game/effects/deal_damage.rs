@@ -296,6 +296,19 @@ fn resolve_effect_recipients(
         }
         return ability.live_object_targets_excluding(state, excluded);
     }
+    // CR 608.2k + CR 120.1: an untargeted `ParentTarget` damage recipient
+    // ("~ deals N damage to itself", Stuffy Doll class) names the source
+    // object itself when no target was chosen. `damage_source` handles the
+    // source side via its own `source_id` fallback (`target_damage_source`);
+    // this arm handles the recipient side so the Doll is actually dealt the
+    // damage and its `DamageReceived` trigger can fire.
+    if ability.targets.is_empty() && matches!(target_filter, TargetFilter::ParentTarget) {
+        return ability
+            .self_ref_binding(state)
+            .map(TargetRef::Object)
+            .into_iter()
+            .collect();
+    }
     match target_filter {
         TargetFilter::Controller => vec![TargetRef::Player(ability.controller)],
         _ => vec![],
