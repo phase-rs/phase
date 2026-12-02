@@ -2433,6 +2433,11 @@ pub fn fallback_action(
         WaitingFor::BetweenGamesChoosePlayDraw { .. } | WaitingFor::ChooseStartingPlayer { .. } => {
             first_turn_election(state)
         }
+        // CR 121.2d + CR 805.6a: default to the first offered active-team seat
+        // when the fast decision path answers a team draw-step ordering prompt.
+        WaitingFor::ChooseDrawStepOrder { candidates, .. } => candidates
+            .first()
+            .map(|&seat| GameAction::ChooseDrawStepPlayer { player: seat }),
         WaitingFor::BetweenGamesSideboard { player, .. } => {
             // Submit the current deck unchanged (no sideboarding).
             let pool = state.deck_pools.iter().find(|p| p.player == *player);

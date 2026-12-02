@@ -2099,7 +2099,7 @@ fn commander_return_event_matcher(commander: ObjectId) -> TriggerDefinition {
 /// new deferred batch.
 #[test]
 fn sba_game_over_does_not_repopulate_terminal_trigger_scaffolding() {
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let observer = scenario
         .add_creature(P0, "Surviving exile observer", 2, 2)
@@ -2122,6 +2122,7 @@ fn sba_game_over_does_not_repopulate_terminal_trigger_scaffolding() {
     let departing = scenario.add_creature(P1, "Departing creature", 2, 2).id();
     let mut runner = scenario.build();
     runner.state_mut().players[P1.0 as usize].life = 0;
+    runner.state_mut().players[2].life = 0;
 
     let result = runner
         .act(GameAction::PassPriority)

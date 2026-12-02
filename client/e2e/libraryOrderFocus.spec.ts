@@ -355,6 +355,25 @@ test.describe("immovable library cards on touch screens", () => {
     expect(await page.evaluate(() =>
       JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state.cardSize)).toBe("large");
     expect(await page.evaluate(() => navigator.maxTouchPoints)).toBeGreaterThan(0);
+    // Regrouping the rows runs a layout animation, so a row can still be
+    // translated from its old place after the prompt looks complete. Measure
+    // only once the rows sit side by side and no row has moved for a while.
+    await expect.poll(() => strip.evaluate(async (element) => {
+      const sample = () => {
+        const origin = element.getBoundingClientRect().left - element.scrollLeft;
+        return Array.from(element.querySelectorAll('[role="group"]'), (row) => {
+          const box = row.getBoundingClientRect();
+          return { left: box.left - origin, top: box.top, right: box.right - origin };
+        });
+      };
+      const first = sample();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const second = sample();
+      const still = second.every((box, index) =>
+        Math.abs(box.left - first[index].left) < 0.1 && Math.abs(box.top - first[index].top) < 0.1);
+      const apart = second.every((box, index) => index === 0 || box.left >= second[index - 1].right - 0.5);
+      return still && apart;
+    }), { timeout: 30_000 }).toBe(true);
     const overflow = await strip.evaluate((element) => element.scrollWidth - element.clientWidth);
     expect(overflow).toBeGreaterThan(40);
 
@@ -392,29 +411,34 @@ test.describe("immovable library cards on touch screens", () => {
     try {
       await forest.scrollIntoViewIfNeeded();
       await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeLessThan(5);
-      const stripBox = await strip.boundingBox();
-      const hiddenPlains = await plains.boundingBox();
-      if (!stripBox || !hiddenPlains) throw new Error("Scry strip has no overflow geometry");
-      expect(hiddenPlains.x + hiddenPlains.width).toBeGreaterThan(stripBox.x + stripBox.width + 30);
+      // How far a row sticks out past the strip, both rectangles read in one
+      // frame. Padding, fonts and scrollbars differ between runners, so each
+      // swipe is compared with its own starting position.
+      const clippedPast = (row: Locator, side: "left" | "right") => row.evaluate((element, edge) => {
+        const outer = element.parentElement?.parentElement;
+        if (!outer) throw new Error("Scry row has no strip");
+        const own = element.getBoundingClientRect();
+        const band = outer.getBoundingClientRect();
+        return edge === "right" ? own.right - band.right : band.left - own.left;
+      }, side);
+      const offset = () => strip.evaluate((element) => element.scrollLeft);
+      const plainsClip = await clippedPast(plains, "right");
+      expect(plainsClip).toBeGreaterThan(1);
+      const forwardStart = await offset();
       await swipe(forest, "left");
-      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeGreaterThan(20);
-      await expect.poll(async () => (await plains.boundingBox())?.x ?? Infinity)
-        .toBeLessThan(stripBox.x + stripBox.width - 10);
+      await expect.poll(async () => await offset() - forwardStart).toBeGreaterThan(overflow / 4);
+      await expect.poll(() => clippedPast(plains, "right")).toBeLessThan(plainsClip - 1);
       await assertArrangement();
 
       // The omitted cards are immovable too. Pan back from a Bottom card,
       // rather than testing only the single kept card's gesture policy.
       await plains.scrollIntoViewIfNeeded();
-      const atEnd = await strip.evaluate((element) => element.scrollLeft);
-      const clippedForest = await forest.boundingBox();
-      if (!clippedForest) throw new Error("Kept card has no geometry");
-      expect(clippedForest.x).toBeLessThan(stripBox.x - 20);
+      const forestClip = await clippedPast(forest, "left");
+      expect(forestClip).toBeGreaterThan(1);
+      const reverseStart = await offset();
       await swipe(plains, "right");
-      await expect.poll(() => strip.evaluate((element) => element.scrollLeft)).toBeLessThan(atEnd - 20);
-      await expect.poll(async () => {
-        const box = await forest.boundingBox();
-        return box ? box.x + box.width : -Infinity;
-      }).toBeGreaterThan(stripBox.x + 10);
+      await expect.poll(async () => reverseStart - await offset()).toBeGreaterThan(overflow / 4);
+      await expect.poll(() => clippedPast(forest, "left")).toBeLessThan(forestClip - 1);
       await assertArrangement();
     } finally {
       await touch.detach();

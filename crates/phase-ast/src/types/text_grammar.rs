@@ -279,6 +279,27 @@ pub fn oracle_subtypes() -> &'static [String] {
     &ORACLE_SUBTYPES
 }
 
+/// CR 205.3: whether `name` is exactly one subtype in its singular vocabulary
+/// spelling. `parse_subtype` also accepts plural spellings ("squirrels"), which
+/// a consumer that compares against a stored subtype name (the protection
+/// matcher) must not mistake for the subtype itself.
+pub fn is_canonical_subtype(name: &str) -> bool {
+    parse_subtype_borrowed(name).is_some_and(|(canonical, consumed)| {
+        consumed == name.len() && canonical.eq_ignore_ascii_case(name)
+    })
+}
+
+/// CR 205.3m + CR 702.73a: whether `name` is a creature subtype, the set a
+/// Changeling has every member of. Land, artifact, enchantment, spell, battle
+/// and planeswalker subtypes are not.
+pub fn is_creature_subtype(name: &str) -> bool {
+    parse_subtype_borrowed(name).is_some_and(|(canonical, consumed)| {
+        consumed == name.len()
+            && canonical.eq_ignore_ascii_case(name)
+            && super::card_type::noncreature_subtype_set(canonical).is_none()
+    })
+}
+
 /// Check if `text` starts with `prefix` using ASCII case-insensitive comparison,
 /// followed by a word boundary (non-alphanumeric or end of string).
 fn starts_with_word_ci(text: &str, prefix: &str) -> bool {
@@ -301,22 +322,27 @@ fn starts_with_word_ci(text: &str, prefix: &str) -> bool {
 /// Returns `(canonical_name, bytes_consumed)` or `None`.
 /// Handles plural forms (regular and irregular).
 pub fn parse_subtype(text: &str) -> Option<(String, usize)> {
+    parse_subtype_borrowed(text).map(|(name, consumed)| (name.to_owned(), consumed))
+}
+
+/// [`parse_subtype`] without copying the canonical name from the vocabulary.
+pub fn parse_subtype_borrowed(text: &str) -> Option<(&'static str, usize)> {
     // Check irregular plurals first (they take priority over regular matching)
     for &(plural, singular) in SUBTYPE_PLURALS {
         if starts_with_word_ci(text, plural) {
-            return Some((singular.to_string(), plural.len()));
+            return Some((singular, plural.len()));
         }
     }
 
     for subtype in fixed_noncreature_subtypes() {
-        if let Some(parsed) = parse_subtype_entry(text, subtype) {
+        if let Some(parsed) = parse_subtype_entry_borrowed(text, subtype) {
             return Some(parsed);
         }
     }
 
     // Check each subtype (singular and regular plural)
     for subtype in oracle_subtypes() {
-        if let Some(parsed) = parse_subtype_entry(text, subtype.as_str()) {
+        if let Some(parsed) = parse_subtype_entry_borrowed(text, subtype) {
             return Some(parsed);
         }
     }
@@ -325,8 +351,12 @@ pub fn parse_subtype(text: &str) -> Option<(String, usize)> {
 }
 
 pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)> {
+    parse_subtype_entry_borrowed(text, subtype).map(|(name, consumed)| (name.to_owned(), consumed))
+}
+
+fn parse_subtype_entry_borrowed<'a>(text: &str, subtype: &'a str) -> Option<(&'a str, usize)> {
     if starts_with_word_ci(text, subtype) {
-        return Some((subtype.to_string(), subtype.len()));
+        return Some((subtype, subtype.len()));
     }
 
     // Try regular plural: subtype + "s" — check subtype prefix + 's' at boundary
@@ -334,11 +364,11 @@ pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)>
     if text.len() >= plural_len
         && text.is_char_boundary(subtype.len())
         && text[..subtype.len()].eq_ignore_ascii_case(subtype)
-        && text.as_bytes()[subtype.len()] == b's'
+        && text.as_bytes()[subtype.len()].eq_ignore_ascii_case(&b's')
     {
         let after = &text[plural_len..];
         if after.is_empty() || after.starts_with(|c: char| !c.is_alphanumeric()) {
-            return Some((subtype.to_string(), plural_len));
+            return Some((subtype, plural_len));
         }
     }
 
@@ -357,7 +387,7 @@ pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)>
         {
             let after = &text[es_plural_len..];
             if after.is_empty() || after.starts_with(|c: char| !c.is_alphanumeric()) {
-                return Some((subtype.to_string(), es_plural_len));
+                return Some((subtype, es_plural_len));
             }
         }
     }
@@ -378,7 +408,7 @@ pub fn parse_subtype_entry(text: &str, subtype: &str) -> Option<(String, usize)>
         {
             let after = &text[ies_plural_len..];
             if after.is_empty() || after.starts_with(|c: char| !c.is_alphanumeric()) {
-                return Some((subtype.to_string(), ies_plural_len));
+                return Some((subtype, ies_plural_len));
             }
         }
     }
@@ -409,24 +439,18 @@ fn takes_ies_plural(word: &str) -> bool {
 /// (e.g. "Hero" → "Heroes"). Words ending in vowel + "o" take a plain "-s"
 /// ("Radio" → "Radios") and are excluded.
 fn takes_es_plural(word: &str) -> bool {
-    let lower = word.to_ascii_lowercase();
-    if lower.ends_with('s') || lower.ends_with('x') || lower.ends_with('z') {
+    let bytes = word.as_bytes();
+    if matches!(bytes.last(), Some(b's' | b'S' | b'x' | b'X' | b'z' | b'Z')) {
         return true;
     }
-    let bytes = lower.as_bytes();
-    if matches!(
-        bytes.get(bytes.len().saturating_sub(2)..),
-        Some(b"ch" | b"sh")
-    ) {
-        return true;
+    let [.., previous, last] = bytes else {
+        return false;
+    };
+    match (previous.to_ascii_lowercase(), last.to_ascii_lowercase()) {
+        (b'c' | b's', b'h') => true,
+        (previous, b'o') => !matches!(previous, b'a' | b'e' | b'i' | b'o' | b'u'),
+        _ => false,
     }
-    if matches!(bytes.last(), Some(b'o')) {
-        return !matches!(
-            bytes.get(bytes.len().saturating_sub(2)),
-            Some(b'a' | b'e' | b'i' | b'o' | b'u')
-        );
-    }
-    false
 }
 
 // --- from parser/oracle_nom/target.rs ---

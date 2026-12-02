@@ -643,6 +643,7 @@ fn resolve_choice(
                 | GameAction::SubmitSideboard { .. }
                 | GameAction::ChoosePlayDraw { .. }
                 | GameAction::ChooseStartingPlayer { .. }
+                | GameAction::ChooseDrawStepPlayer { .. }
                 | GameAction::ChooseOption { .. }
                 | GameAction::SubmitVoteCandidate { .. }
                 | GameAction::SubmitSpellbookDraft { .. }
@@ -1482,9 +1483,10 @@ mod tests {
     }
 
     /// CR 805.5b: the projection fast path passes each unpassed team member
-    /// in turn instead of re-issuing the parked holder's pass to the step
-    /// cap, and `project_to` crosses a shared-team window to its horizon
-    /// with every living member recorded passed.
+    /// in turn as the shared-team window rotates across unpassed members,
+    /// instead of re-issuing the holder's pass to the step cap, and
+    /// `project_to` crosses a shared-team window to its horizon with every
+    /// living member recorded passed.
     #[test]
     fn project_to_crosses_a_shared_team_window_with_every_member_passed() {
         let base = projection_fixtures::two_headed_giant_precombat_fixture();
@@ -1493,7 +1495,7 @@ mod tests {
         // again — re-issuing P0's pass is the eddy this test kills.
         let mut state = base.clone();
         let (seat, action, _, _) = resolve_choice(&state, PlayerId(0), PlayerId(2))
-            .expect("a parked team window offers a pass");
+            .expect("a rotating team window offers a pass");
         assert_eq!(seat, PlayerId(0));
         assert!(matches!(action, GameAction::PassPriority));
         let submitter = turn_control::authorized_submitter_for_player(&state, seat);
@@ -1502,10 +1504,19 @@ mod tests {
         assert!(
             matches!(
                 state.waiting_for,
-                WaitingFor::Priority { player } if player == PlayerId(0)
+                WaitingFor::Priority { player } if player == PlayerId(1)
             ),
-            "the team must still hold priority after one pass, got {:?}",
+            "the window must rotate to the teammate who still owes, got {:?}",
             state.waiting_for
+        );
+        assert_eq!(
+            state.priority_passes.len(),
+            1,
+            "only the holder has passed so far"
+        );
+        assert!(
+            state.priority_passes.contains(&PlayerId(0)),
+            "P0's pass is recorded: the team holds because the teammate owes"
         );
         let (seat, action, _, _) = resolve_choice(&state, PlayerId(0), PlayerId(2))
             .expect("the teammate still owes a pass");

@@ -14,14 +14,13 @@ import {
   type FlexLayoutConfig,
 } from "../../stores/preferencesStore.ts";
 
-// The exact literals the board grid used before Flex Layout existed. Any drift
-// here is a visible layout regression for every user who never opens edit mode.
-const LEGACY_DESKTOP_ROWS = "minmax(0,min(12%,100px)) 1fr minmax(0,min(18%,150px))";
+// Desktop caps are reference pixels; CSS resolves the live screen scale.
+const DESKTOP_ROWS = "minmax(0,min(12%,calc(100px * var(--screen-scale, 1)))) 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))";
 const LEGACY_COMPACT_ROWS = "minmax(0,12%) 1fr minmax(0,18%)";
 
 describe("resolveGridRows", () => {
-  it("reproduces the prior hardcoded desktop layout byte-for-byte", () => {
-    expect(resolveGridRows(defaultFlexLayout().gridBands, false)).toBe(LEGACY_DESKTOP_ROWS);
+  it("scales stock desktop caps without changing percentages or the battlefield", () => {
+    expect(resolveGridRows(defaultFlexLayout().gridBands, false)).toBe(DESKTOP_ROWS);
   });
 
   it("reproduces the prior hardcoded compact layout byte-for-byte", () => {
@@ -33,14 +32,14 @@ describe("resolveGridRows", () => {
       { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } },
       false,
     );
-    expect(rows).toBe("minmax(0,min(8%,60px)) 1fr minmax(0,min(30%,240px))");
+    expect(rows).toBe("minmax(0,min(8%,calc(60px * var(--screen-scale, 1)))) 1fr minmax(0,min(30%,calc(240px * var(--screen-scale, 1))))");
   });
 });
 
 describe("resolveSplitGridRows", () => {
   it("collapses only the top opponent row and keeps the bottom band", () => {
     expect(resolveSplitGridRows(defaultFlexLayout().gridBands, false)).toBe(
-      "0px 1fr minmax(0,min(18%,150px))",
+      "0px 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
     );
   });
 });
@@ -192,10 +191,10 @@ describe("preferencesStore v15→v16 migration", () => {
     const state = usePreferencesStore.getState();
     // The pre-existing field survived migration...
     expect(state.cardSize).toBe("large");
-    // ...and the absent flexLayout was seeded to the default, resolving to the
-    // identical grid as before the feature existed.
+    // ...and the absent flexLayout was seeded to the default, whose desktop
+    // caps now scale with the viewport while stored reference values stay unchanged.
     expect(state.flexLayout).toEqual(defaultFlexLayout());
-    expect(resolveGridRows(state.flexLayout.gridBands, false)).toBe(LEGACY_DESKTOP_ROWS);
+    expect(resolveGridRows(state.flexLayout.gridBands, false)).toBe(DESKTOP_ROWS);
   });
 });
 
@@ -239,25 +238,25 @@ describe("saved grid boundary", () => {
   }
 
   const stock = {
-    desktop: LEGACY_DESKTOP_ROWS,
+    desktop: DESKTOP_ROWS,
     compact: LEGACY_COMPACT_ROWS,
-    splitDesktop: "0px 1fr minmax(0,min(18%,150px))",
+    splitDesktop: "0px 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
     splitCompact: "0px 1fr minmax(0,18%)",
   };
   const recoveredTop = {
-    desktop: "minmax(0,min(12%,100px)) 1fr minmax(0,min(30%,240px))",
+    desktop: "minmax(0,min(12%,calc(100px * var(--screen-scale, 1)))) 1fr minmax(0,min(30%,calc(240px * var(--screen-scale, 1))))",
     compact: "minmax(0,12%) 1fr minmax(0,30%)",
-    splitDesktop: "0px 1fr minmax(0,min(30%,240px))",
+    splitDesktop: "0px 1fr minmax(0,min(30%,calc(240px * var(--screen-scale, 1))))",
     splitCompact: "0px 1fr minmax(0,30%)",
   };
   const recoveredBottom = {
     ...stock,
-    desktop: "minmax(0,min(8%,60px)) 1fr minmax(0,min(18%,150px))",
+    desktop: "minmax(0,min(8%,calc(60px * var(--screen-scale, 1)))) 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
     compact: "minmax(0,8%) 1fr minmax(0,18%)",
   };
   const custom = {
     ...recoveredTop,
-    desktop: "minmax(0,min(8%,60px)) 1fr minmax(0,min(30%,240px))",
+    desktop: "minmax(0,min(8%,calc(60px * var(--screen-scale, 1)))) 1fr minmax(0,min(30%,calc(240px * var(--screen-scale, 1))))",
     compact: "minmax(0,8%) 1fr minmax(0,30%)",
   };
   const malformed: [string, unknown][] = [
@@ -304,9 +303,9 @@ describe("saved grid boundary", () => {
       name: "both zero",
       layout: { gridBands: { top: { pct: 0, pxCap: 0 }, bottom: { pct: 0, pxCap: 0 } } },
       rows: {
-        desktop: "minmax(0,min(0%,0px)) 1fr minmax(0,min(0%,0px))",
+        desktop: "minmax(0,min(0%,calc(0px * var(--screen-scale, 1)))) 1fr minmax(0,min(0%,calc(0px * var(--screen-scale, 1))))",
         compact: "minmax(0,0%) 1fr minmax(0,0%)",
-        splitDesktop: "0px 1fr minmax(0,min(0%,0px))",
+        splitDesktop: "0px 1fr minmax(0,min(0%,calc(0px * var(--screen-scale, 1))))",
         splitCompact: "0px 1fr minmax(0,0%)",
       },
     },
@@ -314,9 +313,9 @@ describe("saved grid boundary", () => {
       name: "pct upper bound and cap lower bound",
       layout: { gridBands: { top: { pct: 100, pxCap: 0 }, bottom: { pct: 100, pxCap: 0 } } },
       rows: {
-        desktop: "minmax(0,min(100%,0px)) 1fr minmax(0,min(100%,0px))",
+        desktop: "minmax(0,min(100%,calc(0px * var(--screen-scale, 1)))) 1fr minmax(0,min(100%,calc(0px * var(--screen-scale, 1))))",
         compact: "minmax(0,100%) 1fr minmax(0,100%)",
-        splitDesktop: "0px 1fr minmax(0,min(100%,0px))",
+        splitDesktop: "0px 1fr minmax(0,min(100%,calc(0px * var(--screen-scale, 1))))",
         splitCompact: "0px 1fr minmax(0,100%)",
       },
     },

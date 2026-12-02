@@ -5204,7 +5204,12 @@ fn companion_target_player_legal_targets(
             } else {
                 TargetFilter::Player
             };
-            targeting::find_legal_targets(state, &slot_filter, controller, ability.source_id)
+            targeting::find_legal_targets_for_ability_with_controller(
+                state,
+                &slot_filter,
+                ability,
+                controller,
+            )
         })
 }
 
@@ -5525,20 +5530,23 @@ fn collect_target_slots_inner(
         ..
     } = &ability.effect
     {
+        // CR 115.6: zero-target authority is `targeting_is_optional()` — a
+        // min-zero `multi_target` ("up to one target …", Heroic Sacrifice)
+        // announces a declinable slot exactly like `optional_targeting`.
         for filter in move_counter_stack_target_filters(source, target, *selection) {
             if filter.is_context_ref() {
                 continue;
             }
             let legal_targets =
                 legal_targets_for_ability_filter(state, ability, filter, acc.built());
-            if legal_targets.is_empty() && !ability.optional_targeting {
+            if legal_targets.is_empty() && !ability.targeting_is_optional() {
                 return Err(no_legal_target_slots());
             }
             acc.push(
                 filter,
                 TargetSelectionSlot {
                     legal_targets,
-                    optional: ability.optional_targeting,
+                    optional: ability.targeting_is_optional(),
                     chooser: None,
                     effect_kind: acc.current_effect_kind,
                     effect_detail: acc.current_effect_detail,
@@ -6552,14 +6560,6 @@ fn union_over_declared_slot_candidates(
         }
     }
     legal_targets
-}
-
-/// CR 201.5a + CR 601.2c: a slot is enumerated with its ability in scope when the
-/// filter needs it or the ability carries a granter stamp.
-fn slot_needs_ability_context(filter: &TargetFilter, ability: &ResolvedAbility) -> bool {
-    target_filter_needs_ability_context(filter)
-        || ability.context.granting_object.is_some()
-        || ability.trigger_source.is_some()
 }
 
 fn target_filter_needs_ability_context(filter: &TargetFilter) -> bool {
@@ -7768,7 +7768,9 @@ fn collect_target_slot_specs(
                 specs.push(TargetSlotSpec {
                     shared_qualities: Vec::new(),
                     filter: filter.clone(),
-                    optional: ability.optional_targeting,
+                    // CR 115.6: mirror the slot-collection arm — a min-zero
+                    // `multi_target` announces a declinable slot.
+                    optional: ability.targeting_is_optional(),
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
@@ -8170,7 +8172,6 @@ fn legal_targets_for_ability_filter_uncapped(
         return targets;
     }
     let filter = slot.filter();
-    let needs_ability_context = slot_needs_ability_context(filter, ability);
     // CR 109.5 + CR 108.3: original "your" ownership keeps the declaring
     // ability's authority even when a companion player narrows control.
     let mut bound_filter = filter.clone();
@@ -8203,13 +8204,7 @@ fn legal_targets_for_ability_filter_uncapped(
     // combination. Selection narrows it to the announced players.
     let groups = super::filter::declared_groups(&bound_filter);
     if groups.is_empty() {
-        return legal_targets_for_relative_filter(
-            state,
-            ability,
-            &bound_filter,
-            needs_ability_context,
-            existing_slots,
-        );
+        return legal_targets_for_relative_filter(state, ability, &bound_filter, existing_slots);
     }
     let mut assignments: Vec<Vec<(crate::types::ability::ChosenGroupId, PlayerId)>> =
         vec![Vec::new()];
@@ -8232,14 +8227,9 @@ fn legal_targets_for_ability_filter_uncapped(
         if !super::filter::bind_declared_groups(&mut group_bound, &assignment) {
             return Vec::new();
         }
-        let needs_context = slot_needs_ability_context(&group_bound, ability);
-        for target in legal_targets_for_relative_filter(
-            state,
-            ability,
-            &group_bound,
-            needs_context,
-            existing_slots,
-        ) {
+        for target in
+            legal_targets_for_relative_filter(state, ability, &group_bound, existing_slots)
+        {
             if !legal_targets.contains(&target) {
                 legal_targets.push(target);
             }
@@ -8288,7 +8278,6 @@ fn legal_targets_for_relative_filter(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
-    needs_ability_context: bool,
     existing_slots: BuiltSlots<'_>,
 ) -> Vec<TargetRef> {
     let relative_kind = relative_controller_kind(filter);
@@ -8316,10 +8305,7 @@ fn legal_targets_for_relative_filter(
                 return union_over_prior_object_candidates(state, ability, filter, prior);
             }
         }
-        if needs_ability_context {
-            return targeting::find_legal_targets_for_ability(state, filter, ability);
-        }
-        return targeting::find_legal_targets(state, filter, ability.controller, ability.source_id);
+        return targeting::find_legal_targets_for_ability(state, filter, ability);
     }
 
     let player_slot = existing_slots.slots.iter().rev().find(|slot| {
@@ -8338,17 +8324,7 @@ fn legal_targets_for_relative_filter(
                 TargetRef::Object(_) => None,
             })
             .collect(),
-        None => {
-            if needs_ability_context {
-                return targeting::find_legal_targets_for_ability(state, filter, ability);
-            }
-            return targeting::find_legal_targets(
-                state,
-                filter,
-                ability.controller,
-                ability.source_id,
-            );
-        }
+        None => return targeting::find_legal_targets_for_ability(state, filter, ability),
     };
 
     // CR 601.2c: enumerate a declared target-player dependency against every
@@ -8364,16 +8340,12 @@ fn legal_targets_for_relative_filter(
 
     let mut legal_targets = Vec::new();
     for player_id in candidates {
-        let targets = if needs_ability_context {
-            targeting::find_legal_targets_for_ability_with_controller(
-                state,
-                &enumeration_filter,
-                ability,
-                player_id,
-            )
-        } else {
-            targeting::find_legal_targets(state, &enumeration_filter, player_id, ability.source_id)
-        };
+        let targets = targeting::find_legal_targets_for_ability_with_controller(
+            state,
+            &enumeration_filter,
+            ability,
+            player_id,
+        );
         for target in targets {
             if !legal_targets.contains(&target) {
                 legal_targets.push(target);
@@ -9128,9 +9100,9 @@ fn legal_targets_for_selected_slot(
         // in an EARLIER slot is re-enumerated against that exact object. The
         // object-valued mirror of the `relative_filter_controller` player
         // rebind directly above — same seam, same reason (`ability.targets` is
-        // still empty mid-walk), different axis. The door widens ONLY when a
-        // prior object selection existed and was bound, so
-        // `target_filter_needs_ability_context` stays untouched.
+        // still empty mid-walk), different axis. Bind the elected object without
+        // changing the carried ability's controller or the separate homogeneous-cache
+        // predicate `target_filter_needs_ability_context`.
         //
         // CR 601.2c + CR 701.3a: a declared-slot attachment referent ("Equipment
         // attached to that creature") names its antecedent by declared slot, so
@@ -9188,27 +9160,18 @@ fn legal_targets_for_selected_slot(
                 crate::game::perf_counters::record_prior_target_binding_selection();
             }
             let enumeration_ability = bound.as_ref().unwrap_or(declaring_node);
-            if bound.is_some() || slot_needs_ability_context(&enumeration_filter, declaring_node) {
-                if controller == ability.controller {
-                    targeting::find_legal_targets_for_ability(
-                        state,
-                        &enumeration_filter,
-                        enumeration_ability,
-                    )
-                } else {
-                    targeting::find_legal_targets_for_ability_with_controller(
-                        state,
-                        &enumeration_filter,
-                        enumeration_ability,
-                        controller,
-                    )
-                }
-            } else {
-                targeting::find_legal_targets(
+            if controller == ability.controller {
+                targeting::find_legal_targets_for_ability(
                     state,
                     &enumeration_filter,
+                    enumeration_ability,
+                )
+            } else {
+                targeting::find_legal_targets_for_ability_with_controller(
+                    state,
+                    &enumeration_filter,
+                    enumeration_ability,
                     controller,
-                    ability.source_id,
                 )
             }
         }
@@ -10933,7 +10896,7 @@ fn assign_targets_recursive(
             if let Some(target) = targets.get(*next_target) {
                 ability.push_chosen_target(target.clone());
                 *next_target += 1;
-            } else if !ability.optional_targeting {
+            } else if !ability.targeting_is_optional() {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
                 ));
@@ -11351,7 +11314,8 @@ fn assign_selected_slots_recursive(
             };
             match selected_slot {
                 Some(target) => ability.push_chosen_target(target.clone()),
-                None if ability.optional_targeting => {}
+                // CR 115.6: a min-zero `multi_target` declines like `optional_targeting`.
+                None if ability.targeting_is_optional() => {}
                 None => {
                     return Err(EngineError::InvalidAction(
                         "Missing required target".to_string(),
@@ -13697,7 +13661,8 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         ..
     } = &ability.effect
     {
-        if ability.optional_targeting {
+        // CR 115.6: a min-zero `multi_target` declares no required targets.
+        if ability.targeting_is_optional() {
             0
         } else {
             move_counter_stack_target_filters(source, target, *selection)
@@ -14109,6 +14074,147 @@ mod tests {
     use crate::types::ability::{BlockPairDirection, CombatRelation, CombatRelationSubject};
     use crate::types::game_state::DistributionUnit;
     use crate::types::phase::Phase;
+
+    /// CR 102.3 + CR 602.2a + CR 702.16k: filter scope may be a teammate of
+    /// Absolute Virtue's controller while the activated ability belongs to an opponent.
+    #[test]
+    fn announced_activation_relative_selection_keeps_activator_for_protection() {
+        use crate::types::actions::GameAction;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{CastPaymentMode, WaitingFor};
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let bob = PlayerId(2);
+        let dana = PlayerId(3);
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 11479);
+        sc.at_phase(Phase::PreCombatMain);
+        sc.add_creature(P0, "Absolute Virtue", 8, 8)
+            .as_legendary()
+            .with_subtypes(vec!["Avatar", "Warrior"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White, ManaCostShard::Blue],
+                generic: 6,
+            })
+            .from_oracle_text_with_keywords(
+                &["Flying"],
+                "This spell can't be countered.\nFlying\nYou have protection from each of your opponents. (You can't be dealt damage, enchanted, or targeted by anything controlled by your opponents.)",
+            );
+        // Verbatim Land's Edge Oracle text, also in integration_cards/l.jsonl.
+        let edge = sc
+            .add_enchantment_from_oracle(
+                P0,
+                "Land's Edge",
+                "Discard a card: If the discarded card was a land card, this enchantment deals 2 damage to target player or planeswalker. Any player may activate this ability.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 1,
+            })
+            .id();
+        sc.add_card_to_hand(bob, "Forest");
+        sc.add_card_to_hand(bob, "Island");
+        let mut runner = sc.build();
+        runner.state_mut().active_player = bob;
+        runner.state_mut().priority_player = bob;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: bob };
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let definition = &runner.state().objects[&edge].abilities[0];
+        assert_eq!(definition.kind, AbilityKind::Activated);
+        assert_eq!(definition.activator_filter, Some(PlayerFilter::All));
+        let mixed = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Player,
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+            ],
+        };
+        assert!(matches!(
+            definition.effect.as_ref(),
+            Effect::DealDamage { target, .. } if *target == mixed
+        ));
+        let incarnation = runner.state().objects[&edge].incarnation;
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: edge,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .expect("Bob announces Alice's Land's Edge before paying its discard cost");
+        let WaitingFor::TargetSelection {
+            player,
+            pending_cast,
+            target_slots,
+            selection,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("Land's Edge must reach target selection");
+        };
+        let expected = vec![
+            TargetRef::Player(P1),
+            TargetRef::Player(bob),
+            TargetRef::Player(dana),
+        ];
+        let assert_players = |targets: &[TargetRef]| {
+            assert_eq!(targets.len(), expected.len());
+            for target in &expected {
+                assert!(targets.contains(target), "missing {target:?}: {targets:?}");
+            }
+        };
+        assert_eq!(*player, bob);
+        assert_eq!(target_slots.len(), 1);
+        assert_players(&target_slots[0].legal_targets);
+        assert_players(&selection.current_legal_targets);
+        assert_eq!(pending_cast.ability.controller, bob);
+        assert_eq!(pending_cast.ability.source_id, edge);
+        assert_eq!(
+            pending_cast.ability.announced_source_incarnation,
+            Some(incarnation)
+        );
+        assert!(pending_cast.ability.trigger_source.is_none());
+        assert_eq!(runner.state().objects[&edge].controller, P0);
+        assert_eq!(runner.state().players[2].hand.len(), 2);
+        assert!(runner.state().stack.is_empty());
+
+        // Synthetic structural coverage, NOT Land's Edge's printed effect:
+        // no available printed non-controller activation has this companion shape.
+        // Land's Edge is the nearest printed mixed player/planeswalker witness.
+        // Retain its public announcement's provenance; change only the effect.
+        let mut relative = (*pending_cast.ability).clone();
+        relative.effect = Effect::TargetOnly {
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Planeswalker)
+                            .controller(ControllerRef::TargetPlayer),
+                    ),
+                ],
+            },
+        };
+        let TargetSlotBuildOutcome::Slots(slots) =
+            build_target_slots_for_announcement(runner.state(), &relative)
+                .expect("relative announcement slots")
+        else {
+            panic!("this topology has no unresolved X");
+        };
+        assert_eq!(slots.len(), 2, "companion player and mixed primary slot");
+        assert!(!slots[1].optional);
+        assert_players(&slots[0].legal_targets);
+        let progress = build_target_selection_progress_for_ability(
+            runner.state(),
+            &relative,
+            &slots,
+            &[],
+            1,
+            vec![Some(TargetRef::Player(P1))],
+        )
+        .expect("Charlie's companion choice has a legal second-slot completion");
+        assert_eq!(progress.current_slot, 1);
+        assert_eq!(progress.selected_slots, vec![Some(TargetRef::Player(P1))]);
+        // CR 602.2a + CR 702.16k: Bob controls the ability even while Charlie
+        // supplies the filter scope. Replacing Bob with Charlie would admit Alice.
+        assert_players(&progress.current_legal_targets);
+    }
 
     #[test]
     fn inherit_result_branch_source_identity_follows_the_carrier_policy() {

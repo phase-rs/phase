@@ -4,9 +4,9 @@ use crate::game::casting_costs::cost_has_x;
 use crate::game::combat::AttackTarget;
 use crate::game::game_object::GameObject;
 use crate::game::zone_pipeline::{self, ZoneMoveRequest};
-use crate::parser::oracle_util::parse_subtype;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastVariantPaid, Effect, NinjutsuVariant, RuntimeHandler,
+    TargetFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{CastingVariant, GameState, WaitingFor};
@@ -20,6 +20,7 @@ use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::statics::{CostModifyMode, StaticMode};
+use crate::types::text_grammar::parse_subtype_borrowed;
 use crate::types::zones::Zone;
 
 use super::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
@@ -1021,22 +1022,15 @@ pub(crate) fn protection_prevents_from_source(
     source_name: Option<&str>,
     stack_ability_controller: Option<PlayerId>,
 ) -> bool {
-    let name = match source {
-        ProtectionSourceRef::Lki(lki) => Some(lki.name.as_str()),
-        _ => source_name,
-    };
-    let controller = stack_ability_controller.or_else(|| source.controller());
-    let characteristics = (!matches!(source, ProtectionSourceRef::NameOnly)).then_some(source);
     protection_qualities(target).any(|quality| {
-        matching_protection_quality_with_controller(
+        protection_quality_matches(
             state,
             quality,
             ProtectionBearer::Object(target),
-            characteristics,
-            name,
-            controller,
+            source,
+            source_name,
+            stack_ability_controller,
         )
-        .is_some()
     })
 }
 
@@ -1047,7 +1041,7 @@ pub(crate) fn protection_prevents_from_source(
 /// scan arm before it reaches this matcher).
 pub enum ProtectionBearer<'a> {
     Object(&'a GameObject),
-    Player(PlayerId),
+    Player { state: &'a GameState, id: PlayerId },
 }
 
 /// CR 702.16 + CR 608.2h: the source a protection quality is matched against.
@@ -1081,13 +1075,41 @@ impl ProtectionSourceRef<'_> {
         }
     }
 
-    pub(crate) fn colors(&self) -> Vec<crate::types::mana::ManaColor> {
+    pub(crate) fn with_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
         match self {
             // CR 709.4b: split-aware combined colors for a live source.
-            Self::Live(object) => object.effective_colors(),
-            // LKI carries flat colors (no split halves to combine).
-            Self::Lki(lki) => lki.colors.clone(),
-            Self::NameOnly => Vec::new(),
+            Self::Live(object) => object.with_effective_colors(read),
+            Self::Lki(lki) => read(&lki.colors),
+            Self::NameOnly => read(&[]),
+        }
+    }
+
+    /// CR 205.4: supertypes, live or last-known.
+    pub(crate) fn supertypes(&self) -> &[crate::types::card_type::Supertype] {
+        match self {
+            Self::Live(object) => &object.card_types.supertypes,
+            Self::Lki(lki) => &lki.supertypes,
+            Self::NameOnly => &[],
+        }
+    }
+
+    /// CR 702.73a: keywords, live or last-known (a Changeling source off the
+    /// battlefield has its creature types only through this keyword).
+    pub(crate) fn keywords(&self) -> &[Keyword] {
+        match self {
+            Self::Live(object) => &object.keywords,
+            Self::Lki(lki) => &lki.keywords,
+            Self::NameOnly => &[],
+        }
+    }
+
+    /// CR 202.3d + CR 709.4b: the effective mana value of a live source, or the
+    /// captured value of a departed one. `None` when neither is known.
+    pub(crate) fn mana_value(&self) -> Option<u32> {
+        match self {
+            Self::Live(object) => Some(object.effective_mana_value()),
+            Self::Lki(lki) => Some(lki.mana_value),
+            Self::NameOnly => None,
         }
     }
 
@@ -1148,24 +1170,31 @@ pub fn protection_source(
     }
 }
 
-impl ProtectionBearer<'_> {
+impl<'a> ProtectionBearer<'a> {
     /// CR 702.16k: the protected side of a "protection from [a player]" quality.
     fn controller(&self) -> PlayerId {
         match self {
             Self::Object(object) => object.controller,
-            Self::Player(player) => *player,
+            Self::Player { id, .. } => *id,
         }
     }
 
-    fn object(&self) -> Option<&GameObject> {
+    fn is_opponent(&self, player: PlayerId) -> bool {
+        match self {
+            Self::Object(object) => player != object.controller,
+            Self::Player { state, id } => super::players::is_opponent(state, *id, player),
+        }
+    }
+
+    fn object(&self) -> Option<&'a GameObject> {
         match self {
             Self::Object(object) => Some(object),
-            Self::Player(_) => None,
+            Self::Player { .. } => None,
         }
     }
 }
 
-/// Bool matcher over [`matching_protection_quality`] for live-object call
+/// Bool matcher sharing the prevention predicate for live-object call
 /// sites (targeting, blocking, attaching): no LKI override, so the live
 /// source name decides chosen-name matches.
 pub fn source_matches_protection_target(
@@ -1174,36 +1203,89 @@ pub fn source_matches_protection_target(
     protected: &GameObject,
     source: &GameObject,
 ) -> bool {
-    matching_protection_quality(
+    protection_quality_matches(
         state,
         protection,
         ProtectionBearer::Object(protected),
         ProtectionSourceRef::Live(source),
         None,
+        None,
     )
-    .is_some()
 }
 
 /// CR 702.16: Player-scoped protection quality match. The player-level sibling
 /// of [`source_matches_protection_target`]: "you gain protection from [quality]"
 /// (Seht's Tiger, Faith's Shield) and "protection from that player" (Eon
 /// Frolicker) are read against a source without a protected `GameObject`.
-/// Like the object path, this delegates to [`matching_protection_quality`],
-/// so the bool match and the resolved quality can never disagree.
+/// Like the object path, this skips construction of the prevention key.
 pub fn source_matches_protection_target_for_player(
     state: &GameState,
     protection: &ProtectionTarget,
     player_id: PlayerId,
     source: &GameObject,
 ) -> bool {
-    matching_protection_quality(
+    protection_quality_matches(
         state,
         protection,
-        ProtectionBearer::Player(player_id),
+        ProtectionBearer::Player {
+            state,
+            id: player_id,
+        },
         ProtectionSourceRef::Live(source),
         None,
+        None,
+    )
+}
+
+pub(crate) fn protection_quality_matches(
+    state: &GameState,
+    protection: &ProtectionTarget,
+    bearer: ProtectionBearer<'_>,
+    source: ProtectionSourceRef<'_>,
+    source_name: Option<&str>,
+    stack_ability_controller: Option<PlayerId>,
+) -> bool {
+    let name = match source {
+        ProtectionSourceRef::Lki(lki) => Some(lki.name.as_str()),
+        _ => source_name,
+    };
+    let controller = stack_ability_controller.or_else(|| source.controller());
+    let characteristics = (!matches!(source, ProtectionSourceRef::NameOnly)).then_some(source);
+    matching_protection_quality_with_controller(
+        state,
+        protection,
+        bearer,
+        characteristics,
+        name,
+        controller,
     )
     .is_some()
+}
+
+/// A successful match can borrow its key inputs; legality only needs to know
+/// it matched. Prevention converts it to a stable, serializable key.
+pub(crate) enum ProtectionMatch<'a> {
+    Key(MatchedProtectionQuality),
+    ChosenName(&'a str),
+    CardSubtype(&'a str),
+    Filter(&'a crate::types::ability::TypedFilter),
+}
+
+impl ProtectionMatch<'_> {
+    pub(crate) fn prevention_key(self) -> MatchedProtectionQuality {
+        match self {
+            Self::Key(key) => key,
+            Self::ChosenName(name) => {
+                MatchedProtectionQuality::ChosenName(fnv1a_64(name.as_bytes()))
+            }
+            Self::CardSubtype(name) => MatchedProtectionQuality::CardSubtype(
+                name.bytes()
+                    .map(|byte| byte.to_ascii_lowercase())
+                    .fold(FNV1A64_OFFSET, fnv1a_feed),
+            ),
+            Self::Filter(filter) => MatchedProtectionQuality::Filter(filter_fingerprint(filter)),
+        }
+    }
 }
 
 /// CR 702.16g + CR 615.13 (Matt R8-F1): the resolved quality when
@@ -1229,41 +1311,40 @@ pub fn matching_protection_quality(
         source_name,
         source.controller(),
     )
+    .map(ProtectionMatch::prevention_key)
 }
 
 // CR 702.16k: targeting can supply the stack ability's controller even when
 // its source changed controller or no source characteristics are available.
-fn matching_protection_quality_with_controller(
+pub(crate) fn matching_protection_quality_with_controller<'a>(
     state: &GameState,
-    protection: &ProtectionTarget,
-    bearer: ProtectionBearer<'_>,
+    protection: &'a ProtectionTarget,
+    bearer: ProtectionBearer<'a>,
     source: Option<ProtectionSourceRef<'_>>,
     source_name: Option<&str>,
     controller: Option<PlayerId>,
-) -> Option<MatchedProtectionQuality> {
+) -> Option<ProtectionMatch<'a>> {
     let protected = bearer.object();
     match protection {
         ProtectionTarget::Color(color) => source?
-            .colors()
-            .contains(color)
+            .with_colors(|colors| colors.contains(color))
             .then_some(MatchedProtectionQuality::Color(*color)),
         ProtectionTarget::CardType(type_name) => {
-            matching_card_type_quality(source?.core_types(), source?.subtypes(), type_name)
+            return match_card_type_quality(source?.core_types(), source?.subtypes(), type_name);
         }
         ProtectionTarget::Quality(quality) => {
-            matching_colorlessness_quality(&source?.colors(), quality)
+            source?.with_colors(|colors| matching_colorlessness_quality(colors, quality))
         }
-        ProtectionTarget::Multicolored => {
-            (source?.colors().len() > 1).then_some(MatchedProtectionQuality::Multicolored)
-        }
+        ProtectionTarget::Multicolored => source?
+            .with_colors(|colors| colors.len() > 1)
+            .then_some(MatchedProtectionQuality::Multicolored),
         // CR 702.16 + CR 105.4: the chosen color is a property of the protected
         // permanent; players carry no chosen attributes, so this arm is inert
         // for a player bearer.
         ProtectionTarget::ChosenColor => {
             let color = protected?.chosen_color()?;
             source?
-                .colors()
-                .contains(&color)
+                .with_colors(|colors| colors.contains(&color))
                 .then_some(MatchedProtectionQuality::Color(color))
         }
         // CR 702.16 + CR 205.2: "Protection from the chosen card
@@ -1271,24 +1352,21 @@ fn matching_protection_quality_with_controller(
         // This arm only fires for objects that themselves carry the choice
         // (e.g. Serra's Emissary); creatures it grants protection to receive a
         // concrete `Protection(CardType(..))` baked in by the layer applier.
-        ProtectionTarget::ChosenCardType => protected
-            .and_then(|object| object.chosen_card_type())
-            .and_then(|ct| ct.protection_quality_str())
-            .and_then(|quality| {
-                matching_card_type_quality(source?.core_types(), source?.subtypes(), quality)
-            }),
+        ProtectionTarget::ChosenCardType => {
+            let quality = protected?.chosen_card_type()?.protection_quality_str()?;
+            return match_card_type_quality(source?.core_types(), source?.subtypes(), quality);
+        }
         // CR 702.16a + CR 201.2: "Protection from the chosen card
         // name" — resolved from the protected permanent's own chosen card name.
-        ProtectionTarget::ChosenCardName => protected
-            .and_then(|object| object.chosen_card_name())
-            .filter(|name| {
-                crate::game::filter::source_has_chosen_name(
-                    source.as_ref().and_then(ProtectionSourceRef::live),
-                    source_name,
-                    name,
-                )
-            })
-            .map(|name| MatchedProtectionQuality::ChosenName(fnv1a_64(name.as_bytes()))),
+        ProtectionTarget::ChosenCardName => {
+            let name = protected?.chosen_card_name()?;
+            return crate::game::filter::source_has_chosen_name(
+                source.as_ref().and_then(ProtectionSourceRef::live),
+                source_name,
+                name,
+            )
+            .then_some(ProtectionMatch::ChosenName(name));
+        }
         // CR 702.16k: Resolve "the chosen player" from the protected
         // permanent's persisted choice and the controller for this interaction.
         ProtectionTarget::ChosenPlayer => protected
@@ -1299,24 +1377,23 @@ fn matching_protection_quality_with_controller(
         // regardless of the source's characteristic values.
         ProtectionTarget::Everything => (source.is_some() || controller.is_some())
             .then_some(MatchedProtectionQuality::Everything),
-        // CR 702.16a + CR 202.3: Filter-based protection — the source matches if
-        // it satisfies every FilterProp in the typed filter. Only supports
-        // object-intrinsic properties (Cmc, HasColor, PowerLE/GE, etc.) that can
-        // be evaluated from the source alone without game state. A departed
-        // source answers from its exact last-known mana value (CR 608.2h); a
-        // source with no known value fails this arm closed.
-        ProtectionTarget::Filter(filter) => match source? {
-            ProtectionSourceRef::Live(object) => {
-                matching_filter_fingerprint(object.effective_mana_value(), filter)
-            }
-            ProtectionSourceRef::Lki(lki) => matching_filter_fingerprint(lki.mana_value, filter),
-            ProtectionSourceRef::NameOnly => None,
-        },
+        // CR 702.16a: Filter-based protection — the source matches if it
+        // satisfies the whole typed filter. Only a filter every part of which
+        // is read from the source itself is evaluated (`TypedFilter::
+        // protection_source_read`); a departed source answers from its
+        // last-known characteristics (CR 608.2h), and a source with none known
+        // fails this arm closed.
+        ProtectionTarget::Filter(filter) => {
+            let TargetFilter::Typed(typed) = filter else {
+                return None;
+            };
+            return protection_filter_matches(&bearer, &source?, typed)
+                .then_some(ProtectionMatch::Filter(typed));
+        }
         // CR 702.16k: "Protection from [a player]" — the source matches if it is
         // controlled by the scoped player(s) relative to the protected side,
         // regardless of the source's characteristics. "Each of your opponents"
-        // (CR 702.16i) is captured by `Opponent`: any controller other than the
-        // protected side is an opponent in 1v1 and free-for-all multiplayer.
+        // (CR 702.16i) uses the bearer player's team relation (CR 102.3).
         // `SpecificPlayer` is the resolution-time binding of a declared-target
         // anaphor ("protection from that player", CR 608.2c/608.2h). Player
         // references with no static context fail closed, as does a source
@@ -1324,11 +1401,11 @@ fn matching_protection_quality_with_controller(
         ProtectionTarget::FromPlayer(scope) => {
             let controller = controller?;
             match scope {
-                crate::types::ability::ControllerRef::Opponent => {
-                    (controller != bearer.controller()).then_some(
-                        MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
-                    )
-                }
+                crate::types::ability::ControllerRef::Opponent => bearer
+                    .is_opponent(controller)
+                    .then_some(MatchedProtectionQuality::FromPlayer(
+                        ProtectionPlayerScope::Opponent,
+                    )),
                 crate::types::ability::ControllerRef::You => (controller == bearer.controller())
                     .then_some(MatchedProtectionQuality::FromPlayer(
                         ProtectionPlayerScope::You,
@@ -1360,6 +1437,7 @@ fn matching_protection_quality_with_controller(
             .is_ring_bearer(state)
             .then_some(MatchedProtectionQuality::RingBearers),
     }
+    .map(ProtectionMatch::Key)
 }
 
 /// CR 702.11d: Check if a source matches a `HexproofFilter` ("hexproof from
@@ -1380,14 +1458,15 @@ pub(crate) fn source_ref_matches_hexproof_filter(
     if matches!(source, ProtectionSourceRef::NameOnly) {
         return false;
     }
-    let source_colors = source.colors();
     match filter {
-        crate::types::keywords::HexproofFilter::Color(color) => source_colors.contains(color),
+        crate::types::keywords::HexproofFilter::Color(color) => {
+            source.with_colors(|colors| colors.contains(color))
+        }
         crate::types::keywords::HexproofFilter::CardType(type_name) => {
-            matching_card_type_quality(source.core_types(), source.subtypes(), type_name).is_some()
+            source_ref_matches_card_type(source, type_name)
         }
         crate::types::keywords::HexproofFilter::Quality(quality) => {
-            matching_colorlessness_quality(&source_colors, quality).is_some()
+            source.with_colors(|colors| matching_colorlessness_quality(colors, quality).is_some())
         }
         crate::types::keywords::HexproofFilter::ChosenColor => {
             let chosen = match source {
@@ -1402,7 +1481,7 @@ pub(crate) fn source_ref_matches_hexproof_filter(
                 }
                 ProtectionSourceRef::NameOnly => None,
             };
-            chosen.is_some_and(|color| source_colors.contains(&color))
+            chosen.is_some_and(|color| source.with_colors(|colors| colors.contains(&color)))
         }
     }
 }
@@ -1512,12 +1591,14 @@ pub fn resolve_granted_protection(
 }
 
 pub fn source_matches_card_type(source: &GameObject, type_name: &str) -> bool {
-    matching_card_type_quality(
-        &source.card_types.core_types,
-        &source.card_types.subtypes,
-        type_name,
-    )
-    .is_some()
+    source_ref_matches_card_type(ProtectionSourceRef::Live(source), type_name)
+}
+
+pub(crate) fn source_ref_matches_card_type(
+    source: ProtectionSourceRef<'_>,
+    type_name: &str,
+) -> bool {
+    match_card_type_quality(source.core_types(), source.subtypes(), type_name).is_some()
 }
 
 /// CR 702.16g + CR 615.13 (Matt R8-F1): resolve the card-type quality
@@ -1532,6 +1613,14 @@ pub fn matching_card_type_quality(
     subtypes: &[String],
     type_name: &str,
 ) -> Option<MatchedProtectionQuality> {
+    match_card_type_quality(core_types, subtypes, type_name).map(ProtectionMatch::prevention_key)
+}
+
+fn match_card_type_quality<'a>(
+    core_types: &[crate::types::card_type::CoreType],
+    subtypes: &[String],
+    type_name: &'a str,
+) -> Option<ProtectionMatch<'a>> {
     use crate::types::card_type::CoreType;
 
     for (core_type, singular, plural) in [
@@ -1546,28 +1635,28 @@ pub fn matching_card_type_quality(
         if type_name.eq_ignore_ascii_case(singular) || type_name.eq_ignore_ascii_case(plural) {
             return core_types
                 .contains(&core_type)
-                .then_some(MatchedProtectionQuality::CardType(core_type));
+                .then_some(ProtectionMatch::Key(MatchedProtectionQuality::CardType(
+                    core_type,
+                )));
         }
     }
 
     // CR 702.16a + CR 205.3m: "protection from [creature subtype]" —
     // sources like "assassins" or "elves" are stored as CardType by the
     // parser but must match via the creature-subtype list.
-    let quality = type_name.to_ascii_lowercase();
-    subtypes
-        .iter()
-        .any(|st| source_subtype_matches_protection_quality(&st.to_ascii_lowercase(), &quality))
-        .then(|| MatchedProtectionQuality::CardSubtype(fnv1a_64(quality.as_bytes())))
-}
-
-fn source_subtype_matches_protection_quality(source_subtype: &str, quality: &str) -> bool {
-    parse_subtype(quality).is_some_and(|(subtype, consumed)| {
-        consumed == quality.len() && subtype.eq_ignore_ascii_case(source_subtype)
-    })
+    if subtypes.is_empty() {
+        return None;
+    }
+    let (canonical, consumed) = parse_subtype_borrowed(type_name)?;
+    (consumed == type_name.len()
+        && subtypes
+            .iter()
+            .any(|subtype| subtype.eq_ignore_ascii_case(canonical)))
+    .then_some(ProtectionMatch::CardSubtype(type_name))
 }
 
 pub fn source_matches_quality(source: &GameObject, quality: &str) -> bool {
-    matching_colorlessness_quality(&source.effective_colors(), quality).is_some()
+    source.with_effective_colors(|colors| matching_colorlessness_quality(colors, quality).is_some())
 }
 
 /// CR 702.16g + CR 615.13 (Matt R8-F1): resolve the color-count quality
@@ -1615,56 +1704,293 @@ pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
         .fold(FNV1A64_OFFSET, |hash, byte| fnv1a_feed(hash, *byte))
 }
 
-/// CR 702.16a + CR 202.3 + CR 615.13 (Matt R8-F1): the filter fingerprint
-/// when every `FilterProp` in the typed filter matches `source`
-/// (conjunction), or `None` otherwise. The fingerprint feeds the ordered
-/// effective `(comparator, threshold)` pairs only — ignored `TypedFilter`
-/// fields are excluded, so filters that match identically key identically,
-/// while prop-order/textual variants split (the correct direction: same
-/// ability, same filter value, same key). The bool matcher above delegates,
-/// so this walk is the one authority.
-fn matching_filter_fingerprint(
-    source_mana_value: u32,
-    filter: &crate::types::ability::TargetFilter,
-) -> Option<MatchedProtectionQuality> {
-    use crate::types::ability::{Comparator, FilterProp, QuantityExpr, TargetFilter};
+/// CR 702.16a + CR 608.2h: A typed quality is a conjunction of parts read
+/// from the source, not the ability controller or other objects.
+fn protection_filter_matches(
+    bearer: &ProtectionBearer<'_>,
+    source: &ProtectionSourceRef<'_>,
+    filter: &crate::types::ability::TypedFilter,
+) -> bool {
+    use crate::types::ability::{FilterProp, ProtectionSourceRead, QuantityExpr};
 
-    let TargetFilter::Typed(typed) = filter else {
-        return None;
-    };
-    // All FilterProp predicates must match (conjunction).
-    let mut hash = FNV1A64_OFFSET;
-    for prop in &typed.properties {
-        // CR 202.3: Mana value comparison — only Fixed thresholds are valid
-        // in protection text (no dynamic quantity refs like SelfManaValue).
-        let FilterProp::Cmc { comparator, value } = prop else {
-            return None;
-        };
-        let QuantityExpr::Fixed { value: threshold } = value else {
-            return None;
-        };
-        // CR 202.3d + CR 709.4b: combined MV off the stack for a split source.
-        // The caller supplies the already-effective value: the live object's
-        // `effective_mana_value`, or the departed source's captured LKI value.
-        if !comparator.evaluate(source_mana_value as i32, *threshold) {
-            return None;
-        }
-        let discriminant = match comparator {
-            Comparator::GT => 0u8,
-            Comparator::LT => 1,
-            Comparator::GE => 2,
-            Comparator::LE => 3,
-            Comparator::EQ => 4,
-            Comparator::NE => 5,
-        };
-        hash = fnv1a_feed(hash, discriminant);
-        for byte in threshold.to_le_bytes() {
-            hash = fnv1a_feed(hash, byte);
-        }
-        // Future: other intrinsic properties (HasColor, PowerLE/GE, etc.)
-        // can be added here as the class of filter-based protection grows.
+    // A source without known characteristics cannot satisfy a negated
+    // type or property either.
+    if matches!(source, ProtectionSourceRef::NameOnly)
+        || filter.protection_source_read() != ProtectionSourceRead::SourceIntrinsic
+    {
+        return false;
     }
-    Some(MatchedProtectionQuality::Filter(hash))
+    // Only `You` is source-intrinsic; the grader rejects every other
+    // controller axis. CR 108.4a: an uncontrolled card uses its owner.
+    if filter.controller.is_some() && source.controller() != Some(bearer.controller()) {
+        return false;
+    }
+    filter
+        .type_filters
+        .iter()
+        .all(|part| protection_type_filter_matches(part, source))
+        && filter.properties.iter().all(|prop| match prop {
+            FilterProp::Cmc {
+                comparator,
+                value: QuantityExpr::Fixed { value: threshold },
+            } => source
+                .mana_value()
+                .is_some_and(|value| comparator.evaluate(value as i32, *threshold)),
+            _ => protection_prop_matches(prop, source),
+        })
+}
+
+/// CR 615.13: Fingerprint an already matched filter for the prevention tally.
+/// Retain the existing serialized bytes for non-MV parts and the legacy
+/// comparator/threshold encoding for mana-value comparisons.
+fn filter_fingerprint(filter: &crate::types::ability::TypedFilter) -> u64 {
+    use crate::types::ability::{Comparator, FilterProp, QuantityExpr};
+
+    let mut hash = FNV1A64_OFFSET;
+    if filter.controller.is_some() {
+        hash = fnv1a_feed(hash, 0xC0);
+    }
+    for type_filter in &filter.type_filters {
+        hash = fnv1a_feed_serialized(hash, type_filter);
+    }
+    for prop in &filter.properties {
+        if let FilterProp::Cmc {
+            comparator,
+            value: QuantityExpr::Fixed { value: threshold },
+        } = prop
+        {
+            let discriminant = match comparator {
+                Comparator::GT => 0u8,
+                Comparator::LT => 1,
+                Comparator::GE => 2,
+                Comparator::LE => 3,
+                Comparator::EQ => 4,
+                Comparator::NE => 5,
+            };
+            hash = fnv1a_feed(hash, discriminant);
+            for byte in threshold.to_le_bytes() {
+                hash = fnv1a_feed(hash, byte);
+            }
+        } else {
+            hash = fnv1a_feed_serialized(hash, prop);
+        }
+    }
+    hash
+}
+
+/// Hash the JSON stream directly, without allocating a serialization buffer.
+fn fnv1a_feed_serialized<T: serde::Serialize>(hash: u64, part: &T) -> u64 {
+    struct FingerprintWriter(u64);
+
+    impl std::io::Write for FingerprintWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = bytes.iter().copied().fold(self.0, fnv1a_feed);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = FingerprintWriter(hash);
+    serde_json::to_writer(&mut writer, part).expect("source-intrinsic protection parts serialize");
+    writer.0
+}
+
+/// CR 205.2 + CR 205.3: one `TypeFilter` leaf read from the protection source's
+/// core types and subtypes. The type-line counterpart of
+/// `matching_card_type_quality`; `TypeFilter::Card` and `Any` are graded
+/// `Unsupported` before this runs and fail closed here.
+fn protection_type_filter_matches(
+    filter: &crate::types::ability::TypeFilter,
+    source: &ProtectionSourceRef<'_>,
+) -> bool {
+    use crate::types::ability::TypeFilter;
+    use crate::types::card_type::CoreType;
+
+    let core_types = source.core_types();
+    match filter {
+        TypeFilter::Creature => core_types.contains(&CoreType::Creature),
+        TypeFilter::Land => core_types.contains(&CoreType::Land),
+        TypeFilter::Artifact => core_types.contains(&CoreType::Artifact),
+        TypeFilter::Enchantment => core_types.contains(&CoreType::Enchantment),
+        TypeFilter::Instant => core_types.contains(&CoreType::Instant),
+        TypeFilter::Sorcery => core_types.contains(&CoreType::Sorcery),
+        TypeFilter::Planeswalker => core_types.contains(&CoreType::Planeswalker),
+        TypeFilter::Battle => core_types.contains(&CoreType::Battle),
+        TypeFilter::Kindred => core_types.contains(&CoreType::Kindred),
+        // CR 110.1: a permanent is a card or token on the battlefield, and
+        // CR 110.4c: it stays one after it loses every permanent type
+        // (CR 110.4 names the six). A last-known snapshot records no zone, so
+        // it counts when it had a permanent type; a name-only source has no
+        // characteristics and fails closed.
+        TypeFilter::Permanent => match source {
+            ProtectionSourceRef::Live(object) => object.zone == Zone::Battlefield,
+            ProtectionSourceRef::Lki(_) => core_types.iter().any(|core| core.is_permanent_type()),
+            ProtectionSourceRef::NameOnly => false,
+        },
+        TypeFilter::Non(inner) => !protection_type_filter_matches(inner, source),
+        TypeFilter::Subtype(name) => {
+            source
+                .subtypes()
+                .iter()
+                .any(|subtype| subtype.eq_ignore_ascii_case(name))
+                // CR 702.73a + CR 205.3m: a Changeling has every creature
+                // type. The layer pass writes them to a permanent's subtypes
+                // only on the battlefield, so a Changeling spell or a card in
+                // another zone has them only through its keyword. This read is
+                // the same keyword-plus-creature-subtype gate as
+                // `filter::subtype_matches_with_changeling`, but over the
+                // parser's static subtype vocabulary: that helper needs the
+                // game state's runtime `all_creature_types` catalog, which the
+                // stateless protection matcher (and a last-known source) does
+                // not carry. The typed lowering no longer emits a subtype
+                // quality from Oracle text; filters built directly reach this
+                // arm, and `is_canonical_subtype` still vets the name through
+                // `protection_source_read`, as `matching_card_type_quality`
+                // reads subtypes through `parse_subtype`.
+                //
+                // A battlefield source's subtypes are already the layered ones
+                // (CR 613.3), including a type replacement that removed the
+                // Changeling's types, so the keyword is not read there. A
+                // last-known source carries the subtypes it had at exit (also
+                // layered), so it is not read through the keyword either.
+                || (matches!(source, ProtectionSourceRef::Live(object) if object.zone != Zone::Battlefield)
+                    && source
+                    .keywords()
+                    .iter()
+                    .any(|keyword| matches!(keyword, Keyword::Changeling))
+                    && crate::types::text_grammar::is_creature_subtype(name))
+        }
+        TypeFilter::AnyOf(filters) => filters
+            .iter()
+            .any(|inner| protection_type_filter_matches(inner, source)),
+        TypeFilter::Card | TypeFilter::Any | TypeFilter::Scheme => false,
+    }
+}
+
+/// CR 205.4 + CR 105: one non-mana-value `FilterProp` read from the protection
+/// source. Anything `TypedFilter::protection_source_read` grades `Unsupported`
+/// fails closed here; the list is exhaustive so a new `FilterProp` must be
+/// classified in both places.
+fn protection_prop_matches(
+    prop: &crate::types::ability::FilterProp,
+    source: &ProtectionSourceRef<'_>,
+) -> bool {
+    use crate::types::ability::FilterProp;
+
+    match prop {
+        FilterProp::HasSupertype { value } => source.supertypes().contains(value),
+        FilterProp::NotSupertype { value } => !source.supertypes().contains(value),
+        FilterProp::HasColor { color } => source.with_colors(|colors| colors.contains(color)),
+        FilterProp::NotColor { color } => source.with_colors(|colors| !colors.contains(color)),
+        FilterProp::ColorCount { comparator, count } => {
+            source.with_colors(|colors| comparator.evaluate(colors.len() as i32, i32::from(*count)))
+        }
+        FilterProp::AnyOf { props } => props
+            .iter()
+            .any(|inner| protection_prop_matches(inner, source)),
+        FilterProp::Not { prop } => !protection_prop_matches(prop, source),
+        FilterProp::Cmc { .. }
+        | FilterProp::CardTypeCount { .. }
+        | FilterProp::Token
+        | FilterProp::NonToken
+        | FilterProp::RepresentedByCard
+        | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::ControllerMatches { .. }
+        | FilterProp::WasPlayed
+        | FilterProp::CastThisTurn { .. }
+        | FilterProp::Attacking { .. }
+        | FilterProp::Blocking
+        | FilterProp::BlockingSource
+        | FilterProp::CombatRelation { .. }
+        | FilterProp::BlockStatus { .. }
+        | FilterProp::AttackingAlone
+        | FilterProp::BlockingAlone
+        | FilterProp::Tapped
+        | FilterProp::Untapped
+        | FilterProp::IsSaddled
+        | FilterProp::SaddledSource
+        | FilterProp::CrewedThisTurn { .. }
+        | FilterProp::ConvokedSource
+        | FilterProp::ProtectorMatches { .. }
+        | FilterProp::HasHasteOrControlledSinceTurnBegan
+        | FilterProp::WithKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::CanEnchant { .. }
+        | FilterProp::Counters { .. }
+        | FilterProp::ManaValueParity { .. }
+        | FilterProp::ManaCostIn { .. }
+        | FilterProp::InZone { .. }
+        | FilterProp::Owned { .. }
+        | FilterProp::Foretold
+        | FilterProp::HasAdventure
+        | FilterProp::EnchantedBy
+        | FilterProp::EquippedBy
+        | FilterProp::AttachedTo { .. }
+        | FilterProp::HasAttachment { .. }
+        | FilterProp::HasAnyAttachmentOf { .. }
+        | FilterProp::Another
+        | FilterProp::OtherThanEarlierTargets
+        | FilterProp::Unpaired
+        | FilterProp::OtherThanTriggerObject
+        | FilterProp::PtComparison { .. }
+        | FilterProp::PowerGTSource
+        | FilterProp::ManaSymbolCount { .. }
+        | FilterProp::IsChosenCreatureType
+        | FilterProp::MostPrevalentCreatureTypeIn { .. }
+        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCardType
+        | FilterProp::MatchesLastChosenCardPredicate
+        | FilterProp::HasSingleTarget
+        | FilterProp::Modal
+        | FilterProp::PrepareSpell
+        | FilterProp::Suspected
+        | FilterProp::Renowned
+        | FilterProp::Goaded
+        | FilterProp::Prepared
+        | FilterProp::ToughnessGTPower
+        | FilterProp::PowerExceedsBase
+        | FilterProp::InTrackedSet { .. }
+        | FilterProp::Modified
+        | FilterProp::Historic
+        | FilterProp::NotHistoric
+        | FilterProp::DifferentNameFrom { .. }
+        | FilterProp::DistinctFrom { .. }
+        | FilterProp::InAnyZone { .. }
+        | FilterProp::SharesQuality { .. }
+        | FilterProp::WasDealtDamageThisTurn
+        | FilterProp::DealtDamageThisTurn { .. }
+        | FilterProp::EnteredThisTurn
+        | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::ZoneChangedThisTurn { .. }
+        | FilterProp::AttackedThisTurn { .. }
+        | FilterProp::BlockedThisTurn
+        | FilterProp::FoughtThisTurn
+        | FilterProp::AttackedOrBlockedThisTurn
+        | FilterProp::CountersPutOnThisTurn { .. }
+        | FilterProp::FaceDown
+        | FilterProp::Transformed
+        | FilterProp::TargetsOnly { .. }
+        | FilterProp::Targets { .. }
+        | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::HasXInManaCost
+        | FilterProp::HasXInActivationCost
+        | FilterProp::WasKicked
+        | FilterProp::HasManaAbility
+        | FilterProp::HasNoAbilities
+        | FilterProp::Named { .. }
+        | FilterProp::SameName
+        | FilterProp::SameNameAsParentTarget
+        | FilterProp::SameNameAsExiledBySource
+        | FilterProp::NameMatchesAnyPermanent { .. }
+        | FilterProp::IsCommander
+        | FilterProp::SharesCreatureTypeWithCommander
+        | FilterProp::Other { .. } => false,
+    }
 }
 
 /// Batch parse keyword strings into typed Keyword values.
@@ -2357,6 +2683,7 @@ mod tests {
     /// controls (or, off the battlefield, owns) it.
     #[test]
     fn player_bearer_from_player_specific_player_matches_controller_or_owner() {
+        let state = GameState::new_two_player(1);
         let mut owned_source = make_obj();
         owned_source.zone = Zone::Graveyard;
         owned_source.controller = PlayerId(0);
@@ -2366,22 +2693,17 @@ mod tests {
             ProtectionTarget::FromPlayer(ControllerRef::SpecificPlayer { id: PlayerId(1) });
         assert!(
             source_matches_protection_target_for_player(
-                &board(),
+                &state,
                 &protection,
                 PlayerId(0),
-                &owned_source
+                &owned_source,
             ),
             "CR 702.16k: a source owned by the named player matches"
         );
         let mut other = owned_source.clone();
         other.owner = PlayerId(0);
         assert!(
-            !source_matches_protection_target_for_player(
-                &board(),
-                &protection,
-                PlayerId(0),
-                &other
-            ),
+            !source_matches_protection_target_for_player(&state, &protection, PlayerId(0), &other),
             "a source neither controlled nor owned by the named player does not match"
         );
     }
@@ -2390,23 +2712,24 @@ mod tests {
     /// quality arms are inert for it; a concrete color still matches.
     #[test]
     fn player_bearer_reads_concrete_colors_and_ignores_chosen_attributes() {
+        let state = GameState::new_two_player(1);
         let mut red_source = make_obj();
         red_source.color = vec![ManaColor::Red];
 
         assert!(source_matches_protection_target_for_player(
-            &board(),
+            &state,
             &ProtectionTarget::Color(ManaColor::Red),
             PlayerId(0),
             &red_source,
         ));
         assert!(!source_matches_protection_target_for_player(
-            &board(),
+            &state,
             &ProtectionTarget::Color(ManaColor::Blue),
             PlayerId(0),
             &red_source,
         ));
         assert!(!source_matches_protection_target_for_player(
-            &board(),
+            &state,
             &ProtectionTarget::ChosenColor,
             PlayerId(0),
             &red_source,
@@ -4345,5 +4668,605 @@ mod tests {
         let ordinary = AbilityDefinition::new(AbilityKind::Activated, Effect::Proliferate)
             .cost(AbilityCost::Tap);
         assert!(!is_ninjutsu_family_marker_ability(&ordinary));
+    }
+}
+
+/// CR 702.16a: protection from a typed object quality is read from the protection
+/// source's characteristics and controller (`matching_protection_quality`), live or
+/// last-known. These tests pin the matcher's reading of a typed
+/// `ProtectionTarget::Filter` and the fingerprint it keys a prevention by.
+#[cfg(test)]
+mod typed_protection_quality_tests {
+    use super::*;
+    use crate::game::game_object::GameObject;
+    use crate::types::ability::{
+        Comparator, ControllerRef, FilterProp, QuantityExpr, TargetFilter, TypeFilter, TypedFilter,
+    };
+    use crate::types::card_type::{CoreType, Supertype};
+    use crate::types::game_state::LKISnapshot;
+    use std::collections::HashMap;
+
+    const OWNER: PlayerId = PlayerId(0);
+    const OPPONENT: PlayerId = PlayerId(1);
+
+    fn object(id: u64, controller: PlayerId, types: &[CoreType], subtypes: &[&str]) -> GameObject {
+        let mut object = GameObject::new(
+            ObjectId(id),
+            CardId(id),
+            controller,
+            format!("Object {id}"),
+            Zone::Battlefield,
+        );
+        object.controller = controller;
+        object.card_types.core_types = types.to_vec();
+        object.card_types.subtypes = subtypes.iter().map(|s| s.to_string()).collect();
+        object
+    }
+
+    fn quality(filter: TypedFilter) -> ProtectionTarget {
+        ProtectionTarget::Filter(TargetFilter::Typed(filter))
+    }
+
+    /// "non-Spirit creatures" as the lowering produces it.
+    fn non_spirit_creatures() -> TypedFilter {
+        TypedFilter {
+            type_filters: vec![
+                TypeFilter::Creature,
+                TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string()))),
+            ],
+            controller: None,
+            properties: vec![],
+        }
+    }
+
+    fn lki(controller: PlayerId, types: &[CoreType], subtypes: &[&str]) -> LKISnapshot {
+        LKISnapshot {
+            name: "Departed".to_string(),
+            token_image_ref: None,
+            power: Some(2),
+            toughness: Some(2),
+            base_power: Some(2),
+            base_toughness: Some(2),
+            mana_value: 2,
+            controller,
+            owner: controller,
+            ring_bearer_of: None,
+            card_types: types.to_vec(),
+            subtypes: subtypes.iter().map(|s| s.to_string()).collect(),
+            supertypes: vec![],
+            keywords: vec![],
+            colors: vec![],
+            chosen_attributes: Vec::new(),
+            counters: HashMap::new(),
+            tapped: false,
+            is_suspected: false,
+            was_prepared: false,
+            attachments: Vec::new(),
+            intensity: 0,
+            produceable_mana_types: Vec::new(),
+        }
+    }
+
+    fn matches(
+        protection: &ProtectionTarget,
+        bearer: &GameObject,
+        source: ProtectionSourceRef<'_>,
+    ) -> Option<MatchedProtectionQuality> {
+        let state = GameState::new_two_player(1);
+        matching_protection_quality(
+            &state,
+            protection,
+            ProtectionBearer::Object(bearer),
+            source,
+            None,
+        )
+    }
+
+    #[test]
+    fn typed_quality_matches_the_live_source_by_type_line() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &["Spirit"]);
+        let protection = quality(non_spirit_creatures());
+        let goblin = object(2, OPPONENT, &[CoreType::Creature], &["Goblin"]);
+        let spirit = object(3, OPPONENT, &[CoreType::Creature], &["Spirit"]);
+        let artifact = object(4, OPPONENT, &[CoreType::Artifact], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&goblin)).is_some());
+        assert!(
+            matches(&protection, &bearer, ProtectionSourceRef::Live(&spirit)).is_none(),
+            "a Spirit is not a non-Spirit creature"
+        );
+        assert!(
+            matches(&protection, &bearer, ProtectionSourceRef::Live(&artifact)).is_none(),
+            "a non-creature is outside the 'creatures' head of the quality"
+        );
+    }
+
+    /// CR 702.73a: a Changeling is every creature type. The layer pass expands it
+    /// on the battlefield only; a Changeling source in another zone (a spell on
+    /// the stack) carries just the keyword.
+    #[test]
+    fn a_changeling_source_off_the_battlefield_is_a_spirit() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &["Spirit"]);
+        let protection = quality(non_spirit_creatures());
+        let mut changeling = object(2, OPPONENT, &[CoreType::Creature], &[]);
+        changeling.zone = Zone::Stack;
+        changeling.keywords.push(Keyword::Changeling);
+        assert!(
+            matches(&protection, &bearer, ProtectionSourceRef::Live(&changeling)).is_none(),
+            "a Changeling spell counts as a Spirit"
+        );
+        let mut plain = changeling.clone();
+        plain.keywords.clear();
+        assert!(
+            matches(&protection, &bearer, ProtectionSourceRef::Live(&plain)).is_some(),
+            "reach guard: the same source without Changeling is a non-Spirit creature"
+        );
+        // CR 613.3: on the battlefield the layered subtypes are authoritative, so a
+        // Changeling whose types were replaced (Unnatural Selection) is not a Spirit.
+        let mut replaced = changeling.clone();
+        replaced.zone = Zone::Battlefield;
+        replaced.card_types.subtypes = vec!["Bear".to_string()];
+        assert!(
+            matches(&protection, &bearer, ProtectionSourceRef::Live(&replaced)).is_some(),
+            "a battlefield Changeling is read from its layered subtypes"
+        );
+        // CR 205.3m: Changeling confers creature types only, not artifact types.
+        let equipment_quality = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Subtype("Equipment".to_string())],
+            controller: None,
+            properties: vec![],
+        });
+        assert!(
+            matches(
+                &equipment_quality,
+                &bearer,
+                ProtectionSourceRef::Live(&changeling)
+            )
+            .is_none(),
+            "a Changeling is not an Equipment"
+        );
+    }
+
+    #[test]
+    fn typed_quality_reads_supertype_and_color_properties() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let mut legendary = object(2, OPPONENT, &[CoreType::Creature], &[]);
+        legendary.card_types.supertypes.push(Supertype::Legendary);
+        let plain = object(3, OPPONENT, &[CoreType::Creature], &[]);
+        let legendary_creatures = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            }],
+        });
+        assert!(matches(
+            &legendary_creatures,
+            &bearer,
+            ProtectionSourceRef::Live(&legendary)
+        )
+        .is_some());
+        assert!(matches(
+            &legendary_creatures,
+            &bearer,
+            ProtectionSourceRef::Live(&plain)
+        )
+        .is_none());
+        let snow = quality(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::HasSupertype {
+                value: Supertype::Snow,
+            }],
+        });
+        let mut snow_land = object(4, OPPONENT, &[CoreType::Land], &[]);
+        snow_land.card_types.supertypes.push(Supertype::Snow);
+        assert!(matches(&snow, &bearer, ProtectionSourceRef::Live(&snow_land)).is_some());
+        assert!(matches(&snow, &bearer, ProtectionSourceRef::Live(&plain)).is_none());
+    }
+
+    /// CR 108.4a: the `You` axis is read against the bearer's controller at the time
+    /// of the question, for a live source and a departed one. `Opponent` needs the
+    /// team topology (CR 810), which the stateless check lacks: it matches nothing.
+    #[test]
+    fn typed_quality_controller_axis_follows_the_bearer() {
+        let protection = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: Some(ControllerRef::You),
+            properties: vec![],
+        });
+        let mut bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let own = object(2, OWNER, &[CoreType::Creature], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&own)).is_some());
+        let other = object(3, OPPONENT, &[CoreType::Creature], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&other)).is_none());
+        let departed = lki(OWNER, &[CoreType::Creature], &["Goblin"]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&departed)).is_some());
+        // Control change of the bearer: the same source is no longer its controller's.
+        bearer.controller = OPPONENT;
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&own)).is_none());
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&departed)).is_none());
+        // A card with no controller (in a graveyard) is controlled by its owner.
+        let mut card = object(4, OWNER, &[CoreType::Creature], &[]);
+        card.zone = Zone::Graveyard;
+        card.owner = OWNER;
+        card.controller = OPPONENT;
+        bearer.controller = OWNER;
+        assert!(
+            matches(&protection, &bearer, ProtectionSourceRef::Live(&card)).is_some(),
+            "a graveyard card is read as its owner's, not by a stale controller field"
+        );
+        let opponents = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: Some(ControllerRef::Opponent),
+            properties: vec![],
+        });
+        assert!(
+            matches(&opponents, &bearer, ProtectionSourceRef::Live(&other)).is_none(),
+            "the Opponent axis is not team-aware here, so it is never read"
+        );
+    }
+
+    #[test]
+    fn typed_quality_reads_last_known_information_and_fails_closed_without_it() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(non_spirit_creatures());
+        let goblin = lki(OPPONENT, &[CoreType::Creature], &["Goblin"]);
+        let spirit = lki(OPPONENT, &[CoreType::Creature], &["Spirit"]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&goblin)).is_some());
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&spirit)).is_none());
+        assert!(
+            matches(&protection, &bearer, ProtectionSourceRef::NameOnly).is_none(),
+            "with no characteristics known a negated quality must not match"
+        );
+    }
+
+    /// CR 702.16a: a quality part the protection check cannot read from the source
+    /// never matches (the coverage fence flags the same shapes).
+    #[test]
+    fn typed_quality_with_an_unreadable_part_matches_nothing() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let source = object(2, OPPONENT, &[CoreType::Creature], &["Goblin"]);
+        // Safety-shape fixtures, not printed counter-protection claims. The
+        // nearest printed intrinsic quality is Ronom Hulk's "Protection from snow".
+        // Counters are unsupported by this reader, even though LKI stores them.
+        let counters = FilterProp::Counters {
+            counters: crate::types::counter::CounterMatch::OfType(
+                crate::types::counter::CounterType::Plus1Plus1,
+            ),
+            comparator: Comparator::GE,
+            count: QuantityExpr::Fixed { value: 1 },
+        };
+        let snow = FilterProp::HasSupertype {
+            value: Supertype::Snow,
+        };
+        let not_counters = FilterProp::Not {
+            prop: Box::new(counters.clone()),
+        };
+        let nonsnow = FilterProp::Not {
+            prop: Box::new(snow.clone()),
+        };
+        for (properties, expected) in [
+            (vec![counters], false),
+            (vec![not_counters.clone()], false),
+            (vec![nonsnow.clone()], true),
+            (
+                vec![FilterProp::AnyOf {
+                    props: vec![snow.clone(), not_counters],
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::AnyOf {
+                    props: vec![snow, nonsnow],
+                }],
+                true,
+            ),
+        ] {
+            let protection = quality(TypedFilter {
+                type_filters: vec![TypeFilter::Creature],
+                controller: None,
+                properties,
+            });
+            assert_eq!(
+                matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_some(),
+                expected,
+                "unreadable predicates must not become true through negation: {protection:?}"
+            );
+        }
+        let any = ProtectionTarget::Filter(TargetFilter::Any);
+        assert!(matches(&any, &bearer, ProtectionSourceRef::Live(&source)).is_none());
+        for (head, expected) in [
+            (TypeFilter::Creature, true),
+            (TypeFilter::Card, false),
+            (TypeFilter::Non(Box::new(TypeFilter::Card)), false),
+            (TypeFilter::Non(Box::new(TypeFilter::Land)), true),
+        ] {
+            let protection = quality(TypedFilter {
+                type_filters: vec![head],
+                controller: None,
+                properties: vec![],
+            });
+            assert_eq!(
+                matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_some(),
+                expected,
+                "unreadable type heads must fail closed: {protection:?}"
+            );
+        }
+    }
+
+    /// The fingerprint keys one prevention application per quality: two typed
+    /// qualities key differently, and a mana-value-only filter keeps the key it
+    /// had before typed qualities existed.
+    #[test]
+    fn typed_quality_fingerprints_split_and_mana_value_keys_are_stable() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let mut source = object(2, OPPONENT, &[CoreType::Creature], &["Goblin"]);
+        source.card_types.supertypes.push(Supertype::Legendary);
+        let non_spirit = quality(non_spirit_creatures());
+        let legendary = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            }],
+        });
+        let a = matches(&non_spirit, &bearer, ProtectionSourceRef::Live(&source));
+        let b = matches(&legendary, &bearer, ProtectionSourceRef::Live(&source));
+        assert!(a.is_some() && b.is_some());
+        assert_ne!(a, b, "distinct qualities must not share a key");
+        assert_eq!(
+            a,
+            Some(MatchedProtectionQuality::Filter(fnv1a_64(
+                br#""Creature"{"Non":{"Subtype":"Spirit"}}"#
+            ))),
+            "changing the fingerprint sink must not change a typed key"
+        );
+
+        let mana_value = quality(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            }],
+        });
+        let expected = [3u8]
+            .into_iter()
+            .chain(3i32.to_le_bytes())
+            .fold(FNV1A64_OFFSET, fnv1a_feed);
+        assert_eq!(
+            matches(&mana_value, &bearer, ProtectionSourceRef::Live(&source)),
+            Some(MatchedProtectionQuality::Filter(expected)),
+            "the mana-value key is the (comparator, threshold) fingerprint, unchanged"
+        );
+    }
+
+    /// CR 702.16a: a player bearer reads the same typed quality; "creatures you
+    /// control" is relative to that player.
+    #[test]
+    fn typed_quality_applies_to_a_player_bearer() {
+        let state = GameState::new_two_player(1);
+        let own_creatures = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: Some(ControllerRef::You),
+            properties: vec![],
+        });
+        let source = object(2, OWNER, &[CoreType::Creature], &["Goblin"]);
+        assert!(source_matches_protection_target_for_player(
+            &state,
+            &own_creatures,
+            OWNER,
+            &source
+        ));
+        assert!(!source_matches_protection_target_for_player(
+            &state,
+            &own_creatures,
+            OPPONENT,
+            &source
+        ));
+    }
+
+    /// CR 608.2h: a departed source answers every axis of a typed quality from its
+    /// last-known information, not just its type line and controller: supertypes,
+    /// the Changeling keyword (CR 702.73a) and mana value (CR 202.3). The paired
+    /// plain source is the control that each axis can fail.
+    #[test]
+    fn typed_quality_reads_every_axis_of_a_departed_source_from_last_known_information() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &["Spirit"]);
+        let legendary_creatures = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            }],
+        });
+        let mana_value_at_least_3 = quality(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Cmc {
+                comparator: Comparator::GE,
+                value: QuantityExpr::Fixed { value: 3 },
+            }],
+        });
+        let mana_value_at_most_2 = quality(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 2 },
+            }],
+        });
+        let non_spirit = quality(non_spirit_creatures());
+
+        let mut departed = lki(OPPONENT, &[CoreType::Creature], &[]);
+        departed.supertypes = vec![Supertype::Legendary];
+        departed.keywords = vec![Keyword::Changeling];
+        departed.mana_value = 3;
+        let last_known = ProtectionSourceRef::Lki(&departed);
+        assert!(matches(&legendary_creatures, &bearer, last_known).is_some());
+        assert!(
+            matches(&non_spirit, &bearer, last_known).is_some(),
+            "a last-known source answers from the subtypes it had at exit, not its keyword"
+        );
+        assert!(matches(&mana_value_at_least_3, &bearer, last_known).is_some());
+        assert!(matches(&mana_value_at_most_2, &bearer, last_known).is_none());
+
+        // Control: the same source with none of those characteristics (mana value 2).
+        let plain = lki(OPPONENT, &[CoreType::Creature], &[]);
+        let plain = ProtectionSourceRef::Lki(&plain);
+        assert!(matches(&legendary_creatures, &bearer, plain).is_none());
+        assert!(matches(&non_spirit, &bearer, plain).is_some());
+        assert!(matches(&mana_value_at_least_3, &bearer, plain).is_none());
+        assert!(matches(&mana_value_at_most_2, &bearer, plain).is_some());
+    }
+
+    /// CR 608.2h: with only the event's name left there is no characteristic to read,
+    /// so a quality that a missing characteristic would satisfy by default (a negated
+    /// type, a bare controller axis) must not match. The live nonland source is the
+    /// control that the same qualities do match a known source.
+    #[test]
+    fn typed_quality_never_matches_a_name_only_source() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let nonland = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Non(Box::new(TypeFilter::Land))],
+            controller: None,
+            properties: vec![],
+        });
+        let yours = quality(TypedFilter {
+            type_filters: vec![],
+            controller: Some(ControllerRef::You),
+            properties: vec![],
+        });
+        let source = object(2, OWNER, &[CoreType::Creature], &[]);
+        for protection in [&nonland, &yours] {
+            assert!(matches(protection, &bearer, ProtectionSourceRef::Live(&source)).is_some());
+            assert!(
+                matches(protection, &bearer, ProtectionSourceRef::NameOnly).is_none(),
+                "a name-only source has no characteristics or controller to satisfy {protection:?}"
+            );
+        }
+    }
+
+    /// CR 105 + CR 205.4: the colour, colour-count, negated-supertype and
+    /// combinator properties of a typed quality read the source's own
+    /// characteristics. Each arm has a positive source and a paired negative.
+    #[test]
+    fn typed_quality_reads_color_supertype_and_combinator_properties() {
+        use crate::types::mana::ManaColor;
+
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let mut red = object(2, OPPONENT, &[CoreType::Creature], &[]);
+        red.color = vec![ManaColor::Red];
+        let mut white = object(3, OPPONENT, &[CoreType::Creature], &[]);
+        white.color = vec![ManaColor::White];
+        let mut red_white = object(4, OPPONENT, &[CoreType::Creature], &[]);
+        red_white.color = vec![ManaColor::Red, ManaColor::White];
+        let colorless = object(5, OPPONENT, &[CoreType::Creature], &[]);
+        let mut legendary = object(6, OPPONENT, &[CoreType::Creature], &[]);
+        legendary.card_types.supertypes.push(Supertype::Legendary);
+
+        let by_prop = |prop: FilterProp| {
+            quality(TypedFilter {
+                type_filters: vec![],
+                controller: None,
+                properties: vec![prop],
+            })
+        };
+        let read = |protection: &ProtectionTarget, source: &GameObject| {
+            matches(protection, &bearer, ProtectionSourceRef::Live(source)).is_some()
+        };
+        let has_red = by_prop(FilterProp::HasColor {
+            color: ManaColor::Red,
+        });
+        assert!(read(&has_red, &red) && read(&has_red, &red_white));
+        assert!(!read(&has_red, &white) && !read(&has_red, &colorless));
+        let not_red = by_prop(FilterProp::NotColor {
+            color: ManaColor::Red,
+        });
+        assert!(read(&not_red, &white) && read(&not_red, &colorless));
+        assert!(!read(&not_red, &red) && !read(&not_red, &red_white));
+        let multicolored = by_prop(FilterProp::ColorCount {
+            comparator: Comparator::GE,
+            count: 2,
+        });
+        assert!(read(&multicolored, &red_white));
+        assert!(!read(&multicolored, &red) && !read(&multicolored, &colorless));
+        let nonlegendary = by_prop(FilterProp::NotSupertype {
+            value: Supertype::Legendary,
+        });
+        assert!(read(&nonlegendary, &red));
+        assert!(!read(&nonlegendary, &legendary));
+        let red_or_white = by_prop(FilterProp::AnyOf {
+            props: vec![
+                FilterProp::HasColor {
+                    color: ManaColor::Red,
+                },
+                FilterProp::HasColor {
+                    color: ManaColor::White,
+                },
+            ],
+        });
+        assert!(read(&red_or_white, &red) && read(&red_or_white, &white));
+        assert!(!read(&red_or_white, &colorless));
+        let not_has_red = by_prop(FilterProp::Not {
+            prop: Box::new(FilterProp::HasColor {
+                color: ManaColor::Red,
+            }),
+        });
+        assert!(read(&not_has_red, &white) && read(&not_has_red, &colorless));
+        assert!(!read(&not_has_red, &red));
+    }
+
+    /// CR 108.4a: "creatures you control" reads the source's controller against the
+    /// bearer's; the opponent's creature is the paired negative.
+    #[test]
+    fn typed_quality_controller_you_axis_matches_only_the_bearers_side() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: Some(ControllerRef::You),
+            properties: vec![],
+        });
+        let own = object(2, OWNER, &[CoreType::Creature], &[]);
+        let foreign = object(3, OPPONENT, &[CoreType::Creature], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&own)).is_some());
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&foreign)).is_none());
+    }
+
+    /// CR 110.1: "permanents" names only a source on the battlefield; the same card
+    /// on the stack or in a graveyard is not a permanent.
+    #[test]
+    fn typed_quality_permanent_head_needs_a_source_on_the_battlefield() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Permanent],
+            controller: None,
+            properties: vec![],
+        });
+        let mut source = object(2, OPPONENT, &[CoreType::Creature], &[]);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_some());
+        for zone in [Zone::Stack, Zone::Graveyard] {
+            source.zone = zone;
+            assert!(
+                matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_none(),
+                "a source in {zone:?} is not a permanent"
+            );
+        }
+    }
+
+    /// CR 110.4c: a permanent that has lost all its permanent types is still a
+    /// permanent, so "permanents" still names it.
+    #[test]
+    fn typed_quality_permanent_head_counts_a_battlefield_source_with_no_permanent_type() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(TypedFilter {
+            type_filters: vec![TypeFilter::Permanent],
+            controller: None,
+            properties: vec![],
+        });
+        let source = object(2, OPPONENT, &[], &[]);
+        assert_eq!(source.zone, Zone::Battlefield);
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&source)).is_some());
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::NameOnly).is_none());
     }
 }
