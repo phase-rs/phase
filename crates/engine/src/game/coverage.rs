@@ -13343,7 +13343,7 @@ fn ability_carries_duration(def: &AbilityDefinition) -> bool {
     })
 }
 
-/// CR 611.2a + CR 611.3d: a cast-permission static whose "If you cast a
+/// CR 611.3d: a cast-permission static whose "If you cast a
 /// <quality> spell this way, it gains … until end of turn" rider states a
 /// duration (Thundermane Dragon). The duration lives on the rider carried by
 /// the permission (installed at cast finalization), not on the static itself,
@@ -26809,7 +26809,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         );
     }
 
-    /// CR 611.2a + CR 611.3d: Thundermane Dragon's "If you cast a creature spell
+    /// CR 611.3d: Thundermane Dragon's "If you cast a creature spell
     /// this way, it gains haste until end of turn." states its duration on the
     /// top-of-library permission's rider, not on an ability. The audit must
     /// credit that carried duration, and must still flag the line when the rider

@@ -65251,7 +65251,7 @@ fn unclassifiable_gains_rider_stays_unimplemented() {
 /// `Unimplemented` clause (reach guard), so no gains-modifications carrier is
 /// carved out of its base representation. The block is upstream of the rider
 /// recognizer: the recognizer itself now reads the same sentence with its
-/// carried duration (CR 611.3d), documented by the discriminator below.
+/// carried duration (CR 611.2a), documented by the discriminator below.
 #[test]
 fn alaundo_rider_stays_inside_unimplemented_trigger() {
     const ALAUNDO: &str = "{T}: Draw a card, then exile a card from your hand and put a number of time counters on it equal to its mana value. It gains \"When the last time counter is removed from this card, if it's exiled, you may cast it without paying its mana cost. If you cast a creature spell this way, it gains haste until end of turn.\" Then remove a time counter from each other card you own in exile.";

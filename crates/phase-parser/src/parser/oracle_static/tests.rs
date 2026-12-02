@@ -37638,7 +37638,7 @@ fn top_of_library_permission_carries_gains_rider() {
     .expect("Thundermane Dragon's permission line must parse");
     assert_eq!(top_of_library_rider(&standard), Some(&haste_until_eot));
     // Standard form without a duration: the rider is carried with none stated
-    // (CR 611.2a: until end of game). No printed top-of-library permission
+    // (CR 611.3d: until end of game). No printed top-of-library permission
     // carries a duration-free gains rider; the nearest printed card is
     // Thundermane Dragon ("…it gains haste until end of turn."), and the
     // duration-free body is Strago and Relm's ("…it gains haste and …").

@@ -17647,8 +17647,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // [type] in addition to its other types" records the
     // additive type-changing modifications on the granted `ExileWithAltCost`.
     // Apply them as a continuous effect for the rider's stated duration
-    // (CR 611.3d for a static permission; CR 611.2a: none stated → until end of
-    // game, `Duration::Permanent`) scoped to the one cast object
+    // (CR 611.2a for a resolution grant / CR 611.3d for a static permission;
+    // none stated → until end of game, `Duration::Permanent`) scoped to the one
+    // cast object
     // (CR 611.2c: the affected set is fixed at SpecificObject when the effect
     // begins). `source_id = object_id` (self-contained; attribution snapshot is
     // the creature's own name). CR 608.2c: read from the *selected* permission
@@ -17671,8 +17672,8 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // effect that permits its cast lasts as long as stated by that effect and
     // continues to apply to the permanent the spell becomes — locked to this
     // object and not ended by the permission's source leaving (an exception to
-    // CR 611.3a–b). CR 611.2a: with no stated duration it lasts until the end of
-    // the game (`Duration::Permanent`).
+    // CR 611.3a–b). CR 611.3d / CR 611.2a (static / resolution grant): with no
+    // stated duration it lasts until the end of the game (`Duration::Permanent`).
     let graveyard_enters_mods = graveyard_permission_latch
         .as_ref()
         .map(|latch| latch.enters_modifications.clone())

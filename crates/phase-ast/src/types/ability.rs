@@ -6401,7 +6401,7 @@ mod resolution_cast_face_policy_serde_tests {
         );
 
         // The current object shapes still round-trip, including a stated
-        // duration (CR 611.3d: Thundermane Dragon's "until end of turn").
+        // duration (CR 611.2a: a resolution rider's "until end of turn").
         let current_effect = Effect::AddPendingEntersModifications {
             rider: PendingEntersModifications {
                 modifications: vec![ContinuousModification::AddKeyword {
