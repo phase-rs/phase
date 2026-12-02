@@ -144,9 +144,9 @@ use crate::types::ability::{
     KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode, LingeringCastBudget,
     ManaProduction, ManaSpendPermission, ManaTargetRole, MultiTargetSpec, NameStickerSet,
     NumberDistinctness, ObjectProperty, ObjectScope, ObjectSelectionCardinality, OriginConstraint,
-    PerPlayerScope, PerpetualModification, PlayPermissionInvalidation, PlayerChoiceDistinctness,
-    PlayerFilter, PlayerRelation, PlayerScope, PreventionAmount, PreventionScope,
-    ProhibitedActivity, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
+    PerPlayerScope, PerpetualModification, PlayFromExileProvenance, PlayPermissionInvalidation,
+    PlayerChoiceDistinctness, PlayerFilter, PlayerRelation, PlayerScope, PreventionAmount,
+    PreventionScope, ProhibitedActivity, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
     ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition, ReplacementDefinition,
     ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition,
     RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition, SkipScope,
@@ -212,7 +212,7 @@ use self::subject::{
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, PendingTrackedSet,
-    ResolvedChainRoot, TrackedSetProducer,
+    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -20163,6 +20163,43 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
     let original_tp = tp;
     let (permission_text, explicit_duration) = strip_trailing_duration(tp.original);
     let permission_lower = permission_text.to_lowercase();
+    if all_consuming((
+        opt(tag::<_, _, OracleError<'_>>("you may ")),
+        tag("cast it"),
+        tag(" from your graveyard"),
+        tag(" as an adventure"),
+    ))
+    .parse(permission_lower.as_str())
+    .is_ok()
+    {
+        // CR 400.7e + CR 603.6c: the death trigger's "it" finds its own
+        // source in the destination graveyard. CR 715.3a: the permission
+        // exclusively authorizes the alternative spell face.
+        if ctx.trigger_zone_change.as_pair() == Some((Zone::Battlefield, Zone::Graveyard))
+            && ctx.trigger_condition_objects == TriggerConditionObjects::SourceOnly
+            && resolve_it_pronoun(ctx) == TargetFilter::SelfRef
+            && !ctx.parent_target_is_chosen
+        {
+            if let Some(
+                duration @ Duration::UntilEndOfNextTurnOf {
+                    player: PlayerScope::Controller,
+                },
+            ) = explicit_duration.or_else(|| ctx.stated_clause_duration.clone())
+            {
+                return Some(object_play_permission_clause(
+                    CardPlayMode::Cast,
+                    duration,
+                    PlayFromExileProvenance::GraveyardAdventure,
+                    TargetFilter::SelfRef,
+                    None,
+                ));
+            }
+        }
+        return Some(parsed_clause(Effect::unimplemented(
+            "graveyard_adventure_permission",
+            tp.original,
+        )));
+    }
     let owns_exile_lifetime = explicit_duration
         .as_ref()
         .is_some_and(is_play_from_exile_lifetime_duration);
@@ -20356,9 +20393,104 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
     };
     let has_source_invalidation = invalidation.is_some();
 
-    let clause = parsed_clause(Effect::GrantCastingPermission {
+    let clause = object_play_permission_clause(
+        mode,
+        duration,
+        PlayFromExileProvenance::Impulse,
+        // CR 400.7j: an impulse grant reaches the tracked exile set, while
+        // a grant naming "this card" reaches its own source in exile.
+        match self_grant {
+            Some(_) => TargetFilter::SelfRef,
+            None => tracked_set_filter(),
+        },
+        invalidation,
+    );
+
+    Some(match explicit_duration {
+        // Source invalidation is represented separately on the permission. Keep
+        // its established permanent embedded duration so the source event, not
+        // a duplicate duration patch, owns revocation.
+        Some(duration) if owns_exile_lifetime && !has_source_invalidation => {
+            with_clause_duration(clause, duration)
+        }
+        None => clause,
+        Some(_) => clause,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn graveyard_adventure_phrase_rejects_an_unproven_death_referent_or_duration() {
+    use crate::parser::oracle_ir::context::TriggerZoneChangeProvenance;
+
+    // SHAPE: both printed death triggers exercise the grant in the engine.
+    // These altered contexts exercise strict failure for their shared clause,
+    // derived from Mosswood Dreadknight ("When this creature dies, you may
+    // cast it from your graveyard as an Adventure until the end of your next
+    // turn.") and Hildibrand Manderville ("When Hildibrand Manderville dies,
+    // you may cast it from your graveyard as an Adventure until the end of your
+    // next turn.").
+    let printed =
+        "you may cast it from your graveyard as an Adventure until the end of your next turn.";
+    let death = ParseContext {
+        trigger_zone_change: TriggerZoneChangeProvenance::established(
+            Zone::Battlefield,
+            Zone::Graveyard,
+        ),
+        trigger_condition_objects: TriggerConditionObjects::SourceOnly,
+        ..Default::default()
+    };
+    for (clause, context) in [
+        (
+            printed,
+            ParseContext {
+                trigger_zone_change: TriggerZoneChangeProvenance::established(
+                    Zone::Hand,
+                    Zone::Graveyard,
+                ),
+                ..death.clone()
+            },
+        ),
+        (
+            printed,
+            ParseContext {
+                trigger_condition_objects: TriggerConditionObjects::NotSourceOnly,
+                object_pronoun_ref: Some(TargetFilter::TriggeringSource),
+                ..death.clone()
+            },
+        ),
+        (
+            printed,
+            ParseContext {
+                parent_target_is_chosen: true,
+                ..death.clone()
+            },
+        ),
+        (
+            "you may cast it from your graveyard as an Adventure until end of turn.",
+            death,
+        ),
+    ] {
+        let lower = clause.to_lowercase();
+        let parsed = try_parse_play_from_exile(TextPair::new(clause, &lower), &context)
+            .expect("the recognized clause must return a strict-failure marker");
+        let Effect::Unimplemented { name, .. } = parsed.effect else {
+            panic!("unsupported context produced {:?}", parsed.effect);
+        };
+        assert_eq!(name, "graveyard_adventure_permission");
+    }
+}
+
+fn object_play_permission_clause(
+    mode: CardPlayMode,
+    duration: Duration,
+    provenance: PlayFromExileProvenance,
+    target: TargetFilter,
+    invalidation: Option<PlayPermissionInvalidation>,
+) -> ParsedEffectClause {
+    parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
-            provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+            provenance,
             mode,
             duration,
             // Placeholder — `grant_permission::resolve` rewrites this to the
@@ -20377,28 +20509,8 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation,
         },
-        // CR 603.7 + CR 611.2a: The grant must reach the tracked exile set
-        // (the cards exiled by the prior clause) rather than fall back to the
-        // source object. `TargetFilter::Any` causes `grant_permission::resolve`
-        // to attach the permission to the source itself, which is wrong for
-        // impulse-draw chains like Act on Impulse, Light Up the Stage, etc.
-        // CR 400.7j: a "this card" grant attaches to the exiled card itself.
-        target: match self_grant {
-            Some(_) => TargetFilter::SelfRef,
-            None => tracked_set_filter(),
-        },
+        target,
         grantee: Default::default(),
-    });
-
-    Some(match explicit_duration {
-        // Source invalidation is represented separately on the permission. Keep
-        // its established permanent embedded duration so the source event, not
-        // a duplicate duration patch, owns revocation.
-        Some(duration) if owns_exile_lifetime && !has_source_invalidation => {
-            with_clause_duration(clause, duration)
-        }
-        None => clause,
-        Some(_) => clause,
     })
 }
 
@@ -58033,7 +58145,7 @@ fn parse_effect_chain_ir_body(
         // the "may" is the later activation, and the grant itself is mandatory
         // (`clause_is_extra_loyalty_activation_grant`).
         let is_optional = if matches!(&clause.effect, Effect::FreeCastFromZones { .. })
-            || crate::parser::oracle_ir::ast::is_graveyard_permission_grant(&clause.effect)
+            || graveyard_permission_may_is_later_cast(&clause.effect)
             || matches!(
                 &clause.effect,
                 Effect::CastFromZone {
