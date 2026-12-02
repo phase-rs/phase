@@ -16381,6 +16381,110 @@ fn effect_krark_win_flip_chunk_includes_retarget_clause() {
     );
 }
 
+/// CR 705.2 + CR 608.2c: Negative Zone Portal's verbatim flip body through
+/// the effect-chain entry, omitting the printed upkeep gate: "If you lose
+/// the flip, sacrifice this artifact and return a card exiled with it at
+/// random to its owner's hand" keeps BOTH conjuncts inside the lose branch;
+/// the return must not escape as an unconditional sibling.
+#[test]
+fn effect_chain_portal_verbatim_flip_body_holds_lose_conjuncts() {
+    let head = parse_effect_chain(
+        "Flip a coin. If you lose the flip, sacrifice this artifact and return a card exiled with it at random to its owner's hand.",
+        AbilityKind::Spell,
+    );
+    let Effect::FlipCoins {
+        win_effect,
+        lose_effect,
+        ..
+    } = head.effect.as_ref()
+    else {
+        panic!("body head must be FlipCoins, got {:?}", head.effect);
+    };
+    assert!(
+        win_effect.is_none(),
+        "no win branch in this body, got {win_effect:?}"
+    );
+    assert!(
+        head.sub_ability.is_none(),
+        "no unconditional sibling may escape the branch, got {:?}",
+        head.sub_ability
+    );
+    let lose = lose_effect.as_ref().expect("the lose branch must exist");
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::Sacrifice { .. }),
+        "lose head must be Sacrifice, got {:?}",
+        lose.effect
+    );
+    let ret = lose
+        .sub_ability
+        .as_deref()
+        .expect("the return stays inside the lose branch");
+    assert!(
+        matches!(ret.effect.as_ref(), Effect::ChangeZone { .. }),
+        "lose sub must be the exiled-card return, got {:?}",
+        ret.effect
+    );
+    assert!(
+        !matches!(ret.effect.as_ref(), Effect::Unimplemented { .. }),
+        "reach-guard: the branch must parse cleanly"
+    );
+}
+
+/// CR 705.2 + CR 608.2c: a life clause whose subject span swallows a complete
+/// sibling leg ("you lose 1 life and that opponent gains 1 life") reports
+/// unsupported instead of resolving the survivor against a defaulted subject
+/// while silently dropping the other half. REVERT-FAIL: without the fence
+/// this yields a lone target-less GainLife.
+#[test]
+fn reversed_life_pair_with_swallowed_leg_fences_explicitly() {
+    let def = parse_effect_chain(
+        "you lose 1 life and that opponent gains 1 life",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+        "the swallowed-leg pair must fence, got {:?}",
+        def.effect
+    );
+}
+
+/// CR 705.2 + CR 608.2c: Game of Chaos — verbatim Oracle text. The win branch
+/// keeps its life exchange; the loss branch is explicitly unsupported (its
+/// life pair names a cross-branch opponent no announcement supplies, and the
+/// repeat/stakes machinery is unimplemented), so a lost flip moves no life.
+#[test]
+fn game_of_chaos_loss_outcome_explicitly_unsupported() {
+    let parsed = parse_oracle_text(
+        "Flip a coin. If you win the flip, you gain 1 life and target opponent loses 1 life, and you decide whether to flip again. If you lose the flip, you lose 1 life and that opponent gains 1 life, and that player decides whether to flip again. Double the life stakes with each flip.",
+        "Game of Chaos",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "one spell ability");
+    let head = &parsed.abilities[0];
+    let Effect::FlipCoins {
+        win_effect,
+        lose_effect,
+        ..
+    } = head.effect.as_ref()
+    else {
+        panic!("head must be FlipCoins, got {:?}", head.effect);
+    };
+    let win = win_effect.as_ref().expect("the win branch must exist");
+    assert!(
+        matches!(win.effect.as_ref(), Effect::GainLife { .. }),
+        "win head must be GainLife, got {:?}",
+        win.effect
+    );
+    let lose = lose_effect.as_ref().expect("the lose branch must exist");
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::Unimplemented { .. }),
+        "the loss outcome must report unsupported, got {:?}",
+        lose.effect
+    );
+}
+
 /// CR 705: Prior flip-coin chunks must not poison win-branch retarget absorption.
 #[test]
 fn effect_krark_win_branch_retarget_after_prior_flip_chunks() {
