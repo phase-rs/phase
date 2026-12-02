@@ -1,6 +1,6 @@
 use engine::database::legality::legalities_to_export_map;
 use engine::database::CardDatabase;
-use engine::game::deck_loading::PlayerDeckList;
+use engine::game::deck_loading::{momir_fixed_deck_names, PlayerDeckList};
 use engine::game::deck_validation::{
     evaluate_deck_compatibility, evaluate_deck_format_gate, validate_name_deck_for_format_full,
     validate_player_deck_for_format, DeckCompatibilityRequest,
@@ -202,7 +202,17 @@ fn names(raw: &[&str]) -> Vec<String> {
 fn registration_db() -> CardDatabase {
     let ordinary = crate::support::shared_card_db().unwrap();
     let mut rows = Map::new();
-    for name in ["Forest", "Plains", ISAMARU, "Savannah Lions"] {
+    for name in [
+        "Forest",
+        "Plains",
+        ISAMARU,
+        "Savannah Lions",
+        "Snow-Covered Plains",
+        "Snow-Covered Island",
+        "Snow-Covered Swamp",
+        "Snow-Covered Mountain",
+        "Snow-Covered Forest",
+    ] {
         let mut row = serde_json::to_value(ordinary.get_face_by_name(name).unwrap()).unwrap();
         row["legalities"] = json!(legalities_to_export_map(
             ordinary.get_legalities(name).unwrap()
@@ -290,6 +300,57 @@ fn commander_deck(count: usize) -> PlayerDeckList {
     deck.main_deck.push(ISAMARU.into());
     deck.commander.push(ISAMARU.into());
     deck
+}
+
+#[test]
+fn fixed_formats_refuse_each_supplementary_registration_and_preserve_card_reasons() {
+    let db = registration_db();
+    for (rules, base) in [
+        (FormatConfig::dandan(), plain_deck(80)),
+        (
+            FormatConfig::momir(),
+            PlayerDeckList {
+                main_deck: momir_fixed_deck_names(),
+                ..Default::default()
+            },
+        ),
+    ] {
+        check_registration(&db, &base, &rules, &[]);
+        let refusal = "does not use Attraction decks, Contraption decks, or sticker sheets";
+        for deck in [
+            PlayerDeckList {
+                attraction_deck: names(&ATTRACTIONS),
+                ..base.clone()
+            },
+            PlayerDeckList {
+                contraption_deck: names(&CONTRAPTIONS),
+                ..base.clone()
+            },
+            PlayerDeckList {
+                sticker_sheets: names(&SHEETS),
+                ..base.clone()
+            },
+        ] {
+            check_registration(&db, &deck, &rules, &[refusal]);
+        }
+        let malformed = PlayerDeckList {
+            attraction_deck: vec!["Plains".into()],
+            contraption_deck: vec!["Unknown Contraption".into()],
+            sticker_sheets: vec!["Unknown sheet".into()],
+            ..base
+        };
+        check_registration(
+            &db,
+            &malformed,
+            &rules,
+            &[
+                refusal,
+                "Attraction deck: Plains has the wrong subtype",
+                "Contraption deck: unknown card Unknown Contraption",
+                "Sticker sheets: unknown sheet Unknown sheet",
+            ],
+        );
+    }
 }
 
 #[test]

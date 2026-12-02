@@ -19,6 +19,7 @@ use crate::types::player::PlayerId;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
 use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
@@ -27,6 +28,7 @@ use super::engine::{
     start_game, start_game_winner_plays_first, start_game_with_starting_player,
     ResolveAllReadyAccess,
 };
+use super::match_flow::game_on_board;
 
 /// Checkpoints are cached every `CHECKPOINT_INTERVAL` actions, bounding cache
 /// size to roughly `len / CHECKPOINT_INTERVAL` snapshots while keeping any
@@ -290,10 +292,15 @@ impl ReplayPlayer {
             .next_back()
             .expect("index 0 checkpoint is always present");
         let mut state = base.clone();
+        let recorded_without_supplementary_restart = self
+            .log
+            .format_version
+            .is_some_and(|version| version < SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION);
         for (offset, recorded) in self.log.actions[start_idx as usize..target as usize]
             .iter()
             .enumerate()
         {
+            let game_before = game_on_board(&state);
             let first_strike_done_before = state
                 .combat
                 .as_ref()
@@ -317,6 +324,22 @@ impl ReplayPlayer {
                 index: recorded.seq,
                 message: e.to_string(),
             })?;
+            // Earlier recordings dropped these decks at restart, which also
+            // changed the starting object IDs and RNG position for that game.
+            if recorded_without_supplementary_restart
+                && game_on_board(&state) != game_before
+                && state.players.iter().any(|player| {
+                    !player.attraction_deck.is_empty() || !player.contraption_deck.is_empty()
+                })
+            {
+                return Err(ReplayError::Desync {
+                    index: recorded.seq,
+                    message: format!(
+                        "recording predates version {SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION}: \
+                         Attraction and Contraption decks were not rebuilt between games"
+                    ),
+                });
+            }
             reject_legacy_unrevealed_sheets(self.log.format_version, &state, recorded.seq)?;
             reject_pre_window_combat_recording(
                 self.log.format_version,
@@ -669,6 +692,8 @@ mod tests {
             "Plains",
             "Island",
             "Lurrus of the Dream-Den",
+            "Clown Extruder",
+            "Hard Hat Area",
             "Snow-Covered Plains",
             "Snow-Covered Island",
             "Snow-Covered Swamp",
@@ -983,6 +1008,103 @@ mod tests {
             WaitingFor::BetweenGamesChoosePlayDraw { .. }
         ));
         assert_sticker_desync(old.seek(seq + 1).unwrap_err(), seq);
+    }
+
+    #[test]
+    fn legacy_replay_seeks_until_the_restart_of_a_registered_side_deck() {
+        let db = sticker_replay_db();
+        let combos = ComboTable::default();
+        let seats = |state: &GameState| {
+            state
+                .players
+                .iter()
+                .map(|player| (player.attraction_deck.len(), player.contraption_deck.len()))
+                .collect::<Vec<_>>()
+        };
+        let snapshot = |state: &GameState| {
+            (
+                game_on_board(state),
+                state.waiting_for.clone(),
+                seats(state),
+                state.rng.get_word_pos(),
+            )
+        };
+
+        for (attractions, contraptions, expected) in [
+            (vec!["Clown Extruder"; 3], vec![], vec![(3, 0), (0, 0)]),
+            (vec![], vec!["Hard Hat Area"; 3], vec![(0, 0), (0, 3)]),
+            (vec!["Unresolved Attraction"], vec![], vec![(0, 0), (0, 0)]),
+        ] {
+            let mut header = sticker_header(FormatConfig::limited());
+            header.first_player = Some(0);
+            header.match_config.match_type = MatchType::Bo3;
+            let decks = header.deck_data.as_mut().unwrap();
+            decks.player.attraction_deck = attractions.into_iter().map(str::to_owned).collect();
+            decks.opponent.contraption_deck = contraptions.into_iter().map(str::to_owned).collect();
+            let mut live = reconstruct_initial_state(&header, Some(&db), &combos).unwrap();
+            assert_eq!(seats(&live), expected);
+            let initial = snapshot(&live);
+            let mut log = ReplayLog::new(header);
+            record_choice(
+                &mut live,
+                &mut log,
+                PlayerId(1),
+                GameAction::Concede {
+                    player_id: PlayerId(1),
+                },
+            );
+            for (seat, land) in [(PlayerId(0), "Plains"), (PlayerId(1), "Island")] {
+                assert_eq!(live.waiting_for.acting_player(), Some(seat));
+                record_choice(
+                    &mut live,
+                    &mut log,
+                    seat,
+                    GameAction::SubmitSideboard {
+                        main: vec![DeckCardCount {
+                            name: land.into(),
+                            count: 40,
+                        }],
+                        sideboard: vec![],
+                    },
+                );
+            }
+            assert!(matches!(
+                live.waiting_for,
+                WaitingFor::BetweenGamesChoosePlayDraw { .. }
+            ));
+            let before_restart = snapshot(&live);
+            let chooser = live.waiting_for.acting_player().unwrap();
+            record_choice(
+                &mut live,
+                &mut log,
+                chooser,
+                GameAction::ChoosePlayDraw { play_first: true },
+            );
+            assert_eq!(game_on_board(&live), 2);
+            assert_eq!(seats(&live), expected);
+            let restart = log.actions.last().unwrap().seq;
+
+            for version in 2..=REPLAY_FORMAT_VERSION {
+                log.format_version = Some(version);
+                let mut replay = ReplayPlayer::load(log.clone(), Some(&db), &combos).unwrap();
+                assert_eq!(snapshot(replay.seek(0).unwrap()), initial);
+                assert_eq!(snapshot(replay.seek(restart).unwrap()), before_restart);
+                let rebuilt = replay.seek(restart + 1);
+                if version < SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION
+                    && expected
+                        .iter()
+                        .any(|&(attractions, contraptions)| attractions + contraptions > 0)
+                {
+                    assert!(matches!(
+                        rebuilt.unwrap_err(),
+                        ReplayError::Desync { index, message }
+                            if index == restart && message.contains("Attraction and Contraption decks")
+                    ));
+                } else {
+                    assert_eq!(snapshot(rebuilt.unwrap()), snapshot(&live));
+                }
+            }
+        }
     }
 
     /// CR 103.1: a version-4 recording starts at the prompt and replays the

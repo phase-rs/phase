@@ -13869,6 +13869,7 @@ mod engine_claim_guard_tests {
 mod deck_list_seat_validation_tests {
     use super::*;
     use engine::database::CardDatabase;
+    use engine::game::deck_loading::momir_fixed_deck_names;
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType, Supertype};
     use engine::types::custom_format::CustomFormatId;
@@ -14158,6 +14159,52 @@ mod deck_list_seat_validation_tests {
             refused[0].starts_with("Player deck: Momir's Madness"),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn fixed_deck_initializers_reject_supplementary_submissions_and_start_empty_seats() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let previous = CARD_DB.with(|cell| cell.replace(Some(Arc::new(db))));
+        for (format, main_deck) in [
+            (FormatConfig::dandan(), n_plains(80)),
+            (FormatConfig::momir(), momir_fixed_deck_names()),
+        ] {
+            clear_game_state();
+            let initialize = |player| {
+                initialize_game_inner(
+                    Some(Ok(two_seat_list(player, PlayerDeckList::default()))),
+                    42,
+                    Some(Ok(serde_json::to_value(&format).unwrap())),
+                    MatchConfig::default(),
+                    2,
+                    Some(0),
+                    None,
+                    InitSessionKind::Local,
+                )
+            };
+            initialize(PlayerDeckList::default())
+                .expect("empty seats start with their supplied library");
+            assert!(
+                with_installed_state(|state| state.seats_with_empty_library().is_empty()).unwrap()
+            );
+            clear_game_state();
+            let error = initialize(PlayerDeckList {
+                main_deck,
+                attraction_deck: vec!["Clown Extruder".into()],
+                contraption_deck: vec!["Hard Hat Area".into()],
+                sticker_sheets: vec!["Playable Delusionary Hydra".into()],
+                ..Default::default()
+            })
+            .expect_err("supplementary submissions are rejected before game installation");
+            assert!(error["reasons"].as_array().unwrap().iter().any(|reason| {
+                reason.as_str().is_some_and(|text| {
+                    text.starts_with("Player deck:")
+                        && text.contains("does not use Attraction decks, Contraption decks, or sticker sheets")
+                })
+            }), "{error}");
+            assert!(!game_state_present());
+        }
+        CARD_DB.with(|cell| *cell.borrow_mut() = previous);
     }
 
     #[test]

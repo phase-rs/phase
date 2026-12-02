@@ -127,7 +127,10 @@ describe("DeckList commander section", () => {
 });
 
 describe("DeckList import modal", () => {
-  it("shows an error and keeps the modal open when pasted text has no cards", async () => {
+  it.each([
+    ["asdasd", /couldn't find any cards/i],
+    ["Deck\n1 Island\nAttractions\n201 Clown Extruder", /failed to import deck/i],
+  ] as const)("shows an error and keeps the modal open when pasted text is invalid (%s)", async (text, error) => {
     const onImport = vi.fn();
     render(
       <DeckList
@@ -144,13 +147,11 @@ describe("DeckList import modal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^import$/i }));
     fireEvent.change(screen.getByPlaceholderText(/paste deck list/i), {
-      target: { value: "asdasd" },
+      target: { value: text },
     });
     fireEvent.click(screen.getByRole("button", { name: /^parse$/i }));
 
-    expect(
-      await screen.findByText(/couldn't find any cards/i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(error)).toBeInTheDocument();
     expect(onImport).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /^parse$/i })).toBeInTheDocument();
   });

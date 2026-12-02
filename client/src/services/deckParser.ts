@@ -112,6 +112,9 @@ type SupplementarySection = (typeof supplementarySections)[number][0];
 
 type DeckSection = "main" | "sideboard" | "commander" | "companion" | "signature_spell" | SupplementarySection;
 
+// Mirrors the per-section name-list ceilings in lobby-broker/src/inbound_guard.rs.
+const MAX_SUPPLEMENTARY_SECTION_ENTRIES = 200;
+
 const SIMPLE_DECK_LINE_PATTERN = /^\d+x?\s+.+$/;
 const COLON_SECTION_RE = /:$/;
 
@@ -506,6 +509,9 @@ export function deduplicateEntries(entries: DeckEntry[]): DeckEntry[] {
 }
 
 function pushSupplementaryEntry(deck: ParsedDeck, section: SupplementarySection, entry: DeckEntry): void {
+  if (entry.count > MAX_SUPPLEMENTARY_SECTION_ENTRIES - (deck[section]?.length ?? 0)) {
+    throw new RangeError(`A supplementary section may contain at most ${MAX_SUPPLEMENTARY_SECTION_ENTRIES} entries.`);
+  }
   const names = (deck[section] ??= []);
   for (let i = 0; i < entry.count; i++) {
     names.push(entry.name);

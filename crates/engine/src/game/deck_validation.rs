@@ -956,6 +956,14 @@ pub fn supplementary_deck_violations(
             }
         }
     }
+    if rules.format.supplies_fixed_deck()
+        && (!attractions.is_empty() || !contraptions.is_empty() || !sheets.is_empty())
+    {
+        reasons.push(format!(
+            "{} does not use Attraction decks, Contraption decks, or sticker sheets",
+            rules.format.label()
+        ));
+    }
     reasons
 }
 

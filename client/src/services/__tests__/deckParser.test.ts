@@ -1236,6 +1236,31 @@ describe('registered supplementary decks', () => {
     }
   });
 
+  it.each([
+    ['.dck', parseDeckFile, ''],
+    ['MTGA', parseMtgaDeck, ' (UNF) 1'],
+  ] as const)('bounds each %s supplementary section before expanding counted copies', (_format, parse, suffix) => {
+    for (const [section, heading, name] of [
+      ['planar_deck', 'Planar Deck', 'The Eon Fog'],
+      ['scheme_deck', 'Scheme Deck', 'My Genius Knows No Bounds'],
+      ['attraction_deck', 'Attraction Deck', 'Clown Extruder'],
+      ['contraption_deck', 'Contraption Deck', 'Arms Depot'],
+      ['sticker_sheets', 'Sticker Sheets', sheets[0]],
+    ] as const) {
+      const splitSection = `Deck\n1 Island\n${heading}\n199 ${name}${suffix}\nSideboard\n1 Forest\n${heading}`;
+      const deck = parse(`${splitSection}\n1 ${name}${suffix}`);
+      expect(deck[section]).toEqual(Array(200).fill(name));
+      expect(deck.main).toEqual([{ count: 1, name: 'Island' }]);
+      expect(deck.sideboard).toEqual([{ count: 1, name: 'Forest' }]);
+      expect(() => parse(`${splitSection}\n2 ${name}${suffix}`)).toThrow(RangeError);
+      expect(() => parse(`${heading}\n201 ${name}${suffix}`)).toThrow(RangeError);
+    }
+
+    const mixed = parse(`Attractions\n200 Clown Extruder${suffix}\nContraptions\n200 Arms Depot${suffix}`);
+    expect(mixed.attraction_deck).toEqual(Array(200).fill('Clown Extruder'));
+    expect(mixed.contraption_deck).toEqual(Array(200).fill('Arms Depot'));
+  });
+
   it('round-trips a mixed deck and the entire sheet registration in both formats', () => {
     const expected = {
       main: [{ count: 1, name: 'Island' }], sideboard: [{ count: 1, name: 'Forest' }],

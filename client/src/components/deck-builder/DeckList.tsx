@@ -141,7 +141,7 @@ export function DeckList({
   cardDataCache,
   groupMode,
 }: DeckListProps) {
-  const { t } = useTranslation(["deck-builder", "common"]);
+  const { t } = useTranslation(["deck-builder", "common", "menu"]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importContextRevision = useRef(0);
   useLayoutEffect(() => () => {
@@ -218,7 +218,14 @@ export function DeckList({
 
   const importParsedDeck = async (content: string, revision: number): Promise<boolean> => {
     if (revision !== importContextRevision.current) return false;
-    const canonical = await canonicalizeDeckNames(detectAndParseDeck(content));
+    let imported: ParsedDeck;
+    try {
+      imported = detectAndParseDeck(content);
+    } catch {
+      setPasteError(t("menu:importDeck.errorGeneric"));
+      return false;
+    }
+    const canonical = await canonicalizeDeckNames(imported);
     if (revision !== importContextRevision.current) return false;
     const parsed = commanderInferenceFormat === undefined
       ? await resolveCommander(canonical)
