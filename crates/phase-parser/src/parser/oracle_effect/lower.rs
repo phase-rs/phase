@@ -11907,6 +11907,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                             Effect::DamageEachPlayer {
                                 amount: qty,
                                 player_filter,
+                                damage_source: None,
                             },
                             "",
                         ));
@@ -12144,6 +12145,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 Effect::DamageEachPlayer {
                     amount,
                     player_filter,
+                    damage_source: None,
                 },
                 "",
             ));
@@ -12156,6 +12158,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 Effect::DamageEachPlayer {
                     amount,
                     player_filter,
+                    damage_source: None,
                 },
                 "",
             ));
@@ -12178,6 +12181,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 Effect::DamageEachPlayer {
                     amount,
                     player_filter,
+                    damage_source: None,
                 },
                 rem_full,
             ));
@@ -15462,6 +15466,11 @@ fn rebind_target_subject_damage_where_x(def: &mut AbilityDefinition) {
             ..
         }
         | Effect::DamageAll {
+            amount,
+            damage_source: Some(DamageSource::Target),
+            ..
+        }
+        | Effect::DamageEachPlayer {
             amount,
             damage_source: Some(DamageSource::Target),
             ..
