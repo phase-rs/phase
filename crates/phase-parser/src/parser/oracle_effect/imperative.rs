@@ -950,8 +950,8 @@ fn parse_life_verb_remainder<'a>(
     .map(|(_, rest)| rest)
 }
 
-/// True when a would-be life-clause subject span contains a complete life
-/// instruction of its own — the Game of Chaos reversal signature. Legitimate
+/// True when a would-be life-clause subject span contains a fixed-amount life
+/// instruction of its own. Legitimate
 /// subjects ("you", "each opponent", "that opponent", "target player") never
 /// carry verbs. Composes the shared life-verb grammar
 /// ([`parse_anchored_life_verb`]) with the shared life-amount grammar
