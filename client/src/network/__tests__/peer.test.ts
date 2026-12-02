@@ -125,7 +125,8 @@ describe("PeerSession", () => {
     async (failure) => {
       const conn = new RawFrameConnection();
       const ended = vi.fn();
-      const session = createPeerSession(conn as never, { onSessionEnd: ended });
+      const transportClosed = vi.fn();
+      const session = createPeerSession(conn as never, { onTransportClosed: transportClosed, onSessionEnd: ended });
       const order: string[] = [];
       let release!: () => void;
       let entered!: () => void;
@@ -153,6 +154,7 @@ describe("PeerSession", () => {
           conn.send = () => { throw new Error("Channel send failed"); };
           await expect(session.send({ type: "ping", timestamp: 0 })).resolves.toBe(false);
         }
+        expect(transportClosed).toHaveBeenCalledOnce();
         expect(order).toEqual(["game_paused"]);
         expect(ended).not.toHaveBeenCalled();
         await expect(session.send({ type: "concede" })).resolves.toBe(false);
@@ -161,6 +163,7 @@ describe("PeerSession", () => {
         await flushAsync();
         expect(order).toEqual(["game_paused", "host_left", "disconnected"]);
         expect(ended).toHaveBeenCalledOnce();
+        expect(transportClosed).toHaveBeenCalledOnce();
       } finally {
         release();
         await Promise.all([earlier, farewell]);
@@ -303,7 +306,8 @@ describe("PeerSession", () => {
 
   it("invokes disconnect handlers immediately if subscribed after disconnect", () => {
     const onSessionEnd = vi.fn();
-    const { session } = createTestSession({ onSessionEnd });
+    const onTransportClosed = vi.fn();
+    const { session } = createTestSession({ onTransportClosed, onSessionEnd });
 
     session.close("Peer closed");
 
@@ -313,20 +317,52 @@ describe("PeerSession", () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler).toHaveBeenCalledWith("Peer closed");
     expect(onSessionEnd).toHaveBeenCalledTimes(1);
+    expect(onTransportClosed).toHaveBeenCalledOnce();
   });
 
   it("onSessionEnd fires exactly once per session, even on cascading errors", () => {
     const onSessionEnd = vi.fn();
-    const { conn, session } = createTestSession({ onSessionEnd });
+    const onTransportClosed = vi.fn();
+    const { conn, session } = createTestSession({ onTransportClosed, onSessionEnd });
 
     conn.simulateClose();
     conn.simulateClose(); // duplicate
     session.close("manual"); // additional close attempt
 
     expect(onSessionEnd).toHaveBeenCalledTimes(1);
+    expect(onTransportClosed).toHaveBeenCalledOnce();
     expect(trackEvent).toHaveBeenCalledExactlyOnceWith("p2p_disconnect", expect.objectContaining({
       reason: "connection-close", channel_open: false,
     }));
+  });
+
+  it("deliberate local close stays immediate while an inbound handler is pending", async () => {
+    const transportClosed = vi.fn();
+    const ended = vi.fn();
+    const { conn, session } = createTestSession({ onTransportClosed: transportClosed, onSessionEnd: ended });
+    // The app's ES2020 library does not include Promise.withResolvers.
+    let release!: () => void;
+    let entered!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const handling = new Promise<void>((resolve) => { entered = resolve; });
+    session.onMessage(async () => {
+      entered();
+      await blocked;
+    });
+    const inbound = conn.simulateData({ type: "concede" });
+    try {
+      await handling;
+      session.close("Local cancellation");
+      expect(transportClosed).toHaveBeenCalledOnce();
+      expect(ended).toHaveBeenCalledOnce();
+      const disconnected = vi.fn();
+      session.onDisconnect(disconnected);
+      expect(disconnected).toHaveBeenCalledExactlyOnceWith("Local cancellation");
+    } finally {
+      release();
+      await inbound;
+      session.close();
+    }
   });
 
   it("reports remote closure without collecting the remote's free-form reason", async () => {

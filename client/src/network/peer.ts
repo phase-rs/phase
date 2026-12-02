@@ -31,12 +31,18 @@ export type UndeliverableFrame = "non-binary" | "decode-failed";
 
 export interface PeerSessionOptions {
   /**
-   * Optional callback invoked exactly once when this session ends, after
-   * `disconnectHandlers` have run. Use this to release per-session resources
-   * (e.g., remove the session from a map of active guests). DO NOT destroy the
-   * parent `Peer` here — that would cascade-kill all sibling sessions in a
-   * hub-and-spoke (multi-guest) host setup. Peer lifetime is owned by the
-   * adapter that created the `Peer`.
+   * Exactly-once transport/liveness notification, without waiting for accepted
+   * inbound work. Hosts use this to open reconnect admission immediately.
+   * Also fires on deliberate local close and decoded remote disconnect.
+   * Guest reconnect decisions belong in onSessionEnd, not here.
+   */
+  onTransportClosed?: () => void;
+  /**
+   * Optional callback invoked exactly once after accepted receive/dispatch work
+   * and `disconnectHandlers` have run. Deliberate local close remains immediate.
+   * Guests use this boundary so an already-received farewell prevents redial.
+   * Neither lifecycle callback may destroy the parent Peer: the adapter owns
+   * its lifetime, including sibling sessions in a multi-guest host.
    */
   onSessionEnd?: () => void;
   /** Round-trip latency, or null when the last measurement is stale. */
@@ -64,6 +70,7 @@ export function createPeerSession(
   const disconnectHandlers = new Set<(reason: string) => void>();
   let closed = false;
   let transportEnding = false;
+  let transportClosedNotified = false;
   let inboundDeliveries = 0;
   let disconnectReason: string | null = null;
 
@@ -230,6 +237,14 @@ export function createPeerSession(
   };
   window.addEventListener("beforeunload", beforeUnloadHandler);
 
+  const notifyTransportClosed = () => {
+    if (transportClosedNotified) return;
+    transportClosedNotified = true;
+    try { options.onTransportClosed?.(); } catch (error) {
+      console.warn("onTransportClosed handler threw:", error);
+    }
+  };
+
   // Two-phase disconnect:
   //   markDisconnected — sync: sets `closed`, fires disconnectHandlers and
   //     `onSessionEnd`. Subsequent `trySend` calls bail. Subsequent
@@ -279,6 +294,7 @@ export function createPeerSession(
     for (const handler of disconnectHandlers) {
       handler(reason);
     }
+    notifyTransportClosed();
     if (onSessionEnd) {
       try { onSessionEnd(); } catch (e) {
         console.warn("onSessionEnd handler threw:", e);
@@ -308,13 +324,14 @@ export function createPeerSession(
   let recvQueue: Promise<void> = Promise.resolve();
   let dispatchQueue: Promise<void> = Promise.resolve();
 
-  // Transport loss fences new work immediately, but bytes already accepted by
-  // onData still own their decode/dispatch slots. In particular, host_left must
-  // terminate the guest before onDisconnect can decide to reconnect.
+  // Fence new work and notify host admission immediately. Accepted bytes still
+  // own their decode/dispatch slots: a guest must handle host_left before its
+  // drained onDisconnect/onSessionEnd callbacks decide whether to reconnect.
   const disconnectAfterReceived = (reason: string, cause: DisconnectCause) => {
     if (closed || transportEnding) return;
     transportEnding = true;
     clearKeepAlive();
+    notifyTransportClosed();
     if (inboundDeliveries === 0) {
       handleDisconnect(reason, cause);
       return;

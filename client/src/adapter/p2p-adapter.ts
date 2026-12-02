@@ -1611,7 +1611,7 @@ function hostDisposedError(): AdapterError {
  *
  * The host does NOT destroy the parent `Peer` on per-session disconnects —
  * that lifetime is owned by `dispose()`. Per-session cleanup releases only
- * the `DataConnection` (see `peer.ts` `onSessionEnd` contract).
+ * the `DataConnection` (see `peer.ts` lifecycle callback contracts).
  */
 export class P2PHostAdapter implements EngineAdapter {
   private wasm = getHostAdapter();
@@ -2884,8 +2884,10 @@ export class P2PHostAdapter implements EngineAdapter {
         this.sessionLatencies.set(session, latencyMs);
         this.publishPlayerLatencies();
       },
-      onSessionEnd: () => {
+      onTransportClosed: () => {
         this.closedPregameSessions.add(session);
+        // Admission/liveness must not wait for this session's game handler.
+        // A late drained session end must never remove its replacement.
         // Find which seat this session belonged to (if any) and route to the
         // appropriate disconnect handler.
         for (const [pid, s] of this.guestSessions.entries()) {
@@ -6371,6 +6373,8 @@ export class P2PGuestAdapter implements EngineAdapter {
         this.hostLatencies = Object.fromEntries(Object.keys(this.hostLatencies).map((pid) => [pid, null]));
         this.emit({ type: "playerLatencies", latencies: this.hostLatencies });
       },
+      // Already-received host_left/terminal frames decide whether EOF is
+      // recoverable. Unlike host admission, guest redial must wait for dispatch.
       onSessionEnd: () => {
         this.handleHostDisconnect(session);
       },

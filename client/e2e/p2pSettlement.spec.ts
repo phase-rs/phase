@@ -584,3 +584,94 @@ for (const worker of ["shared", "private"] as const) {
     }
   });
 }
+
+test("transport loss admits automatic reconnect while the old guest action drains", async ({ page, browser }) => {
+  const guestContext = await browser.newContext({ serviceWorkers: "block" });
+  const guestPage = await guestContext.newPage();
+  type ReconnectReport = {
+    oracleText: string;
+    before: { life: number; stack: number; waiting: unknown };
+    finished: { life: number; stack: number; waiting: { type: string } };
+    passEvents: Array<{ type: string; data?: unknown }>;
+    graceOpenedBeforeHandlerReturn: boolean;
+    handlerPendingAtRedial: boolean;
+    reconnectedBeforeHandlerReturn: boolean;
+    reconnect: { status: string; error: string };
+    oldOutcome: { status: string; error: string };
+    replacementRequestId: number;
+    afterOldReply: { outcome: { status: string }; life: number };
+    oldCompletionIds: Array<number | null>;
+    requestedStops: unknown;
+    finalPhaseStops: unknown;
+    finalReplacement: {
+      outcome: { status: string; error: string; events: Array<{ type: string }> };
+      life: number; terminated: boolean; reconnectAttempts: number[];
+    };
+    oldFarewells: number;
+  };
+  try {
+    for (const endpoint of [page, guestPage]) {
+      await endpoint.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+    }
+    await page.exposeFunction("relaySettlementBytes", (bytes: number[]) => guestPage.evaluate(async (payload) => {
+      const receive = Reflect.get(globalThis, "receiveSettlementBytes") as (bytes: number[]) => Promise<void>;
+      await receive(payload);
+    }, bytes));
+    await guestPage.exposeFunction("relaySettlementBytes", (bytes: number[]) => page.evaluate(async (payload) => {
+      const receive = Reflect.get(globalThis, "receiveSettlementBytes") as (bytes: number[]) => Promise<void>;
+      await receive(payload);
+    }, bytes));
+    await page.exposeFunction("callSettlementGuest", (method: string, args: unknown[]) => guestPage.evaluate(async ({ method, args }) => {
+      const api = Reflect.get(globalThis, "settlementGuest") as Record<string, (...args: unknown[]) => unknown>;
+      return api[method](...args);
+    }, { method, args }));
+    await guestPage.exposeFunction("openSettlementReplacement", () => page.evaluate(() => {
+      const accept = Reflect.get(globalThis, "acceptSettlementReconnect") as () => void;
+      accept();
+    }));
+    await page.goto("http://127.0.0.1:4174/p2p-settlement-proof.html");
+    await guestPage.goto(page.url());
+    await page.waitForFunction(() => typeof Reflect.get(globalThis, "runP2PSettlementProof") === "function");
+    await guestPage.waitForFunction(() => typeof Reflect.get(globalThis, "initializeSettlementGuest") === "function");
+    const proof = page.evaluate(async () => {
+      const run = Reflect.get(globalThis, "runP2PSettlementProof") as (point: string) => Promise<ReconnectReport>;
+      return run("pending-action-reconnect");
+    });
+    void proof.catch(() => {});
+    await Promise.race([proof, page.waitForFunction(() => Reflect.get(globalThis, "settlementHostReady") === true)]);
+    await guestPage.evaluate(async () => {
+      const initialize = Reflect.get(globalThis, "initializeSettlementGuest") as () => Promise<void>;
+      await initialize();
+    });
+    const report = await proof;
+    expect(report.oracleText).toBe(BOLT_TEXT);
+    expect(report.before).toEqual({ life: 20, stack: 1, waiting: { type: "Priority", data: { player: 1 } } });
+    expect(report.finished.life).toBe(17);
+    expect(report.finished.stack).toBe(0);
+    expect(report.finished.waiting.type).not.toBe("GameOver");
+    expect(report.passEvents.filter((event) => event.type === "DamageDealt")).toEqual([
+      expect.objectContaining({ data: expect.objectContaining({ target: { Player: 1 }, amount: 3 }) }),
+    ]);
+    expect(report.passEvents.filter((event) => event.type === "GameOver")).toEqual([]);
+    expect(report.oldFarewells).toBe(0);
+    expect(report.graceOpenedBeforeHandlerReturn).toBe(true);
+    expect(report.handlerPendingAtRedial).toBe(true);
+    expect(report.reconnectedBeforeHandlerReturn).toBe(true);
+    expect(report.reconnect).toEqual({ status: "resumed", error: "" });
+    expect(report.oldOutcome.status).toBe("rejected");
+    expect(report.oldOutcome.error).toContain("Host disconnected");
+    expect(report.replacementRequestId).toBeGreaterThan(0);
+    expect(report.oldCompletionIds.length).toBeGreaterThan(0);
+    expect(report.oldCompletionIds).toEqual(Array(report.oldCompletionIds.length).fill(null));
+    expect(report.afterOldReply.outcome.status, "the old reply must not settle the replacement command").toBe("pending");
+    expect(report.afterOldReply.life).toBe(17);
+    expect(report.finalReplacement.outcome.status, report.finalReplacement.outcome.error).toBe("resolved");
+    expect(report.finalReplacement.outcome.events.some((event) => event.type === "DamageDealt")).toBe(false);
+    expect(report.finalReplacement.life).toBe(17);
+    expect(report.finalReplacement.terminated).toBe(false);
+    expect(report.finalReplacement.reconnectAttempts).toEqual([1]);
+    expect(report.finalPhaseStops).toEqual(report.requestedStops);
+  } finally {
+    await guestContext.close();
+  }
+});

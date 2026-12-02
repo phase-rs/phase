@@ -58,9 +58,21 @@ class BinaryConnection extends FakeDataConnection {
   holdCompletionAcks = false;
   readonly heldCompletionAcks: Array<{ bytes: number[]; revision: number; completedRequestId: number }> = [];
   private forwardQueue: Promise<void> = Promise.resolve();
+  private readonly openHandlers = new Set<() => void>();
 
   constructor(readonly remotePeer = "settlement-proof", private readonly relayName = "relaySettlementBytes") {
     super();
+  }
+
+  override on(event: string, handler: (...args: unknown[]) => void): this {
+    if (event === "open") this.openHandlers.add(handler);
+    return super.on(event, handler);
+  }
+
+  simulateOpen(): void {
+    this.open = true;
+    for (const handler of this.openHandlers) handler();
+    this.openHandlers.clear();
   }
 
   async forwarded(): Promise<void> {
@@ -281,6 +293,12 @@ Reflect.set(globalThis, "initializeSettlementGuest", async (seat = 1, deckSize =
   let decodeEntered: Gate | null = null;
   let decodePending = false;
   let restoreInflater = () => {};
+  let replacement: BinaryConnection | null = null;
+  const reconnectFinished = gate();
+  let reconnectStatus = "pending";
+  let reconnectError = "";
+  const replacementOutcome = { status: "pending", error: "", events: [] as GameEvent[] };
+  let replacementSubmission: Promise<void> | null = null;
   const startSubmission = (action: GameAction, actor: number) => {
     channel.sent.length = 0;
     submission = guest.submitAction(action, actor).then((result) => {
@@ -297,6 +315,15 @@ Reflect.set(globalThis, "initializeSettlementGuest", async (seat = 1, deckSize =
   guest.onEvent((event) => {
     if (event.type === "gameOver") roomClosures.push(event.reason);
     if (event.type === "reconnecting") reconnectAttempts.push(event.attempt);
+    if (replacement && event.type === "bootstrapDelivered") {
+      reconnectStatus = "resumed";
+      reconnectFinished.resolve();
+    }
+    if (replacement && event.type === "reconnectFailed") {
+      reconnectStatus = "rejected";
+      reconnectError = event.reason;
+      reconnectFinished.resolve();
+    }
     if (event.type === "terminalResult") {
       acceptedTerminals.push(event.result);
       terminalAttempt.resolve();
@@ -306,6 +333,48 @@ Reflect.set(globalThis, "initializeSettlementGuest", async (seat = 1, deckSize =
     if (event.type === "terminalUnavailable") terminalAttempt.resolve();
   });
   Reflect.set(globalThis, "settlementGuest", {
+    enableReconnect: () => {
+      // Only the transport is replaced. The production guest owns its one-second
+      // backoff, dial, token-bearing handshake and replacement authentication.
+      Reflect.set(peer, "connect", () => {
+        requirePremise(replacement === null, "exactly one automatic redial is needed");
+        const connection = new BinaryConnection();
+        connection.open = false;
+        replacement = connection;
+        Reflect.set(globalThis, "receiveSettlementBytes", (bytes: number[]) =>
+          connection.simulateData(new Uint8Array(bytes)));
+        const open = Reflect.get(globalThis, "openSettlementReplacement") as () => Promise<void>;
+        void open().then(() => connection.simulateOpen());
+        return connection;
+      });
+    },
+    waitReconnect: async () => {
+      await reconnectFinished.promise;
+      return { status: reconnectStatus, error: reconnectError };
+    },
+    startReplacementPreference: (stops: PhaseStop[]) => {
+      requirePremise(reconnectStatus === "resumed", "the replacement is authenticated before submission");
+      replacementSubmission = guest.submitAction({ type: "SetPhaseStops", data: { stops } }, seat).then((result) => {
+        replacementOutcome.status = "resolved";
+        replacementOutcome.events = result.events;
+      }, (error: unknown) => {
+        replacementOutcome.status = "rejected";
+        replacementOutcome.error = error instanceof Error ? error.message : String(error);
+      });
+    },
+    waitReplacementSubmission: () => replacementSubmission,
+    replacementReport: async () => {
+      const state = await guest.getState();
+      // FakeDataConnection stores the real codec's decoded outbound frames.
+      const frames = replacement!.sent as P2PMessage[];
+      return {
+        outcome: { ...replacementOutcome },
+        requestId: frames.find((message) => message.type === "action")?.requestId,
+        life: state.players[seat].life,
+        terminated: Reflect.get(guest, "terminated") === true,
+        reconnectAttempts: [...reconnectAttempts],
+      };
+    },
     initializeGame: () => guest.initializeGame(),
     submitAction: (action: GameAction, actor: number) => guest.submitAction(action, actor),
     startPass: () => startSubmission({ type: "PassPriority" }, seat),
@@ -390,6 +459,7 @@ Reflect.set(globalThis, "initializeSettlementGuest", async (seat = 1, deckSize =
       };
     },
     dispose: () => {
+      Reflect.deleteProperty(peer, "connect");
       restoreInflater();
       heldDecode?.resolve();
       guest.dispose();
@@ -765,7 +835,122 @@ async function runGuestPreferenceProof(
   }
 }
 
-async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | HostExitPoint | GuestPreferencePoint) {
+/** A nonlethal real spell keeps the room serviceable while its old handler
+ * drains. Barriers change timing only; every accepted mutation runs in WASM. */
+async function runPendingActionReconnectProof(
+  host: P2PHostAdapter,
+  wasm: WasmAdapter,
+  connect: (connection: TransportConnection) => void,
+  oracleText: string,
+) {
+  const before = await host.getState();
+  requirePremise(before.players[1].life === 20 && before.stack.length === 1
+    && before.waiting_for.type === "Priority" && before.waiting_for.data.player === 1,
+    "the guest at 20 life owns the final pass on Lightning Bolt");
+  const delivery = host as unknown as {
+    guestSessions: Map<number, PeerSession>;
+    disconnectedSeats: Map<number, unknown>;
+    pendingReconnectSessions: Map<number, PeerSession>;
+    deliveryQueue: Promise<void>;
+  };
+  const oldSession = delivery.guestSessions.get(1)!;
+  const oldEntered = gate();
+  const releaseOld = gate();
+  const oldReturned = gate();
+  const replacementEntered = gate();
+  const releaseReplacement = gate();
+  let oldHandlerReturned = false;
+  oldSession.onMessage((message) => {
+    if (message.type === "action" && message.action.type === "PassPriority") {
+      oldHandlerReturned = true;
+      oldReturned.resolve();
+    }
+  });
+  const submit = wasm.submitAction.bind(wasm);
+  let passEvents: GameEvent[] = [];
+  wasm.submitAction = async (action, actor) => {
+    if (actor === 1 && action.type === "PassPriority") {
+      const result = await submit(action, actor);
+      passEvents = result.events;
+      oldEntered.resolve();
+      await releaseOld.promise;
+      return result;
+    }
+    if (actor === 1 && action.type === "SetPhaseStops") {
+      replacementEntered.resolve();
+      await releaseReplacement.promise;
+    }
+    return submit(action, actor);
+  };
+  const replacement = new BinaryConnection();
+  let handlerPendingAtRedial = false;
+  Reflect.set(globalThis, "acceptSettlementReconnect", () => {
+    handlerPendingAtRedial = !oldHandlerReturned;
+    Reflect.set(globalThis, "receiveSettlementBytes", (bytes: number[]) =>
+      replacement.simulateData(new Uint8Array(bytes)));
+    connect(replacement as unknown as TransportConnection);
+  });
+  try {
+    await callGuest("enableReconnect");
+    await callGuest("startPass");
+    await oldEntered.promise;
+    const finished = await host.getState();
+    requirePremise(finished.players[1].life === 17 && finished.stack.length === 0
+      && finished.waiting_for.type !== "GameOver", "the actual pass resolved Bolt nonlethally");
+    requirePremise((await callGuest<GuestReport>("report")).outcome.status === "pending",
+      "the guest still awaits the old action's reply");
+    // No session.close(), farewell, manually opened grace or manual reconnect.
+    channel.simulateClose();
+    await callGuest("closeChannel");
+    const graceOpenedBeforeHandlerReturn = delivery.disconnectedSeats.has(1) && !oldHandlerReturned;
+    const reconnect = await callGuest<{ status: string; error: string }>("waitReconnect");
+    requirePremise(reconnect.status === "resumed", `automatic reconnect was ${reconnect.status}: ${reconnect.error}`);
+    await until(() => delivery.guestSessions.has(1) && !delivery.pendingReconnectSessions.has(1));
+    const reconnectedBeforeHandlerReturn = !oldHandlerReturned;
+    const oldOutcome = (await callGuest<GuestReport>("report")).outcome;
+    const stops = finished.phase_stops?.[1]?.length ? [] : [{ phase: "End", scope: "AllTurns" }];
+    await callGuest("startReplacementPreference", [stops]);
+    await replacementEntered.promise;
+    const pendingReplacement = await callGuest<{ outcome: { status: string }; requestId: number }>("replacementReport");
+    requirePremise(pendingReplacement.outcome.status === "pending", "the replacement command is awaiting its own real engine operation");
+    releaseOld.resolve();
+    await oldReturned.promise;
+    await delivery.deliveryQueue;
+    await replacement.getSentMessages();
+    const afterOldReply = await callGuest<{ outcome: { status: string }; life: number }>("replacementReport");
+    const oldPublications = (replacement.sent as P2PMessage[]).filter((message) =>
+      message.type === "state_update" && message.events.some((event) => event.type === "DamageDealt"));
+    requirePremise(oldPublications.length > 0, "the old applied pass actually publishes across the replacement command");
+    const oldCompletionIds = oldPublications.map((message) =>
+      message.type === "state_update" ? message.completedRequestId ?? message.requestId ?? null : null);
+    releaseReplacement.resolve();
+    await callGuest("waitReplacementSubmission");
+    await delivery.deliveryQueue;
+    const finalReplacement = await callGuest<{
+      outcome: { status: string; error: string; events: GameEvent[] };
+      life: number; terminated: boolean; reconnectAttempts: number[];
+    }>("replacementReport");
+    const finalPhaseStops = await callGuest<PhaseStop[]>("phaseStops");
+    return {
+      oracleText,
+      before: { life: before.players[1].life, stack: before.stack.length, waiting: before.waiting_for },
+      finished: { life: finished.players[1].life, stack: finished.stack.length, waiting: finished.waiting_for },
+      passEvents, graceOpenedBeforeHandlerReturn, handlerPendingAtRedial, reconnectedBeforeHandlerReturn,
+      reconnect, oldOutcome, replacementRequestId: pendingReplacement.requestId,
+      afterOldReply, oldCompletionIds, finalReplacement,
+      requestedStops: stops, finalPhaseStops,
+      oldFarewells: (channel.sent as P2PMessage[]).filter((message) =>
+        message.type === "disconnect" || message.type === "host_left").length,
+    };
+  } finally {
+    releaseOld.resolve();
+    releaseReplacement.resolve();
+    wasm.submitAction = submit;
+    Reflect.deleteProperty(globalThis, "acceptSettlementReconnect");
+  }
+}
+
+async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | "pending-action-reconnect" | HostExitPoint | GuestPreferencePoint) {
   const hostChannel = channel;
   const guest = {
     submitAction: (action: GameAction, actor: number) => callGuest<SubmitResult>("submitAction", [action, actor]),
@@ -816,7 +1001,7 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     const target = guestPreference ? 0 : 1;
     const castingAdapter = guestPreference ? guest : host;
     await host.submitAction({ type: "Debug", data: { type: "SetPhase", data: { phase: "PreCombatMain", active_player: caster } } }, 0);
-    await host.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: target, life: 3 } } }, 0);
+    await host.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: target, life: point === "pending-action-reconnect" ? 20 : 3 } } }, 0);
     await host.submitAction({ type: "Debug", data: { type: "CreateCard", data: {
       card_name: "Lightning Bolt", owner: caster, zone: "Hand", run_etb: false,
       nonlegendary: false, creation_kind: "Card", count: 1,
@@ -849,6 +1034,9 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
       return await runQueuedPreferenceProof(host, wasm, hostChannel, face.oracle_text);
     }
     await host.submitAction({ type: "PassPriority" }, 0);
+    if (point === "pending-action-reconnect") {
+      return await runPendingActionReconnectProof(host, wasm, connect, face.oracle_text);
+    }
     const before = await host.getState();
     requirePremise(before.waiting_for.type === "Priority" && before.waiting_for.data.player === 1, "guest has the final pass");
     requirePremise(before.players[1].life === 3 && before.stack.length === 1, "guest is at 3 life with Bolt unresolved");
@@ -1361,8 +1549,8 @@ Reflect.set(globalThis, "runTerminalRecoveryProof", async (shared: boolean) => {
         return accepted;
       };
       session.onDisconnect(() => {
-        // Runs before onSessionEnd removes a remotely closed guest, and
-        // before disposeResources clears receipts on a host-initiated close.
+        // Drained session observers still see retained receipts even though
+        // immediate host transport bookkeeping already removed a remote seat.
         if (delivery.terminalResultReceipts.has(seat)) acknowledged.add(seat);
         if (seat === 1) firstSessionEnded.resolve();
       });

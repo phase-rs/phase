@@ -4945,14 +4945,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const submitting = original.simulateData({ type: "action", senderPlayerId: 1, requestId: 1, action });
       await flushPromises();
       expect(mockSubmitAction).toHaveBeenCalledWith(action, 1);
-      // Transport close now drains accepted inbound work before announcing
-      // disconnect. Deliberate host cancellation still ends the session
-      // immediately, so its engine reply can race a replacement connection.
-      // Typed private-state seam, as in the other adapter integration tests.
-      const host = adapter as unknown as { guestSessions: Map<number, { close: (reason: string) => void }> };
-      const session = host.guestSessions.get(1);
-      expect(session).toBeDefined();
-      session!.close("Host cancelled the old session");
+      // Real transport loss must admit the redial while the old handler is
+      // still awaiting the engine; local session.close() would mask the race.
       original.simulateClose();
       const replacement = await joinGuest(emitConnection, { type: "reconnect", playerToken: setup.playerToken });
       await vi.waitFor(async () => expect(await replacement.getSentMessages()).toContainEqual(expect.objectContaining({ type: "reconnect_ack" })));
