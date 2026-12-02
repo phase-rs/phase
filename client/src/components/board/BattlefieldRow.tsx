@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { observeViewportSize, screenScale } from "../../utils/screenScale.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
@@ -85,6 +86,8 @@ export function BattlefieldRow({
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const isCompactHeight = useIsCompactHeight();
   const combatMode = useUiStore((s) => s.combatMode);
+  const [viewportScale, setViewportScale] = useState(screenScale);
+  useEffect(() => observeViewportSize(() => setViewportScale(screenScale())), []);
   const { blockableAttackerIds } = useBoardInteractionState();
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(null);
@@ -144,7 +147,7 @@ export function BattlefieldRow({
    *  clamp stops firing for any band tall enough to matter. */
   const MIN_CARD_H = splitOverview ? 44 : isCompactHeight ? 56 : 80;
   /** Maximum creature card height — prevents oversized cards with few creatures */
-  const MAX_CARD_H = isCompactHeight ? 90 : 150;
+  const MAX_CARD_H = isCompactHeight ? 90 : Math.round(150 * viewportScale);
   let creatureWrap = false;
   const renderedGroups = groups.map((group) => {
     const manualExpanded = expandedGroupIds.has(group.ids[0]);

@@ -1992,7 +1992,6 @@ face = [
   { key = "silvan rally", class = "wrong_count", clauses = ["Mill four cards, then put up to two land cards from among them into your hand."] },
   { key = "silver scrutiny", class = "missing_effect", clauses = ["You may cast this spell as though it had flash if X is 3 or less."] },
   { key = "silver shroud costume", class = "wrong_object", clauses = ["When this Equipment enters, attach it to target creature you control."] },
-  { key = "silver surfer, galactus's herald", class = "wrong_player", clauses = ["Whenever Silver Surfer deals combat damage to a player, until the end of your next turn, target creature attacks that player each combat if able."] },
   { key = "silverquill silencer", class = "dropped_qualifier", clauses = ["As this creature enters, choose a nonland card name.", "Whenever an opponent casts a spell with the chosen name, they lose 3 life and you draw a card."] },
   { key = "simic guildmage", class = "dropped_qualifier", clauses = ["{1}{G}: Move a +1/+1 counter from target creature onto another target creature with the same controller.", "{1}{U}: Attach target Aura attached to a permanent to another permanent with the same controller."] },
   { key = "sindbad", class = "wrong_object", clauses = ["{T}: Draw a card and reveal it.", "If it isn't a land card, discard it."] },
