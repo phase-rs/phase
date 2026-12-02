@@ -1006,6 +1006,12 @@ fn finalized_root_matches(
     baseline: &WitnessBaseline,
     events: &[GameEvent],
 ) -> bool {
+    // CR 104.1: a step that ends the game finalizes nothing an offer can stand
+    // on, whether or not the departure moved the root's object (in a two-player
+    // game it stays on the stack, CR 800.1), so such a branch makes no claim.
+    if state.game_end.is_some() {
+        return false;
+    }
     match (&baseline.completion, root) {
         (CompletionBaseline::Suspend { source, payer }, PaymentContinuationRoot::Activation { .. }) => {
             match suspend_cost_destination(state, *source) {

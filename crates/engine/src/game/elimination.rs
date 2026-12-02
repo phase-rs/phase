@@ -112,6 +112,7 @@ fn abandon_pending_casts(
 fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
     state: &mut GameState,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut [GameEvent],
 ) -> Option<OptionalEffectFrame> {
     let selecting_payer = match &state.waiting_for {
@@ -149,6 +150,10 @@ fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
             .take_active_optional_effect_frame()
             .expect("elimination cannot stage a buried optional payment frame")
             .expect("elimination cannot stage a missing optional payment frame")
+    } else if matches!(object_departure, ObjectDeparture::StayWhereTheGameEnded) {
+        // CR 104.1 + CR 800.4: a duel ends immediately; do not settle a parked
+        // sacrifice cursor here — `retire_finished_game_resolution` retires it.
+        return None;
     } else {
         super::casting_costs::take_and_settle_parked_resolution_optional_sacrifice(state, events)
             .expect("parked optional sacrifice payment must own its resume cursor")
@@ -406,6 +411,69 @@ pub(crate) enum DepartureTriggers {
     CollectedByDeparture,
 }
 
+/// CR 800.1 + CR 800.4a: what a player's leaving the game does to the game's
+/// objects. Chosen once per departure batch by [`ObjectDeparture::for_game`];
+/// every step that moves, removes, reveals or re-controls an object because a
+/// player left consults it, so a game applies one policy to all of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ObjectDeparture {
+    /// CR 800.4a, in a multiplayer game (CR 800.1), which can continue after a
+    /// player leaves (CR 800.4): the leaver's face-down conspiracies are
+    /// revealed (CR 702.106e), the objects they own leave the game (with the
+    /// planar handoff of CR 901.10 and the end of the Archenemy subsystem),
+    /// effects giving them control of objects end, stack objects they control
+    /// that are not cards cease to exist, and what they still control is exiled.
+    LeaveTheGame,
+    /// CR 800.1 + CR 104.2a / CR 104.3a / CR 104.4a: in a game that began with
+    /// two players, a player's leaving ends the game, and "a game ends
+    /// immediately" (CR 104.1). CR 800.4a is a multiplayer rule, so none of its
+    /// steps run: every object of every zone stays where it was, under the
+    /// control it had, when the game ended. The face-down conspiracies are
+    /// revealed once, by the end-of-game reveal (CR 702.106e).
+    StayWhereTheGameEnded,
+}
+
+impl ObjectDeparture {
+    fn for_game(state: &GameState) -> Self {
+        // CR 800.1: "A multiplayer game is a game that begins with more than two
+        // players." `state.players` keeps every seat the game began with,
+        // departed ones included, so a game that began with three players keeps
+        // the CR 800.4a departure when it is down to two.
+        if state.players.len() > 2 {
+            Self::LeaveTheGame
+        } else {
+            Self::StayWhereTheGameEnded
+        }
+    }
+}
+
+/// CR 800.1 + CR 104.1: true when a game that began with two players has ended
+/// through player elimination, so CR 800.4a departure cleanup does not run and
+/// every object (including a resolving spell or ability) stays where it stood
+/// when the duel ended.
+pub(crate) fn preserves_terminal_duel_board(state: &GameState) -> bool {
+    state.game_end.is_some() && !state.eliminated_players.is_empty() && state.players.len() <= 2
+}
+
+/// CR 104.1 + CR 405.2 + CR 608.2g + CR 107.3a + CR 800.4:
+/// A resolving stack entry that can still be projected back onto the terminal
+/// duel stack once its execution carrier retires.
+pub(crate) fn resolving_entry_is_restorable_to_stack(
+    state: &GameState,
+    entry: &crate::types::game_state::StackEntry,
+) -> bool {
+    match entry.kind {
+        crate::types::game_state::StackEntryKind::Spell { .. } => state
+            .objects
+            .get(&entry.id)
+            .is_some_and(|obj| obj.zone == Zone::Stack),
+        crate::types::game_state::StackEntryKind::ActivatedAbility { .. }
+        | crate::types::game_state::StackEntryKind::TriggeredAbility { .. }
+        | crate::types::game_state::StackEntryKind::KeywordAction { .. } => true,
+        crate::types::game_state::StackEntryKind::CombatDamage { .. } => false,
+    }
+}
+
 /// What a departure leaves owed to its caller: the surviving resolution's tail
 /// (CR 117.2e), and, on a route where the caller collects, the look-back
 /// collection of the departure's own triggers.
@@ -588,12 +656,14 @@ pub(crate) fn eliminate_players(
         super::turn_control::invalidate_resolve_all_consent_for_topology_change(state);
         super::engine::take_and_restore_stack_resolution_session(state);
     }
+    let object_departure = ObjectDeparture::for_game(state);
     let interrupted_replacement =
         super::engine_replacement::capture_replacement_before_departure(state, &leaving_set);
     let staged_optional_sacrifice_decline =
         stage_resolution_optional_sacrifice_decline_for_departing_payer(
             state,
             &leaving_set,
+            object_departure,
             events,
         );
 
@@ -666,7 +736,10 @@ pub(crate) fn eliminate_players(
         .then(|| super::triggers::ImmediatelyBeforeObservers::latch(state));
 
     for &(player, _) in &leaving {
-        leave_nodes.push((player, do_eliminate(state, player, &leaving_set, events)));
+        leave_nodes.push((
+            player,
+            do_eliminate(state, player, &leaving_set, object_departure, events),
+        ));
     }
 
     if leaving.is_empty() {
@@ -678,20 +751,34 @@ pub(crate) fn eliminate_players(
     mark_left_game_departures_simultaneous(state, events, first_event, first_record);
     let departure_end = events.len();
 
-    // CR 800.4a: after ALL owned-exiles, end control effects the leaving players
-    // control and exile anything still under a leaver's control. Runs ONCE over
-    // the full `leaving_set` — the retain+sweep scope is what makes a co-leaver's
-    // steal of a survivor's object revert instead of being over-exiled.
-    end_control_effects_for_leaving_players(state, &leaving_set, pre_elimination_monarch, events);
+    match object_departure {
+        ObjectDeparture::LeaveTheGame => {
+            // CR 800.4a: after ALL owned-exiles, end control effects the leaving
+            // players control and exile anything still under a leaver's control.
+            // Runs ONCE over the full `leaving_set` — the retain+sweep scope is
+            // what makes a co-leaver's steal of a survivor's object revert
+            // instead of being over-exiled.
+            end_control_effects_for_leaving_players(
+                state,
+                &leaving_set,
+                pre_elimination_monarch,
+                events,
+            );
 
-    // CR 800.4a, third and fourth steps, in the rule's own order: "Then, if that
-    // player controlled any objects on the stack not represented by cards, those
-    // objects cease to exist. Then, if there are any objects still controlled by
-    // that player, those objects are exiled." Both run AFTER the first two steps
-    // — the owned-object exiles inside `do_eliminate` and the control-effect end
-    // directly above — which is why this cannot live in `do_eliminate`.
-    remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
-    retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
+            // CR 800.4a, third and fourth steps, in the rule's own order: "Then,
+            // if that player controlled any objects on the stack not represented
+            // by cards, those objects cease to exist. Then, if there are any
+            // objects still controlled by that player, those objects are exiled."
+            // Both run AFTER the first two steps — the owned-object exiles inside
+            // `do_eliminate` and the control-effect end directly above — which is
+            // why this cannot live in `do_eliminate`.
+            remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
+            retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
+        }
+        // CR 800.1 + CR 104.1: the departure ended a two-player game. No control
+        // effect ends and nothing leaves the stack or the battlefield.
+        ObjectDeparture::StayWhereTheGameEnded => {}
+    }
 
     // CR 800.4a + CR 101.4: A player that leaves during an APNAP unless poll
     // neither answers nor remains an eligible future chooser. Preserve the
@@ -701,73 +788,84 @@ pub(crate) fn eliminate_players(
     // instruction has started to resolve and continues fully; the surviving
     // payers still answer and their recorded sacrifices are made, and the
     // tokens owed to a departed controller are not created (CR 800.4b).
-    let token_unless_poll = match state.pending_player_scope_unless_payment.take() {
-        Some(mut pending) => {
-            pending
-                .remaining_players
-                .retain(|player| !leaving_set.contains(player));
-            if !leaving_set.contains(&pending.current_player) {
-                state.pending_player_scope_unless_payment = Some(pending);
-                super::engine_resolution_choices::DepartureSettlement::NotSettled
-            } else if let Some((next, rest)) = pending.remaining_players.split_first() {
-                pending.current_player = *next;
-                pending.remaining_players = rest.to_vec();
-                state.waiting_for = WaitingFor::UnlessPayment {
-                    player: pending.current_player,
-                    cost: pending.cost.clone(),
-                    pending_effect: pending.pending_effect.clone(),
-                    trigger_event: None,
-                    effect_description: None,
-                    remaining: Vec::new(),
-                    affected_object: None,
-                    repeat: None,
-                };
-                state.pending_player_scope_unless_payment = Some(pending);
-                super::engine_resolution_choices::DepartureSettlement::NotSettled
-            } else {
-                // The departed prompt contributes no new decline, but earlier
-                // surviving decliners still owe the source controller one
-                // aggregate token batch. Reinstall then settle through the
-                // regular terminal-payment authority so `waiting_for` cannot
-                // retain this eliminated player's stale prompt.
-                state.pending_player_scope_unless_payment = Some(pending);
-                match crate::game::engine_payment_choices::settle_eliminated_player_scope_token_unless_payment(
-                    state, events,
-                ) {
-                    Ok(_) => super::engine_resolution_choices::DepartureSettlement::Settled,
-                    Err(error) => {
-                        tracing::error!(%error, "token unless payment was not settled after a departure");
-                        debug_assert!(
-                            false,
-                            "token unless payment was not settled after a departure: {error}"
-                        );
+    // CR 104.1 + CR 800.4: in a duel, the departure ends the game immediately,
+    // so neither unless poll settles effects before `check_game_over`.
+    let (token_unless_poll, scoped_unless_poll) = match object_departure {
+        ObjectDeparture::LeaveTheGame => {
+            let token_unless_poll = match state.pending_player_scope_unless_payment.take() {
+                Some(mut pending) => {
+                    pending
+                        .remaining_players
+                        .retain(|player| !leaving_set.contains(player));
+                    if !leaving_set.contains(&pending.current_player) {
+                        state.pending_player_scope_unless_payment = Some(pending);
                         super::engine_resolution_choices::DepartureSettlement::NotSettled
+                    } else if let Some((next, rest)) = pending.remaining_players.split_first() {
+                        pending.current_player = *next;
+                        pending.remaining_players = rest.to_vec();
+                        state.waiting_for = WaitingFor::UnlessPayment {
+                            player: pending.current_player,
+                            cost: pending.cost.clone(),
+                            pending_effect: pending.pending_effect.clone(),
+                            trigger_event: None,
+                            effect_description: None,
+                            remaining: Vec::new(),
+                            affected_object: None,
+                            repeat: None,
+                        };
+                        state.pending_player_scope_unless_payment = Some(pending);
+                        super::engine_resolution_choices::DepartureSettlement::NotSettled
+                    } else {
+                        // The departed prompt contributes no new decline, but earlier
+                        // surviving decliners still owe the source controller one
+                        // aggregate token batch. Reinstall then settle through the
+                        // regular terminal-payment authority so `waiting_for` cannot
+                        // retain this eliminated player's stale prompt.
+                        state.pending_player_scope_unless_payment = Some(pending);
+                        match crate::game::engine_payment_choices::settle_eliminated_player_scope_token_unless_payment(
+                            state, events,
+                        ) {
+                            Ok(_) => super::engine_resolution_choices::DepartureSettlement::Settled,
+                            Err(error) => {
+                                tracing::error!(%error, "token unless payment was not settled after a departure");
+                                debug_assert!(
+                                    false,
+                                    "token unless payment was not settled after a departure: {error}"
+                                );
+                                super::engine_resolution_choices::DepartureSettlement::NotSettled
+                            }
+                        }
                     }
                 }
-            }
-        }
-        None => super::engine_resolution_choices::DepartureSettlement::NotSettled,
-    };
+                None => super::engine_resolution_choices::DepartureSettlement::NotSettled,
+            };
 
-    // CR 800.4a + CR 101.4 + CR 608.2m: reconcile an open player-scope unless
-    // poll before the generic dead-actor repoint below: a departed seat makes
-    // no further choice and pays nothing, the surviving seats' answers stand,
-    // and the next surviving seat is asked (or the poll settles). A departed
-    // controller's instruction has started to resolve and goes on resolving.
-    let scoped_unless_poll = match crate::game::scoped_unless_poll::reconcile_departures(
-        state,
-        &leaving_set,
-        events,
-    ) {
-        Ok(settlement) => settlement,
-        Err(error) => {
-            tracing::error!(%error, "player-scope unless poll was not reconciled after a departure");
-            debug_assert!(
-                false,
-                "player-scope unless poll was not reconciled after a departure: {error}"
-            );
-            super::engine_resolution_choices::DepartureSettlement::NotSettled
+            // CR 800.4a + CR 101.4 + CR 608.2m: reconcile an open player-scope unless
+            // poll before the generic dead-actor repoint below: a departed seat makes
+            // no further choice and pays nothing, the surviving seats' answers stand,
+            // and the next surviving seat is asked (or the poll settles). A departed
+            // controller's instruction has started to resolve and goes on resolving.
+            let scoped_unless_poll = match crate::game::scoped_unless_poll::reconcile_departures(
+                state,
+                &leaving_set,
+                events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "player-scope unless poll was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "player-scope unless poll was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+            (token_unless_poll, scoped_unless_poll)
         }
+        ObjectDeparture::StayWhereTheGameEnded => (
+            super::engine_resolution_choices::DepartureSettlement::NotSettled,
+            super::engine_resolution_choices::DepartureSettlement::NotSettled,
+        ),
     };
 
     // CR 704.3 + CR 104.4a: a SINGLE game-over check after all simultaneous
@@ -809,18 +907,10 @@ pub(crate) fn eliminate_players(
     if let Some(winner) = game_over_winner {
         super::engine_replacement::retire_replacement_at_game_over(state, interrupted_replacement);
         if staged_optional_sacrifice_decline.is_some() {
-            // The game is over: no final part is owed to a finished game, so the
-            // whole family goes, carrier included.
-            crate::game::stack::abandon_active_resolution_carrier(
-                state,
-                crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
-            );
-            // CR 104.1: the abandonment keeps an owed spell's carrier; a
-            // finished game retires it too.
-            crate::game::stack::finish_resolving_stack_entry(
-                state,
-                crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
-            );
+            // CR 104.1: route terminal carrier retirement through the shared
+            // finished-game boundary so any duel spell still on the stack is
+            // restored with its position and paid facts before the carrier ends.
+            retire_finished_game_resolution(state);
         }
         retire_finished_game_triggers(state);
         // CR 104.1: the game is over; no owner arrangement is owed to a finished game.
@@ -832,6 +922,7 @@ pub(crate) fn eliminate_players(
         // CR 104.1: nor is a choose-all-then-act unless poll.
         state.pending_simultaneous_unless = None;
         // CR 104.1: nor is a player-scope unless poll.
+        state.pending_player_scope_unless_payment = None;
         state.pending_player_scope_unless_punishment = None;
         if let Some(phase) = state
             .pending_phase_transition_progress
@@ -2225,10 +2316,18 @@ fn do_eliminate(
     state: &mut GameState,
     player: PlayerId,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut Vec<GameEvent>,
 ) -> RulesExecutionNodeRef {
-    let planar_handoff =
-        crate::game::planechase::prepare_player_left_game_handoff(state, player, leaving_set);
+    // CR 901.10 (which defers to CR 800.4a): the planar controller's handoff
+    // rides the leaver's objects leaving the game, so it happens only when they
+    // do.
+    let planar_handoff = match object_departure {
+        ObjectDeparture::LeaveTheGame => {
+            crate::game::planechase::prepare_player_left_game_handoff(state, player, leaving_set)
+        }
+        ObjectDeparture::StayWhereTheGameEnded => None,
+    };
     // CR 603.10 + CR 800.4a: the post-event authority their objects hold, read
     // while the player is still in the game (a departed owner's sources no
     // longer function), for the logical owners their departure interrupts.
@@ -2263,9 +2362,9 @@ fn do_eliminate(
     // resume/convergence boundary after every departure has settled.
     super::zone_pipeline::terminalize_paused_entry_for_departed_controller(state, player);
 
-    abandon_source_bound_resolution_prompt(state, player, leaving_set, events);
+    abandon_source_bound_resolution_prompt(state, player, leaving_set, object_departure, events);
     retire_pending_zone_change_contexts_owned_by(state, player, &owned_after);
-    abandon_change_zone_family_for_controller(state, player, leaving_set, events);
+    abandon_change_zone_family_for_controller(state, player, leaving_set, object_departure, events);
 
     crate::game::planechase::preserve_phenomenon_stack_abilities_for_handoff(state, planar_handoff);
 
@@ -2321,13 +2420,15 @@ fn do_eliminate(
             }
             true
         });
-    if let Err(error) =
-        super::effects::settle_player_scope_reveal_after_departure(state, player, events)
-    {
-        debug_assert!(
-            false,
-            "player-scope reveal elimination resume failed: {error}"
-        );
+    if matches!(object_departure, ObjectDeparture::LeaveTheGame) {
+        if let Err(error) =
+            super::effects::settle_player_scope_reveal_after_departure(state, player, events)
+        {
+            debug_assert!(
+                false,
+                "player-scope reveal elimination resume failed: {error}"
+            );
+        }
     }
     if let Some(pending) = state.pending_scoped_library_search.as_mut() {
         match &mut pending.phase {
@@ -2590,16 +2691,27 @@ fn do_eliminate(
         let _ = state.take_active_spell_resolution();
     }
 
-    // CR 800.4a: All objects the player owns leave the game (exiled). Route each
-    // through the zone pipeline under the `PlayerLeftGame` exempt cause — "This
-    // is not a state-based action", and no replacement effect applies to a
-    // player leaving the game, so the consult is skipped while the
-    // unconditional primitive guards still run (PLAN §3).
-    // CR 702.106e: first reveal the leaving player's face-down conspiracies to
-    // all players, while they are still in the command zone.
-    super::conspiracy::reveal_face_down_conspiracies(state, player, events);
-    exile_owned_objects_on_player_left_game(state, player, events);
-    crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
+    match object_departure {
+        ObjectDeparture::LeaveTheGame => {
+            // CR 702.106e: first reveal the leaving player's face-down
+            // conspiracies to all players, while they are still in the command
+            // zone.
+            super::conspiracy::reveal_face_down_conspiracies(state, player, events);
+            // CR 800.4a: All objects the player owns leave the game (exiled).
+            // Route each through the zone pipeline under the `PlayerLeftGame`
+            // exempt cause — "This is not a state-based action", and no
+            // replacement effect applies to a player leaving the game, so the
+            // consult is skipped while the unconditional primitive guards still
+            // run (PLAN §3).
+            exile_owned_objects_on_player_left_game(state, player, events);
+            crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
+        }
+        // CR 800.1 + CR 104.1: the departure ends a two-player game, so the
+        // leaver's objects stay in every zone they were in. Their face-down
+        // conspiracies stay in the command zone, and the end-of-game reveal
+        // (CR 702.106e, `end_game`) reveals them once with everyone else's.
+        ObjectDeparture::StayWhereTheGameEnded => {}
+    }
 
     state.auto_pass.remove(&player);
     // CR 805.4a + CR 805.9: the active team's turn keeps an active player while one of its
@@ -2715,8 +2827,10 @@ fn do_eliminate(
     // The archenemy is unique (CR 904.2a), so there is no reassignment — unlike the
     // planar controller. Scheme cards are owned by the archenemy and are locked to
     // the command zone (CR 314.2), so they are dropped as bookkeeping here rather
-    // than routed through the normal owner-leaves zone pipeline.
-    if state.archenemy == Some(player) {
+    // than routed through the normal owner-leaves zone pipeline. CR 800.1: it is
+    // part of the multiplayer departure, so a game that ends with two players
+    // keeps its schemes where they were.
+    if object_departure == ObjectDeparture::LeaveTheGame && state.archenemy == Some(player) {
         state.archenemy = None;
         state.scheme_deck.clear();
         let scheme_ids: Vec<crate::types::identifiers::ObjectId> = state
@@ -2847,8 +2961,16 @@ fn abandon_source_bound_resolution_prompt(
     state: &mut GameState,
     player: PlayerId,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut Vec<GameEvent>,
 ) {
+    // CR 104.1 + CR 800.4: in a duel, the departure ends the game immediately.
+    // Do not run CR 800.4a source-bound carrier cleanup or move the resolving
+    // spell off the stack; `retire_finished_game_resolution` retires the prompt
+    // and carrier together at the finished-game boundary.
+    if matches!(object_departure, ObjectDeparture::StayWhereTheGameEnded) {
+        return;
+    }
     let selecting_resolution_sacrifice = matches!(
         &state.waiting_for,
         WaitingFor::PayCost {
@@ -2957,7 +3079,7 @@ fn abandon_source_bound_resolution_prompt(
         .expect("parked optional sacrifice payment must own its resume cursor");
     }
 
-    finish_abandoned_source_bound_resolution_carrier(state, leaving_set, events);
+    finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
     state.waiting_for = WaitingFor::Priority {
         player: players::next_player(state, player),
     };
@@ -2983,8 +3105,12 @@ fn abandon_source_bound_resolution_prompt(
 fn finish_abandoned_source_bound_resolution_carrier(
     state: &mut GameState,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut Vec<GameEvent>,
 ) {
+    if matches!(object_departure, ObjectDeparture::StayWhereTheGameEnded) {
+        return;
+    }
     if let Some(spell) = crate::game::stack::spell_awaiting_final_part(state).cloned() {
         // Only the owner is decided here. A leaving controller is not: this
         // runs before the leaver's control effects end, so a spell stolen
@@ -3018,8 +3144,12 @@ fn abandon_change_zone_family_for_controller(
     state: &mut GameState,
     player: PlayerId,
     leaving_set: &HashSet<PlayerId>,
+    object_departure: ObjectDeparture,
     events: &mut Vec<GameEvent>,
 ) {
+    if matches!(object_departure, ObjectDeparture::StayWhereTheGameEnded) {
+        return;
+    }
     let Some(pending) = state
         .active_change_zone_frame()
         .and_then(|frame| frame.pending.as_ref())
@@ -3033,7 +3163,7 @@ fn abandon_change_zone_family_for_controller(
     let _ = state
         .take_active_change_zone_frame()
         .expect("elimination cannot consume a buried ChangeZone frame");
-    finish_abandoned_source_bound_resolution_carrier(state, leaving_set, events);
+    finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
     state.waiting_for = WaitingFor::Priority {
         player: players::next_player(state, player),
     };
@@ -3316,6 +3446,9 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
     if !resolution_live {
         return;
     }
+    let resolving_entry = state.resolving_stack_entry.clone();
+    let resolving_firing = state.resolving_trigger_firing;
+    let resolving_metadata = state.resolving_stack_metadata.clone();
     // The parked work goes with its carrier: a parked frame can name a return-result
     // occurrence that the carrier's retirement clears, so neither may outlive the other.
     retire_parked_resolution_work(state);
@@ -3331,6 +3464,59 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
         state,
         crate::game::lifecycle::DelayedTerminalDisposition::Eliminated,
     );
+    // CR 104.1 + CR 109.1 + CR 405.2 + CR 608.2g + CR 608.2n + CR 107.3a + CR 800.4:
+    // Restore the resolving entry (spell or ability) to its pre-resolution
+    // position on `state.stack` (below any spells cast during its resolution)
+    // together with its `StackPaidSnapshot` (for spells) and trigger event batch
+    // (for batched triggers) so the terminal board view matches the stack at the
+    // moment the duel ended.
+    if let Some(entry) = resolving_entry {
+        if resolving_entry_is_restorable_to_stack(state, &entry)
+            && preserves_terminal_duel_board(state)
+            && !state.stack.iter().any(|e| e.id == entry.id)
+        {
+            let entry_id = entry.id;
+            let is_triggered = matches!(
+                entry.kind,
+                crate::types::game_state::StackEntryKind::TriggeredAbility { .. }
+            );
+            let insert_index = resolving_metadata
+                .as_ref()
+                .map_or(state.stack.len(), |meta| {
+                    meta.stack_index.min(state.stack.len())
+                });
+            state.stack.insert(insert_index, entry);
+            if is_triggered {
+                // `finish_resolving_stack_entry` above already settled any
+                // `ReceiptEligible` delayed-trigger receipt via
+                // `record_delayed_terminal(..., Eliminated)`. Record the
+                // corresponding non-receipt firing carrier on the display-only
+                // terminal stack row so `PersistedGameState` round-trips
+                // without re-arming a retired receipt or requiring a cleared
+                // prior-turn journal root.
+                let terminal_firing = match resolving_firing {
+                    Some(crate::types::identifiers::TriggerFiring::ReceiptEligible(_))
+                    | Some(crate::types::identifiers::TriggerFiring::LegacyDelayed) => {
+                        crate::types::identifiers::TriggerFiring::LegacyDelayed
+                    }
+                    _ => crate::types::identifiers::TriggerFiring::Ordinary,
+                };
+                state
+                    .stack_trigger_firings
+                    .insert(entry_id, terminal_firing);
+            }
+            if let Some(meta) = resolving_metadata {
+                if let Some(paid_facts) = meta.paid_facts {
+                    state.stack_paid_facts.insert(entry_id, paid_facts);
+                }
+                if let Some(trigger_event_batch) = meta.trigger_event_batch {
+                    state
+                        .stack_trigger_event_batches
+                        .insert(entry_id, trigger_event_batch);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5298,18 +5484,18 @@ mod tests {
 
     #[test]
     fn elimination_removes_spells_from_stack() {
-        let mut state = setup_two_player();
+        let mut state = setup_three_player();
         let obj_id = create_object(
             &mut state,
             CardId(1),
-            PlayerId(0),
+            PlayerId(1),
             "Lightning Bolt".to_string(),
             Zone::Stack,
         );
         state.stack.push_back(StackEntry {
             id: obj_id,
             source_id: obj_id,
-            controller: PlayerId(0),
+            controller: PlayerId(1),
             kind: StackEntryKind::Spell {
                 card_id: CardId(1),
                 ability: None,
@@ -5319,7 +5505,7 @@ mod tests {
         });
 
         let mut events = Vec::new();
-        eliminate_player(&mut state, PlayerId(0), LossReason::Conceded, &mut events);
+        eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
 
         assert!(state.stack.is_empty());
     }
@@ -5341,6 +5527,252 @@ mod tests {
         // Permanent should be exiled, not on battlefield
         assert!(!state.battlefield.contains(&id));
         assert!(state.exile.contains(&id));
+    }
+
+    /// CR 800.1 + CR 104.2a + CR 104.1 (issue #11477): in a game that began with
+    /// two players, a player's departure ends the game, and CR 800.4a (a
+    /// multiplayer rule) does not run, so the loser's permanents stay on the
+    /// battlefield the game ended with.
+    #[test]
+    fn two_player_elimination_preserves_loser_battlefield_permanents() {
+        let mut state = setup_two_player();
+        let p0_bear = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "P0 Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let p1_bear = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "P1 Bear".to_string(),
+            Zone::Battlefield,
+        );
+
+        let mut events = Vec::new();
+        eliminate_player(&mut state, PlayerId(1), LossReason::LifeTotal, &mut events);
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(0))
+            }
+        ));
+        assert!(
+            state.battlefield.contains(&p1_bear),
+            "loser's permanents must remain on battlefield in a two-player game"
+        );
+        assert!(
+            !state.exile.contains(&p1_bear),
+            "loser's permanents must not be swept into exile when a two-player game ends"
+        );
+        assert!(state.battlefield.contains(&p0_bear));
+    }
+
+    /// CR 800.1 + CR 104.4a + CR 104.1 (issue #11477): when both players of a
+    /// two-player game lose simultaneously, the game is a draw and both players'
+    /// permanents stay on the battlefield the game ended with.
+    #[test]
+    fn two_player_simultaneous_loss_preserves_battlefield_permanents() {
+        let mut state = setup_two_player();
+        let p0_bear = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "P0 Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let p1_bear = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "P1 Bear".to_string(),
+            Zone::Battlefield,
+        );
+
+        let mut events = Vec::new();
+        eliminate_players_simultaneously(
+            &mut state,
+            &[PlayerId(0), PlayerId(1)],
+            LossReason::LifeTotal,
+            &mut events,
+        );
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver { winner: None }
+        ));
+        assert!(
+            state.battlefield.contains(&p0_bear) && state.battlefield.contains(&p1_bear),
+            "both players' permanents must remain on battlefield after a simultaneous draw"
+        );
+        assert!(!state.exile.contains(&p0_bear) && !state.exile.contains(&p1_bear));
+    }
+
+    /// CR 800.1 + CR 104.3a + CR 104.1 (issue #11477): a concession in a
+    /// two-player game ends it, and the conceding player's permanents stay on
+    /// the battlefield.
+    #[test]
+    fn two_player_concession_preserves_battlefield_permanents() {
+        let mut state = setup_two_player();
+        let p1_bear = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "P1 Bear".to_string(),
+            Zone::Battlefield,
+        );
+
+        concede(&mut state, PlayerId(1));
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(0))
+            }
+        ));
+        assert!(state.battlefield.contains(&p1_bear));
+        assert!(!state.exile.contains(&p1_bear));
+    }
+
+    /// CR 800.1 + CR 104.1 (issue #11477): a departure that ends a two-player
+    /// game runs none of CR 800.4a's steps, in any zone. The leaver's cards stay
+    /// in their hand, library, graveyard, exile and command zone; their spell
+    /// stays on the stack; and the effect giving them control of the winner's
+    /// creature (Act of Treason: "Gain control of target creature until end of
+    /// turn.") does not end, so that creature stays under the leaver's control.
+    ///
+    /// REVERT-FAILING: running any CR 800.4a step in a duel moves one of these
+    /// objects or reverts the stolen creature to its owner.
+    #[test]
+    fn two_player_departure_runs_no_cr800_4a_step_in_any_zone() {
+        use crate::types::ability::{ContinuousModification, Duration, TargetFilter};
+
+        let mut state = setup_two_player();
+        let leaver = PlayerId(1);
+        let winner = PlayerId(0);
+        let owned: Vec<(ObjectId, Zone)> = [
+            Zone::Battlefield,
+            Zone::Hand,
+            Zone::Library,
+            Zone::Graveyard,
+            Zone::Exile,
+            Zone::Command,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, zone)| {
+            let id = create_object(
+                &mut state,
+                CardId(10 + index as u64),
+                leaver,
+                format!("Leaver {zone:?} Card"),
+                zone,
+            );
+            (id, zone)
+        })
+        .collect();
+        let spell = create_object(
+            &mut state,
+            CardId(20),
+            leaver,
+            "Leaver Spell".to_string(),
+            Zone::Stack,
+        );
+        state.stack.push_back(StackEntry {
+            id: spell,
+            source_id: spell,
+            controller: leaver,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(20),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        let stolen = create_object(
+            &mut state,
+            CardId(30),
+            winner,
+            "Winner's Bear".to_string(),
+            Zone::Battlefield,
+        );
+        state.add_transient_continuous_effect(
+            stolen,
+            leaver,
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificObject { id: stolen },
+            vec![ContinuousModification::ChangeController],
+            None,
+        );
+        super::super::layers::mark_layers_full(&mut state);
+        super::super::layers::evaluate_layers(&mut state);
+        assert_eq!(
+            state.objects[&stolen].controller, leaver,
+            "reach: the leaver controls the winner's creature"
+        );
+        let control_effects = state.transient_continuous_effects.len();
+
+        concede(&mut state, leaver);
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(0))
+            }
+        ));
+        for (id, zone) in owned {
+            assert_eq!(
+                state.objects[&id].zone, zone,
+                "the leaver's {zone:?} card stays where the game ended"
+            );
+        }
+        assert!(state.battlefield.contains(&stolen));
+        assert!(state.stack.iter().any(|entry| entry.id == spell));
+        assert_eq!(state.objects[&spell].zone, Zone::Stack);
+        assert_eq!(
+            state.transient_continuous_effects.len(),
+            control_effects,
+            "no control effect ends"
+        );
+        assert_eq!(
+            state.objects[&stolen].controller, leaver,
+            "the stolen creature stays under the control it had when the game ended"
+        );
+    }
+
+    /// CR 800.1 + CR 800.4a: a game that began with three players is a
+    /// multiplayer game to its end, so the departure that leaves one player
+    /// standing still takes the leaver's objects out of the game.
+    #[test]
+    fn multiplayer_final_departure_still_runs_cr800_4a() {
+        let mut state = setup_three_player();
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(1),
+            "P1 Bear".to_string(),
+            Zone::Battlefield,
+        );
+        let mut events = Vec::new();
+        eliminate_player(&mut state, PlayerId(2), LossReason::Conceded, &mut events);
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+            "reach: two players remain after the first departure"
+        );
+
+        eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(0))
+            }
+        ));
+        assert!(!state.battlefield.contains(&bear));
+        assert!(state.exile.contains(&bear));
     }
 
     #[test]

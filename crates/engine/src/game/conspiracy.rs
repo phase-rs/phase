@@ -319,8 +319,10 @@ pub fn is_face_down_conspiracy_candidate(obj: &GameObject, player: PlayerId) -> 
 
 /// CR 702.106e: Reveal to all players every face-down conspiracy card `player`
 /// controls in the command zone. Called by the player-leaves-game authority
-/// before CR 800.4a removes the objects, and for every player when the game
-/// ends ([`reveal_face_down_conspiracies_at_game_end`]).
+/// before CR 800.4a removes the objects in a multiplayer game, and for every
+/// player when the game ends ([`reveal_face_down_conspiracies_at_game_end`]).
+/// A departure that ends a two-player game runs no CR 800.4a step (CR 800.1),
+/// so the leaver's conspiracies are revealed by the end-of-game reveal alone.
 ///
 /// This is a reveal (CR 701.20a), not the CR 702.106c special action: the
 /// conspiracies stay face down and never begin functioning, and the secret
