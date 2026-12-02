@@ -5,11 +5,20 @@ import { sameFullSessionKey } from "./fullSessionKey";
 export const WS_SESSION_STORAGE_KEY = "phase-ws-session";
 export const WS_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 
-/** Seat zero is the host's own binding. AI bindings are keyed by submitted deck and public sleeve. */
-export type HostSleeveBindings = Partial<Record<string, readonly string[]>>;
+export interface HostedAiSleeveBinding {
+  identityKey: string;
+  hashes: readonly string[];
+  /** Public seat value at submission, until a layout shows the selected deck. */
+  pendingFrom?: string;
+}
+
+export type HostedAiSleeveBindings = Partial<Record<number, HostedAiSleeveBinding>>;
 
 export interface WsHostSessionData {
-  localSleeves?: HostSleeveBindings;
+  localSleeves?: { 0?: readonly string[] };
+  aiSleeves?: HostedAiSleeveBindings;
+  sleeveLayoutSize?: number;
+  sleeveRemovals?: number[];
   formatConfig: FormatConfig;
   timerSeconds: number | null;
   matchType: MatchType;

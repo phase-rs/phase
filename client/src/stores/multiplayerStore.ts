@@ -40,7 +40,7 @@ import {
   clearWsSession,
   loadWsSession,
   saveWsSession,
-  type HostSleeveBindings,
+  type HostedAiSleeveBindings,
   type WsHostSessionData,
   type WsSessionData,
 } from "../services/multiplayerSession";
@@ -152,6 +152,7 @@ interface ServerHostSocket {
   ws: PhaseSocketTransport;
   session: WsSessionData | null;
   publishedSlots?: PlayerSlot[];
+  reconnecting?: true;
 }
 
 let hostSocket: ServerHostSocket | null = null;
@@ -1958,38 +1959,149 @@ function hostedAiSleeveKey(deck: DeckChoice): string | undefined {
   return JSON.stringify([deckListIdentityKey(deck.data), pattern, color]);
 }
 
-function captureHostSession(settings: HostingSettings, aiSeats: AiSeatConfig[]): HostSession {
-  const bindings: HostSleeveBindings = {};
-  const ownSleeve = settings.localSleeves?.[0];
-  if (ownSleeve?.length) bindings[0] = ownSleeve;
-  for (const seat of aiSeats) {
-    const key = seat.deck && hostedAiSleeveKey(seat.deck);
-    if (key === undefined) continue;
-    const hashes = settings.localSleeves?.[seat.seatIndex];
-    if (hashes?.length) bindings[key] = hashes;
-    else delete bindings[key];
+function recordHostedAiSleeve(
+  room: HostSession, seat: number, deck: DeckChoice, hashes: readonly string[], prior?: HostedSlot,
+): void {
+  const identityKey = hostedAiSleeveKey(deck);
+  if (identityKey !== undefined && hashes.length) {
+    const pendingFrom = prior && hostedSlotValue(prior);
+    (room.aiSleeves ??= {})[seat] = {
+      identityKey,
+      hashes,
+      ...(pendingFrom !== undefined && pendingFrom !== identityKey && { pendingFrom }),
+    };
+  } else {
+    delete room.aiSleeves?.[seat];
   }
-  return {
+}
+
+function captureHostSession(settings: HostingSettings, aiSeats: AiSeatConfig[]): HostSession {
+  const ownSleeve = settings.localSleeves?.[0];
+  const room: HostSession = {
     formatConfig: settings.formatConfig,
     timerSeconds: settings.timerSeconds,
     matchType: settings.matchType,
-    ...(Object.keys(bindings).length > 0 && { localSleeves: bindings }),
+    ...(ownSleeve?.length && { localSleeves: { 0: ownSleeve } }),
   };
+  for (const seat of aiSeats) {
+    recordHostedAiSleeve(room, seat.seatIndex, seat.deck ?? aiSeatDeckChoice(seat.deckName),
+      settings.localSleeves?.[seat.seatIndex] ?? []);
+  }
+  return room;
+}
+
+type HostedSlot = Pick<PlayerSlot, "playerId" | "kind">;
+
+function hostedSlotSleeveKey({ kind }: HostedSlot): string | undefined {
+  return kind.type === "Ai" ? hostedAiSleeveKey(kind.data.deck) : undefined;
+}
+
+function hostedSlotValue(slot: HostedSlot): string {
+  return hostedSlotSleeveKey(slot) ?? slot.kind.type;
+}
+
+function reconcileHostedAiSleeves(
+  room: HostSession | null, slots: readonly HostedSlot[], prior: readonly HostedSlot[] = [],
+): boolean {
+  if (!room || !slots.length) return false;
+  const oldSize = room.sleeveLayoutSize;
+  room.sleeveLayoutSize = slots.length;
+  if (!room.aiSleeves) return false;
+
+  let previous = room.aiSleeves;
+  const shrink = Math.max(0, (oldSize ?? slots.length) - slots.length);
+  // A shrink confirms a removal. Its submitted index distinguishes adjacent
+  // identical AI decks, whose public slots alone cannot identify the survivor.
+  const removals = room.sleeveRemovals?.splice(0, shrink) ?? [];
+  for (const removed of removals) {
+    const shifted: HostedAiSleeveBindings = {};
+    for (const [seat, binding] of Object.entries(previous)) {
+      const index = Number(seat);
+      if (index !== removed) shifted[index > removed ? index - 1 : index] = binding;
+    }
+    previous = shifted;
+  }
+
+  const published = [...slots].sort((a, b) => a.playerId - b.playerId);
+  const next: HostedAiSleeveBindings = {};
+  const assigned = new Set<number>();
+  const occupied = new Set<number>();
+  if (shrink && removals.length === 0 && prior.length === oldSize) {
+    // Surviving copies of an unchanged AI deck retain their relative order,
+    // including copies with no local image.
+    for (const key of new Set(published.map(hostedSlotSleeveKey))) {
+      if (key === undefined) continue;
+      const before = prior.filter((slot) => hostedSlotSleeveKey(slot) === key)
+        .sort((a, b) => a.playerId - b.playerId);
+      const after = published.filter((slot) => hostedSlotSleeveKey(slot) === key);
+      if (before.length !== after.length) continue;
+      before.forEach((slot, index) => {
+        const seat = after[index].playerId;
+        occupied.add(seat);
+        const binding = previous[slot.playerId];
+        if (binding?.identityKey !== key) return;
+        next[seat] = binding;
+        assigned.add(slot.playerId);
+      });
+    }
+  }
+  for (const slot of published) {
+    const seat = slot.playerId;
+    const binding = previous[seat];
+    if (!binding || assigned.has(seat) || occupied.has(seat)) continue;
+    const value = hostedSlotValue(slot);
+    if (binding.identityKey === value) {
+      next[seat] = binding.pendingFrom === undefined
+        ? binding : { identityKey: binding.identityKey, hashes: binding.hashes };
+    } else if (binding.pendingFrom === value) {
+      // An update for another seat can arrive before this submission lands.
+      next[seat] = binding;
+    } else {
+      continue;
+    }
+    assigned.add(seat);
+    occupied.add(seat);
+  }
+  if (shrink > removals.length) {
+    for (const [seat, binding] of Object.entries(previous)) {
+      if (!binding || binding.pendingFrom !== undefined || assigned.has(Number(seat))) continue;
+      const match = published.find((slot) =>
+        !occupied.has(slot.playerId) && hostedSlotSleeveKey(slot) === binding.identityKey);
+      if (match) {
+        next[match.playerId] = binding;
+        occupied.add(match.playerId);
+      }
+    }
+  }
+  const changed = oldSize !== slots.length
+    || Object.keys(next).length !== Object.keys(room.aiSleeves).length
+    || Object.entries(next).some(([seat, binding]) => room.aiSleeves?.[Number(seat)] !== binding);
+  room.aiSleeves = next;
+  return changed;
 }
 
 function bindHostedGameSleeves(
-  gameId: string, room: HostSession | null, slots: readonly Pick<PlayerSlot, "playerId" | "kind">[],
+  gameId: string, room: HostSession | null, slots: readonly HostedSlot[],
 ): void {
-  const localSleeves = room?.localSleeves;
-  if (!localSleeves) return;
-  const bindings: GameSleeveBindings = { 0: localSleeves[0] };
-  for (const { playerId, kind } of slots) {
-    if (kind.type !== "Ai") continue;
-    const key = hostedAiSleeveKey(kind.data.deck);
-    const hashes = key === undefined ? undefined : localSleeves[key];
-    if (hashes?.length) bindings[playerId] = hashes;
+  if (!room?.localSleeves && !room?.aiSleeves) return;
+  reconcileHostedAiSleeves(room, slots);
+  const bindings: GameSleeveBindings = { 0: room.localSleeves?.[0] };
+  for (const slot of slots) {
+    const binding = room.aiSleeves?.[slot.playerId];
+    if (binding && binding.identityKey === hostedSlotSleeveKey(slot)) {
+      bindings[slot.playerId] = binding.hashes;
+    }
   }
   activateGameSleeve(gameId, bindings);
+}
+
+function publishP2PHostSlots(
+  adapter: P2PHostAdapter, set: (partial: Partial<MultiplayerState>) => void,
+): void {
+  const { hostSession, playerSlots } = useMultiplayerStore.getState();
+  const slots = adapter.getPlayerSlots();
+  reconcileHostedAiSleeves(hostSession, slots, playerSlots);
+  set({ playerSlots: slots });
 }
 
 async function runP2PSeatMutation(
@@ -2005,7 +2117,7 @@ async function runP2PSeatMutation(
     await startActiveP2PHostGame(set);
   } else {
     await adapter.applySeatMutation(mutation);
-    set({ playerSlots: adapter.getPlayerSlots() });
+    publishP2PHostSlots(adapter, set);
   }
 }
 
@@ -2780,6 +2892,15 @@ function handleServerHostMessage(
       const before = prior.find((p) => p.playerId === slot.playerId);
       return !before || before.kind.type !== "JoinedHuman";
     });
+    const room = get().hostSession;
+    const sleevesChanged = reconcileHostedAiSleeves(room, data.slots, prior);
+    const unconfirmedRemovals = held.reconnecting && room?.sleeveRemovals?.length;
+    // The first reconnect snapshot settles the old connection's removals.
+    if (held.reconnecting && room) delete room.sleeveRemovals;
+    delete held.reconnecting;
+    if ((sleevesChanged || unconfirmedRemovals) && held.session && room) {
+      saveWsSession({ ...held.session, hostSession: room }, held.session);
+    }
     held.publishedSlots = data.slots;
     set({ playerSlots: data.slots });
     for (const joiner of newJoiners) {
@@ -2787,6 +2908,15 @@ function handleServerHostMessage(
     }
   } else if (msg.type === "Error") {
     const data = msg.data as { message: string; code?: string };
+    // These reducer errors are specific to Remove. A refused removal has
+    // no slot publication, so retire its index without shifting bindings.
+    if (data.message === "Seat mutation failed: SeatClaimed"
+      || data.message === "Seat mutation failed: BelowFormatMin") {
+      const room = get().hostSession;
+      if (room?.sleeveRemovals?.shift() !== undefined && held.session) {
+        saveWsSession({ ...held.session, hostSession: room }, held.session);
+      }
+    }
     console.error("Host error:", data.message);
     get().showToast(
       data.code === "code_in_use"
@@ -2854,7 +2984,11 @@ async function openServerHostSocket(
 
   // Each host socket carries the session it dialed, so `GameStarted`
   // re-stamps this socket's game even if the stored copy expired or was refused.
-  const held: ServerHostSocket = { ws: socket.ws, session: dialed };
+  const held: ServerHostSocket = {
+    ws: socket.ws,
+    session: dialed,
+    ...(dialed && { reconnecting: true }),
+  };
   hostSocket = held;
   socket.ws.onmessage = (event) => {
     if (handoffs !== hostHandoffs) {
@@ -3385,7 +3519,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         const attempt = ++p2pHostingAttempt;
         const isCurrentAttempt = () => p2pHostingAttempt === attempt;
         const aiSeats = effectiveAiSeats(settings);
-        const hostSession = captureHostSession(settings, aiSeats);
+        const hostSession = captureHostSession(settings, []);
         closeHostWebSocket();
         clearWsSession();
         gameStartedFired = false;
@@ -3546,7 +3680,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           p2pAdapter.onEvent((event) => {
             if (!isCurrentAttempt()) return;
             if (event.type === "playerSlotsUpdated" || event.type === "lobbyProgress") {
-              set({ playerSlots: p2pAdapter.getPlayerSlots() });
+              publishP2PHostSlots(p2pAdapter, set);
             } else if (event.type === "playerIdentity") {
               const names = new Map<number, string>();
               for (const [playerId, name] of Object.entries(event.playerNames ?? {})) {
@@ -3576,12 +3710,12 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           }
           destroyHostedRoom = null;
 
+          publishP2PHostSlots(p2pAdapter, set);
           set({
             hostIsPublic: opts.brokerUrl !== null && settings.public,
             hostingStatus: "waiting",
             hostGameCode: host.roomCode,
             hostSession,
-            playerSlots: p2pAdapter.getPlayerSlots(),
             // P2P/broker hosting has no advertised game-server URL. Clear any
             // serverInfo left by a prior online-host session so the P2P share
             // string is the bare room code, never a stale `code@<old-server>`.
@@ -3589,6 +3723,9 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           });
 
           for (const seat of aiSeats) {
+            const choice = seat.deck ?? aiSeatDeckChoice(seat.deckName);
+            recordHostedAiSleeve(hostSession, seat.seatIndex, choice,
+              settings.localSleeves?.[seat.seatIndex] ?? []);
             // An admitted human keeps this seat; a stale AI assignment succeeds
             // without seating that AI, and setup continues with the other seats.
             await p2pAdapter.applySeatMutation({
@@ -3600,7 +3737,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
                   type: "Ai",
                   data: {
                     difficulty: seat.difficulty,
-                  deck: seat.deck ?? aiSeatDeckChoice(seat.deckName),
+                    deck: choice,
                   },
                 },
               },
@@ -3643,7 +3780,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
       },
 
       seatMutateAsync: async (mutation, localSleeve) => {
-        const room = get().hostSession;
+        const { hostSession: room, playerSlots } = get();
         const serverSocket = activeServerHostingSocket(get);
         if (serverSocket) {
           serverSocket.ws.send(JSON.stringify({
@@ -3652,21 +3789,36 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           }));
         }
 
-        // Deck selections supply hashes or an empty list. Difficulty edits omit them.
-        if (room && localSleeve !== undefined && mutation.type === "SetKind"
-          && mutation.data.kind.type === "Ai") {
-          const key = hostedAiSleeveKey(mutation.data.kind.data.deck);
-          if (key !== undefined) {
-            const bindings = room.localSleeves ??= {};
-            if (localSleeve.length) bindings[key] = localSleeve;
-            else delete bindings[key];
-
-            const session = serverSocket?.session;
-            if (session) saveWsSession({ ...session, hostSession: room }, session);
+        const removal = mutation.type === "Remove" ? mutation.data.seatIndex : undefined;
+        if (room) {
+          const projectedSize = (room.sleeveLayoutSize ?? playerSlots.length)
+            - (room.sleeveRemovals?.length ?? 0);
+          if (room.aiSleeves && removal !== undefined && removal > 0 && removal < projectedSize) {
+            (room.sleeveRemovals ??= []).push(removal);
+          }
+          // Deck selections supply hashes or an empty list. Difficulty edits omit them.
+          if (localSleeve !== undefined && mutation.type === "SetKind" && mutation.data.kind.type === "Ai") {
+            recordHostedAiSleeve(room, mutation.data.seatIndex, mutation.data.kind.data.deck, localSleeve,
+              playerSlots.find((slot) => slot.playerId === mutation.data.seatIndex));
+          }
+          const session = serverSocket?.session;
+          if (session && (removal !== undefined || localSleeve !== undefined)) {
+            saveWsSession({ ...session, hostSession: room }, session);
           }
         }
 
-        if (!serverSocket) await runP2PSeatMutation(mutation, set);
+        if (!serverSocket) {
+          try {
+            await runP2PSeatMutation(mutation, set);
+          } catch (error) {
+            if (removal !== undefined) {
+              const pending = room?.sleeveRemovals;
+              const index = pending?.indexOf(removal) ?? -1;
+              if (index !== -1) pending?.splice(index, 1);
+            }
+            throw error;
+          }
+        }
       },
 
       seatMutate: (mutation) => {
