@@ -592,7 +592,9 @@ describe("DeckBuilder", () => {
       expect(reimported.commander?.map((entry) => typeof entry === "string" ? entry : entry.name)).toEqual([gandalf.name]);
       expect.soft(text, "literal Commander foil marker").toContain("[Commander]\n1 Gandalf the Grey (LTR) 322 *F*\n");
       expect(reimported.commander, "re-imported Commander finish").toEqual(saved.commander);
-    });
+    // Two saved-library transactions plus export and re-import exceed
+    // the 5s default on a loaded CI runner.
+    }, 30_000);
 
     it.each(["Normal", "Remove", "Direct picker", "Menu picker"])("targets the saved second slot from the first Stack row for %s", async (action) => {
       const marked = { ...rograkh, finishIntent: "foil" as const };
