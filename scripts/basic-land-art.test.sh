@@ -190,6 +190,13 @@ echo 'invalid JSON' > "$dir/unreadable-bulk.json"
 generate "$dir/unreadable-bulk.json" "$index"
 cmp "$index" "$dir/original-index.json"
 
+# Setup must refresh a valid base-era index even when the singleton file exists.
+jq -c 'map_values(map(del(.finishes, .promo_types, .games)))' "$index" > "$dir/legacy-index.json"
+"$validator" renderer "$catalog" "$dir/legacy-index.json"
+cp "$dir/legacy-index.json" "$index"
+generate "$dir/bulk.json" "$index"
+cmp "$index" "$dir/original-index.json"
+
 mkdir "$dir/bin"
 export CURL_MARKER="$dir/curl-invoked"
 cat > "$dir/bin/curl" <<'CURL'
@@ -223,5 +230,38 @@ for mutation in 'del(.set_name)' 'del(.border_color)' '.frame_effects = [false]'
   reject_cached_index "renderer unrelated: invalid printing entry at row 0"
 done
 cmp "$catalog" "$dir/original-catalog.json"
+
+if [[ $# -eq 2 ]]; then
+  # Upgrade an index generated at the base SHA using the pinned real snapshot.
+  jq -c . "$2" > "$dir/base-index.json"
+  cp "$dir/base-index.json" "$dir/finish-index.json"
+  generate "$1" "$dir/finish-index.json"
+  singleton=003d9c17-5d5c-469f-ad87-d78faf55e025 # Seedship Agrarian, EOE 204
+  jq -e --arg id "$singleton" '
+    [ .[] | select(.oracle_id == $id and (.games | index("paper"))) ] |
+    length == 1 and .[0].name == "Seedship Agrarian" and (.[0].finishes | index("foil")) != null
+  ' "$1" >/dev/null
+  jq -e --arg id "$singleton" 'has($id) | not' "$dir/finish-index.json" >/dev/null
+  jq -e --arg id "$singleton" '
+    .[$id] | .set == "eoe" and .collector_number == "204"
+      and .id == "2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2"
+      and (.faces[0].normal | contains("/2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2.jpg"))
+      and .finishes == ["nonfoil", "foil"] and (.games | index("paper")) != null
+  ' "$dir/finish-index-singletons.json" >/dev/null
+  jq -c 'map_values(map(del(.finishes, .promo_types, .games)))' "$dir/finish-index.json" > "$dir/art-only-index.json"
+  cmp "$dir/base-index.json" "$dir/art-only-index.json"
+  jq -e '
+    [ .[][] ] as $rows
+    | any($rows[]; .id == "39704000-65d3-4d39-849e-a3b617376bbc"
+        and .set == "cmm" and .collector_number == "286"
+        and (.games | index("paper")) and (.finishes | index("foil"))
+        and (.finishes | index("nonfoil")))
+      and any($rows[]; .id == "51df7137-8bfc-4140-b436-88834bd78b73"
+        and .set == "fin" and .collector_number == "547"
+        and (.promo_types | index("surgefoil")) and .finishes == ["foil"])
+      and all($rows[]; (.set != "plst" or .collector_number != "UMA-163")
+        and (.set != "fin" or .collector_number != "72"))
+  ' "$dir/finish-index.json" >/dev/null
+fi
 
 echo "Basic-land art self-test passed."

@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useState } from "react";
 
 import type { CardPrinting, CardType, PrintedRef } from "../../adapter/types.ts";
@@ -57,7 +58,7 @@ export function CardTextboxPreview({
   ownerPrinting?: CardPrinting | null;
   ownerPrintedRef?: PrintedRef | null;
 }) {
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(cardName, { size: "normal", ownerPrinting, ownerPrintedRef });
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(cardName, { size: "normal", ownerPrinting, ownerPrintedRef });
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   // Still resolving — stay absent rather than flash a band into the modal.
@@ -86,7 +87,8 @@ export function CardTextboxPreview({
       className="relative w-full overflow-hidden rounded-[10px] border border-white/10 bg-black/40 shadow-inner"
       style={{ aspectRatio: `${CARD_W} / ${CARD_H * (bottom - top)}` }}
     >
-      <img
+      <CardFoilImage
+        ownerFace={ownerFace}
         src={src}
         {...getCardImageSrcSetProps(src, rungs)}
         alt=""

@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
@@ -12,7 +13,7 @@ import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts"
 import { collectObjectActions } from "../../viewmodel/cardActionChoice.ts";
 import { abilityLabel, loyaltyBadge, spellCostDisplay, stripLoyaltyCostPrefix } from "../../viewmodel/costLabel.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
-import type { SourcePrinting } from "../../hooks/useCardImage.ts";
+import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
 import type { ImageRungs } from "../../services/visualPacks/types.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useEngineCardData, useCardParseDetails, useCardRulings, type ParsedItem } from "../../hooks/useEngineCardData.ts";
@@ -33,6 +34,8 @@ import { renderDescription } from "../../utils/description.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
+import type { BackPresentation } from "../../services/sleeves.ts";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
 import { ReportCardButton, type CardReportContext } from "./ReportCardButton.tsx";
@@ -54,7 +57,7 @@ import {
 } from "../../viewmodel/attribution.ts";
 
 type CardPreviewArt =
-  | { kind: "back" }
+  | { kind: "back"; sleeve?: BackPresentation }
   | {
       kind: "face";
       src: string | null;
@@ -62,6 +65,8 @@ type CardPreviewArt =
       isRotated: boolean;
       isFlip: boolean;
       rungs?: ImageRungs;
+      ownerFace?: OwnerImageFace;
+      foilObjectId?: number;
       advanceFailedSource?(failedSrc: string): void;
       reload?(): void;
       cardArtFailed?: boolean;
@@ -311,6 +316,7 @@ function CardPreviewInner({
   const { t } = useTranslation("game");
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const previewObjectId = objectId === undefined ? inspectedObjectId : objectId;
+  const sleeve = useObjectBack(previewObjectId);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const showDebugId = useUiStore((s) => s.debugPanelOpen || s.debugInteractionMode);
   const obj = useGameStore((s) =>
@@ -473,7 +479,7 @@ function CardPreviewInner({
   const activeImage = showOtherFace ? otherFaceImgResult : primaryImage;
   const activeArt: CardPreviewArt = genericFaceDownBack
     || (markerIsPrimary && !activeImage.isLoading && !activeImage.src)
-    ? { kind: "back" }
+    ? { kind: "back", sleeve }
     : {
         kind: "face",
         src: activeImage.src,
@@ -481,6 +487,8 @@ function CardPreviewInner({
         isRotated: activeImage.isRotated,
         isFlip: activeImage.isFlip,
         rungs: activeImage.rungs,
+        ownerFace: activeImage.ownerFace,
+        foilObjectId: obj?.id,
         advanceFailedSource: activeImage.advanceFailedSource,
         reload: activeImage.reload,
         cardArtFailed: activeImage.cardArtFailed,
@@ -1050,7 +1058,7 @@ function MobilePreviewOverlay({
         data-card-preview
       >
         {art.kind === "back" ? (
-          <CardBackFallback className="pointer-events-auto max-h-[60vh] max-w-[68vw] w-[68vw] rounded-xl border border-white/15 shadow-2xl" />
+          <CardBackFallback sleeve={art.sleeve} className="pointer-events-auto w-[min(68vw,calc(60vh*488/680))] rounded-xl border border-white/15 shadow-2xl" />
         ) : fallback ? (
           <CardArtFallback
             name={fallback.name}
@@ -1063,7 +1071,9 @@ function MobilePreviewOverlay({
           // stays empty rather than flashing a skeleton over the board.
           null
         ) : (
-          <img
+          <CardFoilImage
+            ownerFace={art.ownerFace}
+            foilObjectId={art.foilObjectId}
             src={src}
             {...getCardImageSrcSetProps(src, art.rungs)}
             alt={cardName}
@@ -1108,7 +1118,7 @@ function MobilePreviewOverlay({
           }`}
         >
           {art.kind === "back" ? (
-            <CardBackFallback className="absolute inset-0 h-full w-full" />
+            <CardBackFallback sleeve={art.sleeve} className="absolute inset-0 h-full w-full" />
           ) : fallback ? (
             // The reload lives here, not on the compact peek: that layout
             // dismisses on the pointerdown before a button's click lands.
@@ -1123,7 +1133,9 @@ function MobilePreviewOverlay({
             // Still resolving: a skeleton, not the artless tile.
             <div className="absolute inset-0 animate-pulse bg-gray-700" />
           ) : (
-            <img
+            <CardFoilImage
+              ownerFace={art.ownerFace}
+              foilObjectId={art.foilObjectId}
               src={src}
               {...getCardImageSrcSetProps(src, art.rungs)}
               alt={cardName}
@@ -1296,7 +1308,7 @@ function CardImagePreview({
     <div className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}>
       <div className={`${frameClass} ${isRotated ? "" : "aspect-[488/680]"} relative rounded-[4%] overflow-hidden`}>
         {art.kind === "back" ? (
-          <CardBackFallback className={`${frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
+          <CardBackFallback sleeve={art.sleeve} className={`${frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
         ) : isLoading ? (
           <div
             className={`${frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
@@ -1316,7 +1328,9 @@ function CardImagePreview({
             <span className="text-sm font-medium text-gray-300">{cardName}</span>
           </div>
         ) : (
-          <img
+          <CardFoilImage
+            ownerFace={art.ownerFace}
+            foilObjectId={art.foilObjectId}
             src={src}
             {...getCardImageSrcSetProps(src, art.rungs)}
             alt={cardName}

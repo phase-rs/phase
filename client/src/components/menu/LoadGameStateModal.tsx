@@ -15,9 +15,8 @@ type LoadTab = "paste" | "file";
 interface LoadGameStateModalProps {
   open: boolean;
   onClose: () => void;
-  /** Invoked with a validated persisted game state once parsing succeeds. The caller owns
-   *  persistence + navigation into the game. */
-  onLoaded: (state: PersistedGameState) => void;
+  /** The caller owns engine admission, persistence, and navigation. */
+  onLoaded: (state: PersistedGameState) => Promise<void>;
 }
 
 export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateModalProps) {
@@ -25,6 +24,7 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
   const [tab, setTab] = useState<LoadTab>("paste");
   const [pasteText, setPasteText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const resetAndClose = () => {
@@ -34,32 +34,30 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
     onClose();
   };
 
-  const handleParsed = (text: string) => {
-    const state = gameStateFromImportText(text);
-    if (typeof state === "string") {
-      setError(state);
-      return;
-    }
-    onLoaded(state);
-    resetAndClose();
-  };
-
-  const handlePasteLoad = () => {
-    if (!pasteText.trim()) return;
-    setError(null);
-    handleParsed(pasteText);
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  const handleLoad = async (input: string | File) => {
+    if (loading) return;
+    setLoading(true);
     setError(null);
     try {
-      handleParsed(await readImportFile(file));
+      const text = typeof input === "string" ? input : await readImportFile(input);
+      const state = gameStateFromImportText(text);
+      if (typeof state === "string") {
+        setError(state);
+        return;
+      }
+      await onLoaded(state);
+      resetAndClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t("loadGameState.readFailed"));
+      setError(err instanceof Error ? err.message : typeof err === "string" ? err : t("loadGameState.readFailed"));
+    } finally {
+      setLoading(false);
     }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) void handleLoad(file);
   };
 
   const TAB_CLASS = (active: boolean) =>
@@ -78,7 +76,7 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          onClick={resetAndClose}
+          onClick={loading ? undefined : resetAndClose}
         >
           <motion.div
             className="flex w-[95vw] max-w-md flex-col gap-4 rounded-2xl border border-slate-600/40 bg-slate-800/95 p-6 shadow-2xl"
@@ -112,12 +110,12 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
                   className="resize-none rounded-xl border border-white/25 bg-white/8 px-3 py-2 font-mono text-xs leading-relaxed text-white placeholder-white/20 outline-none backdrop-blur-sm focus:border-amber-300/70"
                 />
                 <button
-                  onClick={handlePasteLoad}
-                  disabled={!pasteText.trim()}
+                  onClick={() => void handleLoad(pasteText)}
+                  disabled={loading || !pasteText.trim()}
                   className={menuButtonClass({
                     tone: "amber",
                     size: "md",
-                    disabled: !pasteText.trim(),
+                    disabled: loading || !pasteText.trim(),
                     className: "w-full font-bold",
                   })}
                 >
@@ -131,9 +129,11 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
                 <p className="text-sm text-white/50">{t("loadState.fileSupports")}</p>
                 <button
                   onClick={() => fileInputRef.current?.click()}
+                  disabled={loading}
                   className={menuButtonClass({
                     tone: "amber",
                     size: "lg",
+                    disabled: loading,
                     className: "w-full font-bold",
                   })}
                 >
@@ -144,19 +144,21 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
                   type="file"
                   accept=".json,.txt,.zip,application/json,text/plain,application/zip"
                   onChange={handleFileChange}
+                  disabled={loading}
                   className="hidden"
                 />
               </div>
             )}
 
             {error && (
-              <div className="rounded-lg bg-red-900/50 px-3 py-2 text-center text-xs text-red-300">
+              <div role="alert" className="rounded-lg bg-red-900/50 px-3 py-2 text-center text-xs text-red-300">
                 {error}
               </div>
             )}
 
             <button
               onClick={resetAndClose}
+              disabled={loading}
               className="text-sm text-white/40 transition-colors hover:text-white/70"
             >
               {t("common:actions.cancel")}

@@ -1829,7 +1829,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             card_seg(state, *merged_id),
         ],
 
-        GameEvent::TurnedFaceUp { object_id } => {
+        GameEvent::TurnedFaceUp { object_id, .. } => {
             vec![card_seg(state, *object_id), text(" is turned face up")]
         }
 
@@ -2897,6 +2897,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert_eq!(categorize(&event), LogCategory::Life);
     }
@@ -2910,6 +2911,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert_eq!(categorize(&event), LogCategory::Combat);
     }
@@ -3212,6 +3214,7 @@ mod tests {
                     is_combat: true,
                     excess: 0,
                     source_incarnation: None,
+                    target_incarnation: None,
                 },
                 GameEvent::CombatDamageDealtToPlayer {
                     player_id: PlayerId(1),
@@ -3252,6 +3255,7 @@ mod tests {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
             GameEvent::CombatDamageDealtToPlayer {
                 player_id: PlayerId(1),
@@ -3321,6 +3325,7 @@ mod tests {
                     is_combat: false,
                     excess: 0,
                     source_incarnation: None,
+                    target_incarnation: None,
                 },
             ],
             &state,
@@ -3560,6 +3565,7 @@ mod tests {
                     is_combat: false,
                     excess: 0,
                     source_incarnation: None,
+                    target_incarnation: None,
                 },
                 LogImportance::Essential,
                 LogTone::Negative,
@@ -4335,6 +4341,7 @@ mod counter_count_log_tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let prevented = |amount: u32| GameEvent::DamagePrevented {
             source_id: source,
@@ -4454,6 +4461,7 @@ mod counter_count_log_tests {
                     is_combat: false,
                     excess: 0,
                     source_incarnation: None,
+                    target_incarnation: None,
                 },
             ]
         };

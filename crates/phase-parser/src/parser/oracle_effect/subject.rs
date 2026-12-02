@@ -2714,6 +2714,20 @@ fn try_parse_subject_restriction_clause(
         let (before, after) = tp.split_at(pos);
         (before.original.trim(), after.original[1..].trim())
     };
+    // A conditional combat clause must retain its leading condition instead of
+    // allowing this subject-effect path to parse only the terminal
+    // "can't attack or block" predicate. The static-line dispatcher owns the
+    // Prahv-shaped controller clauses; other subjects (Unstickerify is the
+    // printed witness) remain an honest unsupported effect rather than an
+    // unconditional SelfRef restriction. The leading "if " parse is a nom
+    // combinator so this guard cannot accept a substring later in the subject.
+    let subject_lower = subject.to_lowercase();
+    if tag::<_, _, OracleError<'_>>("if ")
+        .parse(subject_lower.as_str())
+        .is_ok()
+    {
+        return None;
+    }
     let application = parse_subject_application_for(subject, ctx, AnaphorConsumer::AffectedObject)?;
     let mut clause = build_restriction_clause(application, predicate)?;
     // CR 611.2a: "this turn" on the cast-relative subject also bounds the
@@ -4734,7 +4748,14 @@ fn parse_subject_application_for(
             });
         }
         return Some(SubjectApplication {
-            affected: resolve_it_pronoun(ctx),
+            affected: if consumer == AnaphorConsumer::Other
+                && ctx.object_pronoun_role
+                    == crate::parser::oracle_ir::context::ObjectPronounRole::ObjectOnly
+            {
+                super::resolve_subject_only_it_pronoun(ctx)
+            } else {
+                resolve_it_pronoun(ctx)
+            },
             target: None,
             multi_target: None,
             inherits_parent: false,
@@ -5891,6 +5912,8 @@ fn try_split_pump_compound(
     {
         duration = duration.or(choice_duration);
         Some(Box::new(choice))
+    } else if let Some(sub) = build_restriction_remainder_sub_ability(application, remainder, ctx) {
+        Some(Box::new(sub))
     } else {
         let lowered = super::parse_effect_chain_with_provenance(remainder, AbilityKind::Spell);
         history.extend(lowered.history.into_iter().map(|record| {
@@ -5958,6 +5981,49 @@ fn build_keyword_choice_sub_ability(
         ),
         choice_duration,
     ))
+}
+
+/// CR 608.2c + CR 611.2c: build the restriction-predicate half of a pump
+/// compound ("gets +1/+0 until end of turn AND can't be blocked this turn")
+/// as a sub-ability bound to the pumped subject. Routes through the shared
+/// `build_restriction_clause` authority (which fails closed with `None` on a
+/// non-restriction remainder, sending the caller to the general chain parse)
+/// instead of parsing the remainder subject-less — a subject-less
+/// `GenericEffect` carries target None + affected None and installs nothing
+/// at runtime (Distortion Strike, Invisible Woman).
+///
+/// The sub inherits the head's declared target (the Emergent Growth
+/// `target: ParentTarget` precedent): a declared slot becomes the
+/// inherited-target anaphor so no second slot is announced, while an
+/// untargeted subject keeps its own binding (broadcast population, SelfRef).
+/// Context-ref targets (TriggeringSource, …) decline — their chain bindings
+/// are not settled here — and fall back to the general chain parse.
+///
+/// CR 611.2a duration recovery: the shell peels the sentence-final duration
+/// before this split runs, so the remainder arrives window-less; the stated
+/// duration is reapplied through the single chain-distribution authority
+/// (`stamp_governed_chain_duration`), which yields to a window the remainder
+/// stated itself.
+fn build_restriction_remainder_sub_ability(
+    application: &SubjectApplication,
+    remainder: &str,
+    ctx: &ParseContext,
+) -> Option<AbilityDefinition> {
+    if !matches!(application.target, None | Some(TargetFilter::Typed(_))) {
+        return None;
+    }
+    let clause = build_restriction_clause(application.clone(), remainder)?;
+    let (mut def, _) =
+        super::ability_definition_from_clause(crate::types::ability::AbilityKind::Spell, clause);
+    if let Effect::GenericEffect { target, .. } = def.effect.as_mut() {
+        if target.is_some() {
+            *target = Some(TargetFilter::ParentTarget);
+        }
+    }
+    if let Some(stated) = ctx.stated_clause_duration.as_ref() {
+        crate::parser::oracle_ir::ast::stamp_governed_chain_duration(&mut def, stated);
+    }
+    Some(def)
 }
 
 /// True when the full clause text names a parser that declines the grant and
@@ -8936,6 +9002,27 @@ pub(super) fn parse_cant_be_regenerated_predicate(input: &str) -> OracleResult<'
         ),
     ))
     .parse(input)
+}
+
+/// CR 608.2c + CR 509.1b: recognize a conditional combat restriction whose
+/// subject is the bare anaphor `it`. The effect parser may already have peeled
+/// the leading condition by the time the subject parser sees the body, so this
+/// helper is used at the condition/guard seam to reject an unbound anaphor
+/// instead of lowering only its terminal predicate as an unconditional
+/// SelfRef restriction. A proven parent target is the authority that makes the
+/// same body meaningful, so callers supply that fact rather than guessing from
+/// the text.
+pub(crate) fn is_unbound_conditional_combat_restriction(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let Ok((predicate, _)) = tag::<_, _, OracleError<'_>>("it ").parse(lower.as_str()) else {
+        return false;
+    };
+    let Some(modes) = parse_restriction_modes(predicate.trim()) else {
+        return false;
+    };
+    modes
+        .iter()
+        .any(|mode| matches!(mode, StaticMode::CantAttack | StaticMode::CantBlock))
 }
 
 /// CR 608.2c + CR 119.7: Recognize the anaphoric head of Screaming Nemesis's
@@ -15691,6 +15778,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             },
             "(d) \"It deals 1 damage to each opponent\" parses as the spell's own damage"
         );
