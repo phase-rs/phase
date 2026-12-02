@@ -61,10 +61,11 @@ pub fn resolve(
             ),
         };
 
-    // Find the target player from resolved targets. Targeted RevealHand
-    // (Thoughtseize, Duress) builds a real `TargetRef::Player` slot — keep that
-    // fast path unchanged (zero regression).
-    let declared_player = if target.names_one_player()
+    // CR 707.10c + CR 608.2b: a numbered reference reads the copy's decided
+    // target before any inherited companion player. An unavailable or object-
+    // valued slot supplies no player information; it must not fall back.
+    let declared_player = if matches!(target, TargetFilter::ParentTargetSlot { .. })
+        || target.names_one_player()
         || super::declared_player_slot_is_empty(state, ability, &target)
     {
         match super::resolve_player_for_context_ref(state, ability, &target) {
@@ -493,6 +494,154 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
 
+    #[test]
+    fn numbered_reveal_hand_uses_its_slot_before_local_player() {
+        use crate::game::ability_utils::build_resolved_from_def;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::ChosenTargetSlots;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{StackEntry, StackEntryKind};
+
+        const CLOAK: &str = "Deathtouch, lifelink\nWhen Cloak and Dagger enter, choose target opponent and up to one target creature they control. They reveal their hand. You may exile a nonland card from their hand or the chosen creature until Cloak and Dagger leave the battlefield.";
+        let parsed = parse_oracle_text(
+            CLOAK,
+            "Cloak and Dagger, Entwined",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Hero".to_string()],
+        );
+        let definition = parsed.triggers[0].execute.as_deref().expect("Cloak ETB");
+        let dana = PlayerId(2);
+        for public in [true, false] {
+            for slot_case in 0..4 {
+                let mut scenario =
+                    GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 11479);
+                let source = scenario
+                    .add_creature(P0, "Cloak and Dagger, Entwined", 2, 2)
+                    .from_oracle_text(CLOAK)
+                    .id();
+                let creature = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+                let correct = scenario
+                    .add_spell_to_hand_from_oracle(
+                        P1,
+                        "Lightning Bolt",
+                        true,
+                        "Lightning Bolt deals 3 damage to any target.",
+                    )
+                    .id();
+                let stale = scenario
+                    .add_spell_to_hand_from_oracle(
+                        dana,
+                        "Lightning Bolt",
+                        true,
+                        "Lightning Bolt deals 3 damage to any target.",
+                    )
+                    .id();
+                let mut runner = scenario.build();
+                let state = runner.state_mut();
+                let mut root = build_resolved_from_def(definition, source, P0);
+                root.targets = vec![TargetRef::Player(P1)];
+                root.chosen_target_slots = ChosenTargetSlots::Recorded(vec![0]);
+                let object_slot = root
+                    .sub_ability
+                    .as_deref_mut()
+                    .expect("creature declaration");
+                object_slot.targets = vec![TargetRef::Object(creature)];
+                object_slot.chosen_target_slots = ChosenTargetSlots::Recorded(vec![0]);
+                let mut reveal = object_slot.sub_ability.as_deref().expect("reveal").clone();
+                reveal.targets = vec![TargetRef::Player(dana)];
+                let Effect::RevealHand {
+                    target,
+                    reveal: is_public,
+                    ..
+                } = &mut reveal.effect
+                else {
+                    panic!("expected numbered hand reveal");
+                };
+                *is_public = public;
+                // Structural perturbations, not additional printed-card claims.
+                // Peek's "Look at target player's hand.\nDraw a card." anchors
+                // the private audience; no printed numbered-private member is asserted.
+                *target = TargetFilter::ParentTargetSlot {
+                    index: match slot_case {
+                        0 | 2 => 0,
+                        1 => 2,
+                        3 => 1,
+                        _ => unreachable!(),
+                    },
+                };
+                if slot_case == 2 {
+                    root.illegal_target_slots = vec![0];
+                }
+                state.resolving_stack_entry = Some(StackEntry {
+                    id: ObjectId(500),
+                    source_id: source,
+                    controller: P0,
+                    kind: StackEntryKind::ActivatedAbility {
+                        source_id: source,
+                        ability: Box::new(root),
+                    },
+                });
+                // Keep an independent live object declaration even for invalid player cases.
+                assert_eq!(
+                    crate::game::targeting::resolve_live_parent_slot_from_root(state, &reveal, 1),
+                    Some(TargetRef::Object(creature)),
+                );
+                let mut events = Vec::new();
+                resolve(state, &reveal, &mut events).expect("numbered reveal resolves");
+                if slot_case == 0 && public {
+                    // CR 608.2c + CR 701.20a: reveal the numbered player's full hand.
+                    assert!(matches!(
+                        events.as_slice(),
+                        [GameEvent::CardsRevealed { player, card_ids, .. }, GameEvent::EffectResolved { .. }]
+                            if *player == P1 && card_ids == &vec![correct]
+                    ));
+                    assert!(state.public_revealed_cards.contains(&correct));
+                    for viewer in [P0, P1, dana] {
+                        let view = filter_state_for_viewer(state, viewer);
+                        assert_eq!(view.objects[&correct].name, "Lightning Bolt");
+                    }
+                } else if slot_case == 0 {
+                    // CR 701.20e: only the chooser and owner see a private look.
+                    assert_eq!(state.private_look_ids, vec![correct]);
+                    assert_eq!(state.private_look_player, Some(P0));
+                    let chooser = filter_state_for_viewer(state, P0);
+                    let outsider = filter_state_for_viewer(state, dana);
+                    assert_eq!(chooser.objects[&correct].name, "Lightning Bolt");
+                    assert_eq!(
+                        outsider.objects[&correct].name,
+                        crate::game::visibility::HIDDEN_CARD_NAME,
+                    );
+                } else {
+                    // CR 608.2b: missing/illegal/object slots never reveal a fallback hand.
+                    assert!(events.is_empty());
+                    assert!(state.private_look_ids.is_empty());
+                    assert!(!state.public_revealed_cards.contains(&correct));
+                    // The existing missing-choice signal is preserved as well.
+                    let Effect::RevealHand {
+                        choice_optional, ..
+                    } = &mut reveal.effect
+                    else {
+                        unreachable!()
+                    };
+                    *choice_optional = true;
+                    resolve(state, &reveal, &mut events).unwrap();
+                    assert_eq!(
+                        state.last_parent_target_missing_reason,
+                        Some(ParentTargetMissingReason::RevealHandChoice),
+                    );
+                }
+                if !public || slot_case != 0 {
+                    assert!(!events
+                        .iter()
+                        .any(|event| matches!(event, GameEvent::CardsRevealed { .. })));
+                }
+                assert!(!state.public_revealed_cards.contains(&stale));
+                assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            }
+        }
+    }
     /// CR 109.5 + CR 608.2c + CR 608.2d: inside a player-scope fan-out the
     /// iterating player is `controller` and the printed controller survives in
     /// `original_controller`; the post-reveal choice (which the parser only

@@ -16381,6 +16381,110 @@ fn effect_krark_win_flip_chunk_includes_retarget_clause() {
     );
 }
 
+/// CR 705.2 + CR 608.2c: Negative Zone Portal's verbatim flip body through
+/// the effect-chain entry, omitting the printed upkeep gate: "If you lose
+/// the flip, sacrifice this artifact and return a card exiled with it at
+/// random to its owner's hand" keeps BOTH conjuncts inside the lose branch;
+/// the return must not escape as an unconditional sibling.
+#[test]
+fn effect_chain_portal_verbatim_flip_body_holds_lose_conjuncts() {
+    let head = parse_effect_chain(
+        "Flip a coin. If you lose the flip, sacrifice this artifact and return a card exiled with it at random to its owner's hand.",
+        AbilityKind::Spell,
+    );
+    let Effect::FlipCoins {
+        win_effect,
+        lose_effect,
+        ..
+    } = head.effect.as_ref()
+    else {
+        panic!("body head must be FlipCoins, got {:?}", head.effect);
+    };
+    assert!(
+        win_effect.is_none(),
+        "no win branch in this body, got {win_effect:?}"
+    );
+    assert!(
+        head.sub_ability.is_none(),
+        "no unconditional sibling may escape the branch, got {:?}",
+        head.sub_ability
+    );
+    let lose = lose_effect.as_ref().expect("the lose branch must exist");
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::Sacrifice { .. }),
+        "lose head must be Sacrifice, got {:?}",
+        lose.effect
+    );
+    let ret = lose
+        .sub_ability
+        .as_deref()
+        .expect("the return stays inside the lose branch");
+    assert!(
+        matches!(ret.effect.as_ref(), Effect::ChangeZone { .. }),
+        "lose sub must be the exiled-card return, got {:?}",
+        ret.effect
+    );
+    assert!(
+        !matches!(ret.effect.as_ref(), Effect::Unimplemented { .. }),
+        "reach-guard: the branch must parse cleanly"
+    );
+}
+
+/// CR 705.2 + CR 608.2c: a life clause whose subject span swallows a complete
+/// sibling leg ("you lose 1 life and that opponent gains 1 life") reports
+/// unsupported instead of resolving the survivor against a defaulted subject
+/// while silently dropping the other half. REVERT-FAIL: without the fence
+/// this yields a lone target-less GainLife.
+#[test]
+fn reversed_life_pair_with_swallowed_leg_fences_explicitly() {
+    let def = parse_effect_chain(
+        "you lose 1 life and that opponent gains 1 life",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+        "the swallowed-leg pair must fence, got {:?}",
+        def.effect
+    );
+}
+
+/// CR 705.2 + CR 608.2c: Game of Chaos — verbatim Oracle text. The win branch
+/// keeps its life exchange; the loss branch is explicitly unsupported (its
+/// life pair names a cross-branch opponent no announcement supplies, and the
+/// repeat/stakes machinery is unimplemented), so a lost flip moves no life.
+#[test]
+fn game_of_chaos_loss_outcome_explicitly_unsupported() {
+    let parsed = parse_oracle_text(
+        "Flip a coin. If you win the flip, you gain 1 life and target opponent loses 1 life, and you decide whether to flip again. If you lose the flip, you lose 1 life and that opponent gains 1 life, and that player decides whether to flip again. Double the life stakes with each flip.",
+        "Game of Chaos",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "one spell ability");
+    let head = &parsed.abilities[0];
+    let Effect::FlipCoins {
+        win_effect,
+        lose_effect,
+        ..
+    } = head.effect.as_ref()
+    else {
+        panic!("head must be FlipCoins, got {:?}", head.effect);
+    };
+    let win = win_effect.as_ref().expect("the win branch must exist");
+    assert!(
+        matches!(win.effect.as_ref(), Effect::GainLife { .. }),
+        "win head must be GainLife, got {:?}",
+        win.effect
+    );
+    let lose = lose_effect.as_ref().expect("the lose branch must exist");
+    assert!(
+        matches!(lose.effect.as_ref(), Effect::Unimplemented { .. }),
+        "the loss outcome must report unsupported, got {:?}",
+        lose.effect
+    );
+}
+
 /// CR 705: Prior flip-coin chunks must not poison win-branch retarget absorption.
 #[test]
 fn effect_krark_win_branch_retarget_after_prior_flip_chunks() {
@@ -65781,6 +65885,7 @@ fn attach_just_moved_armored_skyhunter_dig_with_zone_changed_this_way() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: Some(Zone::Battlefield),
+            arrival_controller: None,
         }) => match filter {
             TargetFilter::Typed(t) => assert!(
                 t.type_filters.iter().any(
@@ -65846,6 +65951,7 @@ fn attach_just_moved_iron_man_put_from_hand_attach_equipment_to_source() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: None,
+            arrival_controller: None,
         }) => match filter {
             TargetFilter::Typed(t) => assert!(
                 t.type_filters.iter().any(
@@ -65907,6 +66013,7 @@ fn invincible_iron_man_trigger_parses_equipment_attach_via_parse_oracle_text() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: None,
+            arrival_controller: None,
         }) => match filter {
             TargetFilter::Typed(t) => assert!(t.type_filters.iter().any(
                 |f| matches!(f, TypeFilter::Subtype(s) if s.eq_ignore_ascii_case("Equipment"))
@@ -66006,6 +66113,7 @@ fn attach_just_moved_gilgamesh_any_number_equipment_reflexive_attach() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: Some(Zone::Battlefield),
+            arrival_controller: None,
         }) => match filter {
             TargetFilter::Typed(t) => assert!(
                 t.type_filters.iter().any(
@@ -67680,6 +67788,7 @@ fn reflexive_sacrifice_this_way_taps_and_draws_that_many() {
         Some(AbilityCondition::ZoneChangedThisWay {
             filter: TargetFilter::Typed(TypedFilter { ref type_filters, .. }),
             destination: None,
+            arrival_controller: None,
         }) if type_filters.iter().any(|f| matches!(f, TypeFilter::Artifact))
     ));
 
@@ -114086,6 +114195,38 @@ fn a_choice_partition_rest_enters_the_battlefield_tapped() {
         ),
         "{realms:?}"
     );
+}
+
+#[test]
+fn promoted_non_return_clears_delayed_entry_antecedent() {
+    // Synthetic fixture: no printed card inserts a draw between this return and its
+    // entry-controller guard. Phelia, Exuberant Shepherd is the closest printed example.
+    let text = "Exile target creature. At the beginning of the next end step, return that card to the battlefield under its owner's control, then draw a card. If it entered under your control, put a +1/+1 counter on it.";
+    let ir = parse_effect_chain_ir(text, AbilityKind::Spell, &mut ParseContext::default());
+    let arrival_rider = ir
+        .clauses
+        .iter()
+        .find(|clause| is_arrival_controller_guard(clause.condition.as_ref()))
+        .expect("the final clause must parse as the entry controller guard");
+    assert!(
+        ir.clauses.iter().any(|clause| {
+            clause.placement == ClausePlacement::NestedInDelayedPayload
+                || clause_delayed_payload(clause, AbilityKind::Spell).is_some_and(|payload| {
+                    payload
+                        .sub_ability
+                        .as_deref()
+                        .is_some_and(|tail| matches!(tail.effect.as_ref(), Effect::Draw { .. }))
+                })
+        }),
+        "the non-return must be part of the delayed payload: {ir:#?}"
+    );
+    assert_eq!(arrival_rider.placement, ClausePlacement::Sibling);
+    let def = lower_effect_chain_ir(&ir);
+    let mut node = &def;
+    while let Some(sub) = node.sub_ability.as_deref() {
+        node = sub;
+    }
+    assert!(matches!(node.effect.as_ref(), Effect::Unimplemented { .. }));
 }
 
 #[test]

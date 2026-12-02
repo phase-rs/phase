@@ -678,6 +678,7 @@ pub(crate) fn attach_result_from_events(
             .map(|pin| TargetRef::Object(pin.object_id))
             .collect(),
         object_incarnations: attached,
+        battlefield_arrivals: None,
         phase_population: false,
     }
 }
@@ -1054,6 +1055,7 @@ pub(crate) fn attachment_candidates_from_zone_change(
     let Some(AbilityCondition::ZoneChangedThisWay {
         filter,
         destination: Some(Zone::Battlefield),
+        arrival_controller: None,
     }) = ability
         .condition
         .as_ref()

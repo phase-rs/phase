@@ -185,6 +185,42 @@ describe("StackDisplay real grouped surfaces", () => {
     vi.restoreAllMocks();
   });
 
+  it("grows the real stack face with viewport and widget scale, including visible resume", () => {
+    const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const size = (w: number, h: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: h });
+    };
+    try {
+      size(1920, 1080);
+      seed({ printings: [printingA] });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      const face = row(10).querySelector<HTMLElement>('div[style*="width:"]')!;
+      expect(face.style.width).toBe("240px");
+      expect(face.style.height).toBe("335px");
+      act(() => { size(2560, 1440); window.dispatchEvent(new Event("resize")); });
+      expect(face.style.width).toBe("320px");
+      expect(face.style.height).toBe("447px");
+      hidden.mockReturnValue(true);
+      act(() => { size(3840, 2160); document.dispatchEvent(new Event("visibilitychange")); });
+      expect(face.style.width).toBe("320px");
+      hidden.mockReturnValue(false);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      expect(face.style.width).toBe("480px");
+      expect(face.style.height).toBe("670px");
+      act(() => usePreferencesStore.getState().setFlexScale("stack", 1.25));
+      expect(face.style.width).toBe("600px");
+      expect(face.style.height).toBe("838px");
+    } finally {
+      if (width) Object.defineProperty(window, "innerWidth", width);
+      else Reflect.deleteProperty(window, "innerWidth");
+      if (height) Object.defineProperty(window, "innerHeight", height);
+      else Reflect.deleteProperty(window, "innerHeight");
+    }
+  });
+
   it("splits one Forest printing by delivered provenance", () => {
     const owner = { set_code: "m21", collector_number: "272" };
     const automatic = { ...owner, automatic_art_catalog_version: 1 };

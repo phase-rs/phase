@@ -7992,6 +7992,7 @@ fn normalize_legacy_completed_resolution_carrier(state: &mut GameState) {
         state.resolving_trigger_firing = None;
         state.resolving_spell_final_part = None;
         state.resolving_stack_object = None;
+        state.resolving_stack_metadata = None;
         state.resolution_source_relatch = None;
     }
 }

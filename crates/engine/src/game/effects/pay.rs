@@ -5277,6 +5277,7 @@ mod tests {
             root.context.forwarded_result_context = Some(Box::new(ForwardedResultContext {
                 targets: vec![],
                 object_incarnations: vec![],
+                battlefield_arrivals: None,
                 phase_population: false,
             }));
             root.sub_ability = Some(Box::new(ResolvedAbility::new(

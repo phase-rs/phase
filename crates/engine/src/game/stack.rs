@@ -98,6 +98,8 @@ pub(super) fn finish_resolving_stack_entry(
     state.resolving_spell_final_part = None;
     // CR 608.2n: the resolution's object pin ends with its carrier.
     state.resolving_stack_object = None;
+    // CR 405.2 + CR 107.3a: the pop position and paid snapshot end with the carrier.
+    state.resolving_stack_metadata = None;
     // CR 608.2c: the resolving stack entry owns every nested instruction-result
     // occurrence, including ones parked across replacement choices.
     state.return_result_frames.clear();
@@ -210,13 +212,15 @@ pub(super) fn abandon_active_resolution_carrier(
             state.resolving_stack_entry.take(),
             state.resolving_spell_final_part.take(),
             state.resolving_stack_object.take(),
+            state.resolving_stack_metadata.take(),
         )
     });
     finish_resolving_stack_entry(state, disposition);
-    if let Some((entry, owed, object)) = owed_spell {
+    if let Some((entry, owed, object, metadata)) = owed_spell {
         state.resolving_stack_entry = entry;
         state.resolving_spell_final_part = owed;
         state.resolving_stack_object = object;
+        state.resolving_stack_metadata = metadata;
     }
     state.resolution_source_relatch = None;
     // CR 603.2 + CR 800.4a: completed entries already happened and survive,
@@ -764,6 +768,7 @@ pub fn apply_resolved_stack_entry_finalize(
 /// the rest.
 pub(crate) struct PoppedStackEntry {
     pub entry: StackEntry,
+    pub stack_index: usize,
     pub paid_facts: Option<StackPaidSnapshot>,
     pub trigger_event_batch: Option<Vec<GameEvent>>,
     pub trigger_firing: Option<TriggerFiring>,
@@ -827,6 +832,11 @@ fn remove_stack_entry_at_unobserved(
         return None;
     }
     let entry = state.stack.remove(index);
+    if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+        if index < meta.stack_index {
+            meta.stack_index -= 1;
+        }
+    }
     let paid_facts = state.stack_paid_facts.remove(&entry.id);
     let trigger_event_batch = state.stack_trigger_event_batches.remove(&entry.id);
     let trigger_firing = take_stack_trigger_firing(state, &entry);
@@ -854,6 +864,7 @@ fn remove_stack_entry_at_unobserved(
 
     Some(PoppedStackEntry {
         entry,
+        stack_index: index,
         paid_facts,
         trigger_event_batch,
         trigger_firing,
@@ -1017,6 +1028,11 @@ pub fn apply_resolved_stack_removal(
 
     // In range: the `get` above returned `Some`, so this cannot panic.
     let entry = state.stack.remove(command.index);
+    if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+        if command.index < meta.stack_index {
+            meta.stack_index -= 1;
+        }
+    }
     state.stack_paid_facts.remove(&entry.id);
     state.stack_trigger_event_batches.remove(&entry.id);
     state.stack_trigger_firings.remove(&entry.id);
@@ -1059,11 +1075,18 @@ pub(super) fn pop_uncommitted_pending_trigger_entry(
     let removed = (state.stack.back().map(|e| e.id) == Some(entry_id))
         .then(|| {
             let entry = state.stack.pop_back().expect("the entry was just observed");
+            let stack_index = state.stack.len();
+            if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+                if stack_index < meta.stack_index {
+                    meta.stack_index -= 1;
+                }
+            }
             state.stack_paid_facts.remove(&entry_id);
             state.stack_trigger_event_batches.remove(&entry_id);
             let firing = take_stack_trigger_firing(state, &entry);
             PoppedStackEntry {
                 entry,
+                stack_index,
                 paid_facts: None,
                 trigger_event_batch: None,
                 trigger_firing: firing,
@@ -1171,6 +1194,12 @@ pub fn apply_resolved_uncommitted_trigger_removal(
     state.pending_trigger_entry = None;
     if command.removed.is_some() {
         state.stack.pop_back();
+        let removed_index = state.stack.len();
+        if let Some(meta) = state.resolving_stack_metadata.as_mut() {
+            if removed_index < meta.stack_index {
+                meta.stack_index -= 1;
+            }
+        }
         state.stack_paid_facts.remove(&command.consumed_entry_id);
         state
             .stack_trigger_event_batches
@@ -2656,6 +2685,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // CR 405.5: When all players pass in succession, the top object on the stack resolves.
     let Some(PoppedStackEntry {
         entry,
+        stack_index,
         paid_facts: paid_snapshot,
         trigger_event_batch,
         trigger_firing,
@@ -2667,6 +2697,15 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // abort, resolve, or park this popped triggered ability.
     begin_resolving_stack_entry(state, entry.clone(), trigger_firing)
         .expect("the carrier slot was checked empty before popping");
+    // CR 405.2 + CR 107.3a: preserve the popped entry's stack position, paid
+    // facts, and trigger event batch on the resolution carrier so a duel-ending
+    // interruption can restore it below any CR 608.2g spells cast during its
+    // resolution.
+    state.resolving_stack_metadata = Some(crate::types::game_state::ResolvingStackMetadata {
+        stack_index,
+        paid_facts: paid_snapshot.clone(),
+        trigger_event_batch: trigger_event_batch.clone(),
+    });
 
     // CR 113.3b: Activated keyword abilities (Equip / Crew / Saddle / Station)
     // resolve via their typed payload — they have no ResolvedAbility and no
@@ -2676,6 +2715,12 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // fizzle / permanent-spell pipeline below.
     if let StackEntryKind::KeywordAction { action } = entry.kind {
         resolve_keyword_action(state, entry.controller, action, events);
+        // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: if the keyword action
+        // ended a duel via elimination, keep its carrier installed so
+        // `retire_finished_game_resolution` restores it onto the terminal stack.
+        if super::elimination::preserves_terminal_duel_board(state) {
+            return 1;
+        }
         events.push(GameEvent::StackResolved {
             object_id: entry.id,
         });
@@ -3100,6 +3145,24 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             clear_illegal_local_target_slots(ability);
             execute_effect(state, ability, events);
         }
+    }
+
+    // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: "A game ends immediately when
+    // a player wins, when the game is a draw, or when the game is restarted." In
+    // a two-player game, when a player's loss or win ends the duel, every object
+    // (including spells and abilities on the stack, CR 109.1) stays where it was
+    // when the game ended (CR 800.1 + CR 104.2a / CR 104.3a / CR 104.4a). The
+    // rest of the resolution never runs: a spell is not put into a graveyard and
+    // an ability is not removed from the stack (CR 608.2n), no permanent enters
+    // (CR 608.3), and no on-resolution hook arms. Both spells and abilities keep
+    // their carrier installed so `retire_finished_game_resolution` retires their
+    // execution state and restores their display row to the terminal stack view.
+    if super::elimination::preserves_terminal_duel_board(state) {
+        state.current_trigger_event = None;
+        state.current_trigger_events.clear();
+        state.current_trigger_match_count = None;
+        state.die_result_this_resolution = None;
+        return 1;
     }
 
     // CR 608.2c + CR 608.2n: the controller follows the spell's instructions in
@@ -11634,7 +11697,9 @@ mod tests {
             let mut steps = Vec::new();
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 let consumed = resolve_next_committed(state, &mut events);
                 steps.push(consumed);
@@ -11656,7 +11721,9 @@ mod tests {
         fn resolve_to_empty_sequential_with_events(state: &mut GameState) -> Vec<GameEvent> {
             let mut all_events = Vec::new();
             let mut guard = 0;
-            while !state.stack.is_empty() {
+            // CR 104.1: stop once the game ends; a duel preserves its terminal
+            // stack rather than sweeping it under CR 800.4a.
+            while !state.stack.is_empty() && state.game_end.is_none() {
                 let mut events = Vec::new();
                 resolve_top(state, &mut events);
                 triggers::process_triggers(state, &events);

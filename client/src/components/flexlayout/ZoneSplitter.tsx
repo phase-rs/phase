@@ -1,6 +1,7 @@
 import { useRef } from "react";
 
 import { defaultFlexLayout, usePreferencesStore, type CappedTrack } from "../../stores/preferencesStore.ts";
+import { screenScale } from "../../utils/screenScale.ts";
 import { resizeBand } from "./gridBandMath.ts";
 import { SplitterHandle } from "./SplitterHandle.tsx";
 
@@ -40,7 +41,7 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
     const dragY = e.clientY - start.y;
     // Top boundary grows downward; bottom boundary grows upward.
     const deltaPx = side === "top" ? dragY : -dragY;
-    setFlexBand(side, resizeBand(start.track, deltaPx, window.innerHeight, DEFAULT_BANDS[side]));
+    setFlexBand(side, resizeBand(start.track, deltaPx, window.innerHeight, DEFAULT_BANDS[side], screenScale()));
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {

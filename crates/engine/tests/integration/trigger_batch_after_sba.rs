@@ -1377,6 +1377,154 @@ fn retained_delayed_trigger_joins_the_legend_answer_batch() {
     }
 }
 
+/// CR 603.2c + CR 603.7 + CR 610.3 + CR 704.5f + CR 704.5j:
+/// Glorious Anthem keeps Banisher Priest (2/2) alive through Death Frenzy
+/// (-2/-2 until end of turn; "Whenever a creature dies this turn, you gain 1
+/// life") while Mirror Gallery lets two Yargle, Glutton of Urborg coexist.
+/// Destroying both artifacts and enchantments with Austere Command causes
+/// Banisher Priest to die to 0 toughness (CR 704.5f) in the same SBA check
+/// that opens the legend choice for Yargle (CR 704.5j); Banisher Priest's
+/// departure immediately returns its exiled creature before the choice is
+/// surfaced (CR 610.3). Death Frenzy must fire exactly once for Banisher
+/// Priest behind the legend choice — neither lost across the pause nor
+/// replayed after the exile return drains `consumed_before_priority_trigger_events`
+/// — and once more for the legend-rule Yargle when the choice is answered.
+#[test]
+fn sba_death_with_exile_return_fires_death_frenzy_once_behind_legend_choice() {
+    for mode in MODES {
+        let db = shared_card_db().expect("card db");
+        let mut sc = scenario();
+        sc.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db);
+        sc.add_real_card(P0, "Mirror Gallery", Zone::Battlefield, db);
+        let yargle_a = sc.add_real_card(P0, "Yargle, Glutton of Urborg", Zone::Battlefield, db);
+        let yargle_b = sc.add_real_card(P0, "Yargle, Glutton of Urborg", Zone::Battlefield, db);
+        let bears = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let priest = sc.add_real_card(P0, "Banisher Priest", Zone::Hand, db);
+        let frenzy = sc.add_real_card(P0, "Death Frenzy", Zone::Hand, db);
+        let command = sc.add_real_card(P0, "Austere Command", Zone::Hand, db);
+        for _ in 0..4 {
+            sc.add_real_card(P0, "Island", Zone::Library, db);
+            sc.add_real_card(P1, "Island", Zone::Library, db);
+        }
+        let mut mana = pool(4, ManaType::White);
+        mana.extend(pool(1, ManaType::Black));
+        mana.extend(pool(1, ManaType::Green));
+        mana.extend(pool(8, ManaType::Colorless));
+        sc.with_mana_pool(P0, mana);
+
+        let mut r = start(sc, mode);
+
+        // Cast Banisher Priest and exile P1's Grizzly Bears until it leaves.
+        drop(r.cast(priest).commit());
+        drive(
+            &mut r,
+            &Answers {
+                target: Some(TargetRef::Object(bears)),
+                ..Answers::default()
+            },
+        );
+        assert_eq!(
+            r.state().objects[&priest].zone,
+            Zone::Battlefield,
+            "{mode:?}: reach-guard: Banisher Priest must be on the battlefield"
+        );
+        assert_eq!(
+            r.state().objects[&bears].zone,
+            Zone::Exile,
+            "{mode:?}: reach-guard: Banisher Priest must exile Grizzly Bears"
+        );
+
+        // Cast Death Frenzy. Glorious Anthem (+1/+1) keeps Banisher Priest at 1/1
+        // and both Yargles at 8/2; no creature dies yet.
+        drop(r.cast(frenzy).commit());
+        drive(&mut r, &Answers::default());
+        assert_eq!(
+            r.state().objects[&priest].zone,
+            Zone::Battlefield,
+            "{mode:?}: reach-guard: Glorious Anthem must keep Banisher Priest alive through Death Frenzy"
+        );
+        assert_eq!(
+            r.state().objects[&bears].zone,
+            Zone::Exile,
+            "{mode:?}: reach-guard: Grizzly Bears must remain exiled while Banisher Priest lives"
+        );
+        let life_before = r.state().players[0].life;
+
+        // Destroy all artifacts (Mirror Gallery) and enchantments (Glorious Anthem).
+        drop(r.cast(command).modes(&[0, 1]).commit());
+        let trace = drive(
+            &mut r,
+            &Answers {
+                pick: vec![yargle_a],
+                watch: Some(bears),
+                ..Answers::default()
+            },
+        );
+
+        // Reach-guard: check_exile_returns must have returned Grizzly Bears before
+        // ChooseLegend was surfaced, proving the exile-return pass ran between SBA
+        // delayed collection and the paused-exit scan.
+        let legend_step = trace
+            .queue_steps
+            .iter()
+            .position(|step| step.kind == "ChooseLegend")
+            .unwrap_or_else(|| panic!("{mode:?}: ChooseLegend must open for the two Yargles"));
+        assert_eq!(
+            trace.watched_zones[legend_step],
+            Zone::Battlefield,
+            "{mode:?}: Banisher Priest's exiled Grizzly Bears must already have returned when ChooseLegend opens"
+        );
+
+        // CR 603.2c + CR 603.7: Banisher Priest's SBA death contributes exactly one
+        // Death Frenzy delayed trigger behind ChooseLegend (neither lost nor replayed).
+        assert_eq!(
+            trace.choice("ChooseLegend").deferred_sources,
+            names(&["Death Frenzy"]),
+            "{mode:?}: SBA death must queue Death Frenzy exactly once behind ChooseLegend"
+        );
+
+        // Answering ChooseLegend kills the second Yargle, adding one more Death Frenzy
+        // trigger to the combined batch (total 2: Banisher Priest + Yargle). Both
+        // triggers are identical Death Frenzy triggers, so they stack directly without
+        // an ordering prompt and drain the deferred queue.
+        let after = trace.after("ChooseLegend");
+        assert_eq!(
+            after.stack,
+            names(&["Death Frenzy", "Death Frenzy"]),
+            "{mode:?}: combined batch after ChooseLegend must place exactly two Death Frenzy triggers"
+        );
+        assert_eq!(
+            after.deferred, 0,
+            "{mode:?}: deferred queue must be drained once the combined batch is placed"
+        );
+        assert_eq!(
+            r.state().objects[&priest].zone,
+            Zone::Graveyard,
+            "{mode:?}: Banisher Priest must have died to 0 toughness"
+        );
+        assert_eq!(
+            r.state().objects[&yargle_a].zone,
+            Zone::Battlefield,
+            "{mode:?}: kept Yargle must remain on the battlefield"
+        );
+        assert_eq!(
+            r.state().objects[&yargle_b].zone,
+            Zone::Graveyard,
+            "{mode:?}: unkept Yargle must be put into the graveyard"
+        );
+        assert_eq!(
+            r.state().objects[&bears].zone,
+            Zone::Battlefield,
+            "{mode:?}: exiled Grizzly Bears must remain on the battlefield"
+        );
+        assert_eq!(
+            r.state().players[0].life,
+            life_before + 2,
+            "{mode:?}: Death Frenzy must resolve once for Banisher Priest and once for Yargle"
+        );
+    }
+}
+
 /// Sheoldred, Rest in Peace and Leyline of the Void (P0); P1's Elvish
 /// Visionary. Electrolyze kills the Visionary and draws, with Shock below when
 /// `spell_below`; P1 answers the CR 616.1 choice.
