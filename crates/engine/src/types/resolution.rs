@@ -8024,7 +8024,7 @@ impl ResolutionStateWire {
                             .to_string(),
                     );
                 }
-                let mut state = GameStateDecode::materialize_prepared(state_value)?;
+                let state = GameStateDecode::materialize_prepared(state_value)?;
                 frames.upgrade_pre_scheduler_staged_owners(
                     state.pending_replacement.is_some()
                         || !matches!(state.waiting_for, WaitingFor::Priority { .. }),
