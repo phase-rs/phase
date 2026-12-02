@@ -16316,6 +16316,15 @@ pub struct PlayerDeckPool {
     pub registered_scheme_deck: std::sync::Arc<Vec<DeckEntry>>,
     #[serde(default)]
     pub current_scheme_deck: std::sync::Arc<Vec<DeckEntry>>,
+    /// CR 103.3a: each new game shuffles fresh copies of these registered supplementary decks.
+    #[serde(default)]
+    pub registered_attraction_deck: Arc<Vec<DeckEntry>>,
+    #[serde(default)]
+    pub registered_contraption_deck: Arc<Vec<DeckEntry>>,
+    /// CR 103.2d: the submitted pool before choosing this game's active sheets.
+    /// Older saves retain only their active sheets and have no recorded registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_sticker_sheets: Option<Arc<Vec<String>>>,
     /// The bracket this player's deck owner declared; `None` means undeclared.
     /// The AI reads [`Self::effective_bracket_tier`] instead of this declaration
     /// directly. Saved states and fixtures that omit the field deserialize to `None`.
@@ -16373,6 +16382,9 @@ impl PlayerDeckPool {
             current_commander,
             registered_signature_spell,
             current_signature_spell,
+            registered_attraction_deck,
+            registered_contraption_deck,
+            registered_sticker_sheets,
             registered_planar_deck,
             registered_scheme_deck,
             current_scheme_deck,
@@ -16384,7 +16396,7 @@ impl PlayerDeckPool {
         // Named rather than written inline: `clippy::type_complexity` rejects the
         // inline array-of-pairs type, and the alias is the lint's own suggested remedy.
         type DeckList = Arc<Vec<DeckEntry>>;
-        let lists: [(&DeckList, &DeckList); 13] = [
+        let lists: [(&DeckList, &DeckList); 15] = [
             (registered_main, &other.registered_main),
             (registered_sideboard, &other.registered_sideboard),
             (current_main, &other.current_main),
@@ -16398,21 +16410,31 @@ impl PlayerDeckPool {
                 &other.registered_signature_spell,
             ),
             (current_signature_spell, &other.current_signature_spell),
+            (
+                registered_attraction_deck,
+                &other.registered_attraction_deck,
+            ),
+            (
+                registered_contraption_deck,
+                &other.registered_contraption_deck,
+            ),
             (registered_planar_deck, &other.registered_planar_deck),
             (registered_scheme_deck, &other.registered_scheme_deck),
             (current_scheme_deck, &other.current_scheme_deck),
         ];
-        // Identity of the retained printing record: the same allocation, or none on both sides.
-        let printings_shared = match (printings.get(), other.printings.get()) {
-            (Some(mine), Some(theirs)) => Arc::ptr_eq(mine, theirs),
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
+        fn shares_optional_arc<T>(left: &Option<Arc<T>>, right: &Option<Arc<T>>) -> bool {
+            match (left, right) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+        }
         *player == other.player
             && *bracket_tier == other.bracket_tier
             && *estimated_bracket_tier == other.estimated_bracket_tier
             && *commander_chosen_colors == other.commander_chosen_colors
-            && printings_shared
+            && shares_optional_arc(printings.get(), other.printings.get())
+            && shares_optional_arc(registered_sticker_sheets, &other.registered_sticker_sheets)
             && lists
                 .into_iter()
                 .all(|(mine, theirs)| Arc::ptr_eq(mine, theirs))
@@ -52624,6 +52646,41 @@ mod tests {
             ..pool.clone()
         };
         assert!(!other_choice.shares_storage_with(&pool));
+    }
+
+    #[test]
+    fn deck_pool_storage_identity_covers_supplementary_registration() {
+        let pool = PlayerDeckPool {
+            registered_sticker_sheets: Some(Arc::new(Vec::new())),
+            ..Default::default()
+        };
+        assert!(pool.shares_storage_with(&pool.clone()));
+        for copy in [
+            PlayerDeckPool {
+                registered_attraction_deck: Arc::default(),
+                ..pool.clone()
+            },
+            PlayerDeckPool {
+                registered_contraption_deck: Arc::default(),
+                ..pool.clone()
+            },
+            PlayerDeckPool {
+                registered_sticker_sheets: Some(Arc::default()),
+                ..pool.clone()
+            },
+        ] {
+            assert_eq!(copy, pool);
+            assert!(!pool.shares_storage_with(&copy));
+        }
+        let missing = PlayerDeckPool {
+            registered_sticker_sheets: None,
+            ..pool.clone()
+        };
+        assert!(!pool.shares_storage_with(&missing));
+        let decoded: PlayerDeckPool =
+            serde_json::from_value(serde_json::to_value(&pool).unwrap()).unwrap();
+        assert_eq!(decoded, pool);
+        assert!(!decoded.shares_storage_with(&pool));
     }
 
     /// The retained printing record is part of storage identity: a clone shares it, an
