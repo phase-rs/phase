@@ -1469,6 +1469,15 @@ fn main() {
         i += 1;
     }
 
+    // A filtered export is not a complete catalog, so it cannot carry
+    // provenance: completeness consumers (gen-test-fixture.py
+    // --coverage-only) treat an attested sidecar as certified complete
+    // output, and only unfiltered runs may write one.
+    if !filter_names.is_empty() && provenance_out.is_some() {
+        eprintln!("Error: --filter and --provenance-out are mutually exclusive");
+        process::exit(2);
+    }
+
     let data_dir = data_dir.or_else(|| std::env::var("PHASE_DATA_DIR").ok().map(PathBuf::from));
 
     let mtgjson_path = match mtgjson_override {
@@ -1800,15 +1809,26 @@ fn main() {
 
     let provenance_path = match provenance_out {
         Some(path) => Some(path),
-        None if output.is_none() => data_dir
+        None if output.is_none() && filter_names.is_empty() => data_dir
             .as_ref()
             .map(|dir| dir.join("card-data.provenance.json")),
+        // Filtered runs skip the implicit sidecar instead of certifying (and
+        // clobbering it with) partial bytes. Explicit --provenance-out with
+        // --filter already failed above.
+        None if output.is_none() && data_dir.is_some() => {
+            eprintln!("warning: skipping card-data.provenance.json for filtered export");
+            None
+        }
         None => None,
     };
     if let Some(path) = provenance_path {
+        // Every path that reaches this write is unfiltered: explicit
+        // --provenance-out with --filter failed above, and filtered runs
+        // skip the implicit sidecar. The attestation is therefore literal.
         let provenance = CardDataProvenance {
             source_corpus_sha256,
             card_data_sha256: sha256_bytes(&card_data_bytes),
+            unfiltered: true,
         };
         provenance.write_atomic(&path).unwrap_or_else(|error| {
             eprintln!("Error writing {}: {error}", path.display());

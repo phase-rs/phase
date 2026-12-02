@@ -930,14 +930,46 @@ fn parse_life_verb_remainder<'a>(
 
     let subject_predicate = format!(" {third_person} ");
     nom_on_lower(text, lower, |input| {
-        let (rest, _) = (
+        let (rest, (skipped, _)) = (
             take_until::<_, _, OracleError<'_>>(subject_predicate.as_str()),
             tag(subject_predicate.as_str()),
         )
             .parse(input)?;
+        // CR 608.2c fail-closed: a subject span containing its own complete
+        // life instruction ("you lose 1 life and that opponent gains 1 life" —
+        // Game of Chaos's loss body) is a swallowed sibling leg, not a
+        // subject. Yielding here would resolve the survivor against a
+        // defaulted subject while silently dropping the other half, so
+        // decline and let the clause report unsupported instead.
+        // `skipped` borrows the already-lowercase `nom_on_lower` input.
+        if life_verb_in_subject_span(skipped) {
+            return Err(oracle_err(input));
+        }
         Ok((rest, ()))
     })
     .map(|(_, rest)| rest)
+}
+
+/// True when a would-be life-clause subject span contains a fixed-amount life
+/// instruction of its own. Legitimate
+/// subjects ("you", "each opponent", "that opponent", "target player") never
+/// carry verbs. Composes the shared life-verb grammar
+/// ([`parse_anchored_life_verb`]) with the shared life-amount grammar
+/// ([`parse_fixed_life_amount`]), scanned at word boundaries, so only a
+/// genuine verb-plus-amount instruction fences — never a bare verb word in
+/// another sense ("loses all abilities"). `skipped_lower` is already
+/// lowercase (it borrows the `nom_on_lower` input).
+fn life_verb_in_subject_span(skipped_lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(skipped_lower, |input| {
+        let (rest, _) = alt((
+            |input| parse_anchored_life_verb(input, "lose", "loses"),
+            |input| parse_anchored_life_verb(input, "gain", "gains"),
+        ))
+        .parse(input)?;
+        let (rest, _) = parse_fixed_life_amount(rest)?;
+        Ok((rest, ()))
+    })
+    .is_some()
 }
 
 /// CR 119.3 + CR 102.1: "gain 1 life for each player" (a/an/1) → the count of

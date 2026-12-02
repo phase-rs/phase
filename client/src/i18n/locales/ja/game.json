@@ -2584,6 +2584,10 @@
     "dontAskAgainForSameCard": "このゲームではこのカードのすべてのコピーにこの選択を使用"
   },
   "keywordDetail": {
+    "protectionOr": "または",
+    "protectionYouControl": "あなたがコントロールする{{quality}}",
+    "protectionOpponentsControl": "対戦相手がコントロールする{{quality}}",
+    "protectionFrom": "{{quality}}からの",
     "selfManaCost": "そのマナ・コスト",
     "selfManaValue": "そのマナ総量",
     "manaCostReduced": "そのマナ・コストから{{reduction}}少ないコスト",

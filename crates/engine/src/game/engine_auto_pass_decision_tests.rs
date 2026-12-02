@@ -917,11 +917,11 @@ fn until_end_of_turn_scope_gates_session_owner_auto_pass() {
     // arm of `engine::priority_auto_pass_decision` against the live
     // active_player (CR 102.1).
     let base = |active: PlayerId, scope: PhaseStopScope| {
-        let mut state = GameState {
-            phase: Phase::DeclareBlockers,
-            active_player: active,
-            ..GameState::default()
-        };
+        // Living two-player board: the scope predicates consult liveness, and
+        // a stateless default is not a real board.
+        let mut state = GameState::new_two_player(42);
+        state.phase = Phase::DeclareBlockers;
+        state.active_player = active;
         state.auto_pass.insert(
             PlayerId(0),
             AutoPassMode::UntilTurnBoundary {
@@ -991,11 +991,11 @@ fn phase_stop_hit_scope_resolves_against_active_player() {
     // 3 scopes × 2 turn-directions, resolved against the live active_player
     // (CR 102.1). Owner is PlayerId(0).
     let build = |active: PlayerId, scope: PhaseStopScope| {
-        let mut state = GameState {
-            phase: Phase::DeclareBlockers,
-            active_player: active,
-            ..GameState::default()
-        };
+        // Living two-player board: the scope predicates consult liveness, and
+        // a stateless default is not a real board.
+        let mut state = GameState::new_two_player(42);
+        state.phase = Phase::DeclareBlockers;
+        state.active_player = active;
         state
             .phase_stops
             .insert(PlayerId(0), vec![stop(Phase::DeclareBlockers, scope)]);
@@ -1047,12 +1047,12 @@ fn declare_blockers_opponents_turns_stop_pauses_empty_blocker_submit() {
         must_be_blocked_targets: Default::default(),
         block_capacities: Default::default(),
     };
-    let mut state = GameState {
-        phase: Phase::DeclareBlockers,
-        active_player: PlayerId(1),
-        waiting_for: waiting_for.clone(),
-        ..GameState::default()
-    };
+    // Living two-player board: the scope predicates consult liveness, and a
+    // stateless default is not a real board.
+    let mut state = GameState::new_two_player(42);
+    state.phase = Phase::DeclareBlockers;
+    state.active_player = PlayerId(1);
+    state.waiting_for = waiting_for.clone();
     state.phase_stops.insert(
         PlayerId(0),
         vec![stop(Phase::DeclareBlockers, PhaseStopScope::OpponentsTurns)],
@@ -1095,11 +1095,11 @@ fn declare_blockers_own_turn_stop_does_not_pause_on_opponents_turn() {
     // empty blocker declaration auto-submits and combat advances past the step.
     // Pre-scope code (`stops.contains(&phase)`) would have paused here — this
     // assertion flips if the scope fix is reverted.
-    let mut state = GameState {
-        phase: Phase::DeclareBlockers,
-        active_player: PlayerId(1),
-        ..GameState::default()
-    };
+    // Living two-player board: the scope predicates consult liveness, and a
+    // stateless default is not a real board.
+    let mut state = GameState::new_two_player(42);
+    state.phase = Phase::DeclareBlockers;
+    state.active_player = PlayerId(1);
     // Minimal combat: P1's creature attacks P0, no blockers declared yet.
     let attacker = create_object(
         &mut state,
@@ -1163,12 +1163,12 @@ fn declare_attackers_own_turn_stop_pauses_empty_attacker_submit() {
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
     };
-    let mut state = GameState {
-        phase: Phase::DeclareAttackers,
-        active_player: PlayerId(0),
-        waiting_for: waiting_for.clone(),
-        ..GameState::default()
-    };
+    // Living two-player board: the scope predicates consult liveness, and a
+    // stateless default is not a real board.
+    let mut state = GameState::new_two_player(42);
+    state.phase = Phase::DeclareAttackers;
+    state.active_player = PlayerId(0);
+    state.waiting_for = waiting_for.clone();
     // Reach-guard: with the session armed, the empty-attacker arm would fire
     // (`end_of_turn_active` is true) absent the stop, so the pause is
     // attributable to the phase stop rather than a missing auto-pass session.
@@ -1221,12 +1221,12 @@ fn declare_attackers_opponents_turns_stop_does_not_pause_on_own_turn() {
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
     };
-    let mut state = GameState {
-        phase: Phase::DeclareAttackers,
-        active_player: PlayerId(0),
-        waiting_for: waiting_for.clone(),
-        ..GameState::default()
-    };
+    // Living two-player board: the scope predicates consult liveness, and a
+    // stateless default is not a real board.
+    let mut state = GameState::new_two_player(42);
+    state.phase = Phase::DeclareAttackers;
+    state.active_player = PlayerId(0);
+    state.waiting_for = waiting_for.clone();
     state.auto_pass.insert(
         PlayerId(0),
         AutoPassMode::UntilTurnBoundary {
@@ -2007,75 +2007,291 @@ fn fenced_session_tears_down_when_resolution_ends_the_game() {
     assert!(!state.auto_pass.contains_key(&PlayerId(0)));
 }
 
+/// CR 805 + CR 810 + CR 117.6: on shared team turns the live runner
+/// drives a printed Bolt through the full post-cast pass succession —
+/// P3 from its standing preference, P0 from P2's live session under
+/// {P2} representatives — stopping sessionless at P2 and under the
+/// live session at P1, until P1's pass resolves the Bolt for 3
+/// (CR 120.3a + CR 810.4).
 #[test]
 fn two_hg_session_uses_team_representatives_in_the_live_runner() {
-    let mut state = GameState::new(
-        crate::types::format::FormatConfig::two_headed_giant(),
-        4,
-        42,
-    );
-    state.turn_number = 1;
-    state.phase = Phase::PreCombatMain;
-    state.active_player = PlayerId(0);
-    state.priority_player = PlayerId(0);
-    state.waiting_for = WaitingFor::Priority {
-        player: PlayerId(0),
-    };
-    push_simple_stack_entry(&mut state, 19_917, PlayerId(0));
-    let priority_action = add_non_mana_activated_artifact(&mut state, PlayerId(2));
+    use crate::game::players::team_life_total;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::ability::TargetRef;
+    use crate::types::format::FormatConfig;
+    use crate::types::game_state::StackEntryKind;
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 
+    const P2: PlayerId = PlayerId(2);
+    const P3: PlayerId = PlayerId(3);
+    const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+    // 2HG on P0's team turn: P2 holds a printed Bolt (verbatim Oracle,
+    // printed {R} cost) plus exactly the red to cast it.
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P2, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P2,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+
+    // Reach the cast window through production passes: the active team
+    // passes across the table to the opposing representative. CR 805.5b:
+    // each pass hands the window to the teammate who still owes.
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "CR 805.5b: P0's pass must hand the window to P1, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P2
+        ),
+        "CR 805.5b: the active team complete, priority must reach P2, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P2 casts at P0 through the cast pipeline. The commit leaves the
+    // spell pending on the stack — `.resolve()` would drive every pass
+    // and resolve it, and the pending succession below is the point.
+    let _committed = runner.cast(bolt).target_player(P0).commit();
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    // A cast clears recorded passes, so the pre-cast P0/P1 passes are
+    // gone and the succession below starts clean.
+    assert!(
+        runner.state().priority_passes.is_empty(),
+        "a cast must clear recorded passes"
+    );
+    assert!(
+        runner.state().players[2].mana_pool.is_empty(),
+        "the printed {{R}} cost must spend P2's pool exactly"
+    );
+    // CR 117.3c: the caster receives priority after casting.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P2
+        ),
+        "CR 117.3c: P2 must hold priority after casting, got {:?}",
+        runner.state().waiting_for
+    );
+    // Liveness: the pending entry is P2's Bolt spell aimed at P0.
+    let pending = runner.state().stack.back().expect("the Bolt is pending");
+    assert_eq!(pending.controller, P2);
+    assert_eq!(runner.state().objects[&pending.id].name, "Lightning Bolt");
+    let StackEntryKind::Spell {
+        ability: Some(ability),
+        ..
+    } = &pending.kind
+    else {
+        panic!("the pending Bolt must carry its resolving ability");
+    };
+    assert_eq!(ability.targets, vec![TargetRef::Player(P0)]);
+
+    // P3 installs first: a non-holder member install (owner P3 via
+    // `members.contains`, :12354-12357) stores the legacy preference
+    // without passing — the :11812-11817 early return — and creates no
+    // session. The store lands over the non-empty [Bolt] stack with
+    // `initial_stack_len: 1` (:11866-11868), so the legacy scan reads
+    // Pass, not Finish (:10018). The install's trailing production
+    // loop then drives P3 via the standing scan (O-v1 Stop + session
+    // none + only P3 holding a preference: the scan is the sole
+    // passer) and stops sessionless at P2; the window stays at P2 per
+    // holder-sticky rotation (the unpassed holder keeps the window).
     apply(
-        &mut state,
-        PlayerId(0),
+        runner.state_mut(),
+        P3,
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilStackEmpty,
         },
     )
-    .unwrap();
+    .expect("P3 installs its standing preference");
+    assert!(
+        runner.state().stack_resolution_session.is_none(),
+        "P3's non-holder install stores legacy without a session"
+    );
     assert_eq!(
-        state
+        runner
+            .state()
+            .auto_pass
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([P3]),
+        "only P3 holds a preference after its install"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .priority_passes
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([P3]),
+        "the trailing loop drove P3 via the standing scan and stopped at P2"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P2
+        ),
+        "the loop must stop sessionless at P2 with the window staying, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P2 installs as holder (owner P2 via the submitter==holder early
+    // return, :12351-12352): the session installs with {P2}
+    // representatives — S1(b) leaves no alternative, since a
+    // cross-team install would resolve to the holder — and the install
+    // passes P2 immediately (O-v2 Stop on the pre-install state: P2's
+    // pass is the install's). The trailing production loop drives P0
+    // via the session seam (owner-only recording, :11850-11853, plus
+    // the M-v3 `Drive{P0, Some(1)}` control: P0's pass is the loop's)
+    // and stops at P1. CR 805.5b: the window names the teammate who
+    // still owes.
+    apply(
+        runner.state_mut(),
+        P2,
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilStackEmpty,
+        },
+    )
+    .expect("P2 installs the stack session");
+    assert_eq!(
+        runner
+            .state()
             .stack_resolution_session
             .as_ref()
-            .unwrap()
+            .expect("P2's holder install creates the session")
             .representatives,
-        [PlayerId(0)].into_iter().collect()
+        [P2].into_iter().collect(),
+        "the live session represents the installing team by {{P2}}"
     );
-    // CR 805.5b: P0 passes alone - the active team retains priority until the
-    // teammate passes too.
-    assert!(matches!(
-        state.waiting_for,
-        WaitingFor::Priority {
-            player: PlayerId(0)
-        }
-    ));
-    apply(&mut state, PlayerId(1), GameAction::PassPriority)
-        .expect("active teammate completes the team pass");
-    assert!(matches!(
-        state.waiting_for,
-        WaitingFor::Priority {
-            player: PlayerId(2)
-        }
-    ));
+    assert_eq!(
+        runner
+            .state()
+            .auto_pass
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([P2, P3]),
+        "both installs recorded as preferences"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .priority_passes
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([P0, P2, P3]),
+        "P2 passed by its install, P0 driven by the session seam, P3 by the standing scan"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "CR 805.5b: the loop must stop at P1, the teammate who still owes, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        !runner.state().priority_passes.contains(&P1),
+        "P1 owes: session consent never blankets a non-representative teammate"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(team_life_total(runner.state(), P0), 30);
+    assert_eq!(team_life_total(runner.state(), P2), 30);
 
-    state.objects.remove(&priority_action);
-    let mut result = ActionResult::applied(Vec::new(), state.waiting_for.clone());
-    run_auto_pass_loop(&mut state, &mut result)
-        .expect("the fixture's auto-pass drive is representable");
-    // The loop passes P2 then stops for the unpassed teammate P3 (no progress
-    // loop); P3's manual pass completes the team and resolves the stack.
-    if !state.stack.is_empty() {
-        let tail = apply(&mut state, PlayerId(3), GameAction::PassPriority)
-            .expect("opposing teammate completes the team pass");
-        result.events.extend(tail.events);
-        result.waiting_for = tail.waiting_for;
-    }
+    // Stop stability: the loop run directly from the stopped state
+    // drives nothing (O-v4 Stop) and moves neither the window nor the
+    // pass records.
+    let passes_before = runner.state().priority_passes.clone();
+    let mut stop_probe = ActionResult::applied(Vec::new(), runner.state().waiting_for.clone());
+    assert!(
+        !run_auto_pass_loop(runner.state_mut(), &mut stop_probe).expect("the stop-proof loop runs"),
+        "run_auto_pass_loop must report no drive with P1 owing"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "the stop-proof loop must leave the window at P1, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().priority_passes,
+        passes_before,
+        "the stop-proof loop must leave pass records unchanged"
+    );
 
-    assert!(state.stack.is_empty());
-    assert!(state.stack_resolution_session.is_none());
-    assert!(result
+    // CR 805.5b: P1's pass completes the active team's pass. Both teams
+    // have now passed in succession (CR 117.4), so the top of the stack
+    // resolves and the active team receives priority, surfaced on P0.
+    let tail = apply(runner.state_mut(), P1, GameAction::PassPriority)
+        .expect("P1 completes the succession");
+    assert!(
+        runner.state().stack.is_empty(),
+        "P1's pass must resolve the Bolt"
+    );
+    assert_eq!(
+        team_life_total(runner.state(), P0),
+        27,
+        "Bolt deals 3 to P0's team (CR 120.3a + CR 810.4)"
+    );
+    assert_eq!(
+        team_life_total(runner.state(), P2),
+        30,
+        "the opposing team's shared total is untouched"
+    );
+    let resolved: Vec<_> = tail
         .events
         .iter()
-        .any(|event| matches!(event, GameEvent::StackResolved { .. })));
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resolved,
+        vec![bolt],
+        "exactly one StackResolved for the Bolt, attributed in P1's tail"
+    );
+    // CR 805.5b: the active team receives priority after the resolve.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "CR 805.5b: priority must return to the active player, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(
+        runner.state().priority_passes.is_empty(),
+        "passes reset after the round resolves"
+    );
+    assert!(runner.state().stack_resolution_session.is_none());
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
 }
 
 #[test]
@@ -3523,5 +3739,80 @@ fn teammate_my_next_turn_start_clears_at_team_next_turn() {
     assert!(
         !state.auto_pass.contains_key(&PlayerId(1)),
         "MyNextTurnStart must clear at the owner's team next turn"
+    );
+}
+
+/// CR 805.4a + CR 810.2: on a shared Two-Headed Giant team turn a teammate's
+/// `OwnTurn` phase stop fires (the teammate acts on the active team turn)
+/// while an opponent's does not (the opponent's team is nonactive).
+#[test]
+fn phase_stop_hit_team_turn_membership_in_two_headed_giant() {
+    let mut state = GameState::new(
+        crate::types::format::FormatConfig::two_headed_giant(),
+        4,
+        42,
+    );
+    state.turn_number = 1;
+    state.phase = Phase::Upkeep;
+    state.active_player = PlayerId(0);
+    state.priority_player = PlayerId(0);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(0),
+    };
+    state.phase_stops.insert(
+        PlayerId(1),
+        vec![stop(Phase::Upkeep, PhaseStopScope::OwnTurn)],
+    );
+    state.phase_stops.insert(
+        PlayerId(2),
+        vec![stop(Phase::Upkeep, PhaseStopScope::OwnTurn)],
+    );
+    // Teammate P1 acts on P0's team turn: the stop fires. A seat comparison
+    // misses this — the discriminating assert.
+    assert!(
+        state.phase_stop_hit(PlayerId(1)),
+        "teammate's OwnTurn stop must fire on the team turn"
+    );
+    // Opponent P2 sits on the nonactive team: no hit. This row passes both
+    // pre- and post-fix; it pairs the teammate-fires positive above.
+    assert!(
+        !state.phase_stop_hit(PlayerId(2)),
+        "opponent's OwnTurn stop must not fire on the opposing team turn"
+    );
+}
+
+/// CR 723.5 + CR 805.4a: stop scope follows the preference owner's team
+/// turn when turn control redirects decisions to a teammate of the active
+/// player. This pins the derivation; the production-path 2HG x turn-control
+/// playthrough is explicitly out of scope (no such fixture exists).
+#[test]
+fn phase_stop_hit_team_turn_owner_under_turn_control() {
+    let mut state = GameState::new(
+        crate::types::format::FormatConfig::two_headed_giant(),
+        4,
+        42,
+    );
+    state.turn_number = 1;
+    state.phase = Phase::Upkeep;
+    state.active_player = PlayerId(0);
+    state.turn_decision_controller = Some(PlayerId(1));
+    state.priority_player = PlayerId(1);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(0),
+    };
+    state.phase_stops.insert(
+        PlayerId(1),
+        vec![stop(Phase::Upkeep, PhaseStopScope::OwnTurn)],
+    );
+    // Reach-guard: the latch redirects P0's decisions to teammate P1.
+    assert_eq!(
+        crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(0)),
+        PlayerId(1)
+    );
+    // P1 (controller, on the active team) owns an OwnTurn stop: it fires on
+    // the controller's team turn. A seat comparison misses this.
+    assert!(
+        state.phase_stop_hit(PlayerId(1)),
+        "controller-teammate's OwnTurn stop must fire on the team turn"
     );
 }
