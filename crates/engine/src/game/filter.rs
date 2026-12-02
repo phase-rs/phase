@@ -5823,6 +5823,24 @@ pub fn reset_token_entry_projection_work() {
     TOKEN_ENTRY_PROJECTION_WORK.with(|work| work.set(TokenEntryProjectionWork::default()));
 }
 
+// Test-support count of CR 614.12 battlefield-entry projections `for_battlefield_entry` starts to
+// build, each a state clone and a full layer pass. Thread-local like the token counters.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BATTLEFIELD_ENTRY_PROJECTION_BUILDS: core::cell::Cell<usize> =
+        const { core::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn battlefield_entry_projection_builds() -> usize {
+    BATTLEFIELD_ENTRY_PROJECTION_BUILDS.with(core::cell::Cell::get)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_battlefield_entry_projection_builds() {
+    BATTLEFIELD_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(0));
+}
+
 // `exile_links` is crate-private; the link-store work counter is exposed beside the token one.
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::game::exile_links::{link_store_work, reset_link_store_work, LinkStoreWork};
@@ -5954,6 +5972,8 @@ impl BattlefieldEntrantProjection {
         else {
             return None;
         };
+        #[cfg(any(test, feature = "test-support"))]
+        BATTLEFIELD_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(builds.get() + 1));
         // CR 614.12 + CR 614.4: the continuous effects that "already exist" are those of the
         // board before the event; a member of this event delivered earlier is not on it.
         let pre_event = Self::pre_event_board(state, co_entrants.as_deref())?;

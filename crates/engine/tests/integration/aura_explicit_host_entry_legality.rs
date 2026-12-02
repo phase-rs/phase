@@ -2145,3 +2145,116 @@ fn nomad_mythmaker_offer_and_answer_agree_on_the_entrant() {
         "the answer attaches Pacifism to the chosen host"
     );
 }
+
+// ---------------------------------------------------------------------------
+// One CR 614.12 projection per Aura entry, across the host check and delivery
+// ---------------------------------------------------------------------------
+
+/// The `GameEvent::Attached` events for `id`, with their targets.
+fn attached_targets(events: &[GameEvent], id: ObjectId) -> Vec<TargetRef> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::Attached {
+                attachment_id,
+                target,
+            } if *attachment_id == id => Some(target.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Replenish: "Return all enchantment cards from your graveyard to the
+/// battlefield. (Auras with nothing to enchant remain in your graveyard.)"
+/// Pacifism: "Enchant creature / Enchanted creature can't attack or block."
+///
+/// CR 614.12 + CR 303.4f: P1's Grizzly Bears are the only creature, so the host
+/// check finds the sole legal host for Pacifism, judged on Pacifism as it would
+/// exist on the battlefield. Delivery attaches on that same view: the entry
+/// builds one battlefield projection, not one in the check and another in
+/// delivery.
+#[test]
+fn replenish_pacifism_sole_host_projects_once() {
+    use engine::game::filter::{
+        battlefield_entry_projection_builds, reset_battlefield_entry_projection_builds,
+    };
+
+    let db = shared_card_db().expect("the Replenish row needs the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let replenish = scenario.add_real_card(P0, "Replenish", Zone::Hand, db);
+    let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Graveyard, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    reset_battlefield_entry_projection_builds();
+    let mut events = Vec::new();
+    let outcome = runner.cast(replenish).resolve();
+    events.extend(outcome.events().iter().cloned());
+    pass_until_prompt(&mut runner, &mut events);
+
+    assert_settled(&runner);
+    let entered = &runner.state().objects[&pacifism];
+    assert_eq!(entered.zone, Zone::Battlefield);
+    assert_eq!(
+        entered.attached_to,
+        Some(AttachTarget::Object(bears)),
+        "CR 303.4f: the sole legal host is attached as Pacifism enters"
+    );
+    assert_eq!(
+        attached_targets(&events, pacifism),
+        vec![TargetRef::Object(bears)],
+        "exactly one Attached event, to the Bears"
+    );
+    assert_eq!(
+        battlefield_entry_projection_builds(),
+        1,
+        "CR 614.12: the host check and delivery share one projection of the entering Pacifism"
+    );
+}
+
+/// Boonweaver Giant (Oracle text above `boonweaver_search`) puts Pacifism onto
+/// the battlefield attached to itself: an effect-specified host.
+///
+/// CR 614.12 + CR 303.4i: the host check judges the Giant against Pacifism as
+/// it would exist on the battlefield, and delivery attaches on that same view:
+/// one battlefield projection for the entry.
+#[test]
+fn boonweaver_pacifism_specified_host_projects_once() {
+    use engine::game::filter::{
+        battlefield_entry_projection_builds, reset_battlefield_entry_projection_builds,
+    };
+
+    let (mut runner, giant, ids, mut events) = boonweaver_search(&[("Pacifism", Zone::Graveyard)]);
+    let pacifism = ids[0];
+    reset_battlefield_entry_projection_builds();
+    choose_search(&mut runner, pacifism, &mut events);
+
+    assert_settled(&runner);
+    let entered = &runner.state().objects[&pacifism];
+    assert_eq!(entered.zone, Zone::Battlefield);
+    assert_eq!(
+        entered.attached_to,
+        Some(AttachTarget::Object(giant)),
+        "CR 303.4i: the legal specified host is attached"
+    );
+    assert_eq!(
+        attached_targets(&events, pacifism),
+        vec![TargetRef::Object(giant)],
+        "exactly one Attached event, to the Giant"
+    );
+    assert_eq!(
+        battlefield_entry_projection_builds(),
+        1,
+        "CR 614.12: the host check and delivery share one projection of the entering Pacifism"
+    );
+}

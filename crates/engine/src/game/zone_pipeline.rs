@@ -1587,6 +1587,7 @@ fn move_batch_member_with_terminal(
                         attack_seat,
                         None,
                         owner,
+                        DeliveryAttachView::Unchecked,
                         events,
                     ) {
                         ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -1662,6 +1663,7 @@ fn move_batch_member_with_terminal(
                     attack_seat,
                     None,
                     owner,
+                    DeliveryAttachView::Unchecked,
                     events,
                 ) {
                     ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -7666,6 +7668,7 @@ pub(crate) fn deliver_batch_member(
         PausedEntryAttackSeat::DeliverySeat,
         None,
         owner,
+        DeliveryAttachView::Unchecked,
         events,
     )
 }
@@ -7989,7 +7992,8 @@ fn aura_entry_view<'a>(state: &'a GameState, event: &ProposedEvent) -> Option<Co
 
 /// CR 614.12 + CR 303.4f + CR 303.4i: the entrant the entry's attachment is
 /// judged on, read before the move. The stored object still carries its old
-/// zone's layered characteristics until the next layer pass.
+/// zone's layered characteristics until the next layer pass. Used by delivery
+/// for entries with no host check ([`DeliveryAttachView::Unchecked`]).
 ///
 /// `None` unless the event is a battlefield entry carrying a host and the
 /// entrant is an Aura with an Enchant ability (the entrants the consult
@@ -8006,6 +8010,17 @@ fn entry_attach_view(state: &GameState, event: &ProposedEvent) -> Option<Box<Gam
     aura_entry_view(state, event)
         .filter(|view| aura_enchant_filter_of(view).is_some())
         .map(|view| Box::new(view.into_owned()))
+}
+
+/// CR 614.12: where delivery gets the Aura view its attach is judged on.
+/// One battlefield projection serves both the host check and the attach.
+enum DeliveryAttachView {
+    /// No host check ran for this entry: delivery reads the view itself
+    /// ([`entry_attach_view`]).
+    Unchecked,
+    /// The host check ran and hands over the view it judged the host on;
+    /// `None` when there was nothing to project onto. Never re-projected.
+    HostChecked(Option<Box<GameObject>>),
 }
 
 fn has_aura_subtype(obj: &GameObject) -> bool {
@@ -8196,8 +8211,11 @@ pub(crate) fn unhosted_aura_entry(entrant: &GameObject, from: Zone) -> UnhostedA
 /// seam, so both apply the same host legality, the same unhosted disposition
 /// and the same controller-authorized prompt.
 pub(crate) enum AuraHostPostReplaceOutcome {
-    /// Attach to the sole legal host (recorded on the event), or no Aura work.
-    Deliver,
+    /// Attach to the host recorded on the event (the sole legal host, or the
+    /// one the effect specified), or no Aura work. `judged` is the CR 614.12
+    /// view of the Aura the host was judged on, handed to delivery so it is not
+    /// projected again; `None` when there is nothing to project onto.
+    Deliver { judged: Option<Box<GameObject>> },
     /// CR 303.4g: the entry does not happen and the Aura is put into its
     /// owner's graveyard instead — a FRESH, never-consulted move.
     UnhostedOwnersGraveyard,
@@ -8256,10 +8274,10 @@ fn specified_aura_host_outcome(
         ..
     } = event
     else {
-        return AuraHostPostReplaceOutcome::Deliver;
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
     let Some(view) = aura_entry_view(state, event) else {
-        return AuraHostPostReplaceOutcome::Deliver;
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
     let entrant: &GameObject = &view;
     // CR 303.4d + CR 303.4i: an Aura that is also a creature as it would enter
@@ -8268,7 +8286,7 @@ fn specified_aura_host_outcome(
         return unhosted_aura_outcome(Some(entrant), *from);
     }
     let Some(enchant_filter) = aura_enchant_filter_of(entrant) else {
-        return AuraHostPostReplaceOutcome::Deliver;
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
     // CR 110.2a: the Aura enters under the player the effect instructs, else
     // as the hostless path reads it; the enchant filter is relative to that
@@ -8287,7 +8305,10 @@ fn specified_aura_host_outcome(
     )
     .contains(&host)
     {
-        AuraHostPostReplaceOutcome::Deliver
+        // CR 614.12: delivery attaches on the view the host was judged on.
+        AuraHostPostReplaceOutcome::Deliver {
+            judged: Some(Box::new(view.into_owned())),
+        }
     } else {
         unhosted_aura_outcome(Some(entrant), *from)
     }
@@ -8313,7 +8334,7 @@ pub(crate) fn consult_aura_host_post_replace(
     // CR 614.12: the entrant as it would exist on the battlefield, read before
     // `attach_to` is borrowed for the sole-host write below.
     let Some(view) = aura_entry_view(state, event) else {
-        return AuraHostPostReplaceOutcome::Deliver;
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
     let ProposedEvent::ZoneChange {
         object_id,
@@ -8324,7 +8345,7 @@ pub(crate) fn consult_aura_host_post_replace(
         ..
     } = event
     else {
-        return AuraHostPostReplaceOutcome::Deliver;
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
     // CR 303.4d + CR 303.4g: an Aura that is also a creature as it would enter
     // can't enchant anything, so there is no legal host.
@@ -8332,7 +8353,7 @@ pub(crate) fn consult_aura_host_post_replace(
         return unhosted_aura_outcome(Some(&view), *from);
     }
     let Some(enchant_filter) = aura_enchant_filter_of(&view) else {
-        return AuraHostPostReplaceOutcome::Deliver;
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
     // CR 614.12 + CR 110.2a: read the entrant's projected characteristics, not
     // the pre-entry object still stored under this id (for a meld the latter is
@@ -8346,13 +8367,15 @@ pub(crate) fn consult_aura_host_post_replace(
         // not happen. Decided BEFORE delivery, i.e. before the object is
         // inserted into the battlefield and before any entry event.
         [] => unhosted_aura_outcome(Some(&view), *from),
-        [TargetRef::Object(id)] => {
-            *attach_to = Some(AttachTarget::Object(*id));
-            AuraHostPostReplaceOutcome::Deliver
-        }
-        [TargetRef::Player(id)] => {
-            *attach_to = Some(AttachTarget::Player(*id));
-            AuraHostPostReplaceOutcome::Deliver
+        // CR 303.4f: the sole legal host, object or player, is recorded on the
+        // event; CR 614.12: delivery attaches on the view it was judged on.
+        [sole] => {
+            *attach_to = Some(crate::game::effects::token::target_ref_to_attach_target(
+                sole.clone(),
+            ));
+            AuraHostPostReplaceOutcome::Deliver {
+                judged: Some(Box::new(view.into_owned())),
+            }
         }
         _ => AuraHostPostReplaceOutcome::NeedsHost {
             controller,
@@ -8400,7 +8423,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         .and_then(|owner| owner.approved_post_replacement.take());
     if matches!(
         host,
-        AuraHostPostReplaceOutcome::Deliver | AuraHostPostReplaceOutcome::NeedsHost { .. }
+        AuraHostPostReplaceOutcome::Deliver { .. } | AuraHostPostReplaceOutcome::NeedsHost { .. }
     ) {
         let had_snapshot = retained_snapshot.is_some();
         if let Some(snapshot) = retained_snapshot {
@@ -8413,8 +8436,10 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
             debug_assert!(state.active_devour_eligible_snapshot().is_some());
         }
     }
-    let pending_host = match host {
-        AuraHostPostReplaceOutcome::Deliver => None,
+    // CR 614.12: the view the host was judged on goes to delivery's attach, so
+    // the entry is projected once.
+    let (judged, pending_host) = match host {
+        AuraHostPostReplaceOutcome::Deliver { judged } => (judged, None),
         AuraHostPostReplaceOutcome::Remained => {
             return AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Remained);
         }
@@ -8452,7 +8477,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
             controller,
             aura_id,
             legal_targets,
-        } => Some((controller, aura_id, legal_targets)),
+        } => (None, Some((controller, aura_id, legal_targets))),
     };
 
     let delivery_start = events.len();
@@ -8467,6 +8492,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         attack_seat,
         explicit_library_index,
         owner,
+        DeliveryAttachView::HostChecked(judged),
         events,
     ) {
         ZoneDeliveryResult::Done => {}
@@ -9591,14 +9617,15 @@ mod entering_aura_attachment_tests {
         );
     }
 
-    /// The approved entry of the graveyard Aura `id` under P0's control,
-    /// carrying the specified host `host` on the event (the shape a
-    /// "put ... onto the battlefield attached to ..." effect produces), through
-    /// the consult-and-deliver seam both zone movers share.
+    /// The approved entry of the graveyard Aura `id` under P0's control, through
+    /// the consult-and-deliver seam both zone movers share. `Some(host)` carries
+    /// a specified host on the event (the shape a "put ... onto the battlefield
+    /// attached to ..." effect produces); `None` leaves the host to the consult
+    /// (the shape a plain "return ... to the battlefield" produces).
     fn deliver_specified_entry(
         state: &mut GameState,
         id: ObjectId,
-        host: AttachTarget,
+        host: Option<AttachTarget>,
         events: &mut Vec<GameEvent>,
     ) -> AuraAwareZoneDelivery {
         let member = ObjectIncarnationRef::from_object(&state.objects[&id]);
@@ -9610,7 +9637,7 @@ mod entering_aura_attachment_tests {
             ..
         } = &mut event
         {
-            *attach_to = Some(host);
+            *attach_to = host;
             *controller_override = Some(P0);
         }
         deliver_replaced_zone_change_with_aura_host(
@@ -9676,8 +9703,12 @@ mod entering_aura_attachment_tests {
         );
 
         let mut events = Vec::new();
-        let result =
-            deliver_specified_entry(&mut state, id, AttachTarget::Object(host), &mut events);
+        let result = deliver_specified_entry(
+            &mut state,
+            id,
+            Some(AttachTarget::Object(host)),
+            &mut events,
+        );
 
         assert!(matches!(
             result,
@@ -9714,8 +9745,12 @@ mod entering_aura_attachment_tests {
             obj.base_card_types = obj.card_types.clone();
         }
         let mut events = Vec::new();
-        let result =
-            deliver_specified_entry(&mut state, id, AttachTarget::Object(host), &mut events);
+        let result = deliver_specified_entry(
+            &mut state,
+            id,
+            Some(AttachTarget::Object(host)),
+            &mut events,
+        );
         assert!(matches!(
             result,
             AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Remained)
@@ -9724,6 +9759,57 @@ mod entering_aura_attachment_tests {
         assert!(!events.iter().any(|e| matches!(
             e,
             GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. } if *object_id == id
+        )));
+    }
+
+    /// CR 614.12 + CR 303.4f + CR 702.16c, sole legal host: the hostless twin of
+    /// the specified-host row above. The consult finds the one legal host and
+    /// records it on the event; the attach is judged on the same entrant view the
+    /// consult admitted it on, not on the stored card that still carries its
+    /// graveyard characteristics.
+    ///
+    /// Preservation row for the consult's handoff: if the sole-host arm handed
+    /// delivery no view, the attach would read the stored, still-artifact card
+    /// and the host's protection from artifacts would refuse it (CR 701.3b).
+    #[test]
+    fn sole_host_object_attach_is_judged_on_the_entrant() {
+        let mut state = GameState::new_two_player(1);
+        let host = creature(&mut state, P0, "Protected Host");
+        {
+            let obj = state.objects.get_mut(&host).expect("host");
+            obj.keywords
+                .push(Keyword::Protection(ProtectionTarget::CardType(
+                    "artifacts".to_string(),
+                )));
+            obj.base_keywords = obj.keywords.clone();
+        }
+        let id = card_aura(&mut state, P1, Zone::Graveyard);
+        add_off_battlefield_artifact_residue(&mut state, id);
+        assert!(
+            state.objects[&id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Artifact),
+            "reach-guard: before the move the stored card is an artifact"
+        );
+
+        let mut events = Vec::new();
+        let result = deliver_specified_entry(&mut state, id, None, &mut events);
+
+        assert!(matches!(
+            result,
+            AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Moved)
+        ));
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        assert_eq!(
+            state.objects[&id].attached_to,
+            Some(AttachTarget::Object(host)),
+            "CR 614.12: the attach reads the entrant, which is not an artifact"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            GameEvent::Attached { attachment_id, target: TargetRef::Object(t) }
+                if *attachment_id == id && *t == host
         )));
     }
 
@@ -9757,7 +9843,8 @@ mod entering_aura_attachment_tests {
         );
 
         let mut events = Vec::new();
-        let result = deliver_specified_entry(&mut state, id, AttachTarget::Player(P0), &mut events);
+        let result =
+            deliver_specified_entry(&mut state, id, Some(AttachTarget::Player(P0)), &mut events);
 
         assert!(matches!(
             result,
@@ -9830,6 +9917,7 @@ mod entering_aura_attachment_tests {
             PausedEntryAttackSeat::DeliverySeat,
             None,
             None,
+            DeliveryAttachView::Unchecked,
             &mut events,
         );
 
@@ -10314,6 +10402,7 @@ pub(crate) fn deliver_replaced_zone_change(
         PausedEntryAttackSeat::DeliverySeat,
         None,
         None,
+        DeliveryAttachView::Unchecked,
         events,
     )
 }
@@ -10331,6 +10420,7 @@ fn deliver_replaced_batch_member(
     // Exact insertion index for a grouped fixed-position library member.
     explicit_library_index: Option<usize>,
     owner: Option<MemberDeliveryOwner>,
+    attach_view: DeliveryAttachView,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
     // A merged permanent's departure is the only path that consumes the
@@ -10354,8 +10444,12 @@ fn deliver_replaced_batch_member(
                 expected_event: owner.expected_event.unwrap_or_else(|| event.clone()),
                 inherited_arrangements: owner.inherited_arrangements,
             });
-    // CR 614.12: read the entrant view before the move (see `entry_attach_view`).
-    let attach_view = entry_attach_view(state, &event);
+    // CR 614.12: the entrant view the attach is judged on, read before the
+    // move: the host check's own view when one ran, else read here.
+    let attach_view = match attach_view {
+        DeliveryAttachView::Unchecked => entry_attach_view(state, &event),
+        DeliveryAttachView::HostChecked(view) => view,
+    };
     if let ProposedEvent::ZoneChange {
         object_id,
         from,
@@ -10900,9 +10994,10 @@ fn deliver_replaced_batch_member(
         if entered_battlefield {
             if let Some(target) = attach_to {
                 // CR 614.12: judged on the projected entrant; a quality only a
-                // co-entrant gives it is then handled by CR 704.5m. A non-staged
+                // co-entrant gives it is then handled by CR 704.5m. A
+                // host-checked entry reuses the check's view; a non-staged
                 // entry resumed after a replacement choice reaches this point
-                // without a host consult.
+                // without a host consult and is projected here.
                 let authority = attach_view.as_deref().map_or(
                     crate::game::effects::attach::AttachmentAuthority::Stored,
                     crate::game::effects::attach::AttachmentAuthority::Projected,
