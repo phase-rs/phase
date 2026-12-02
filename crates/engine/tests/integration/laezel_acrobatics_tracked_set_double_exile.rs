@@ -390,6 +390,67 @@ fn only_rows_reading_the_entering_population_request_its_publication() {
 }
 
 #[test]
+fn a_delayed_body_in_a_die_row_publishes_only_when_it_fires() {
+    use engine::types::ability::CastingPermission;
+
+    // Compose Lae'zel's printed exile/roll with Waltz of Rage's printed watcher
+    // to put a firing-local producer and reader behind a die-result edge.
+    let first = LAEZELS_ACROBATICS.lines().next().unwrap();
+    let text = format!("{first}\n1—20 | Until end of turn, whenever a creature you control dies, exile the top card of your library. You may play it until the end of your next turn.");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let outer = scenario.add_creature(P0, FIRST, 2, 2).id();
+    let token = scenario.add_creature(P0, "Soldier", 1, 1).id();
+    let top = scenario.add_land_to_library_top(P0, "Top land").id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lae'zel's Acrobatics", false, &text)
+        .id();
+    let removal = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&token).unwrap().is_token = true;
+    runner.cast(spell).commit();
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    assert_eq!(state.objects[&outer].zone, Zone::Exile);
+    assert_eq!(state.objects[&top].zone, Zone::Library);
+    assert!(state.tracked_object_sets.is_empty());
+    let [watcher] = state.delayed_triggers.as_slice() else {
+        panic!("the selected row must install its death watcher")
+    };
+    assert!(matches!(watcher.ability.effect, Effect::ExileTop { .. }));
+    assert!(matches!(
+        watcher
+            .ability
+            .sub_ability
+            .as_deref()
+            .map(|sub| &sub.effect),
+        Some(Effect::GrantCastingPermission {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            ..
+        })
+    ));
+
+    // CR 603.7a: the death after registration triggers the delayed ability.
+    runner.cast(removal).target_object(token).commit();
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    assert_eq!(state.objects[&top].zone, Zone::Exile);
+    assert!(state
+        .tracked_object_sets
+        .values()
+        .any(|members| members == &[top]));
+    assert!(matches!(
+        state.objects[&top].casting_permissions.as_slice(),
+        [CastingPermission::PlayFromExile { granted_to: P0, .. }]
+    ));
+    assert!(state.objects[&outer].casting_permissions.is_empty());
+}
+
+#[test]
 fn high_return_cardinality_is_the_only_reported_gap() {
     use engine::database::CardDatabase;
     use engine::game::coverage::{analyze_coverage, card_face_gaps};
