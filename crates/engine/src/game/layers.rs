@@ -16130,6 +16130,7 @@ mod tests {
         // CR 205.3m: `SharesQuality[CreatureType]` reads the shared type from the
         // known creature-type vocabulary, seeded at deck load; mirror that here.
         state.all_creature_types.push("Insect".to_string());
+        state.all_creature_types.push("Bear".to_string());
 
         // Coat of Arms source: a non-creature permanent carrying the static.
         let coat = create_object(
@@ -16214,7 +16215,14 @@ mod tests {
 
         // A non-sharing entrant (a Bear with no other Bear) joins no Insect's
         // population: the flush stays incremental and the Insects keep 3/3.
+        // The Bear subtype lets it share a type with itself, so this also checks
+        // that `Another` keeps the entrant from counting itself.
         let bear = make_creature(&mut state, "Grizzly Bears", 2, 2, player);
+        {
+            let obj = state.objects.get_mut(&bear).unwrap();
+            obj.card_types.subtypes.push("Bear".to_string());
+            obj.base_card_types = obj.card_types.clone();
+        }
         state.layers_dirty = LayersDirty::EnteredObjects([bear].into());
         crate::game::perf_counters::reset();
         flush_layers(&mut state);
@@ -16233,7 +16241,7 @@ mod tests {
         assert_eq!(
             (state.objects[&bear].power, state.objects[&bear].toughness),
             (Some(2), Some(2)),
-            "the Bear shares no creature type, so Coat of Arms gives it +0/+0"
+            "no OTHER creature shares a type with the Bear, so Coat of Arms gives it +0/+0"
         );
     }
 
