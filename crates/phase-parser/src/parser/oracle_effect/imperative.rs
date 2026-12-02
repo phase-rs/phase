@@ -3006,9 +3006,16 @@ pub(super) fn parse_targeted_action_ast(
         // CR 115.1 + Whitemane Lion ruling: Use `parse_target_with_syntax` so
         // the "target"-keyword vs descriptor discriminator flows back from
         // this parse alone, with no cross-clause residue to clear.
-        let (mut target, target_syntax, _count_for_shape) = match counted_return {
-            Some((target, c)) => (target, TargetSyntax::TargetKeyword, c),
-            None => {
+        let condition_pool = super::intervening_if_return_pool(target_text, ctx);
+        let returns_condition_pool = condition_pool.is_some();
+        let (mut target, target_syntax, _count_for_shape) = match (counted_return, condition_pool) {
+            (Some((target, c)), _) => (target, TargetSyntax::TargetKeyword, c),
+            (None, Some(pool)) => (
+                pool,
+                TargetSyntax::Descriptor,
+                QuantityExpr::Fixed { value: 0 },
+            ),
+            (None, None) => {
                 // CR 400.7j + CR 608.2c + CR 608.2d: "return the other to the
                 // battlefield tapped" immediately after this ability's OWN
                 // cost-paid exile choice (Coin of Fate). "The other" is the
@@ -3108,6 +3115,7 @@ pub(super) fn parse_targeted_action_ast(
         // when the printed phrase is singular. Lower it through the existing
         // set-wide ChangeZoneAll path so copied ETB abilities return every card.
         let is_mass = is_mass
+            || returns_condition_pool
             || count.is_some()
             || (returns_to_hand && matches!(&target, TargetFilter::ExiledBySource));
         let origin = super::infer_origin_zone(rest_lower)
@@ -3138,7 +3146,7 @@ pub(super) fn parse_targeted_action_ast(
         // stamp when `parse_type_phrase_folding` did not already capture the origin zone
         // itself ("... creature card from your graveyard" parses the zone + owner
         // inline) — re-stamping an already-zoned filter would double-scope it.
-        let target = if target.extract_in_zone().is_none() {
+        let target = if !returns_condition_pool && target.extract_in_zone().is_none() {
             super::add_inferred_origin_constraints_to_target(target, origin, rest_lower)
         } else {
             target
