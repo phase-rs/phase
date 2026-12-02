@@ -7,6 +7,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
+  ARMED_AUTO_PASS,
   PASS_PRIORITY,
   SET_AUTO_PASS,
   renderWithShortcuts,
@@ -41,21 +42,26 @@ describe("MobileHandDrawer global activation boundary", () => {
     vi.clearAllMocks();
   });
 
-  function mountDrawer() {
+  // The drawer opens from the hand with focus outside it, here on the outside
+  // button. FocusScope moves focus in on the next animation frame; every row
+  // lets that frame pass.
+  async function mountDrawer(autoPass = false) {
     setShortcutGameState(
       gameStateFactory
         .withPlayers({ id: 0, hand: [CARD.id] }, 1)
         .withObjects(CARD)
         .priority(0)
-        .build(),
+        .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} }),
       storeDispatch,
     );
-    act(() => useUiStore.setState({ mobileHandOpen: true }));
     renderWithShortcuts(<MobileHandDrawer />);
+    screen.getByRole("button", { name: "Outside shortcuts" }).focus();
+    act(() => useUiStore.setState({ mobileHandOpen: true }));
+    await act(() => new Promise<number>(requestAnimationFrame));
   }
 
-  it("exposes the drawer as a modal dialog named by its title", () => {
-    mountDrawer();
+  it("exposes the drawer as a modal dialog named by its title", async () => {
+    await mountDrawer();
     const dialog = screen.getByRole("dialog", { name: "Hand (1)" });
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(dialog).toContainElement(screen.getByRole("button", { name: "Close" }));
@@ -63,21 +69,27 @@ describe("MobileHandDrawer global activation boundary", () => {
     expect(dialog).not.toContainElement(screen.getByRole("button", { name: "Outside shortcuts" }));
   });
 
+  it("moves focus to Close when the drawer opens", async () => {
+    await mountDrawer();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+  });
+
   it.each(["{Enter}", " "])("closes the drawer from the focused close button on %s", async (key) => {
     const user = userEvent.setup();
-    mountDrawer();
-    screen.getByRole("button", { name: "Close" }).focus();
+    await mountDrawer();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
 
     await user.keyboard(key);
 
     expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    expect(screen.getByRole("button", { name: "Outside shortcuts" })).toHaveFocus();
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it.each(["{Enter}", " "])("inspects the focused hand card on %s", async (key) => {
     const user = userEvent.setup();
-    mountDrawer();
+    await mountDrawer();
     screen.getByRole("button", { name: "Grizzly Bears" }).focus();
 
     await user.keyboard(key);
@@ -87,11 +99,35 @@ describe("MobileHandDrawer global activation boundary", () => {
     expect(storeDispatch).not.toHaveBeenCalled();
   });
 
+  it("wraps Tab and Shift+Tab inside the drawer", async () => {
+    const user = userEvent.setup();
+    await mountDrawer();
+    const first = screen.getByRole("button", { name: "Close" });
+    const last = screen.getByRole("button", { name: "Grizzly Bears" });
+
+    await user.tab({ shift: true });
+    expect(last).toHaveFocus();
+
+    await user.tab();
+    expect(first).toHaveFocus();
+  });
+
+  it("closes on Escape instead of cancelling auto-pass", async () => {
+    const user = userEvent.setup();
+    await mountDrawer(true);
+
+    await user.keyboard("{Escape}");
+
+    expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    expect(screen.getByRole("button", { name: "Outside shortcuts" })).toHaveFocus();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     { key: "Enter", action: SET_AUTO_PASS },
     { key: " ", action: PASS_PRIORITY },
-  ])("keeps the global $key shortcut for focus outside the drawer", ({ key, action }) => {
-    mountDrawer();
+  ])("keeps the global $key shortcut for focus outside the drawer", async ({ key, action }) => {
+    await mountDrawer();
     const outside = screen.getByRole("button", { name: "Outside shortcuts" });
     outside.focus();
 

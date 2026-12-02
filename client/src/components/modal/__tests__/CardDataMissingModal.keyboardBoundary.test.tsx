@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameEvent } from "../../../adapter/types.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
+  ARMED_AUTO_PASS,
   PASS_PRIORITY,
   SET_AUTO_PASS,
   renderWithShortcuts,
@@ -34,41 +36,87 @@ describe("CardDataMissingModal global activation boundary", () => {
     vi.clearAllMocks();
   });
 
-  function mountModal() {
-    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build(), storeDispatch);
+  // The page shows the notice from an async load, with focus wherever the
+  // player left it: here on the outside button. FocusScope moves focus in on
+  // the next animation frame; every row lets that frame pass.
+  async function mountModal(autoPass = false) {
+    const gameState = gameStateFactory
+      .withPlayers(0, 1)
+      .priority(0)
+      .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} });
+    setShortcutGameState(gameState, storeDispatch);
     const onContinue = vi.fn();
-    renderWithShortcuts(<CardDataMissingModal onContinue={onContinue} />);
+    let show: () => void = () => {};
+    function Host() {
+      const [open, setOpen] = useState(false);
+      show = () => setOpen(true);
+      return open ? <CardDataMissingModal onContinue={() => { onContinue(); setOpen(false); }} /> : null;
+    }
+    renderWithShortcuts(<Host />);
+    screen.getByRole("button", { name: "Outside shortcuts" }).focus();
+    act(() => show());
+    await act(() => new Promise<number>(requestAnimationFrame));
     return onContinue;
   }
 
-  it("exposes the notice as a modal dialog named by its title", () => {
-    mountModal();
+  it("exposes the notice as a modal dialog named by its title", async () => {
+    await mountModal();
     const dialog = screen.getByRole("dialog", { name: "Card Data Missing" });
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(dialog).toContainElement(screen.getByRole("button", { name: "Continue anyway" }));
     expect(dialog).not.toContainElement(screen.getByRole("button", { name: "Outside shortcuts" }));
   });
 
+  it("moves focus to Continue anyway when the notice opens", async () => {
+    await mountModal();
+    expect(screen.getByRole("button", { name: "Continue anyway" })).toHaveFocus();
+  });
+
   it.each(["{Enter}", " "])("continues from the focused button on %s", async (key) => {
     const user = userEvent.setup();
-    const onContinue = mountModal();
-    const control = screen.getByRole("button", { name: "Continue anyway" });
-    control.focus();
+    const onContinue = await mountModal();
+    expect(screen.getByRole("button", { name: "Continue anyway" })).toHaveFocus();
 
     await user.keyboard(key);
 
     expect(onContinue).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Outside shortcuts" })).toHaveFocus();
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(storeDispatch).not.toHaveBeenCalled();
   });
 
-  // The notice never takes focus, so a key pressed with focus outside it still
-  // reaches the game's shortcuts.
+  // The notice has one control, so Tab and Shift+Tab both stay on it.
+  it("keeps Tab and Shift+Tab inside the notice", async () => {
+    const user = userEvent.setup();
+    await mountModal();
+    const control = screen.getByRole("button", { name: "Continue anyway" });
+
+    await user.tab();
+    expect(control).toHaveFocus();
+
+    await user.tab({ shift: true });
+    expect(control).toHaveFocus();
+  });
+
+  it("continues on Escape instead of cancelling auto-pass", async () => {
+    const user = userEvent.setup();
+    const onContinue = await mountModal(true);
+
+    await user.keyboard("{Escape}");
+
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Outside shortcuts" })).toHaveFocus();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+  });
+
+  // A key that does not start inside the notice still reaches the game's
+  // shortcuts.
   it.each([
     { key: "Enter", action: SET_AUTO_PASS },
     { key: " ", action: PASS_PRIORITY },
-  ])("keeps the global $key shortcut for focus outside the modal", ({ key, action }) => {
-    mountModal();
+  ])("keeps the global $key shortcut for focus outside the modal", async ({ key, action }) => {
+    await mountModal();
     const outside = screen.getByRole("button", { name: "Outside shortcuts" });
     outside.focus();
 

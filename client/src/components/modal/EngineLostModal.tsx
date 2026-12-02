@@ -9,6 +9,7 @@ import { exportGameStateDebugZip } from "../../services/gameStateExport";
 import { useGameStore } from "../../stores/gameStore";
 import type { GameState } from "../../adapter/types";
 import { copyText } from "../../services/copyText";
+import { FocusScope } from "../ui/FocusScope";
 
 /**
  * Layer 3 fallback for engine state loss — the user-facing prompt.
@@ -51,6 +52,9 @@ export function EngineLostModal() {
   const { t } = useTranslation(["game", "common"]);
   const navigate = useNavigate();
   const titleId = useId();
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const initialFocusRef = useRef<HTMLButtonElement>(null);
   const [snapshot, setSnapshot] = useState<EngineLostSnapshot | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -171,128 +175,144 @@ export function EngineLostModal() {
   const reportUrl = buildReportUrl({ panic, diagnostic }, t);
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center"
-      data-engine-lost-reason={reason}
+    <FocusScope
+      active
+      containerRef={dialogRef}
+      ownerRef={overlayRef}
+      initialFocusRef={initialFocusRef}
+      // Escape dismisses only the slow-request prompt. A lost engine has no
+      // dismissal: the player must reload or leave, so Escape does nothing.
+      onEscape={isSlowRequest ? handleContinueWaiting : () => {}}
     >
-      <div className="absolute inset-0 bg-black/80" />
-      <div
-        className="relative z-10 max-w-lg rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-rose-700/60"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
-        {isPanic ? (
-          <>
-            <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
-              {t("engineLost.crashTitle")}
-            </h2>
-            <p className="mb-4 text-sm text-gray-300">
-              <Trans
-                i18nKey="engineLost.crashBody"
-                t={t}
-                components={{ strong: <strong className="text-rose-200" /> }}
-              />
-            </p>
-            <pre className="mb-4 max-h-40 overflow-auto rounded-lg bg-black/60 p-3 font-mono text-[11px] leading-relaxed text-rose-100 whitespace-pre-wrap">
-              {panic}
-            </pre>
-          </>
-        ) : isTimeout ? (
-          <>
-            <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
-              {t("engineLost.timeoutTitle")}
-            </h2>
-            <p className="mb-4 text-sm text-gray-300">
-              {t("engineLost.timeoutBody")}
-            </p>
-          </>
-        ) : (
-          <>
-            <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
-              {t("engineLost.connectionTitle")}
-            </h2>
-            <p className="mb-4 text-sm text-gray-300">
-              {t("engineLost.connectionBody")}
-            </p>
-          </>
-        )}
-        {showDetails ? (
-          <p className="mb-6 font-mono text-[11px] text-gray-500">
-            {t("engineLost.diagnostic", { reason })}
-          </p>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setShowDetails(true)}
-            className="mb-6 text-[11px] text-gray-600 underline hover:text-gray-400"
+      {({ onKeyDown }) => (
+        <div
+          ref={overlayRef}
+          className="fixed inset-0 z-[100] flex items-center justify-center"
+          data-engine-lost-reason={reason}
+          onKeyDown={onKeyDown}
+        >
+          <div className="absolute inset-0 bg-black/80" />
+          <div
+            ref={dialogRef}
+            className="relative z-10 max-w-lg rounded-xl bg-gray-900 p-8 shadow-2xl ring-1 ring-rose-700/60"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            tabIndex={-1}
           >
-            {t("engineLost.showDetails")}
-          </button>
-        )}
-        <div className="flex flex-wrap justify-end gap-3">
-          <button
-            type="button"
-            onClick={handleExport}
-            disabled={isExporting || !snapshot.gameState}
-            className="rounded-lg bg-gray-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-600 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {exportOutcome === "failed"
-              ? t("engineLost.exportFailed")
-              : exportOutcome === "requested"
-                ? t("engineLost.exportRequested")
-                : exportOutcome === "saved"
-                  ? t("engineLost.exported")
-                  : t("engineLost.exportClientSnapshot")}
-          </button>
-          {isPanic && (
-            <>
+            {isPanic ? (
+              <>
+                <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
+                  {t("engineLost.crashTitle")}
+                </h2>
+                <p className="mb-4 text-sm text-gray-300">
+                  <Trans
+                    i18nKey="engineLost.crashBody"
+                    t={t}
+                    components={{ strong: <strong className="text-rose-200" /> }}
+                  />
+                </p>
+                <pre className="mb-4 max-h-40 overflow-auto rounded-lg bg-black/60 p-3 font-mono text-[11px] leading-relaxed text-rose-100 whitespace-pre-wrap">
+                  {panic}
+                </pre>
+              </>
+            ) : isTimeout ? (
+              <>
+                <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
+                  {t("engineLost.timeoutTitle")}
+                </h2>
+                <p className="mb-4 text-sm text-gray-300">
+                  {t("engineLost.timeoutBody")}
+                </p>
+              </>
+            ) : (
+              <>
+                <h2 id={titleId} className="mb-3 text-xl font-bold text-white">
+                  {t("engineLost.connectionTitle")}
+                </h2>
+                <p className="mb-4 text-sm text-gray-300">
+                  {t("engineLost.connectionBody")}
+                </p>
+              </>
+            )}
+            {showDetails ? (
+              <p className="mb-6 font-mono text-[11px] text-gray-500">
+                {t("engineLost.diagnostic", { reason })}
+              </p>
+            ) : (
               <button
                 type="button"
-                onClick={handleCopy}
-                className="rounded-lg bg-gray-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-600"
+                onClick={() => setShowDetails(true)}
+                className="mb-6 text-[11px] text-gray-600 underline hover:text-gray-400"
               >
-                {copied ? t("engineLost.copied") : t("engineLost.copyDiagnostic")}
+                {t("engineLost.showDetails")}
               </button>
-              <a
-                href={reportUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-500"
+            )}
+            <div className="flex flex-wrap justify-end gap-3">
+              <button
+                type="button"
+                onClick={handleExport}
+                disabled={isExporting || !snapshot.gameState}
+                className="rounded-lg bg-gray-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-600 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {t("engineLost.reportOnGithub")}
-              </a>
-            </>
-          )}
-          {isSlowRequest && (
-            <button
-              type="button"
-              onClick={handleContinueWaiting}
-              className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-cyan-600"
-              autoFocus
-            >
-              {t("engineLost.continueWaiting")}
-            </button>
-          )}
-          {!isSlowRequest && (
-            <button
-              type="button"
-              onClick={handleMainMenu}
-              className="rounded-lg bg-gray-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-600"
-            >
-              {t("common:gameMenu.mainMenu")}
-            </button>
-          )}
-          <button
-            onClick={handleReload}
-            className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-rose-500"
-            autoFocus={!isSlowRequest}
-          >
-            {t("engineLost.reload")}
-          </button>
+                {exportOutcome === "failed"
+                  ? t("engineLost.exportFailed")
+                  : exportOutcome === "requested"
+                    ? t("engineLost.exportRequested")
+                    : exportOutcome === "saved"
+                      ? t("engineLost.exported")
+                      : t("engineLost.exportClientSnapshot")}
+              </button>
+              {isPanic && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    className="rounded-lg bg-gray-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-600"
+                  >
+                    {copied ? t("engineLost.copied") : t("engineLost.copyDiagnostic")}
+                  </button>
+                  <a
+                    href={reportUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-500"
+                  >
+                    {t("engineLost.reportOnGithub")}
+                  </a>
+                </>
+              )}
+              {isSlowRequest && (
+                <button
+                  type="button"
+                  onClick={handleContinueWaiting}
+                  ref={initialFocusRef}
+                  className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-cyan-600"
+                >
+                  {t("engineLost.continueWaiting")}
+                </button>
+              )}
+              {!isSlowRequest && (
+                <button
+                  type="button"
+                  onClick={handleMainMenu}
+                  className="rounded-lg bg-gray-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-600"
+                >
+                  {t("common:gameMenu.mainMenu")}
+                </button>
+              )}
+              <button
+                ref={isSlowRequest ? undefined : initialFocusRef}
+                onClick={handleReload}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-rose-500"
+              >
+                {t("engineLost.reload")}
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
+      )}
+    </FocusScope>
   );
 }
 
