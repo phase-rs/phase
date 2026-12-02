@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { BlockerAssignmentPair } from "../adapter/types.ts";
 import { objectAnchorSelector } from "../utils/objectAnchorSelector.ts";
+import { visibleRect } from "../utils/visibleRect.ts";
 
 export interface LinePosition {
   from: { x: number; y: number };
@@ -37,14 +38,15 @@ export function useRafPositions(
           if (currentRects.has(key)) continue;
           const el = document.querySelector(objectAnchorSelector(id));
           if (!el) continue;
-          const rect = el.getBoundingClientRect();
+          const rect = visibleRect(el);
           currentRects.set(key, rect);
           const prev = prevRectsRef.current.get(key);
           if (
             !prev ||
             Math.abs(prev.left - rect.left) > 0.5 ||
             Math.abs(prev.top - rect.top) > 0.5 ||
-            Math.abs(prev.width - rect.width) > 0.5
+            Math.abs(prev.width - rect.width) > 0.5 ||
+            Math.abs(prev.height - rect.height) > 0.5
           ) {
             changed = true;
           }

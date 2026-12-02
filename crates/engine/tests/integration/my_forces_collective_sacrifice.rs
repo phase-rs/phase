@@ -211,6 +211,27 @@ fn my_forces_shared_end_step_offers_no_target_and_sacrifices_nothing() {
             WaitingFor::OrderTriggers { .. } => {
                 drain_order_triggers_with_identity(runner.state_mut());
             }
+            // CR 121.2d + CR 805.6a: the hero team draws in whatever order it
+            // likes; this is a turn-based ordering, not a choice the gapped
+            // sacrifice clause offers.
+            WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                let _ = engine::game::apply_as_current(
+                    runner.state_mut(),
+                    GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    },
+                );
+                // The answer opens the draw step's priority: every side passes
+                // it here rather than re-entering the step through
+                // `advance_to_phase`.
+                while runner.state().phase == Phase::Draw
+                    && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+                {
+                    if runner.pass_holding_team().is_err() {
+                        break;
+                    }
+                }
+            }
             WaitingFor::DeclareAttackers { .. } => {
                 let _ = engine::game::apply_as_current(
                     runner.state_mut(),

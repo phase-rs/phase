@@ -8044,14 +8044,38 @@ impl PendingPlayerScopeReveal {
 /// player's local candidates and local-X quantity.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PendingScopedLibrarySearch {
-    /// Search + parent-target delivery template, with the outer player scope
-    /// removed by the resolution driver.
+    /// Search and continuation template, with the outer player scope removed
+    /// by the resolution driver.
     pub ability: Box<ResolvedAbility>,
     pub phase: ScopedLibrarySearchPhase,
+    #[serde(skip_serializing_if = "ScopedLibrarySearchCompletion::is_deliver")]
+    pub completion: ScopedLibrarySearchCompletion,
     /// The once-after-all-searches tail (Natural Balance's searched-this-way
     /// shuffle). It is carried through a replacement-paused batch delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_scope: Option<Box<ResolvedAbility>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScopedLibrarySearchCompletion {
+    #[default]
+    Deliver,
+    ShuffleThenPlace {
+        position: LibraryPosition,
+    },
+}
+
+impl ScopedLibrarySearchCompletion {
+    fn is_deliver(&self) -> bool {
+        matches!(self, Self::Deliver)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopedShufflePlacement {
+    pub position: LibraryPosition,
+    pub survivors: Vec<(PlayerId, ObjectIncarnationRef)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -8074,6 +8098,8 @@ pub enum ScopedLibrarySearchPhase {
     },
     Delivering {
         search_keys: Vec<PlayerId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<ScopedShufflePlacement>,
     },
 }
 
@@ -8081,6 +8107,8 @@ pub enum ScopedLibrarySearchPhase {
 struct PendingScopedLibrarySearchWire {
     ability: Box<ResolvedAbility>,
     phase: ScopedLibrarySearchPhase,
+    #[serde(default)]
+    completion: ScopedLibrarySearchCompletion,
     #[serde(default)]
     after_scope: Option<Box<ResolvedAbility>>,
 }
@@ -8262,8 +8290,29 @@ impl<'de> Deserialize<'de> for PendingScopedLibrarySearch {
                             && !selected.contains(&player)
                     })
             }
-            ScopedLibrarySearchPhase::Delivering { search_keys } => {
-                search_keys.iter().copied().collect::<BTreeSet<_>>().len() == search_keys.len()
+            ScopedLibrarySearchPhase::Delivering {
+                search_keys,
+                placement,
+            } => {
+                let keys: BTreeSet<_> = search_keys.iter().copied().collect();
+                keys.len() == search_keys.len()
+                    && match (&wire.completion, placement) {
+                        (ScopedLibrarySearchCompletion::Deliver, None) => true,
+                        (
+                            ScopedLibrarySearchCompletion::ShuffleThenPlace { position },
+                            Some(placement),
+                        ) => {
+                            let mut searchers = BTreeSet::new();
+                            // Two searchers can independently find the same card
+                            // in a shared library. Validate each row by searcher.
+                            position == &placement.position
+                                && placement.survivors.iter().all(|(searcher, _)| {
+                                    keys.contains(searcher) && searchers.insert(*searcher)
+                                })
+                        }
+                        (ScopedLibrarySearchCompletion::Deliver, Some(_))
+                        | (ScopedLibrarySearchCompletion::ShuffleThenPlace { .. }, None) => false,
+                    }
             }
         };
         if !valid {
@@ -8274,6 +8323,7 @@ impl<'de> Deserialize<'de> for PendingScopedLibrarySearch {
         Ok(Self {
             ability: wire.ability,
             phase: wire.phase,
+            completion: wire.completion,
             after_scope: wire.after_scope,
         })
     }
@@ -10721,6 +10771,56 @@ pub(crate) fn settled_logical_zone_change_records(
         .collect()
 }
 
+fn zone_change_record_at(
+    group: &LogicalZoneChangeGroup,
+    occurrence_ordinal: usize,
+) -> Option<&ZoneChangeRecord> {
+    let occurrence = group.all_origin_occurrences.get(occurrence_ordinal)?;
+    let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
+        panic!("moved member names a non-zone-change occurrence");
+    };
+    Some(record)
+}
+
+/// CR 608.2c + CR 730.3c: only moves of this action's selected incarnations
+/// contribute, including every selected component of a previously merged permanent.
+pub(crate) fn selected_battlefield_arrivals(
+    group: &LogicalZoneChangeGroup,
+) -> Vec<crate::types::ability::BattlefieldArrival> {
+    group
+        .all_origin_occurrences
+        .iter()
+        .filter_map(|occurrence| {
+            let record = zone_change_record_at(group, occurrence.ordinal)?;
+            let member = record.trigger_source_context()?.identity.reference;
+            // The legacy group stores ordinal terminals only for battlefield
+            // departures. For other origins, the owned move's exact departure
+            // identity is matched against the announcement instead.
+            if !group.announced_members().contains(&member)
+            || group.member_outcome(member).is_some_and(|outcome| {
+                !matches!(outcome, LogicalZoneChangeTerminalOutcome::Moved { occurrence_ordinal }
+                    if *occurrence_ordinal == occurrence.ordinal)
+            })
+        {
+            return None;
+        }
+            battlefield_arrival_from_record(record)
+        })
+        .collect()
+}
+
+pub(crate) fn battlefield_arrival_from_record(
+    record: &ZoneChangeRecord,
+) -> Option<crate::types::ability::BattlefieldArrival> {
+    if record.to_zone != Zone::Battlefield {
+        return None;
+    }
+    Some(crate::types::ability::BattlefieldArrival {
+        object: ObjectIncarnationRef::of(record.object_id, record.entered_incarnation?),
+        controller: record.arrival.controller,
+    })
+}
+
 /// CR 614.1 + CR 616.1: compute one settled ChangeZone population's exact
 /// facts. Transient per-member inputs only: no member vector is retained.
 pub(crate) fn change_zone_settled_facts(
@@ -10756,12 +10856,9 @@ pub(crate) fn change_zone_settled_facts(
         let mut moved = false;
         match outcome {
             Some(LogicalZoneChangeTerminalOutcome::Moved { occurrence_ordinal }) => {
-                if let Some(occurrence) = group.all_origin_occurrences.get(*occurrence_ordinal) {
-                    let GameEvent::ZoneChanged { record, .. } = &occurrence.event else {
-                        panic!("moved member names a non-zone-change occurrence");
-                    };
+                if let Some(record) = zone_change_record_at(group, *occurrence_ordinal) {
                     final_zone = Some(record.to_zone);
-                    moved_record = Some((**record).clone());
+                    moved_record = Some(record.clone());
                     moved = true;
                 }
             }
@@ -19302,6 +19399,61 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
     Ok(())
 }
 
+/// CR 732.2a: an offer restored from a predecessor save that carries unmeasured headroom and
+/// no proved crossing or confirmed period can take no positive count and proves no predictable
+/// outcome. Retire it to ordinary priority rather than prompting the player with an undeclarable
+/// offer.
+pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
+    if let WaitingFor::LoopShortcut {
+        proposer,
+        schema,
+        certificate,
+        period,
+        ..
+    } = &state.waiting_for
+    {
+        if schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+            && certificate.per_cycle.is_none()
+            && period.is_empty()
+            && schema.iteration_count
+                != crate::analysis::decision_template::IterationCount::WithoutEnd
+        {
+            state.waiting_for = WaitingFor::Priority { player: *proposer };
+        }
+    }
+}
+
+/// Re-derives, on restore, the maximum an already-parked `WaitingFor::PayAmountChoice` publishes
+/// wherever that maximum is an engine capacity rather than a rules bound, so a prompt written by
+/// a predecessor never shows a number its own reducer refuses:
+///
+/// * CR 107.14: `PayableResource::Energy` — what one checked payment can remove
+///   (`effects::life::max_representable_energy_spend`), the bound the prompt's mint and the
+///   submit-time guard in `engine_resolution_choices` share. A predecessor minted the bare
+///   reserve, which the guard refuses past the per-turn tally's room.
+///
+/// Only ever narrows, and `min` follows `max` down so the published range stays non-empty.
+pub fn normalize_parked_pay_amount_max(state: &mut GameState) {
+    let bound = match &state.waiting_for {
+        WaitingFor::PayAmountChoice {
+            player,
+            resource: PayableResource::Energy,
+            ..
+        } => state
+            .players
+            .iter()
+            .find(|candidate| candidate.id == *player)
+            .map(crate::game::effects::life::max_representable_energy_spend),
+        _ => None,
+    };
+    if let (Some(bound), WaitingFor::PayAmountChoice { min, max, .. }) =
+        (bound, &mut state.waiting_for)
+    {
+        *max = (*max).min(bound);
+        *min = (*min).min(*max);
+    }
+}
+
 /// CR 608.2c + CR 616.1: Checks that serialized instruction-result owners
 /// still name live resolving roots across replacement choices.
 /// A parked batch is necessarily unsettled; its completion is published only
@@ -21568,6 +21720,25 @@ fn delayed_trigger_install_command_mut(
 /// the budget belongs here; and an ABSENT capacity key decodes to the budget through its own
 /// `#[serde(default)]`, while a save written in the pre-split shape has its single legacy count
 /// mapped onto both fields by `migrate_legacy_shortcut_repetition_bound` before serde runs.
+/// CR 732.2a: a pending proposal states "a specified number of times" the loop repeats, and
+/// the count an accept may drive is the capacity its declaration PROVED
+/// (`ShortcutProposal::deliverable_capacity`). A saved proposal that carries no capacity — written
+/// before the field existed — or one outside `1..=MAX_SHORTCUT_CYCLES` states no proof, and
+/// reading the absence as the engine budget would let an accept drive a count the declaration
+/// never measured. The load fails closed instead.
+fn reject_unproved_shortcut_proposal(
+    proposal: &crate::analysis::loop_check::ShortcutProposal,
+) -> Result<(), String> {
+    if proposal.effective_deliverable_capacity().is_none() {
+        return Err(format!(
+            "persisted RespondToShortcut proposal states deliverable_capacity {:?}, which proves \
+             no count CR 732.2a admits an accept to drive",
+            proposal.deliverable_capacity
+        ));
+    }
+    Ok(())
+}
+
 fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
     if let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for {
         if schema.deliverable_capacity == 0 {
@@ -21577,6 +21748,9 @@ fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
                     .to_string(),
             );
         }
+    }
+    if let WaitingFor::RespondToShortcut { proposal, .. } = &state.waiting_for {
+        reject_unproved_shortcut_proposal(proposal)?;
     }
     Ok(())
 }
@@ -23246,6 +23420,12 @@ pub enum MemberOrderPurpose {
     InstructionLoop,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryTopSet {
+    pub holder: PlayerId,
+    pub cards: Vec<ObjectId>,
+}
+
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -23756,6 +23936,10 @@ pub enum WaitingFor {
         /// aligned index-for-index with `eligible_creatures`.
         #[serde(default)]
         contributions: Vec<i32>,
+    },
+    LibraryTopArrangement {
+        chooser: PlayerId,
+        sets: Vec<LibraryTopSet>,
     },
     ScryChoice {
         player: PlayerId,
@@ -24537,6 +24721,18 @@ pub enum WaitingFor {
     ChooseStartingPlayer {
         player: PlayerId,
         candidates: Vec<PlayerId>,
+    },
+    /// CR 121.2d + CR 805.6a: under the shared team turns option, a team with
+    /// two or more living players drawing in the draw step chooses the order in
+    /// which its players draw. `player` is the team's deciding representative,
+    /// `candidates` are the team's still-unordered seats, and `ordered` holds
+    /// seats already placed ahead of them (for 3+ player teams). Answered by
+    /// `GameAction::ChooseDrawStepPlayer { player }`.
+    ChooseDrawStepOrder {
+        player: PlayerId,
+        candidates: Vec<PlayerId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ordered: Vec<PlayerId>,
     },
     /// Player must choose from a named set of options (creature type, color, etc.).
     NamedChoice {
@@ -26018,8 +26214,9 @@ pub enum WaitingFor {
         attacker_id: ObjectId,
         total_damage: u32,
         blockers: Vec<DamageSlot>,
-        /// Available combat-damage assignment modes for this attacker.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        /// Available combat-damage assignment modes for this attacker. A missing
+        /// list in an older snapshot restores the historical normal assignment.
+        #[serde(default = "default_combat_damage_assignment_modes")]
         assignment_modes: Vec<CombatDamageAssignmentMode>,
         /// CR 702.19: Which trample variant applies (None = no trample).
         trample: Option<crate::game::combat::TrampleKind>,
@@ -26277,6 +26474,10 @@ pub enum CombatDamageAssignmentMode {
     #[default]
     Normal,
     AsThoughUnblocked,
+}
+
+fn default_combat_damage_assignment_modes() -> Vec<CombatDamageAssignmentMode> {
+    vec![CombatDamageAssignmentMode::Normal]
 }
 
 /// CR 510.4: which of the two combat-damage sub-steps a simultaneous batch
@@ -27016,6 +27217,7 @@ impl WaitingFor {
             WaitingFor::CrewVehicle { .. } => "CrewVehicle",
             WaitingFor::StationTarget { .. } => "StationTarget",
             WaitingFor::SaddleMount { .. } => "SaddleMount",
+            WaitingFor::LibraryTopArrangement { .. } => "LibraryTopArrangement",
             WaitingFor::ScryChoice { .. } => "ScryChoice",
             WaitingFor::RippleRevealChoice { .. } => "RippleRevealChoice",
             WaitingFor::RippleBottomOrder { .. } => "RippleBottomOrder",
@@ -27048,6 +27250,7 @@ impl WaitingFor {
             WaitingFor::BetweenGamesSideboard { .. } => "BetweenGamesSideboard",
             WaitingFor::BetweenGamesChoosePlayDraw { .. } => "BetweenGamesChoosePlayDraw",
             WaitingFor::ChooseStartingPlayer { .. } => "ChooseStartingPlayer",
+            WaitingFor::ChooseDrawStepOrder { .. } => "ChooseDrawStepOrder",
             WaitingFor::NamedChoice { .. } => "NamedChoice",
             WaitingFor::OpponentGuess { .. } => "OpponentGuess",
             WaitingFor::SpellbookDraft { .. } => "SpellbookDraft",
@@ -27190,6 +27393,9 @@ impl WaitingFor {
             | WaitingFor::CrewVehicle { player, .. }
             | WaitingFor::StationTarget { player, .. }
             | WaitingFor::SaddleMount { player, .. }
+            | WaitingFor::LibraryTopArrangement {
+                chooser: player, ..
+            }
             | WaitingFor::ScryChoice { player, .. }
             | WaitingFor::RippleRevealChoice { player, .. }
             | WaitingFor::RippleBottomOrder { player, .. }
@@ -27219,6 +27425,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { player, .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { player, .. }
             | WaitingFor::ChooseStartingPlayer { player, .. }
+            | WaitingFor::ChooseDrawStepOrder { player, .. }
             | WaitingFor::NamedChoice { player, .. }
             | WaitingFor::OpponentGuess { player, .. }
             | WaitingFor::SpellbookDraft { player, .. }
@@ -27575,6 +27782,7 @@ impl WaitingFor {
             | WaitingFor::RippleBottomOrder { .. }
             | WaitingFor::RevealUntilBottomOrder { .. }
             | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
@@ -27601,6 +27809,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
@@ -27791,6 +28000,7 @@ impl WaitingFor {
             | WaitingFor::RippleBottomOrder { .. }
             | WaitingFor::RevealUntilBottomOrder { .. }
             | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
@@ -27817,6 +28027,7 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
@@ -27968,6 +28179,7 @@ impl WaitingFor {
         matches!(
             self,
             WaitingFor::ScryChoice { .. }
+                | WaitingFor::LibraryTopArrangement { .. }
                 | WaitingFor::ArrangePlanarDeckTopChoice { .. }
                 | WaitingFor::SurveilChoice { .. }
                 | WaitingFor::DigChoice { .. }
@@ -32915,6 +33127,15 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_team_draw_step: Vec<PlayerId>,
 
+    /// CR 121.2d + CR 805.6a: Remaining team draw groups owed during the
+    /// current draw step (active team first, then each nonactive team with
+    /// granted draw-step draws in APNAP order). A shared-turn team group with
+    /// two or more distinct living players opens
+    /// `WaitingFor::ChooseDrawStepOrder` before its seats are expanded into
+    /// `pending_team_draw_step`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_draw_step_teams: Vec<Vec<PlayerId>>,
+
     /// CR 502.3: Transient untap-step carry. When a `MaxUntapPerType` cap
     /// (Smoke / Stoic Angel / Damping Field) raises `WaitingFor::ChooseUntapSubset`,
     /// the permanents the active player already chose not to untap (from the
@@ -35135,6 +35356,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::RippleBottomOrder { .. }
         | WaitingFor::RevealUntilBottomOrder { .. }
         | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
         | WaitingFor::ArrangePlanarDeckTopChoice { .. }
         | WaitingFor::RedistributeLifeTotals { .. }
         | WaitingFor::CoinFlipKeepChoice { .. }
@@ -35162,6 +35384,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -35923,6 +36146,8 @@ impl GameStateDecode {
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
+        normalize_parked_pay_amount_max(&mut state);
+        normalize_restored_loop_shortcut_offer(&mut state);
         // The PERSISTED half of the projection gate; `decode` below carries the other.
         // See the pairing comment there for why one site is not enough.
         reject_viewer_projection_as_authority(&state)?;
@@ -35969,6 +36194,8 @@ impl GameStateDecode {
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
+        normalize_parked_pay_amount_max(&mut state);
+        normalize_restored_loop_shortcut_offer(&mut state);
         // NO viewer-projection guard here, deliberately. This is the TRANSPORT decode
         // path as much as a restore path: `ServerMessage::GameStarted { state, .. }`
         // (`server-core/src/protocol.rs`) carries a `filter_state_for_viewer` projection
@@ -42740,6 +42967,7 @@ impl GameState {
             deferred_step_trigger_resume: None,
             step_entry_resume: None,
             pending_team_draw_step: Vec::new(),
+            pending_draw_step_teams: Vec::new(),
             pending_untap_declines: Vec::new(),
             current_trigger_event: None,
             announced_source_x: None,
@@ -46880,6 +47108,7 @@ impl GameState {
             deferred_step_trigger_resume: _,
             step_entry_resume: _,
             pending_team_draw_step: _,
+            pending_draw_step_teams: _,
             pending_untap_declines: _,
             current_trigger_match_count: _,
             announced_source_x: _,
@@ -48560,6 +48789,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         deferred_step_trigger_resume: _,
         step_entry_resume: _,
         pending_team_draw_step: _,
+        pending_draw_step_teams: _,
         pending_untap_declines: _,
         current_trigger_event: _,
         current_trigger_match_count: _,
@@ -53261,6 +53491,7 @@ mod tests {
             leading_aims: Vec::new(),
             counted_take,
             period: Default::default(),
+            deliverable_capacity: Some(0),
         };
         let proposed = serde_json::to_value(proposal(unperformable)).unwrap();
         assert_eq!(
@@ -58811,6 +59042,7 @@ mod tests {
         let first = ObjectIncarnationRef::of(ObjectId(10), 1);
         let second = ObjectIncarnationRef::of(ObjectId(20), 2);
         PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Shuffle {
                     target: TargetFilter::Controller,
@@ -63253,6 +63485,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     Some(Box::new(crate::types::ability::ForwardedResultContext {
                         targets: vec![target],
                         object_incarnations: vec![reference],
+                        battlefield_arrivals: None,
                         phase_population: false,
                     }));
             }
@@ -76936,6 +77169,7 @@ mod restored_exact_attack_authority_tests {
                 // A scoped library search's own ability.
                 15 => {
                     state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+                        completion: Default::default(),
                         ability: node.clone(),
                         phase: ScopedLibrarySearchPhase::CollectAcceptance {
                             remaining_players: vec![],

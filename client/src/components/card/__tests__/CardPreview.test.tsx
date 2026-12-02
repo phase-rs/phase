@@ -1012,3 +1012,37 @@ it.each(["modal", "compact"] as const)("paints the admitted face in the mobile %
     mock.mockImplementation(previous);
   }
 });
+
+describe("responsive preview ceiling", () => {
+  it("repositions an open desktop preview using the scaled face on resize and visible resume", () => {
+    const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const size = (w: number, h: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: h });
+    };
+    try {
+      size(1920, 1080);
+      usePreferencesStore.setState({ showCardPreviewFooter: false, animationSpeedMultiplier: 0 });
+      const { container } = render(<CardPreview cardName="Pithing Needle" dockSide dockPosition="middle-right" />);
+      const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+      const offset = () => Number(preview.style.top.match(/- ([\d.]+)px/)?.[1]);
+      expect(offset()).toBeCloseTo(330.4);
+      act(() => { size(2560, 1440); window.dispatchEvent(new Event("resize")); });
+      expect(offset()).toBeCloseTo(440.5333333333);
+      hidden.mockReturnValue(true);
+      act(() => { size(3840, 2160); document.dispatchEvent(new Event("visibilitychange")); });
+      expect(offset()).toBeCloseTo(440.5333333333);
+      hidden.mockReturnValue(false);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      expect(offset()).toBeCloseTo(660.8);
+    } finally {
+      hidden.mockRestore();
+      if (width) Object.defineProperty(window, "innerWidth", width);
+      else Reflect.deleteProperty(window, "innerWidth");
+      if (height) Object.defineProperty(window, "innerHeight", height);
+      else Reflect.deleteProperty(window, "innerHeight");
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import type { CSSProperties, RefObject } from "react";
+import type { CSSProperties, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -36,6 +36,9 @@ interface BattlefieldZoneOverflowProps {
    *  width, so the summary tile wraps its mana pips into a squarish block
    *  instead of one long strip. Shape-only — collapse thresholds unchanged. */
   splitOverview?: boolean;
+  /** Only inline cards receive row clearance/fitting, not summary chrome or
+   * cards in the independently sized portaled drawer. */
+  renderInlineRow?: (row: ReactNode) => ReactNode;
 }
 
 const ZONE_COLLAPSE_MODES: ZoneCollapseMode[] = ["auto", "on", "off"];
@@ -78,6 +81,7 @@ export function BattlefieldZoneOverflow({
   dividerBeforeIndex,
   showCollapseControl = false,
   splitOverview = false,
+  renderInlineRow,
 }: BattlefieldZoneOverflowProps) {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -136,7 +140,7 @@ export function BattlefieldZoneOverflow({
   }, [open]);
 
   if (!collapsed) {
-    return (
+    const row = (
       <BattlefieldRow
         groups={groups}
         rowType={zone}
@@ -145,6 +149,7 @@ export function BattlefieldZoneOverflow({
         splitOverview={splitOverview}
       />
     );
+    return renderInlineRow ? renderInlineRow(row) : row;
   }
 
   return (

@@ -2871,6 +2871,94 @@ fn quest_for_renewal_inverted_conditional_seedborn_untap() {
     );
 }
 
+/// CR 102.2 + CR 102.3 + CR 502.3: the Seedborn-class step owner is a typed
+/// scope. "Each other player's" (Seedborn Muse) carries no gate, so a
+/// teammate's untap step still counts; "each opponent's" (Teferi, Who Slows the
+/// Sunset's emblem; I Know All, I See All) carries `DuringOpponentsTurn`, for
+/// every subject form, and composes with a leading "as long as" gate.
+#[test]
+fn untap_step_owner_scope_is_typed_per_possessive() {
+    let seedborn = parse_static_line(
+        "Untap all permanents you control during each other player's untap step.",
+    )
+    .expect("Seedborn Muse");
+    assert_eq!(
+        seedborn.mode,
+        StaticMode::UntapsDuringEachOtherPlayersUntapStep
+    );
+    assert_eq!(
+        seedborn.condition, None,
+        "printed scope: every other player"
+    );
+
+    for line in [
+        "Untap all permanents you control during each opponent's untap step.",
+        "Untap all permanents you control during each opponent\u{2019}s untap step.",
+        "Untap each creature you control during each opponent's untap step.",
+        "Untap this artifact during each opponent's untap step.",
+    ] {
+        let def = parse_static_line(line).unwrap_or_else(|| panic!("static def for {line:?}"));
+        assert_eq!(
+            def.mode,
+            StaticMode::UntapsDuringEachOtherPlayersUntapStep,
+            "{line}"
+        );
+        assert_eq!(
+            def.condition,
+            Some(StaticCondition::DuringOpponentsTurn),
+            "{line}"
+        );
+    }
+
+    let gated = parse_static_line(
+        "As long as there are four or more quest counters on this enchantment, untap all creatures you control during each opponent's untap step.",
+    )
+    .expect("inverted conditional");
+    let Some(StaticCondition::And { conditions }) = gated.condition else {
+        panic!("both gates must survive, got {:?}", gated.condition);
+    };
+    assert!(conditions.contains(&StaticCondition::DuringOpponentsTurn));
+    assert!(conditions
+        .iter()
+        .any(|c| matches!(c, StaticCondition::HasCounters { minimum: 4, .. })));
+}
+
+/// CR 504.1 + CR 604.1: the draw-step grant composes the shared draw-instruction
+/// grammar with the step-owner scope. Teferi's "You draw a card during each
+/// opponent's draw step." is a one-card controller draw gated to opponents; the
+/// "each other player's" owner carries no gate. An instruction the mode cannot
+/// represent (more than one card, another player drawing) is not claimed.
+#[test]
+fn draw_step_grant_composes_draw_instruction_with_step_owner() {
+    for line in [
+        "You draw a card during each opponent's draw step.",
+        "You draw a card during each opponent\u{2019}s draw step",
+    ] {
+        let def = parse_static_line(line).unwrap_or_else(|| panic!("static def for {line:?}"));
+        assert_eq!(def.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep);
+        assert_eq!(def.condition, Some(StaticCondition::DuringOpponentsTurn));
+    }
+
+    let other = parse_static_line("You draw a card during each other player's draw step.")
+        .expect("other-player owner");
+    assert_eq!(other.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep);
+    assert_eq!(other.condition, None);
+
+    for unsupported in [
+        "You draw two cards during each opponent's draw step.",
+        "Each opponent draws a card during each opponent's draw step.",
+        "You may draw a card during each opponent's draw step.",
+        "You draw a card and gain 1 life during each opponent's draw step.",
+        "If you have no cards in hand, you draw a card during each opponent's draw step.",
+    ] {
+        assert!(
+            parse_static_line(unsupported)
+                .is_none_or(|def| def.mode != StaticMode::DrawsDuringEachOtherPlayersDrawStep),
+            "{unsupported} must not lower to a one-card controller draw grant"
+        );
+    }
+}
+
 /// CR 509.1b: Copper Carapace — "Equipped creature gets +2/+2 and can't block."
 /// must decompose into BOTH the P/T grant AND a `CantBlock` static affecting the
 /// equipped creature. Previously the "can't block" drawback was dropped, making
@@ -31404,6 +31492,7 @@ fn cant_search_library_ashiok() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::CauseController,
         }
     );
 }
@@ -31419,6 +31508,7 @@ fn cant_search_library_controller_variant() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Controller,
+            subject: SearchProhibitionSubject::CauseController,
         }
     );
 }
@@ -31433,6 +31523,7 @@ fn cant_search_library_mindlock_orb_players() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
@@ -31446,6 +31537,7 @@ fn cant_search_library_each_player_may_not_variant() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::AllPlayers,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
@@ -31460,6 +31552,7 @@ fn cant_search_library_opponents_form() {
         def.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 
@@ -31469,6 +31562,7 @@ fn cant_search_library_opponents_form() {
         each.mode,
         StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::Searcher,
         }
     );
 }
