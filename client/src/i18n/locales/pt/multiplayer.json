@@ -361,6 +361,10 @@
     "gameInProgressBody": "Termine ou saia da sua partida atual e abra o link novamente."
   },
   "p2pStateWithheld": "O estado do jogo após esta ação é grande demais para ser enviado, por isso este tabuleiro está desatualizado. Um jogador pode solicitar um retrocesso da última ação no menu do jogo para continuar (em um loop, execute-o com uma contagem menor).",
+  "p2pHordeNoAiRun_one": "Não foi possível iniciar a partida de Horda: não há uma sequência de {{count}} assento de IA contíguo para a Horda — a Horda não pode ocupar um assento humano. Mude {{count}} assento para IA ou crie a partida novamente com um assento extra reservado para a IA.",
+  "p2pHordeNoAiRun_few": "Não foi possível iniciar a partida de Horda: não há uma sequência de {{count}} assentos de IA contíguos para a Horda — a Horda não pode ocupar um assento humano. Mude {{count}} assentos para IA ou crie a partida novamente com assentos extras reservados para a IA.",
+  "p2pHordeNoAiRun_many": "Não foi possível iniciar a partida de Horda: não há uma sequência de {{count}} assentos de IA contíguos para a Horda — a Horda não pode ocupar um assento humano. Mude {{count}} assentos para IA ou crie a partida novamente com assentos extras reservados para a IA.",
+  "p2pHordeNoAiRun_other": "Não foi possível iniciar a partida de Horda: não há uma sequência de {{count}} assentos de IA contíguos para a Horda — a Horda não pode ocupar um assento humano. Mude {{count}} assentos para IA ou crie a partida novamente com assentos extras reservados para a IA.",
   "terminalRecovery": {
     "finalViewsUnpublished": "A concessão atingiu um estado final Full, mas não foi possível publicar as visualizações finais nativas.",
     "concedeUnreconciled": "Não foi possível reconciliar o resultado da concessão; o assento permanece bloqueado.",

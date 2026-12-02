@@ -247,6 +247,28 @@ describe("HostSetup — Horde seat reservation", () => {
     expect(aiSeats.map((seat: { seatIndex: number }) => seat.seatIndex)).toEqual([1, 2]);
   });
 
+  it("keeps a difficulty change on the synthesized Horde seat", async () => {
+    const user = userEvent.setup();
+    const onHost = renderHostSetup();
+    await selectHorde(user);
+
+    // The reservation synthesizes seat 1 (no `aiSeats` entry), yet its
+    // difficulty menu is live — picking Hard must insert the seat rather
+    // than dropping the change and submitting the synthesized Medium.
+    const difficultyButton = screen.getByRole("button", { name: "AI difficulty" });
+    expect(difficultyButton).toHaveTextContent("Medium");
+    await user.click(difficultyButton);
+    await user.click(screen.getByRole("option", { name: "Hard" }));
+    expect(difficultyButton).toHaveTextContent("Hard");
+
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+    expect(onHost).toHaveBeenCalledTimes(1);
+    const { aiSeats } = onHost.mock.calls[0][0];
+    expect(aiSeats).toEqual([
+      expect.objectContaining({ seatIndex: 1, difficulty: "Hard", deck: suppliedAiDeckChoice().choice }),
+    ]);
+  });
+
   it("coerces a remembered cEDH difficulty off the Horde seat", async () => {
     const user = userEvent.setup();
     useMultiplayerStore.setState({

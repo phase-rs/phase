@@ -361,6 +361,10 @@
     "gameInProgressBody": "Zakończ lub opuść bieżącą grę, a potem otwórz link ponownie."
   },
   "p2pStateWithheld": "Stan gry po tej akcji jest zbyt duży, aby go wysłać, więc ta plansza jest nieaktualna. Aby kontynuować, gracz może w menu gry poprosić o wycofanie ostatniego ruchu (w przypadku pętli wykonaj ją z mniejszą liczbą powtórzeń).",
+  "p2pHordeNoAiRun_one": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadującego miejsca SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsce na SI albo hostuj ponownie z dodatkowym miejscem dla SI.",
+  "p2pHordeNoAiRun_few": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsca na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
+  "p2pHordeNoAiRun_many": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsc na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
+  "p2pHordeNoAiRun_other": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsc na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
   "terminalRecovery": {
     "finalViewsUnpublished": "Poddanie osiągnęło stan końcowy Full, ale nie udało się opublikować natywnych widoków końcowych.",
     "concedeUnreconciled": "Nie udało się uzgodnić wyniku poddania; miejsce pozostaje zablokowane.",

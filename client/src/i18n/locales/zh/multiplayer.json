@@ -361,6 +361,10 @@
     "requestedTitle": "{{name}} 请求悔棋"
   },
   "p2pStateWithheld": "此操作后的游戏状态过大，无法发送，因此当前棋盘已过时。要继续游戏，牌手可以从游戏菜单请求悔棋，撤回上一步操作（如为循环，请用更少的次数执行）。",
+  "p2pHordeNoAiRun_one": "无法开始部落游戏：没有{{count}}个连续的AI座位可供部落使用——部落不能占用人类座位。请将{{count}}个座位切换为AI，或重新建房并保留一个AI座位。",
+  "p2pHordeNoAiRun_few": "无法开始部落游戏：没有{{count}}个连续的AI座位可供部落使用——部落不能占用人类座位。请将{{count}}个座位切换为AI，或重新建房并保留AI座位。",
+  "p2pHordeNoAiRun_many": "无法开始部落游戏：没有{{count}}个连续的AI座位可供部落使用——部落不能占用人类座位。请将{{count}}个座位切换为AI，或重新建房并保留AI座位。",
+  "p2pHordeNoAiRun_other": "无法开始部落游戏：没有{{count}}个连续的AI座位可供部落使用——部落不能占用人类座位。请将{{count}}个座位切换为AI，或重新建房并保留AI座位。",
   "terminalRecovery": {
     "finalViewsUnpublished": "认输已进入 Full 终局状态，但无法发布原生最终视图。",
     "concedeUnreconciled": "无法核对认输结果；该席位仍处于锁定状态。",

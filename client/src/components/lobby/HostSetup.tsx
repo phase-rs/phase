@@ -930,9 +930,16 @@ export function HostSetup({
   };
 
   const setAiDifficulty = (seatIndex: number, difficulty: string) => {
-    setAiSeats((prev) =>
-      prev.map((s) => (s.seatIndex === seatIndex ? { ...s, difficulty } : s)),
-    );
+    // Horde-reserved seats are synthesized by `effectiveAiSeats` when `aiSeats`
+    // has no entry for them, yet their difficulty menu is live — so a change
+    // must insert the seat when it is missing, or the pick is silently dropped
+    // and the game submits the synthesized Medium.
+    setAiSeats((prev) => {
+      if (!prev.some((s) => s.seatIndex === seatIndex)) {
+        return [...prev, { seatIndex, difficulty, deckName: null, deckId: AI_DECK_RANDOM }];
+      }
+      return prev.map((s) => (s.seatIndex === seatIndex ? { ...s, difficulty } : s));
+    });
   };
 
   /** Each AI seat paired with a concrete catalog decklist: Random seats are drawn

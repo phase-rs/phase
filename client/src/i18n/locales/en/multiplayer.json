@@ -361,6 +361,10 @@
     "gameInProgressBody": "Finish or leave your current game, then open the link again."
   },
   "p2pStateWithheld": "The game state after this action is too large to send, so this board is out of date. A player can request a takeback of the last action from the game menu to continue (for a loop, take it with a smaller count).",
+  "p2pHordeNoAiRun_one": "Cannot start Horde game: no run of {{count}} contiguous AI seat for the Horde roster — the Horde cannot take a human seat. Switch {{count}} seat to AI, or re-host with an extra seat kept as AI",
+  "p2pHordeNoAiRun_few": "Cannot start Horde game: no run of {{count}} contiguous AI seats for the Horde roster — the Horde cannot take a human seat. Switch {{count}} seats to AI, or re-host with extra seats kept as AI",
+  "p2pHordeNoAiRun_many": "Cannot start Horde game: no run of {{count}} contiguous AI seats for the Horde roster — the Horde cannot take a human seat. Switch {{count}} seats to AI, or re-host with extra seats kept as AI",
+  "p2pHordeNoAiRun_other": "Cannot start Horde game: no run of {{count}} contiguous AI seats for the Horde roster — the Horde cannot take a human seat. Switch {{count}} seats to AI, or re-host with extra seats kept as AI",
   "terminalRecovery": {
     "finalViewsUnpublished": "Concede reached a Full terminal state, but the native final views could not be published.",
     "concedeUnreconciled": "Could not reconcile the Concede outcome; the seat remains fenced.",
