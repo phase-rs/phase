@@ -2018,16 +2018,29 @@ export function hostedAiDeckSelection(room: HostSession | null, slot: PlayerSlot
   if (slot.kind.type === "Ai" && binding?.identityKey === hostedSlotValue(slot)) return binding.deckId;
 }
 
+function discardUncertainHostedAiSleeves(room: HostSession, removals: readonly number[]): void {
+  const firstUncertainSeat = Math.min(...removals);
+  for (const seat of Object.keys(room.aiSleeves ?? {})) {
+    if (Number(seat) >= firstUncertainSeat) delete room.aiSleeves?.[Number(seat)];
+  }
+}
+
 function reconcileHostedAiSleeves(
-  room: HostSession | null, slots: readonly HostedSlot[], prior: readonly HostedSlot[] = [],
+  room: HostSession | null, slots: readonly HostedSlot[], prior: readonly HostedSlot[] = [], reconnecting?: boolean,
 ): boolean {
   if (!room || !slots.length) return false;
   const oldSize = room.sleeveLayoutSize;
   room.sleeveLayoutSize = slots.length;
   const shrink = Math.max(0, (oldSize ?? slots.length) - slots.length);
+  const pending = room.sleeveRemovals;
+  if (reconnecting && shrink > 0 && pending && shrink < pending.length) {
+    // A partial shrink cannot identify which pending removals took effect.
+    // A shrink larger than the pending count is handled below.
+    discardUncertainHostedAiSleeves(room, pending);
+  }
   // A shrink confirms a removal. Its submitted index distinguishes adjacent
   // identical AI decks, whose public slots alone cannot identify the survivor.
-  const removals = room.sleeveRemovals?.splice(0, shrink) ?? [];
+  const removals = pending?.splice(0, shrink) ?? [];
   if (!room.aiSleeves) return removals.length > 0;
 
   let previous = room.aiSleeves;
@@ -2143,10 +2156,7 @@ function scheduleSeatRemovalRecovery(
 
     // A snapshot can establish the current layout but may not tell us which
     // identical seats survived a batch of removals with missing responses.
-    const firstUncertainSeat = Math.min(...pending);
-    for (const seat of Object.keys(room.aiSleeves ?? {})) {
-      if (Number(seat) >= firstUncertainSeat) delete room.aiSleeves?.[Number(seat)];
-    }
+    discardUncertainHostedAiSleeves(room, pending);
 
     held.refreshingSeatLayout = true;
     saveWsSession({ ...session, hostSession: room }, session);
@@ -2907,6 +2917,7 @@ function savePregameHostSession(
   held: ServerHostSocket,
 ): void {
   if (!data.full_key || data.full_key.game_code !== data.game_code) return;
+  const previous = held.session;
   const existing = loadWsSession();
   const hostSession = get().hostSession ?? existing?.hostSession;
   held.session = {
@@ -2918,7 +2929,8 @@ function savePregameHostSession(
     ...(hostSession ? { hostSession } : {}),
     ...(hostSession ? { hostIsPublic: get().hostIsPublic } : {}),
   };
-  saveWsSession(held.session);
+  // Guard only a live record: an expired one is renewed, another room's is kept.
+  saveWsSession(held.session, existing ? previous ?? undefined : undefined);
 }
 
 function clearPregameHostMetadataFromWsSession(held: ServerHostSocket): void {
@@ -3003,7 +3015,7 @@ function handleServerHostMessage(
       return !before || before.kind.type !== "JoinedHuman";
     });
     const room = get().hostSession;
-    const sleevesChanged = reconcileHostedAiSleeves(room, data.slots, prior);
+    const sleevesChanged = reconcileHostedAiSleeves(room, data.slots, prior, held.reconnecting);
     const unconfirmedRemovals = held.reconnecting && room?.sleeveRemovals?.length;
     // The first reconnect snapshot settles the old connection's removals.
     if (held.reconnecting && room) delete room.sleeveRemovals;

@@ -105,8 +105,9 @@ function SeatRow({
   const selectedDeckKey = aiSeat ? deckChoiceKey(aiSeat.data.deck) : "";
   const selectedId = useMultiplayerStore((state) => hostedAiDeckSelection(state.hostSession, slot));
   const matches = deckChoices.filter((option) => deckChoiceKey(option.choice) === selectedDeckKey);
-  const selectedOption = matches.find((option) => option.id === selectedId)
-    ?? (matches.length === 1 ? matches[0] : undefined);
+  const selectedOption = selectedId === undefined
+    ? (matches.length === 1 ? matches[0] : undefined)
+    : matches.find((option) => option.id === selectedId);
   const teamLabel = slot.teamInfo
     ? t("hostControl.teamLabel", { number: slot.teamInfo.teamIndex + 1 })
     : null;

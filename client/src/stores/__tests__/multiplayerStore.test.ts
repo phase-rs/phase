@@ -1901,6 +1901,72 @@ describe("multiplayerStore", () => {
       }
     });
 
+    it.each([false, true])("recovers the older lobby without overwriting another room (late removal publication=%s)", async (latePublication) => {
+      await createServerRoom(hostingSettings({
+        formatConfig: { ...FORMAT_DEFAULTS.Commander, max_players: 3 },
+      }));
+      const before = [host, ai(1), waiting(2)];
+      const after = [host, ai(1)];
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      const tile = render(createElement(MemoryRouter, null, createElement(HostControlTile)));
+      const controls = within(tile.container);
+      const picker = controls.getAllByRole("combobox")[1];
+
+      vi.useFakeTimers();
+      try {
+        await act(() => useMultiplayerStore.getState().seatMutateAsync({
+          type: "Remove", data: { seatIndex: 2 },
+        }));
+        expect(picker).toBeDisabled();
+        const newerRoom = {
+          ...loadWsSession()!,
+          gameCode: "FGHIJ",
+          fullKey: { game_code: "FGHIJ", generation: 2 },
+          playerToken: "newer-room-token",
+          timestamp: Date.now(),
+        };
+        saveWsSession(newerRoom);
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+        expect(JSON.parse(socketMocks.send.mock.lastCall![0] as string))
+          .toMatchObject({ type: "Reconnect", data: { game_code: created.game_code } });
+
+        if (latePublication) act(() => emitServerMessage("PlayerSlotsUpdate", { slots: after }));
+        act(() => emitServerMessage("GameCreated", created));
+        act(() => emitServerMessage("PlayerSlotsUpdate", { slots: after }));
+        expect(picker).toBeEnabled();
+        expect(controls.getByRole("button", { name: "Start Game" })).toBeEnabled();
+        expect(loadWsSession()).toEqual(newerRoom);
+      } finally {
+        tile.unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it("renews the lobby's expired resume record when the layout refresh succeeds", async () => {
+      await createServerRoom(hostingSettings({
+        formatConfig: { ...FORMAT_DEFAULTS.Commander, max_players: 3 },
+      }));
+      const before = [host, ai(1), waiting(2)];
+      const after = [host, ai(1)];
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+
+      vi.useFakeTimers();
+      try {
+        await act(() => useMultiplayerStore.getState().seatMutateAsync({
+          type: "Remove", data: { seatIndex: 2 },
+        }));
+        // The record ages past its TTL while the connected lobby stays live.
+        saveWsSession({ ...loadWsSession()!, timestamp: Date.now() - WS_SESSION_TTL_MS - 1 });
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+        act(() => emitServerMessage("GameCreated", created));
+        act(() => emitServerMessage("PlayerSlotsUpdate", { slots: after }));
+        expect(useMultiplayerStore.getState().hostSession?.sleeveRemovals ?? []).toEqual([]);
+        expect(loadWsSession()).toMatchObject({ gameCode: created.game_code, playerToken: created.player_token });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("discards identical AI images when an unexplained shrink removes one copy", async () => {
       await createServerRoom();
       const before = [host, ai(1), ai(2)];
@@ -1996,6 +2062,41 @@ describe("multiplayerStore", () => {
       expect(gameBindings()).toEqual({ 1: [custom], 2: [latest] });
     });
 
+    it("keeps only unaffected AI images when reconnect observes fewer removals than pending", async () => {
+      await createServerRoom(hostingSettings({
+        formatConfig: { ...FORMAT_DEFAULTS.Commander, max_players: 6 },
+        startWhenFull: true,
+      }));
+      const before = [host, ai(1), waiting(2), ai(3), ai(4), waiting(5)];
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      const unaffected = "c".repeat(64);
+      await selectAi(1, [unaffected]);
+      await selectAi(3, [custom]);
+      await selectAi(4, [latest]);
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      await useMultiplayerStore.getState().startLobbyWithCurrentPlayers();
+      const savedRoom = loadWsSession();
+      expect(savedRoom?.hostSession?.sleeveRemovals).toEqual([5, 2]);
+
+      vi.useFakeTimers();
+      try {
+        socketMocks.currentWs!.onclose!();
+        useMultiplayerStore.setState({ hostSession: savedRoom!.hostSession!, playerSlots: [] });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(JSON.parse(socketMocks.send.mock.lastCall![0] as string)).toMatchObject({ type: "Reconnect" });
+        emitServerMessage("GameCreated", created);
+        // Only the lower waiting seat was removed. Both identical AI decks have shifted.
+        emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2), ai(3), waiting(4)] });
+        emitServerMessage("PlayerSlotsUpdate", {
+          slots: [host, ai(1), ai(2), ai(3), { playerId: 4, name: "Guest", kind: { type: "JoinedHuman" } }],
+        });
+        emitServerMessage("GameStarted", {});
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(gameBindings()).toEqual({ 1: [unaffected] });
+    });
+
     it.each([false, true])("preserves an unaffected AI binding after a waiting seat removal (ambiguous=%s)", async (ambiguous) => {
       await createServerRoom();
       const before = ambiguous ? [host, waiting(1), waiting(2)] : [host, waiting(1)];
@@ -2054,7 +2155,7 @@ describe("multiplayerStore", () => {
       expect(gameBindings()).toEqual({ 1: [custom], 2: [islandImage] });
     });
 
-    it.each(["pinned", "ambiguous"] as const)("switches directly to the first identical AI deck from the %s selection", async (selection) => {
+    it.each(["pinned", "ambiguous", "deleted"] as const)("switches directly to the first identical AI deck from the %s selection", async (selection) => {
       const parsed = detectAndParseDeck("Deck\n1 Forest");
       const first: AiDeckCandidate = {
         id: "saved:First", name: "First", source: { type: "saved" }, deck: parsed,
@@ -2072,16 +2173,23 @@ describe("multiplayerStore", () => {
         await createServerRoom(hostingSettings({
           aiSeats: [{
             seatIndex: 1, difficulty: "Hard", deckName: null, deck: shared,
-            ...(selection === "pinned" && { deckId: second.id }),
+            ...(selection !== "ambiguous" && { deckId: second.id }),
           }],
           localSleeves: { 1: [latest] },
         }));
         expect(socketMocks.send.mock.lastCall?.[0]).not.toContain(second.id);
         emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1, shared)] });
         expect(useMultiplayerStore.getState().hostingStatus).toBe("waiting");
-        render(createElement(MemoryRouter, null, createElement(HostControlTile)));
-        const picker = screen.getAllByRole("combobox")[1];
-        expect(picker).toHaveValue(selection === "pinned" ? second.id : "");
+        const tile = render(createElement(MemoryRouter, null, createElement(HostControlTile)));
+        const controls = within(tile.container);
+        let picker = controls.getAllByRole("combobox")[1];
+        expect(picker).toHaveValue(selection === "ambiguous" ? "" : second.id);
+        if (selection === "deleted") {
+          aiCatalog.candidates = [first];
+          tile.rerender(createElement(MemoryRouter, null, createElement(HostControlTile)));
+          picker = controls.getAllByRole("combobox")[1];
+          expect(picker).toHaveValue("");
+        }
         const sent = socketMocks.send.mock.calls.length;
         fireEvent.change(picker, { target: { value: first.id } });
         await waitFor(() => expect(socketMocks.send).toHaveBeenCalledTimes(sent + 1));
@@ -2400,7 +2508,11 @@ describe("multiplayerStore", () => {
               full_key: { game_code: "ABCDE", generation: 1 },
             }, C);
           }
-          expect(loadWsSession()?.gameCode).toBe(window === "after" ? "ABCDE" : "FGHIJ");
+          expect(loadWsSession()?.gameCode).toBe("FGHIJ");
+          if (window === "after") {
+            // A separate tab can still replace the stored record before B starts.
+            saveWsSession(storedHostSession("ABCDE"));
+          }
           emitServerMessage("GameStarted", {}, B);
           expect(useMultiplayerStore.getState().pendingGameRoute).toMatch(/^\/game\/[^?]+\?mode=host$/);
           expectRestamped("FGHIJ", before);
