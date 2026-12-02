@@ -1,7 +1,7 @@
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
-use engine::game::scenario::{GameScenario, P0, P1};
-use engine::types::game_state::WaitingFor;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -79,35 +79,49 @@ fn sages_reverie_counts_aura_attachments_for_draw_and_live_pump() {
     for &(aura, host) in &auras {
         attach_to(runner.state_mut(), aura, host);
     }
-    {
-        let outcome = runner.cast(reverie).target_object(recipient).resolve();
-        outcome.assert_zone(&[reverie], Zone::Battlefield);
+    let committed = runner.cast(reverie).target_object(recipient).commit();
+    assert_eq!(committed.state().stack.len(), 1);
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&reverie].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&reverie].attached_to,
+        Some(AttachTarget::Object(recipient))
+    );
+    for &(aura, host) in &auras {
+        assert_eq!(runner.state().objects[&aura].zone, Zone::Battlefield);
         assert_eq!(
-            outcome.state().objects[&reverie].attached_to,
-            Some(AttachTarget::Object(recipient))
+            runner.state().objects[&aura].attached_to,
+            Some(AttachTarget::Object(host))
         );
-        for &(aura, host) in &auras {
-            outcome.assert_zone(&[aura], Zone::Battlefield);
-            assert_eq!(
-                outcome.state().objects[&aura].attached_to,
-                Some(AttachTarget::Object(host))
-            );
-        }
-        outcome.assert_stack_size(0);
-        assert!(matches!(
-            outcome.final_waiting_for(),
-            WaitingFor::Priority { .. }
-        ));
-        outcome.assert_hand_drawn(P0, 3);
-        outcome.assert_power_toughness(recipient, 5, 5);
     }
-
-    let outcome = runner.cast(removal).target_object(auras[1].0).resolve();
-    outcome.assert_zone(&[auras[1].0], Zone::Graveyard);
-    outcome.assert_stack_size(0);
+    // Three eligible Auras as the enters trigger waits on the stack.
+    assert_eq!(runner.state().stack.len(), 1);
     assert!(matches!(
-        outcome.final_waiting_for(),
+        runner.state().stack[0].kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert_recipient_size(&runner, recipient, 5);
+
+    // Disenchant in response: two eligible Auras remain when the trigger resolves.
+    let response = runner.cast(removal).target_object(auras[1].0).commit();
+    assert_eq!(response.state().stack.len(), 2);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&auras[1].0].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_recipient_size(&runner, recipient, 4);
+    assert!(runner.state().players[P0.0 as usize].hand.is_empty());
+
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
-    outcome.assert_power_toughness(recipient, 4, 4);
+    assert_eq!(runner.state().players[P0.0 as usize].hand.len(), 2);
+    assert_recipient_size(&runner, recipient, 4);
+}
+
+fn assert_recipient_size(runner: &GameRunner, recipient: ObjectId, size: i32) {
+    let object = &runner.state().objects[&recipient];
+    assert_eq!((object.power, object.toughness), (Some(size), Some(size)));
 }
