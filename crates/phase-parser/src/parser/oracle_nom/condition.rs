@@ -13408,6 +13408,7 @@ pub fn parse_you_put_into_hand_this_way_condition(
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: Some(Zone::Hand),
+            arrival_controller: None,
         },
     ))
 }
@@ -13521,6 +13522,7 @@ pub fn parse_you_control_or_returned_this_way_condition(
                 AbilityCondition::ZoneChangedThisWay {
                     filter: returned_filter,
                     destination: None,
+                    arrival_controller: None,
                 },
             ],
         },
