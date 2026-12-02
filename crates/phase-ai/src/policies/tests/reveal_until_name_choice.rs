@@ -9,8 +9,8 @@
 //!
 //! The engine's card-name candidate list leads with the resolving spell's own
 //! name (useful for Pithing Needle style prompts), so with no policy firing on
-//! the `ChooseOption` candidates the AI named "Demonic Consultation" — the one
-//! name that can never be in its library while the spell is on the stack.
+//! the `ChooseOption` candidates the AI named "Demonic Consultation" — a
+//! guaranteed miss in this singleton fixture.
 
 use engine::database::card_db::CardDatabase;
 use engine::game::deck_loading::DeckEntry;

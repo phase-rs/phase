@@ -9,8 +9,8 @@
 //!
 //! 1. **The name.** The engine's card-name candidates lead with the resolving
 //!    spell's own name, and no policy scored `ChooseOption` at a card-name
-//!    prompt, so the AI named "Demonic Consultation" — the one name that is
-//!    never in its library while the spell is resolving.
+//!    prompt, so the AI named "Demonic Consultation" — a guaranteed miss when
+//!    the resolving card is the caster's only copy.
 //! 2. **The cast.** Played as a tutor, Consultation exiles six cards before it
 //!    starts looking and, against a singleton library, a large share of the
 //!    rest — and a named card among those six is a miss that exiles
