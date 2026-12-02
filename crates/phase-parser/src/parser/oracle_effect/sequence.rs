@@ -282,6 +282,46 @@ fn parse_search_result_put_onto_battlefield_restatement(
     Ok((input, (agreement, referent, tapped.is_some())))
 }
 
+/// CR 701.23a + CR 608.2c: The common prefix of a search-result hand delivery,
+/// retaining agreement and referent for destination-rider cohesion.
+fn parse_search_result_put_into_hand_restatement(
+    input: &str,
+) -> OracleResult<'_, (PutAgreement, SearchResultReferent)> {
+    let (input, agreement) = alt((
+        value(PutAgreement::Bare, tag("put ")),
+        value(PutAgreement::ThirdPerson, tag("puts ")),
+    ))
+    .parse(input)?;
+    let (input, referent) = parse_search_result_referent(input)?;
+    let (input, _) = alt((tag("into your hand"), tag("into their hand"))).parse(input)?;
+    Ok((input, (agreement, referent)))
+}
+
+/// CR 701.23a + CR 608.2c: True when the bare-`and` remainder is a search-result
+/// destination rider ("put(s) <referent> onto the battlefield [tapped] / into
+/// your|their hand") closed by a clause or sentence terminator (EOF, `.`, `,`,
+/// or `;`) rather than a trailing unrelated clause.
+fn is_search_result_put_destination_rider(remainder_trimmed: &str) -> bool {
+    let lower = remainder_trimmed.trim_start().to_ascii_lowercase();
+    let bare = strip_search_result_subject(&lower);
+    let Ok((rest, _)) = alt((
+        value((), parse_search_result_put_onto_battlefield_restatement),
+        value((), parse_search_result_put_into_hand_restatement),
+    ))
+    .parse(bare) else {
+        return false;
+    };
+    let matched = alt((
+        value((), eof::<_, OracleError<'_>>),
+        value((), tag(".")),
+        value((), tag(",")),
+        value((), tag(";")),
+    ))
+    .parse(rest.trim_start())
+    .is_ok();
+    matched
+}
+
 pub(super) fn inherited_search_delivery_counters(
     source: &str,
 ) -> Option<Vec<(CounterType, QuantityExpr)>> {
@@ -1986,15 +2026,16 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                             && tag::<_, _, OracleError<'_>>("exile them")
                                 .parse(remainder_trimmed)
                                 .is_ok();
-                        // CR 701.23a + CR 701.18a: "search [library and/or graveyard]
-                        // for … and put it onto the battlefield" is one search
-                        // compound (The Hunger Tide Rises). Without this guard the
+                        // CR 701.23a + CR 608.2c: "search [library and/or graveyard]
+                        // for … and put <referent> onto the battlefield [tapped] /
+                        // into your|their hand" is one search compound (The Hunger
+                        // Tide Rises, Increasing Ambition). Without this guard the
                         // bare-`and` splitter peels the put-step into a sibling
-                        // ChangeZone that duplicates the SearchDestination
-                        // continuation — and multi-zone puts use `origin: None`,
-                        // so the follow-up absorber's library-only arm misses them.
+                        // ChangeZone — duplicating SearchDestination on battlefield
+                        // puts or stranding plural "put those cards into your hand"
+                        // into an exile-origin ChangeZoneAll.
                         let search_put_destination = has_search_prefix
-                            && is_search_result_put_onto_battlefield_restatement(remainder_trimmed);
+                            && is_search_result_put_destination_rider(remainder_trimmed);
                         // CR 608.2c: "draft a card from [X]'s spellbook and put it
                         // onto the battlefield [tapped]" (Brood Astronomer) /
                         // "draft a card from [X]'s spellbook and exile it"
@@ -8421,8 +8462,10 @@ pub(super) fn parse_intrinsic_continuation_ast(
             // "search their library for a basic land card, put it onto the
             // battlefield, then shuffle"). Use full_lower so we scan across the
             // whole sentence rather than only the chunk containing "search".
+            // CR 701.23a: No stated destination means the found card is not moved.
+            let destination = super::search::parse_stated_search_destination(&full_lower)?;
             Some(ContinuationAst::SearchDestination {
-                destination: super::parse_search_destination(&full_lower),
+                destination,
                 enter_tapped,
                 // CR 110.2a: the SAME span (`full_lower`) as the
                 // single-literal `scan_contains` this replaces — no widening.
@@ -12011,7 +12054,8 @@ mod tests {
             "Each player reveals it.",
             "Draw a card. Reveal it.",
         ] {
-            let text = format!("Search your library for a basic land card. {tail}");
+            let text =
+                format!("Search your library for a basic land card, put it into your hand. {tail}");
             let ir = super::super::parse_effect_chain_ir(
                 &text,
                 AbilityKind::Spell,
@@ -12032,7 +12076,7 @@ mod tests {
         // CR 608.2c: the existing splitter separates this conjunction, so the
         // pure reveal may bind while its independent life-gain instruction stays.
         let ir = super::super::parse_effect_chain_ir(
-            "Search your library for a basic land card. Reveal it and gain 2 life.",
+            "Search your library for a basic land card, put it into your hand. Reveal it and gain 2 life.",
             AbilityKind::Spell,
             &mut ParseContext::default(),
         );
@@ -13317,7 +13361,10 @@ mod tests {
 
         // Positive reach guard for the negative grammar case: an ordinary
         // search still receives the intrinsic Library -> Hand destination.
-        let ordinary = parse_effect_chain("Search your library for a card.", AbilityKind::Spell);
+        let ordinary = parse_effect_chain(
+            "Search your library for a card and put it into your hand.",
+            AbilityKind::Spell,
+        );
         let effects = effects_in_order(&ordinary);
         assert_eq!(
             effects.len(),
@@ -19783,5 +19830,46 @@ mod loyalty_symbol_clause_start_tests {
             2,
             "unmodeled rider must split: {face_down:?}"
         );
+    }
+
+    /// CR 701.23a + CR 608.2c: `is_search_result_put_destination_rider` accepts
+    /// every (subject × verb × referent × hand/battlefield × terminator)
+    /// combination and rejects trailing unrelated clauses or unknown destinations.
+    #[test]
+    fn is_search_result_put_destination_rider_covers_matrix_and_rejects_trailing_clauses() {
+        for subject in ["", "that player ", "those players ", "each player "] {
+            for verb in ["put ", "puts "] {
+                for referent in ["that card ", "it ", "them ", "those cards "] {
+                    for dest in [
+                        "into your hand",
+                        "into their hand",
+                        "onto the battlefield",
+                        "onto the battlefield tapped",
+                    ] {
+                        for terminator in ["", ".", ", then shuffle.", "; shuffle."] {
+                            let sample = format!("{subject}{verb}{referent}{dest}{terminator}");
+                            assert!(
+                                is_search_result_put_destination_rider(&sample),
+                                "expected destination rider match for: {sample:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Negative cases: trailing coordinated action or non-hand/battlefield zone.
+        for rejected in [
+            "put those cards into your hand and draw a card.",
+            "put it into your hand with a counter.",
+            "put that card into your graveyard.",
+            "put those cards onto the battlefield tapped under your control.",
+            "draw two cards.",
+        ] {
+            assert!(
+                !is_search_result_put_destination_rider(rejected),
+                "expected destination rider rejection for: {rejected:?}"
+            );
+        }
     }
 }

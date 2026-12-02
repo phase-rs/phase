@@ -4800,7 +4800,14 @@ fn parse_subject_application_for(
             });
         }
         return Some(SubjectApplication {
-            affected: resolve_it_pronoun(ctx),
+            affected: if consumer == AnaphorConsumer::Other
+                && ctx.object_pronoun_role
+                    == crate::parser::oracle_ir::context::ObjectPronounRole::ObjectOnly
+            {
+                super::resolve_subject_only_it_pronoun(ctx)
+            } else {
+                resolve_it_pronoun(ctx)
+            },
             target: None,
             multi_target: None,
             inherits_parent: false,
@@ -15778,6 +15785,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             },
             "(d) \"It deals 1 damage to each opponent\" parses as the spell's own damage"
         );

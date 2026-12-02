@@ -24,6 +24,76 @@ vi.mock('../engineRuntime', () => ({
 }));
 
 describe('deckParser', () => {
+  it.each([
+    ['*F*', 'foil'], ['*fOiL*', 'foil'], ['[fOiL]', 'foil'], ['(Foil)', 'foil'],
+    ['f', 'foil'], ['*E*', 'etched'], ['*eTcHeD*', 'etched'], ['[Etched]', 'etched'], ['(eTcHeD)', 'etched'],
+  ])('captures the existing case-insensitive suffix %s without changing import recovery', (marker, finishIntent) => {
+    for (const parse of [parseDeckFile, parseMtgaDeck]) {
+      expect(parse(`1 Hazmat Suit (Used) ${marker}`).main).toEqual([
+        { name: 'Hazmat Suit (Used)', count: 1, finishIntent },
+      ]);
+      expect(parse(`2 Hazmat Suit (Used) (UST) 57 ${marker}`).main).toEqual([
+        { name: 'Hazmat Suit (Used)', count: 2, sourcePrinting: { setCode: 'ust', collectorNumber: '57' }, finishIntent },
+      ]);
+      expect(parse(`1 ${marker}`).main).toEqual([]);
+    }
+  });
+
+  it.each([parseDeckFile, parseMtgaDeck])('retains physical finish intent through both exporters', (parse) => {
+    const deck = parse([
+      '1 Foil',
+      '1 Foil *F*',
+      '1 Foil (PCY) 34 Foil',
+      '1 Hazmat Suit (Used) (UST) 57 *eTcHeD*',
+      '1 Hazmat Suit (Used)+|UST|[*F*]',
+      '1 Squall, SeeD Mercenary () 547 <surge foil>',
+      '1 Squall, SeeD Mercenary (FIN) 547 <surge foil>',
+      '1 Eternal Witness (CMM) 286 *F*',
+      '1 Eternal Witness (CMM) 286',
+    ].join('\n'));
+    expect(deck.main.map(({ name, finishIntent, sourcePrinting }) => [name, finishIntent, sourcePrinting?.collectorNumber])).toEqual([
+      ['Foil', undefined, undefined],
+      ['Foil', 'foil', undefined],
+      ['Foil', 'foil', '34'],
+      ['Hazmat Suit (Used)', 'etched', '57'],
+      ['Hazmat Suit (Used)', 'foil', '*F*'],
+      ['Squall, SeeD Mercenary', 'foil', undefined],
+      ['Squall, SeeD Mercenary', 'surge', '547'],
+      ['Eternal Witness', 'foil', '286'],
+      ['Eternal Witness', undefined, '286'],
+    ]);
+    expect(parse(exportDeckFile(deck))).toEqual(deck);
+    expect(parse(exportMtgaDeck(deck))).toEqual(deck);
+  });
+
+  it('groups physical siblings within the original printing order and removes one exact copy', () => {
+    const deck = parseMtgaDeck([
+      'Deck',
+      '2 Squall, SeeD Mercenary (FIN) 243',
+      '1 Squall, SeeD Mercenary (FIN) 547 <surge foil>',
+      '1 Squall, SeeD Mercenary (FIN) 243 *F*',
+      '3 Squall, SeeD Mercenary (FIN) 243',
+    ].join('\n'));
+    expect(deck.main.map((row) => [row.sourcePrinting?.collectorNumber, row.finishIntent, row.count])).toEqual([
+      ['243', undefined, 5], ['243', 'foil', 1], ['547', 'surge', 1],
+    ]);
+    expect(removeOneCopy(deck.main, deck.main[1])).toEqual([deck.main[0], deck.main[2]]);
+  });
+
+  it('normalizes malformed and source-less treatment requests without losing their rows', () => {
+    const marked: DeckEntry = {
+      name: 'Eternal Witness', count: 2, finishIntent: 'foil',
+      sourcePrinting: { setCode: 'cmm', collectorNumber: '286' },
+    };
+    const malformed = { ...marked, finishIntent: { foil: 7 } } as unknown as DeckEntry;
+    const sourceLess: DeckEntry = { name: 'Squall, SeeD Mercenary', count: 1, finishIntent: 'surge' };
+    expect(repairParsedDeck({ main: [malformed, marked], sideboard: [sourceLess] })).toMatchObject({
+      main: [{ name: marked.name, sourcePrinting: marked.sourcePrinting, count: 2 }, marked],
+      sideboard: [{ ...sourceLess, finishIntent: 'foil' }],
+    });
+    expect(repairParsedDeck({ main: [malformed, marked], sideboard: [] }).main[0]).not.toHaveProperty('finishIntent');
+  });
+
   it('removes one copy by name from the first positive matching row', () => {
     const zero = { count: 0, name: 'Forest', sourcePrinting: { setCode: 'one', collectorNumber: '276' } };
     const positive = { count: 2, name: 'Forest', sourcePrinting: { setCode: 'dmu', collectorNumber: '277' } };
@@ -331,14 +401,14 @@ Deck
   });
 
   it('promotes a trailing singleton sideboard card to commander for commander-shaped imports', () => {
-    const content = `1 Sol Ring
+    const content = `1 Sol Ring *F*
 90 Swamp
 8 Plains
 
-1 Dark Leo & Shredder`;
+1 Dark Leo & Shredder *E*`;
     const result = parseMtgaDeck(content);
     expect(result.main).toEqual([
-      { count: 1, name: 'Sol Ring' },
+      { count: 1, name: 'Sol Ring', finishIntent: 'foil' },
       { count: 90, name: 'Swamp' },
       { count: 8, name: 'Plains' },
     ]);
@@ -498,6 +568,7 @@ Name=Bloodlines
         count: 1,
         name: 'Olivia Voldaren',
         sourcePrinting: { setCode: 'sld', collectorNumber: '1264' },
+        finishIntent: 'foil',
       },
       {
         count: 2,
@@ -850,9 +921,6 @@ describe('sourcePrinting capture', () => {
   });
 
   it.each([
-    ['MTGA', exportMtgaDeck, '276 A'],
-    ['MTGA', exportMtgaDeck, 'F'],
-    ['Forge', exportDeckFile, '276]'],
     ['Forge', exportDeckFile, '276\nA'],
   ] as const)('exports a plain %s line for an unrepresentable collector number', (_format, exporter, collectorNumber) => {
     const entry = { count: 4, name: 'Forest' };
@@ -862,6 +930,20 @@ describe('sourcePrinting capture', () => {
     });
     expect(exported.split('\n')).toContain('4 Forest');
     expect(detectAndParseDeck(exported).main).toEqual([entry]);
+  });
+
+  it('keeps an admitted collector that contains a closing bracket in Forge export', () => {
+    const deck = parseMtgaDeck('Deck\n4 Forest (ONE) 276]');
+    const exported = exportDeckFile(deck);
+    expect(exported.split('\n')).toContain('4 Forest (ONE) 276]');
+    expect(parseDeckFile(exported)).toEqual(deck);
+  });
+
+  it.each(['276 A', 'F'])('uses delimited Forge syntax in MTGA export for collector %s', (collectorNumber) => {
+    const deck = parseDeckFile(`[Main]\n4 Forest|ONE|[${collectorNumber}]`);
+    const exported = exportMtgaDeck(deck);
+    expect(exported.split('\n')).toContain(`4 Forest|ONE|[${collectorNumber}]`);
+    expect(parseMtgaDeck(exported)).toEqual(deck);
   });
 
   it.each([
@@ -889,7 +971,7 @@ describe('sourcePrinting capture', () => {
   it('keeps a parenthesized word in the name when a finish or commander annotation trails the line', () => {
     const foil = detectAndParseDeck('1 Hazmat Suit (Used) (UST) 57 *F*');
     expect(foil.main).toEqual([
-      { count: 1, name: 'Hazmat Suit (Used)', sourcePrinting: { setCode: 'ust', collectorNumber: '57' } },
+      { count: 1, name: 'Hazmat Suit (Used)', sourcePrinting: { setCode: 'ust', collectorNumber: '57' }, finishIntent: 'foil' },
     ]);
 
     const commander = detectAndParseDeck(

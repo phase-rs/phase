@@ -93,10 +93,10 @@ enum EffectDamageSource {
     ///   being scored may be the source rather than a recipient.
     /// * [`DamageSource::EachTarget`] — every leading target is an independent
     ///   source with its own keywords and its own re-resolved amount.
-    /// * [`DamageSource::TriggeringSource`] — bound to the triggering event's
-    ///   object; the engine's `targeting::extract_source_from_event` authority
-    ///   is crate-private, and re-deriving that mapping in the AI layer would
-    ///   duplicate engine logic.
+    /// * [`DamageSource::TriggeringSource`] / [`DamageSource::EventTarget`] —
+    ///   bound to the triggering event's source or recipient object; the
+    ///   engine's event-object extraction authority is crate-private, and
+    ///   re-deriving that mapping in the AI layer would duplicate engine logic.
     Unresolved,
 }
 
@@ -127,11 +127,22 @@ fn effect_damage_source(
             // guessing (first-slot / empty-selection case).
             None => EffectDamageSource::Unresolved,
         },
-        // CR 120.1 (EachTarget) / triggering-event source: the source is not
-        // resolvable from interactive target selection — see the enum doc.
-        Some(DamageSource::EachTarget | DamageSource::TriggeringSource) => {
-            EffectDamageSource::Unresolved
-        }
+        Some(DamageSource::Referent { object }) => object
+            .and_then(|pin| {
+                ctx.state
+                    .objects
+                    .get(&pin.object_id)
+                    .filter(|object| object.incarnation == pin.incarnation)
+            })
+            .map_or(EffectDamageSource::Unresolved, |object| {
+                EffectDamageSource::Object(object.id)
+            }),
+        // CR 120.1 (EachTarget) / triggering-event source or recipient: the
+        // source is not resolvable from interactive target selection — see the
+        // enum doc.
+        Some(
+            DamageSource::EachTarget | DamageSource::TriggeringSource | DamageSource::EventTarget,
+        ) => EffectDamageSource::Unresolved,
     }
 }
 

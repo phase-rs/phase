@@ -25,7 +25,7 @@ use engine::game::mana_abilities::is_mana_ability;
 use engine::game::quantity::try_resolve_quantity_in_source_context;
 use engine::game::restrictions::ability_usage_key;
 use engine::game::static_abilities::player_protection_from;
-use engine::game::targeting::player_is_legal_target;
+use engine::game::targeting::{extract_player_from_event, player_is_legal_target};
 use engine::game::{extract_mana_leg, max_x_value};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CostCategory, Effect, PlayerFilter, QuantityExpr,
@@ -33,7 +33,8 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastingVariantChoiceOption, GameState};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastingVariantChoiceOption, GameState, StackEntryKind};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
 use engine::types::mana::{ManaCost, ManaCostShard};
@@ -364,9 +365,13 @@ pub(super) fn holds_reach(
             .filter(move |entry| entry.controller == ai_player)
     };
     if ai_stack().any(|entry| {
-        entry
-            .ability()
-            .is_some_and(|ability| resolved_reaches(state, ai_player, opponent, ability))
+        let trigger_event = match &entry.kind {
+            StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event.as_ref(),
+            _ => None,
+        };
+        entry.ability().is_some_and(|ability| {
+            resolved_reaches(state, ai_player, opponent, ability, trigger_event)
+        })
     }) {
         return true;
     }
@@ -398,7 +403,15 @@ pub(super) fn object_reaches(
     let reaches = |ability: &AbilityDefinition| {
         let mut nodes = Vec::new();
         definition_tree(ability, &mut nodes);
-        chain_loss(state, ai_player, opponent, object.id, nodes.into_iter()).reaches
+        chain_loss(
+            state,
+            ai_player,
+            opponent,
+            object.id,
+            None,
+            nodes.into_iter(),
+        )
+        .reaches
     };
     modal_spell_mode_ability_refs(object).any(reaches)
         || object.abilities.iter().any(|ability| {
@@ -722,7 +735,7 @@ fn ability_loss(
     ability: &AbilityDefinition,
 ) -> LifeLoss {
     let nodes = successors(Some(ability), |node| node.sub_ability.as_deref()).map(definition_node);
-    chain_loss(state, ai_player, opponent, source.id, nodes).loss
+    chain_loss(state, ai_player, opponent, source.id, None, nodes).loss
 }
 
 fn definition_node(node: &AbilityDefinition) -> ChainNode<'_> {
@@ -770,6 +783,7 @@ pub(super) fn resolved_reaches(
     ai_player: PlayerId,
     opponent: PlayerId,
     ability: &ResolvedAbility,
+    trigger_event: Option<&GameEvent>,
 ) -> bool {
     let mut nodes = Vec::new();
     resolved_tree(ability, &mut nodes);
@@ -778,6 +792,7 @@ pub(super) fn resolved_reaches(
         ai_player,
         opponent,
         ability.source_id,
+        trigger_event,
         nodes.into_iter(),
     )
     .reaches
@@ -797,6 +812,7 @@ fn chain_loss<'a>(
     ai_player: PlayerId,
     opponent: PlayerId,
     source_id: ObjectId,
+    trigger_event: Option<&GameEvent>,
     nodes: impl Iterator<Item = ChainNode<'a>>,
 ) -> ChainLoss {
     // CR 702.16e: protection prevents damage from a source with the stated
@@ -817,8 +833,19 @@ fn chain_loss<'a>(
             Some(source_id),
         ) && player_is_legal_target(state, opponent, source_id, ai_player)
     };
-    let in_scope = |scope: &PlayerFilter, player: PlayerId| {
-        matches_player_scope(state, player, scope, ai_player, source_id)
+    let in_scope = |scope: &PlayerFilter, player: PlayerId| match scope {
+        // CR 120.3 + CR 603.2c: mirrors `deal_damage.rs`'s `OpponentOtherThanTriggering`
+        // authority — excludes the triggering opponent carried by a pending trigger
+        // entry, falling back to `matches_player_scope` when no trigger event is in scope.
+        PlayerFilter::OpponentOtherThanTriggering => {
+            if let Some(event) = trigger_event {
+                matches_player_scope(state, player, &PlayerFilter::Opponent, ai_player, source_id)
+                    && extract_player_from_event(event, state).is_none_or(|tp| tp != player)
+            } else {
+                matches_player_scope(state, player, scope, ai_player, source_id)
+            }
+        }
+        _ => matches_player_scope(state, player, scope, ai_player, source_id),
     };
     let read = |amount: &QuantityExpr, node: &ChainNode<'_>| match node.context {
         AmountContext::Printed if !node.repeats => {
@@ -862,16 +889,24 @@ fn chain_loss<'a>(
                 loss.controller_gain = Gain::Unread;
             }
             Effect::DamageAll {
-                player_filter: Some(_),
+                player_filter: Some(player_filter),
+                damage_source: Some(_),
+                ..
+            }
+            | Effect::DamageEachPlayer {
+                player_filter,
                 damage_source: Some(_),
                 ..
             } => {
-                reaches = true;
-                loss.controller_gain = Gain::Unread;
+                if in_scope(player_filter, opponent) {
+                    reaches = true;
+                    loss.controller_gain = Gain::Unread;
+                }
             }
             Effect::DamageEachPlayer {
                 amount,
                 player_filter,
+                damage_source: None,
             }
             | Effect::DamageAll {
                 amount,
@@ -1016,5 +1051,335 @@ fn x_shard_count(cost: &ManaCost) -> u32 {
             .filter(|shard| matches!(shard, ManaCostShard::X))
             .count() as u32,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::game::combat::AttackTarget;
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+    use engine::types::format::FormatConfig;
+    use engine::types::game_state::WaitingFor;
+    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+
+    const P2: PlayerId = PlayerId(2);
+
+    const INGRIS_ORACLE: &str = "Flying\n\
+Whenever a creature you control attacks, that creature deals 1 damage to each opponent.\n\
+{4}: Create a 2/2 colorless Wizard Soldier creature token named Cadet. Then creatures you control gain haste until end of turn.";
+
+    const SEHTS_TIGER_ORACLE: &str = "Flash (You may cast this spell any time you could cast an instant.)\n\
+When this creature enters, you gain protection from the color of your choice until end of turn. (You can't be targeted, dealt damage, or enchanted by anything of the chosen color.)";
+
+    const GUTTERSNIPE_ORACLE: &str =
+        "Whenever you cast an instant or sorcery spell, this creature deals 2 damage to each opponent.";
+
+    const OPT_ORACLE: &str = "Scry 1.\nDraw a card.";
+
+    const KEDISS_ORACLE: &str = "Whenever a commander you control deals combat damage to an opponent, it deals that much damage to each other opponent.\n\
+Partner (You can have two commanders if both have partner.)";
+
+    fn mana_units(types: &[ManaType]) -> Vec<ManaUnit> {
+        types
+            .iter()
+            .map(|&mt| ManaUnit::new(mt, ObjectId(0), false, vec![]))
+            .collect()
+    }
+
+    fn drive_to_declare_attackers(runner: &mut GameRunner) {
+        for _ in 0..64 {
+            match runner.state().waiting_for {
+                WaitingFor::DeclareAttackers { .. } => return,
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority to DeclareAttackers");
+                }
+                ref other => panic!("expected Priority or DeclareAttackers, got {other:?}"),
+            }
+        }
+        panic!("did not reach DeclareAttackers");
+    }
+
+    fn pass_priority_until(runner: &mut GameRunner, target_player: PlayerId) {
+        for _ in 0..16 {
+            match runner.state().waiting_for {
+                WaitingFor::Priority { player } if player == target_player => return,
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority to target player");
+                }
+                ref other => panic!("expected Priority for P{}, got {other:?}", target_player.0),
+            }
+        }
+        panic!("did not reach priority for P{}", target_player.0);
+    }
+
+    /// CR 120.7 + CR 702.16e: With opponent P1 protected from Red via printed
+    /// **Seht's Tiger**:
+    /// - A pending **Ingris Stingerquill** (`{B}{R}{R}`) non-self `DamageEachPlayer`
+    ///   trigger (`damage_source: Some(TriggeringSource)`) still reports reach
+    ///   (`holds_reach == true`) and leaves `controller_gain` `Unread` because the
+    ///   attacking creature, not red Ingris, is the damage source.
+    /// - Paired control: a pending **Guttersnipe** (`{2}{R}`) self-sourced
+    ///   `DamageEachPlayer` trigger (`damage_source: None`) under the exact same
+    ///   Seht's Tiger protection from Red reports `holds_reach == false` and
+    ///   `Gain::Read(0)`.
+    #[test]
+    fn ingris_non_self_damage_each_player_ignores_sehts_tiger_host_protection_vs_guttersnipe() {
+        // (1) Ingris Stingerquill pending trigger against Seht's Tiger (Red).
+        {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let ingris = scenario
+                .add_creature(P0, "Ingris Stingerquill", 1, 4)
+                .as_legendary()
+                .with_subtypes(vec!["Elder", "Sphinx"])
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Black, ManaCostShard::Red, ManaCostShard::Red],
+                    generic: 0,
+                })
+                .from_oracle_text_with_keywords(&["Flying"], INGRIS_ORACLE)
+                .id();
+            let bears = scenario
+                .add_creature(P0, "Grizzly Bears", 2, 2)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 1,
+                })
+                .id();
+            let seht = scenario
+                .add_creature_to_hand(P1, "Seht's Tiger", 3, 3)
+                .with_subtypes(vec!["Cat"])
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::White, ManaCostShard::White],
+                    generic: 2,
+                })
+                .from_oracle_text_with_keywords(&["Flash"], SEHTS_TIGER_ORACLE)
+                .id();
+            scenario.with_mana_pool(
+                P1,
+                mana_units(&[
+                    ManaType::Colorless,
+                    ManaType::Colorless,
+                    ManaType::White,
+                    ManaType::White,
+                ]),
+            );
+
+            let mut runner = scenario.build();
+            pass_priority_until(&mut runner, P1);
+            runner.cast(seht).choose_option("Red").resolve();
+            assert!(
+                player_protection_from(runner.state(), P1, Some(ingris)),
+                "reach-guard: Seht's Tiger protection from Red blocks red/black Ingris itself"
+            );
+
+            drive_to_declare_attackers(&mut runner);
+            runner
+                .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+                .expect("declare Grizzly Bears");
+            assert_eq!(
+                runner.state().stack.len(),
+                1,
+                "reach-guard: Ingris's attack trigger is pending on the stack"
+            );
+
+            assert!(
+                holds_reach(runner.state(), P0, P1, &[]),
+                "non-self Ingris DamageEachPlayer must remain reachable despite P1's protection from Red"
+            );
+            let pending = runner.state().stack[0]
+                .ability()
+                .expect("Ingris trigger carries resolved ability");
+            let mut nodes = Vec::new();
+            resolved_tree(pending, &mut nodes);
+            let result = chain_loss(
+                runner.state(),
+                P0,
+                P1,
+                pending.source_id,
+                None,
+                nodes.into_iter(),
+            );
+            assert!(result.reaches);
+            assert_eq!(
+                result.loss.controller_gain,
+                Gain::Unread,
+                "non-self DamageEachPlayer must leave controller_gain unread because attacker lifelink is unknown"
+            );
+        }
+
+        // (2) Paired control: Guttersnipe ({2}{R}, damage_source: None) under Seht's Tiger (Red).
+        {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let guttersnipe = scenario
+                .add_creature(P0, "Guttersnipe", 2, 2)
+                .with_subtypes(vec!["Goblin", "Shaman"])
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 2,
+                })
+                .from_oracle_text(GUTTERSNIPE_ORACLE)
+                .id();
+            let opt = scenario
+                .add_spell_to_hand(P0, "Opt", true)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 0,
+                })
+                .from_oracle_text(OPT_ORACLE)
+                .id();
+            scenario.add_card_to_library_top(P0, "Island");
+            let seht = scenario
+                .add_creature_to_hand(P1, "Seht's Tiger", 3, 3)
+                .with_subtypes(vec!["Cat"])
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::White, ManaCostShard::White],
+                    generic: 2,
+                })
+                .from_oracle_text_with_keywords(&["Flash"], SEHTS_TIGER_ORACLE)
+                .id();
+            scenario.with_mana_pool(P0, mana_units(&[ManaType::Blue]));
+            scenario.with_mana_pool(
+                P1,
+                mana_units(&[
+                    ManaType::Colorless,
+                    ManaType::Colorless,
+                    ManaType::White,
+                    ManaType::White,
+                ]),
+            );
+
+            let mut runner = scenario.build();
+            pass_priority_until(&mut runner, P1);
+            runner.cast(seht).choose_option("Red").resolve();
+            assert!(
+                player_protection_from(runner.state(), P1, Some(guttersnipe)),
+                "reach-guard: Seht's Tiger protection from Red blocks red Guttersnipe"
+            );
+
+            pass_priority_until(&mut runner, P0);
+            runner.cast(opt).commit();
+            let trigger_entry = runner
+                .state()
+                .stack
+                .iter()
+                .find(|entry| entry.source_id == guttersnipe)
+                .expect("reach-guard: Guttersnipe trigger is pending on the stack");
+            let pending = trigger_entry
+                .ability()
+                .expect("Guttersnipe trigger carries resolved ability");
+
+            assert!(
+                !holds_reach(runner.state(), P0, P1, &[]),
+                "control: self-sourced Guttersnipe DamageEachPlayer is blocked by protection from Red"
+            );
+            let mut nodes = Vec::new();
+            resolved_tree(pending, &mut nodes);
+            let result = chain_loss(
+                runner.state(),
+                P0,
+                P1,
+                pending.source_id,
+                None,
+                nodes.into_iter(),
+            );
+            assert!(!result.reaches);
+            assert_eq!(result.loss.controller_gain, Gain::Read(Linear::default()));
+        }
+    }
+
+    /// CR 120.3 + CR 603.2c (Kediss, Emberclaw Familiar): a pending Kediss trigger
+    /// uses `PlayerFilter::OpponentOtherThanTriggering`. Threading the pending stack
+    /// entry's `trigger_event` into `chain_loss` ensures:
+    /// 1. In a 3-player game where P0's commander dealt combat damage to P1,
+    ///    `holds_reach(P0, P2)` is `true` while `holds_reach(P0, P1)` is `false`.
+    /// 2. In a 2-player duel where P0's commander dealt combat damage to P1,
+    ///    `holds_reach(P0, P1)` is `false` (empty recipient set).
+    #[test]
+    fn kediss_pending_trigger_respects_opponent_other_than_triggering_scope() {
+        let drive_to_kediss_stack_trigger = |num_players: u8, seed: u64| -> GameRunner {
+            let mut scenario =
+                GameScenario::new_with_format(FormatConfig::commander(), num_players, seed);
+            scenario.at_phase(Phase::PreCombatMain);
+
+            let _kediss = scenario
+                .add_creature(P0, "Kediss, Emberclaw Familiar", 1, 1)
+                .as_legendary()
+                .with_subtypes(vec!["Elemental", "Lizard"])
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 1,
+                })
+                .from_oracle_text_with_keywords(&["Partner"], KEDISS_ORACLE)
+                .id();
+            let commander = scenario
+                .add_creature(P0, "Grizzly Bears", 2, 2)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 1,
+                })
+                .id();
+
+            let mut runner = scenario.build();
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&commander)
+                .expect("commander exists")
+                .is_commander = true;
+
+            drive_to_declare_attackers(&mut runner);
+            runner
+                .declare_attackers(&[(commander, AttackTarget::Player(P1))])
+                .expect("declare commander attacking P1");
+
+            // Advance through unblocked combat damage and stop as soon as Kediss's
+            // trigger sits on the stack.
+            for _ in 0..32 {
+                if !runner.state().stack.is_empty() {
+                    return runner;
+                }
+                match runner.state().waiting_for.clone() {
+                    WaitingFor::Priority { .. } => {
+                        runner.act(GameAction::PassPriority).expect("pass priority");
+                    }
+                    WaitingFor::DeclareBlockers { .. } => {
+                        runner
+                            .act(GameAction::DeclareBlockers {
+                                assignments: vec![],
+                            })
+                            .expect("declare no blockers");
+                    }
+                    other => panic!("unexpected prompt before Kediss trigger: {other:?}"),
+                }
+            }
+            panic!("Kediss trigger never reached the stack");
+        };
+
+        // (1) 3-player game: commander hit P1 -> Kediss reaches P2, NOT P1.
+        let three_player = drive_to_kediss_stack_trigger(3, 71);
+        assert_eq!(three_player.state().stack.len(), 1);
+        assert!(
+            holds_reach(three_player.state(), P0, P2, &[]),
+            "Kediss pending trigger from combat damage to P1 must reach other opponent P2"
+        );
+        assert!(
+            !holds_reach(three_player.state(), P0, P1, &[]),
+            "Kediss pending trigger from combat damage to P1 must NOT claim reach on triggering opponent P1"
+        );
+
+        // (2) 2-player duel: commander hit P1 -> no other opponent exists, so reach is false.
+        let two_player = drive_to_kediss_stack_trigger(2, 72);
+        assert_eq!(two_player.state().stack.len(), 1);
+        assert!(
+            !holds_reach(two_player.state(), P0, P1, &[]),
+            "Kediss pending trigger in 2-player duel has empty OpponentOtherThanTriggering scope"
+        );
     }
 }

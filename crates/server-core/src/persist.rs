@@ -199,8 +199,60 @@ pub fn restored_draft_lobby_register_request(
 
 #[cfg(test)]
 mod tests {
-    use super::draft_lobby_source_label;
+    use super::{draft_lobby_source_label, PersistedSession};
     use draft_core::types::{DraftSource, SetLayout};
+
+    #[test]
+    fn persisted_pregame_and_detached_pool_printing_finishes_are_lossless() {
+        use engine::types::{format::FormatConfig, game_state::GameState};
+        use serde_json::json;
+
+        let printings = [
+            None,
+            Some(json!(null)),
+            Some(json!({"foil":"future-treatment"})),
+            Some(json!({"foil":7})),
+            Some(json!("etched")),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, finish)| {
+            let mut row = json!({
+                "section":"main_deck","name":"Eternal Witness","count":index + 1,
+                "printing":{"set_code":"cmm","collector_number":"286"},
+            });
+            if let Some(finish) = finish {
+                row["printing"]["finish"] = finish;
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+        let payload = json!({
+            "game_code":"FNISH1",
+            "state": GameState::new(FormatConfig::freeform(), 2, 42),
+            "player_tokens": ["seat-zero","seat-one"],
+            "display_names":["Seat zero","Seat one"],
+            "player_count":2,"ai_seats":[],"ai_difficulties":{},"game_started":false,
+            "deck_choices":[{"type":"DeckList","data":{
+                "main_deck":vec!["Eternal Witness"; 15],"printings":printings,
+            }}, null],
+        });
+        let detached = json!([{
+            "player":0,
+            "registered_main":[],"registered_sideboard":[],"current_main":[],"current_sideboard":[],
+            "printings":{"rows":printings,"lookup_names":[]},
+        }]);
+        let snapshot =
+            PersistedSession::decode_row(&payload.to_string(), &detached.to_string()).unwrap();
+        assert_eq!(
+            serde_json::to_value(snapshot.deck_choices).unwrap()[0]["data"]["printings"],
+            json!(printings),
+        );
+        assert_eq!(
+            serde_json::to_value(snapshot.deck_pools).unwrap()[0]["printings"]["rows"],
+            json!(printings),
+        );
+    }
 
     #[test]
     fn chaos_lobby_label_exposes_candidates_not_resolved_assignments() {
