@@ -37615,7 +37615,7 @@ fn top_of_library_rider(
     }
 }
 
-/// CR 611.3d + CR 400.7b + CR 608.2c: the static-route building block — a
+/// CR 611.3d + CR 400.7b + CR 400.7h: the static-route building block — a
 /// top-of-library permission's trailing "If you cast a <quality> spell this
 /// way, it gains …" rider is carried on the permission with its quality gate
 /// and stated duration, on every perimeter form (standard, disjunctive), while

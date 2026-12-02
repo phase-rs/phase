@@ -1965,7 +1965,7 @@ pub enum StaticMode {
         /// zeros the spell's mana cost and routes this cost through
         /// `pay_additional_cost` (mirrors the `ExileWithAltAbilityCost` flow).
         alt_cost: Option<AbilityCost>,
-        /// CR 611.3d + CR 400.7b + CR 608.2c: "If you cast a <quality> spell this way,
+        /// CR 611.3d + CR 400.7b + CR 400.7h: "If you cast a <quality> spell this way,
         /// it gains <modifications> [<duration>]" (Thundermane Dragon). Latched at
         /// announcement and applied at finalization by the same rider loop as
         /// `GraveyardCastPermission::enters_modifications`.

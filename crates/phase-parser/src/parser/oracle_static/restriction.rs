@@ -4593,7 +4593,7 @@ fn is_bare_sentence_end(text: &str) -> bool {
         .is_ok()
 }
 
-/// CR 611.3d + CR 608.2c: the "If you cast a <quality> spell this way, it gains …"
+/// CR 611.3d + CR 400.7h: the "If you cast a <quality> spell this way, it gains …"
 /// rider at the head of a top-of-library permission's trailing text
 /// (Thundermane Dragon). Empty when absent or not fully consumed (the line
 /// keeps today's lowering). All rider grammar — the printed quality gate, the

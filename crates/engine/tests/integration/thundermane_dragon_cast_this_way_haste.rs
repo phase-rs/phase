@@ -27,7 +27,7 @@
 //! payment.
 //!
 //! The library and hand creatures are textless vanilla bodies named after
-//! printed vanilla creatures (Craw Wurm 6/4 {4}{G}{G}; Hill Giant 3/3 {3}{R});
+//! the printed vanilla creature Craw Wurm (6/4, {4}{G}{G});
 //! the behaviour under test is entirely the verbatim Oracle text above.
 
 use engine::game::keywords::object_has_effective_keyword_kind;
@@ -245,7 +245,7 @@ fn hand_cast_gains_no_haste() {
     );
 }
 
-/// V5 — CR 400.7h + CR 608.2c + CR 118.9: with Thundermane Dragon and Bolas's
+/// V5 — CR 400.7h + CR 118.9: with Thundermane Dragon and Bolas's
 /// Citadel both admitting the same top card, the rider follows the permission
 /// actually used. Citadel's alternative cost makes the used permission
 /// observable: a cast paid with mana (life unchanged) was Thundermane's and has
