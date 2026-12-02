@@ -298,13 +298,57 @@ jobs:
         # large test crates at once on the hosts that ship without swap. A lost
         # runner's log is gone, but whether this step ran or was skipped stays visible.
         if: steps.swap.outputs.built-in == 'none'
-        run: echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+        run: |
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          # Cap the build 2.5 GB below the machine's memory. If it needs more, the
+          # kernel kills a compiler instead of starving the runner, and the log survives.
+          cgroup=/sys/fs/cgroup/archive-build
+          sudo mkdir "$cgroup"
+          awk '/^MemTotal:/ { printf "%d\n", ($2 - 2500000) * 1024 }' /proc/meminfo | sudo tee "$cgroup/memory.max"
+          echo "BUILD_CGROUP=$cgroup" >> "$GITHUB_ENV"
+
+      - name: Record the state of a runner without built-in swap
+        # Temporary: remove this step and the upload once the cause of the lost
+        # runners is known.
+        if: steps.swap.outputs.built-in == 'none'
+        run: |
+          {
+            echo "swap step: ${{ steps.swap.outcome }}"
+            swapon --show
+            free -m
+            df -h /
+            lsblk
+            sudo dmsetup table
+            sudo dmsetup status
+            cat /sys/fs/cgroup/archive-build/memory.max
+            systemctl is-active systemd-oomd earlyoom
+            sudo dmesg | tail -n 40
+          } > "$RUNNER_TEMP/runner-state.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/runner-state.txt"
+
+      - name: Upload the runner state
+        # Uploaded before the build because a lost runner's log is gone.
+        if: steps.swap.outputs.built-in == 'none'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: archive-build-runner-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-state.txt
+          retention-days: 7
 
       - name: Build test archive
         id: test-archive
         # This is the only Rust test compilation. The archive includes all
         # test binaries and their runtime dependencies for the shard jobs.
-        run: cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
+        run: |
+          if [ -n "$BUILD_CGROUP" ]; then
+            while sleep 15; do
+              echo "[build memory] $(cat "$BUILD_CGROUP/memory.current") swap $(cat "$BUILD_CGROUP/memory.swap.current") $(grep MemAvailable /proc/meminfo) $(head -n 1 /proc/pressure/io) $(df --output=avail -h / | tail -n 1)"
+            done &
+            sampler=$!
+            trap 'kill "$sampler"; cat "$BUILD_CGROUP/memory.events"' EXIT
+            echo $$ | sudo tee "$BUILD_CGROUP/cgroup.procs" > /dev/null
+          fi
+          cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
 
       - name: Report memory and disk use from the archive build
         # /proc/vmstat counts from boot, so print the change since just before the
