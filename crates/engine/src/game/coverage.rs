@@ -32,8 +32,8 @@ use crate::types::ability::{
     ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
     CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
-    CounterSourceRider, DelayedTriggerCondition, DieRollModifier, DoublePTMode, Duration,
-    EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
+    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, DoublePTMode,
+    Duration, EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
     ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition, LibraryShuffleMode,
     ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
     ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
@@ -2469,6 +2469,16 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
     }
 }
 
+fn fmt_damage_source(source: DamageSource) -> String {
+    match source {
+        DamageSource::Target => "target".into(),
+        DamageSource::TriggeringSource => "event source".into(),
+        DamageSource::EventTarget => "event target".into(),
+        DamageSource::Referent { .. } => "earlier object".into(),
+        DamageSource::EachTarget => "each target".into(),
+    }
+}
+
 fn fmt_player_filter(pf: &PlayerFilter) -> String {
     use crate::types::ability::{DamageKindFilter, PlayerRelation, PossessionAxis};
     match pf {
@@ -3391,12 +3401,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             if let Effect::DamageAll {
                 amount,
                 player_filter,
+                damage_source,
                 ..
             } = effect
             {
                 d.push(("amount".into(), fmt_quantity(amount)));
                 if let Some(pf) = player_filter {
                     d.push(("player_filter".into(), format!("{pf:?}")));
+                }
+                if let Some(source) = damage_source {
+                    d.push(("source".into(), fmt_damage_source(*source)));
                 }
             }
             if let Effect::BounceAll {
@@ -3410,9 +3424,13 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         Effect::DamageEachPlayer {
             amount,
             player_filter,
+            damage_source,
         } => {
             d.push(("amount".into(), fmt_quantity(amount)));
             d.push(("players".into(), fmt_player_filter(player_filter)));
+            if let Some(source) = damage_source {
+                d.push(("source".into(), fmt_damage_source(*source)));
+            }
         }
         Effect::Counter {
             target,
@@ -20300,6 +20318,62 @@ mod tests {
                 .any(|k| k == "damage_source_filter"),
             "an absent damage_source_filter must not appear",
         );
+    }
+
+    #[test]
+    fn damage_each_player_and_damage_all_signatures_expose_explicit_damage_source() {
+        let each_player_details = |ds: Option<DamageSource>| {
+            effect_details(&Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 2 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: ds,
+            })
+        };
+        let damage_all_details = |ds: Option<DamageSource>| {
+            effect_details(&Effect::DamageAll {
+                amount: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                player_filter: Some(PlayerFilter::Opponent),
+                damage_source: ds,
+            })
+        };
+
+        assert!(
+            !each_player_details(None).iter().any(|(k, _)| k == "source"),
+            "implicit self-sourced DamageEachPlayer must omit the source detail"
+        );
+        assert!(
+            !damage_all_details(None).iter().any(|(k, _)| k == "source"),
+            "implicit self-sourced DamageAll must omit the source detail"
+        );
+
+        for (source, expected) in [
+            (DamageSource::Target, "target"),
+            (DamageSource::TriggeringSource, "event source"),
+            (DamageSource::EventTarget, "event target"),
+        ] {
+            let ep = each_player_details(Some(source));
+            assert!(
+                ep.iter().any(|(k, v)| k == "source" && v == expected),
+                "explicit DamageEachPlayer damage_source {source:?} must appear as ({expected}), got {ep:?}"
+            );
+            assert_ne!(
+                ep,
+                each_player_details(None),
+                "explicit DamageEachPlayer damage_source {source:?} must change signature"
+            );
+
+            let da = damage_all_details(Some(source));
+            assert!(
+                da.iter().any(|(k, v)| k == "source" && v == expected),
+                "explicit DamageAll damage_source {source:?} must appear as ({expected}), got {da:?}"
+            );
+            assert_ne!(
+                da,
+                damage_all_details(None),
+                "explicit DamageAll damage_source {source:?} must change signature"
+            );
+        }
     }
 
     /// CR 115.10a: the parse-diff signature keys a declared recipient as

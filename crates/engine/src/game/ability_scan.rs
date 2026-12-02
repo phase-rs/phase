@@ -99,16 +99,17 @@ use crate::types::ability::{
     AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
     CastManaSpentMetric, CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipRun,
     ConjureSource, ContinuousModification, ControllerRef, CopyRecipient, CountScope,
-    CounterSourceRider, DelayedTriggerCondition, DieRollModifier, Duration, EachDamageRecipient,
-    Effect, EffectScope, FilterProp, ForEachCategoryAction, GuessSubject, KeeperConstraint,
-    LibraryInstructionActor, LibraryPosition, ManaProduction, ModalChoice, ModalSelectionCondition,
-    ModalSelectionConstraint, MultiTargetSpec, NameStickerSet, ObjectScope, ParsedCondition,
-    PendingEntersModifications, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition, ResolvedAbility,
-    SearchSelectionConstraint, SpellStackToGraveyardReplacement, StaticCondition, TargetFilter,
-    TokenAttackDestination, TrackedAnaphorSource, TriggerCondition, TriggerConstraint,
-    TriggerDefinition, TriggerLimitSpend, TypedFilter, UnlessPayModifier, UnlessPayScaling,
-    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource, ZoneOwner,
+    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, Duration,
+    EachDamageRecipient, Effect, EffectScope, FilterProp, ForEachCategoryAction, GuessSubject,
+    KeeperConstraint, LibraryInstructionActor, LibraryPosition, ManaProduction, ModalChoice,
+    ModalSelectionCondition, ModalSelectionConstraint, MultiTargetSpec, NameStickerSet,
+    ObjectScope, ParsedCondition, PendingEntersModifications, PlayerFilter, PlayerScope, PtValue,
+    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition,
+    ResolvedAbility, SearchSelectionConstraint, SpellStackToGraveyardReplacement, StaticCondition,
+    TargetFilter, TokenAttackDestination, TrackedAnaphorSource, TriggerCondition,
+    TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypedFilter, UnlessPayModifier,
+    UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource,
+    ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
@@ -793,10 +794,16 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::DealDamage {
             amount,
             target,
-            damage_source: _,
+            damage_source,
             excess: _,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -1152,9 +1159,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             amount,
             target,
             player_filter,
-            damage_source: _,
+            damage_source,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             if let Some(x) = player_filter {
@@ -1165,8 +1178,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::DamageEachPlayer {
             amount,
             player_filter,
+            damage_source,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_player_filter(player_filter, mode));
             acc
