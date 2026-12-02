@@ -425,9 +425,9 @@ async function annotate<T extends SubmissionDeck>(
           if (choice.art) {
             queueCommanderArt();
           } else if (needsCanonical) {
-            commanderWork.push(queueCommanderPublication().then(() =>
-              resolveCanonical(choice, lookupPrinting(lookupCanonical), queueCommanderPublication),
-            ).catch(() => {}));
+            commanderWork.push(
+              resolveCanonical(choice, lookupPrinting(lookupCanonical), queueCommanderPublication).catch(() => {}),
+            );
           }
         } else if (needsCanonical) {
           // Canonical work starts after art publication.

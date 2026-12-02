@@ -907,6 +907,45 @@ describe("ordered Commander submission", () => {
     expect(io.bounds).toHaveBeenCalledTimes(2);
   });
 
+  it("retains Rograkh's canonical foil at expiry after Ardenn's publication blocks the queue", async () => {
+    vi.useFakeTimers();
+    const ardennBounds = held<void>();
+    const rograkhCatalog = held<PrintingEntry[]>();
+    const mountain = held<unknown>();
+    const lookupFace = io.face.getMockImplementation()!;
+    const lookupCatalog = io.printings.getMockImplementation()!;
+    io.face.mockImplementation((name: string) => name === "Mountain" ? mountain.promise : lookupFace(name));
+    io.printings.mockImplementation((name: string) => name === rograkh ? rograkhCatalog.promise : lookupCatalog(name));
+    io.canonical.mockResolvedValue(canon);
+    io.bounds.mockReturnValueOnce(ardennBounds.promise);
+    io.resolveFinishes.mockImplementation(async ([{ intent }]: { intent?: string }[]) => {
+      if (intent === "foil") {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 10));
+        return [{ foil: "standard" }];
+      }
+      return ["etched"];
+    });
+
+    const deck = detectAndParseDeck(`Commander\n1 ${ardenn} (CMR) 549 *E*\n1 ${rograkh} *F*\nDeck\n49 Plains\n49 Mountain`);
+    const pending = submitParsedDeck(deck);
+    await vi.advanceTimersByTimeAsync(0);
+    const ardennArt = row("commander", ardenn, 1, ardennEtched);
+    expect(io.bounds).toHaveBeenCalledWith([ardennArt]);
+    rograkhCatalog.resolve([canon, etched]);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(io.bounds.mock.calls).toEqual([[[ardennArt]]]);
+    ardennBounds.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+
+    const foil = row("commander", rograkh, 1, canon);
+    const expected = [ardennRow, { ...foil, printing: { ...foil.printing, finish: { foil: "standard" } } }];
+    expect((await pending).printings).toEqual(expected);
+    expect(io.canonical).toHaveBeenCalledWith(rograkh, [canon, etched]);
+    expect(io.bounds).toHaveBeenCalledWith(expected);
+    mountain.resolve(await lookupFace("Mountain"));
+    await vi.advanceTimersByTimeAsync(10);
+  });
+
   it("publishes Ardenn's etched finish while Rograkh's face lookup is pending", async () => {
     vi.useFakeTimers();
     const face = held<unknown>();
