@@ -194,8 +194,8 @@ use self::imperative::{
 };
 use self::search::parse_search_filter;
 use self::search::{
-    classify_search_zone_list, parse_search_destination, parse_search_library_details,
-    parse_seek_details, parse_total_mana_value_comparator,
+    classify_search_zone_list, parse_search_library_details, parse_seek_details,
+    parse_total_mana_value_comparator,
 };
 use self::sequence::SearchResultReferent;
 use self::sequence::{
