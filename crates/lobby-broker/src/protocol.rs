@@ -3684,6 +3684,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lobby_and_tournament_deck_carriers_decode_pattern_sleeves() {
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        use serde_json::json;
+        for (sleeve, expected) in [
+            (
+                Some(json!({"type": "Pattern", "pattern": "Panel", "color": "#171E2A"})),
+                Some(SleeveRef::Pattern {
+                    pattern: SleevePattern::Panel,
+                    color: SleeveColor::from_rgb(0x171e2a),
+                }),
+            ),
+            (None, None),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Future", "color": "#171e2a"})),
+                None,
+            ),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Panel", "color": 7})),
+                None,
+            ),
+            (
+                Some(json!({"type": "Pattern", "pattern": 7, "color": "#171e2a"})),
+                None,
+            ),
+        ] {
+            let mut deck = json!({"main_deck": ["Forest"]});
+            if let Some(sleeve) = sleeve {
+                deck["sleeve"] = sleeve;
+            }
+            for frame in [
+                json!({"type":"CreateGameWithSettings","data":{"deck":deck,"display_name":"Host","public":true}}),
+                json!({"type":"JoinGameWithPassword","data":{"game_code":"ABC123","deck":deck,"display_name":"Guest"}}),
+                json!({"type":"SubmitTournamentDeck","data":{"code":"ABC123","player_token":"guest-token","deck":deck}}),
+            ] {
+                match parse_lobby_client_message(&frame.to_string()) {
+                    ParsedFrame::Message(msg) => match *msg {
+                        LobbyClientMessage::CreateGameWithSettings { deck, .. }
+                        | LobbyClientMessage::JoinGameWithPassword { deck, .. }
+                        | LobbyClientMessage::SubmitTournamentDeck { deck, .. } => {
+                            assert_eq!(deck.sleeve, expected)
+                        }
+                        other => panic!("expected a deck carrier, got {other:?}"),
+                    },
+                    other => panic!("expected an admitted frame, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lobby_peer_with_the_previous_deck_shape_ignores_sleeves() {
+        #[derive(serde::Deserialize, serde::Serialize)]
+        struct PreviousDeckData {
+            main_deck: Vec<String>,
+        }
+
+        let current = engine::starter_decks::DeckData {
+            main_deck: vec!["Forest".to_owned()],
+            sleeve: Some(engine::types::sleeve::SleeveRef::Pattern {
+                pattern: engine::types::sleeve::SleevePattern::Panel,
+                color: engine::types::sleeve::SleeveColor::from_rgb(0x171e2a),
+            }),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&current).unwrap();
+        assert_eq!(wire["sleeve"]["pattern"], "Panel");
+        let previous: PreviousDeckData = serde_json::from_value(wire).unwrap();
+        let echoed: engine::starter_decks::DeckData =
+            serde_json::from_value(serde_json::to_value(previous).unwrap()).unwrap();
+        assert_eq!(echoed.main_deck, current.main_deck);
+        assert_eq!(echoed.sleeve, None);
+    }
+
     /// Phase 1d: `FormatConfig::deserialize`'s admission gate now runs
     /// through this exact wire chokepoint (`parse_lobby_client_message` ->
     /// `serde_json::from_str::<LobbyClientMessage>` -> the embedded

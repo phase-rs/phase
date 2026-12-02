@@ -9,6 +9,7 @@ import { ModalPanelShell } from "../ui/ModalPanelShell.tsx";
 import { ScrollableCardStrip } from "../modal/ChoiceOverlay.tsx";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { timeCounterOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
@@ -276,6 +277,7 @@ function ZoneCard({
   // click that follows it in the capture phase, so this component needs neither
   // its own useLongPress nor a firedRef guard here.
   const hoverProps = useInspectHoverProps();
+  const sleeve = useObjectBack(obj.id);
   const timeCounter = timeCounterOf(useCounterDisplay(obj.id));
   const interactive = debugInteractionMode || isValidTarget || canDelve || canCast;
 
@@ -313,7 +315,7 @@ function ZoneCard({
           it must NOT be the raw `obj.face_down`, which is also true for the
           legitimate Hideaway/Foretell controller who the engine intends to
           let see the real card. */}
-      <CardImage {...objectImageProps(obj)} size="normal" faceDown={hiddenFromViewer} />
+      <CardImage {...objectImageProps(obj)} size="normal" sleeve={sleeve} faceDown={hiddenFromViewer} />
       {showTimeCounter && timeCounter && (
         <CounterTooltip
           type={timeCounter.counter}

@@ -269,6 +269,10 @@ export class EngineWorkerClient {
     await this.request<null>({ type: "checkDeckPrintingsBounds", printings });
   }
 
+  decodeDeckSleeve(sleeve: unknown): Promise<unknown> {
+    return this.request({ type: "decodeDeckSleeve", sleeve });
+  }
+
   async customFormatFromLobbyConfig(name: string, formatConfig: unknown): Promise<unknown> {
     return this.request<unknown>({ type: "customFormatFromLobbyConfig", name, formatConfig });
   }

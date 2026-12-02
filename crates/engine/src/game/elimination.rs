@@ -24,6 +24,114 @@ use crate::types::zones::Zone;
 use super::ability_utils::{self, DepartureTargetAnswers, RebuiltDepartureTargetSelection};
 use super::players;
 
+#[derive(PartialEq, Eq)]
+enum FanoutPromptOwner {
+    Cast(ObjectId, Option<usize>),
+    Trigger(ObjectId),
+}
+
+/// Labels are display metadata; target recovery and completion belong to the
+/// checked cast/trigger rebuilds.
+struct FanoutModeLabels {
+    owner: FanoutPromptOwner,
+    seats: Vec<PlayerId>,
+    labels: Vec<Option<String>>,
+}
+
+struct FanoutPrompt<'a> {
+    owner: FanoutPromptOwner,
+    ability: &'a ResolvedAbility,
+    slots: &'a [crate::types::game_state::TargetSelectionSlot],
+    labels: &'a [Option<String>],
+}
+
+fn fanout_prompt(state: &GameState) -> Option<FanoutPrompt<'_>> {
+    Some(match &state.waiting_for {
+        WaitingFor::TargetSelection {
+            pending_cast,
+            target_slots,
+            mode_labels,
+            ..
+        } => FanoutPrompt {
+            owner: FanoutPromptOwner::Cast(
+                pending_cast.object_id,
+                pending_cast.activation_ability_index,
+            ),
+            ability: &pending_cast.ability,
+            slots: target_slots,
+            labels: mode_labels,
+        },
+        WaitingFor::TriggerTargetSelection {
+            target_slots,
+            mode_labels,
+            ..
+        } => FanoutPrompt {
+            owner: FanoutPromptOwner::Trigger(state.pending_trigger_entry?),
+            ability: &state.pending_trigger.as_ref()?.ability,
+            slots: target_slots,
+            labels: mode_labels,
+        },
+        _ => return None,
+    })
+}
+
+fn fanout_mode_labels(state: &GameState) -> Option<FanoutModeLabels> {
+    let FanoutPrompt {
+        owner,
+        ability,
+        slots,
+        labels,
+    } = fanout_prompt(state)?;
+    if labels.is_empty() || labels.len() != slots.len() {
+        return None;
+    }
+    Some(FanoutModeLabels {
+        owner,
+        seats: ability_utils::optional_fanout_prompt_seats(state, ability, slots)?,
+        labels: labels.to_vec(),
+    })
+}
+
+fn restore_rebuilt_fanout_mode_labels(state: &mut GameState, old: FanoutModeLabels) {
+    let Some(FanoutPrompt {
+        owner,
+        ability,
+        slots,
+        labels: current_labels,
+    }) = fanout_prompt(state)
+    else {
+        return;
+    };
+    if owner != old.owner {
+        return;
+    }
+    let Some(seats) = ability_utils::optional_fanout_prompt_seats(state, ability, slots) else {
+        return;
+    };
+    if seats == old.seats && current_labels.len() == slots.len() {
+        return;
+    }
+    let mut labels = Vec::with_capacity(slots.len());
+    for seat in &seats {
+        if let Some(index) = old.seats.iter().position(|old_seat| old_seat == seat) {
+            labels.extend_from_slice(&old.labels[index * 2..index * 2 + 2]);
+        } else {
+            let label = old.labels.first().cloned().flatten();
+            labels.push(label.clone());
+            labels.push(label);
+        }
+    }
+    let old_tail = &old.labels[old.seats.len() * 2..];
+    labels.extend(
+        (0..slots.len() - labels.len()).map(|offset| old_tail.get(offset).cloned().flatten()),
+    );
+    match &mut state.waiting_for {
+        WaitingFor::TargetSelection { mode_labels, .. }
+        | WaitingFor::TriggerTargetSelection { mode_labels, .. } => *mode_labels = labels,
+        _ => unreachable!("the continued target prompt was matched above"),
+    }
+}
+
 /// CR 800.4a: A spell that has been announced but not yet cast can be parked in
 /// several replacement-aware cost continuations. Once its controller leaves,
 /// none may resume into finalization after the announcement stack entry has
@@ -709,6 +817,9 @@ pub(crate) fn eliminate_players(
             super::effects::copy_choice::capture_copy_target_answers(state),
         )
     };
+    let fanout_labels = (!leaving_set.is_empty())
+        .then(|| fanout_mode_labels(state))
+        .flatten();
     // CR 104.3: every leaving player loses the game. Emitted inside
     // `events[first_event..]`, which a concession's own trigger collection
     // scans (CR 603.2).
@@ -1334,13 +1445,20 @@ pub(crate) fn eliminate_players(
         }
         super::effects::finish_player_scope_reveal_if_complete(state, events);
 
-        // CR 800.4a + CR 800.4g: reconcile the copy's answers before the
-        // generic dead-actor repoint, which cannot settle an announcement.
+        let cleared_spell_copy_prompt =
+            super::effects::copy_choice::reconcile_staged_spell_copy_batch_after_departure(
+                state,
+                &leaving_set,
+            );
+
+        // CR 800.4a + CR 115.7d + CR 800.4g: replay a live or staged copy's
+        // choices before the generic dead-actor repoint. Only a fresh cast
+        // proved to have no legal announcement can be abandoned.
         use super::effects::copy_choice::{
-            reconcile_copy_announcement_after_departure, CopyDepartureStep,
+            reconcile_copy_target_walk_after_departure, CopyDepartureStep,
         };
         let copy_recovery_unproved =
-            match reconcile_copy_announcement_after_departure(state, copy_answers.as_ref()) {
+            match reconcile_copy_target_walk_after_departure(state, copy_answers.as_ref()) {
                 Ok(Some(CopyDepartureStep::Advance(walk, step))) => {
                     if let Err(error) =
                         super::engine::apply_copy_walk_step(state, &walk, step, events)
@@ -1411,6 +1529,15 @@ pub(crate) fn eliminate_players(
             );
         }
 
+        // CR 800.4a: move the carried priority recipient before a rebuilt
+        // trigger announcement can complete and consume it.
+        if let Some(recipient) = state.pending_trigger_construction_priority_recipient {
+            if !players::is_alive(state, recipient) {
+                state.pending_trigger_construction_priority_recipient =
+                    Some(players::next_player_in_turn_order(state, recipient));
+            }
+        }
+
         // CR 603.3d + CR 800.4a: rebuild a trigger's unfinished target
         // declaration after every departure reconciler and before repointing
         // the dead actor. If it cannot be completed, drop the trigger here.
@@ -1439,6 +1566,9 @@ pub(crate) fn eliminate_players(
                 cast_answers.as_ref(),
             )
         };
+        if let Some(labels) = fanout_labels {
+            restore_rebuilt_fanout_mode_labels(state, labels);
+        }
 
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
@@ -1585,22 +1715,6 @@ pub(crate) fn eliminate_players(
             }
         }
 
-        // CR 800.4a: A live trigger-construction batch can carry a priority
-        // recipient who is not the prompt's controller, so neither cursor-
-        // clearing site above fires when that recipient alone leaves. Priority
-        // passes to the next player in turn order who is still in the game, so
-        // the carried recipient is re-pointed rather than stranded — the same
-        // authority and remedy the `waiting_for` re-point directly above uses
-        // for a dead acting player. The re-pointed seat has a second role: a
-        // concession's last settle hands it back
-        // (`triggers::finish_departed_settlement_seat`).
-        if let Some(recipient) = state.pending_trigger_construction_priority_recipient {
-            if !players::is_alive(state, recipient) {
-                state.pending_trigger_construction_priority_recipient =
-                    Some(players::next_player_in_turn_order(state, recipient));
-            }
-        }
-
         // CR 800.4a + CR 608.2c: a payer who leaves cannot finish the staged
         // payment, but a surviving ability controller still owns the printed
         // continuation. The transaction descriptor was retired before the
@@ -1651,7 +1765,7 @@ pub(crate) fn eliminate_players(
                 .is_none();
         if state.pending_replacement.is_none()
             && matches!(state.waiting_for, WaitingFor::Priority { .. })
-            && (settled_interrupted_resolution || unpaused_zone_tail)
+            && (settled_interrupted_resolution || unpaused_zone_tail || cleared_spell_copy_prompt)
         {
             resume = DepartureResume::ResolutionTail;
         }
@@ -2381,6 +2495,17 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             answers,
         )
     };
+    let optional_root_fanout = pending_cast.ability.targeting_is_optional()
+        && ability_utils::per_player_target_fanout_population(&pending_cast.ability).is_some();
+    if optional_root_fanout && matches!(&rebuilt, Ok(Some(_))) {
+        if let Err(error) = super::casting_costs::validate_pending_activation_cost_prerequisites(
+            state,
+            &pending_cast,
+        ) {
+            tracing::debug!(%error, "fanout activation prerequisites changed after departure");
+            return cancel_after_failed_rebuild(state, &pending_cast, events);
+        }
+    }
     let (mut target_slots, mut selection, checked_specs) = match rebuilt {
         Ok(Some(RebuiltDepartureTargetSelection::Walk {
             slots,
@@ -2391,6 +2516,20 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             return complete_rebuilt_cast_target_selection(state, &pending_cast, &[], events);
         }
         Ok(None) => return keep_prompt_with_reelected_ability(state, *pending_cast.ability),
+        Err(EngineError::ActionNotAllowed(_))
+            if optional_root_fanout
+                && matches!(
+                    ability_utils::announcing_target_assignment_exists(
+                        state,
+                        &pending_cast.ability,
+                        pending_cast.distribute.as_ref(),
+                        &pending_cast.target_constraints,
+                    ),
+                    Ok(false)
+                ) =>
+        {
+            return cancel_after_failed_rebuild(state, &pending_cast, events);
+        }
         Err(error) => {
             match ability_utils::build_target_slots_for_announcement(state, &pending_cast.ability) {
                 // CR 107.3a + CR 601.2b: X is announced before targets, so the
@@ -2609,9 +2748,14 @@ fn try_departure_announcement_tail(
     // unclaimed suffix an announcement tail hands to the settlement pipeline.
     let events_from = events.len();
     let snapshot = state.clone();
+    let lifecycle = super::lifecycle::enter_action_frame();
     match complete(state, events) {
-        Ok(waiting_for) => state.waiting_for = waiting_for,
+        Ok(waiting_for) => {
+            state.waiting_for = waiting_for;
+            lifecycle.commit_into_parent();
+        }
         Err(error) => {
+            lifecycle.discard();
             *state = snapshot;
             events.truncate(events_from);
             return Err(error);

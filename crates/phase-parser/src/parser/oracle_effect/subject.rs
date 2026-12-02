@@ -2766,6 +2766,20 @@ fn try_parse_subject_restriction_clause(
         let (before, after) = tp.split_at(pos);
         (before.original.trim(), after.original[1..].trim())
     };
+    // A conditional combat clause must retain its leading condition instead of
+    // allowing this subject-effect path to parse only the terminal
+    // "can't attack or block" predicate. The static-line dispatcher owns the
+    // Prahv-shaped controller clauses; other subjects (Unstickerify is the
+    // printed witness) remain an honest unsupported effect rather than an
+    // unconditional SelfRef restriction. The leading "if " parse is a nom
+    // combinator so this guard cannot accept a substring later in the subject.
+    let subject_lower = subject.to_lowercase();
+    if tag::<_, _, OracleError<'_>>("if ")
+        .parse(subject_lower.as_str())
+        .is_ok()
+    {
+        return None;
+    }
     let application = parse_subject_application_for(subject, ctx, AnaphorConsumer::AffectedObject)?;
     let mut clause = build_restriction_clause(application, predicate)?;
     // CR 611.2a: "this turn" on the cast-relative subject also bounds the
@@ -8988,6 +9002,27 @@ pub(super) fn parse_cant_be_regenerated_predicate(input: &str) -> OracleResult<'
         ),
     ))
     .parse(input)
+}
+
+/// CR 608.2c + CR 509.1b: recognize a conditional combat restriction whose
+/// subject is the bare anaphor `it`. The effect parser may already have peeled
+/// the leading condition by the time the subject parser sees the body, so this
+/// helper is used at the condition/guard seam to reject an unbound anaphor
+/// instead of lowering only its terminal predicate as an unconditional
+/// SelfRef restriction. A proven parent target is the authority that makes the
+/// same body meaningful, so callers supply that fact rather than guessing from
+/// the text.
+pub(crate) fn is_unbound_conditional_combat_restriction(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let Ok((predicate, _)) = tag::<_, _, OracleError<'_>>("it ").parse(lower.as_str()) else {
+        return false;
+    };
+    let Some(modes) = parse_restriction_modes(predicate.trim()) else {
+        return false;
+    };
+    modes
+        .iter()
+        .any(|mode| matches!(mode, StaticMode::CantAttack | StaticMode::CantBlock))
 }
 
 /// CR 608.2c + CR 119.7: Recognize the anaphoric head of Screaming Nemesis's

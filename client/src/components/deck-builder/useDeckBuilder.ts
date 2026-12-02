@@ -1,3 +1,4 @@
+import { type DeckSleeveRecord, type ProfileSleeve } from "../../services/sleeves.ts";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { ScryfallCard } from "../../services/scryfall";
@@ -20,8 +21,10 @@ import {
   loadSavedDeckComboDeclaration,
   onSavedDeckRewritten,
   saveBuilderDeck,
+  requireSavedDeckUnchanged,
   setDeckFolder,
   stampDeckMeta,
+  setDeckSleeve,
   writeSavedDeckData,
   type SavedDeckSnapshot,
 } from "../../constants/storage";
@@ -106,6 +109,8 @@ export function useDeckBuilder({
   const [deck, setDeck] = useState<ParsedDeck>({ main: [], sideboard: [] });
   const [searchResults, setSearchResults] = useState<ScryfallCard[]>([]);
   const [deckName, setDeckName] = useState("");
+  const [sleeve, setSleeve] = useState<DeckSleeveRecord>();
+  const pendingSleeve = useRef<DeckSleeveRecord | undefined>(undefined);
   const [bracket, setBracket] = useState<CommanderBracket | null>(null);
   const [comboDeclaration, setComboDeclaration] =
     useState<ComboDeclaration>(UNDECLARED_COMBO);
@@ -586,12 +591,39 @@ export function useDeckBuilder({
     markDirty();
   }, [applyDeckToEditor, markDirty]);
 
+  const handleSleeveChange = useCallback(async (choice: ProfileSleeve) => {
+    const record: DeckSleeveRecord = {
+      choice: choice ?? "profileDefault",
+      updatedAt: Date.now(),
+    };
+    const captured = captureEditor();
+    const previous = savedDeckRef.current;
+    if (!previous || previous.raw === null) {
+      pendingSleeve.current = record;
+      setSleeve(record);
+      markDirty();
+      return;
+    }
+
+    const saved = await attemptSavedDeckWrite("save", () => withSavedDeckLibrary((txn) => {
+      // Follow a queued save or rename only while the same editor owns the baseline.
+      const current = editorChangedSince(captured).reloaded ? previous : savedDeckRef.current ?? previous;
+      requireSavedDeckUnchanged(txn, current);
+      const previousAt = getDeckMeta(current.name)?.sleeve?.updatedAt ?? 0;
+      const next = { ...record, updatedAt: Math.max(record.updatedAt, previousAt + 1) };
+      setDeckSleeve(txn, current.name, next);
+      return next;
+    }));
+    if (saved.ok && !editorChangedSince(captured).reloaded) setSleeve(saved.value);
+  }, [captureEditor, editorChangedSince, markDirty]);
+
   const handleSave = useCallback(async (): Promise<SaveOutcome> => {
     if (!deckName.trim()) return "refused";
     const captured = captureEditor();
     // Fixed now, before any await: the name this save should vacate if renamed, and the bytes
     // it should still hold, so a Load of a different deck queued behind this save cannot retarget it.
     const previous = savedDeckRef.current;
+    const initialSleeve = pendingSleeve.current;
     // Ask the engine to infer an unmarked commander at save time, outside the edit flow.
     const resolved = isCommander ? await resolveCommander(currentDeck, format) : currentDeck;
     const inferred =
@@ -606,9 +638,14 @@ export function useDeckBuilder({
     const data = serializeSavedDeck(await canonicalizeDeckNames(resolved), format, bracket, comboDeclaration);
     const nextName = deckName.trim();
     const claimsEditor = () => !editorChangedSince(captured).reloaded;
+    let writtenSleeve: DeckSleeveRecord | undefined;
+    const readSleeve = () => {
+      writtenSleeve = claimsEditor() ? pendingSleeve.current : initialSleeve;
+      return writtenSleeve;
+    };
     const saved = await attemptSavedDeckWrite("save", async () => {
       try {
-        return await saveBuilderDeck(previous, savedDeckRef, claimsEditor, nextName, data);
+        return await saveBuilderDeck(previous, savedDeckRef, claimsEditor, nextName, data, readSleeve);
       } catch (error) {
         // Refused while this save still owns the editor: ask the user instead of toasting. A
         // refusal after the editor switched decks is rethrown and keeps today's toast
@@ -623,6 +660,7 @@ export function useDeckBuilder({
     if (!after.reloaded) {
       setJustSaved(true);
       if (!after.edited) setDirty(false);
+      if (pendingSleeve.current === writtenSleeve) pendingSleeve.current = undefined;
       showNotification({
         title: t("toolbar.savedToastTitle"),
         description: t("toolbar.savedToastDescription", { name: nextName }),
@@ -659,6 +697,7 @@ export function useDeckBuilder({
         const name = freeDeckName(txn, `${base} copy`, (i) => `${base} copy ${i}`);
         const copy = writeSavedDeckData(txn, name, data);
         stampDeckMeta(txn, name);
+        if (sleeve) setDeckSleeve(txn, name, sleeve);
         // A clone lands beside its source: inherit the click-time folder, but start
         // unstarred (the star is a deliberate per-deck pin, not a copyable property).
         // The folder may have been deleted while this transaction waited, so only
@@ -686,7 +725,8 @@ export function useDeckBuilder({
     setDeckName(cloneName);
     setJustSaved(true);
     setDirty(false);
-  }, [deckName, captureEditor, editorChangedSince, currentDeck, format, bracket, comboDeclaration, showNotification, t]);
+    pendingSleeve.current = undefined;
+  }, [deckName, sleeve, captureEditor, editorChangedSince, currentDeck, format, bracket, comboDeclaration, showNotification, t]);
 
   useEffect(() => {
     if (!justSaved) return;
@@ -719,6 +759,8 @@ export function useDeckBuilder({
       setDirty(false);
       setDeckName(`${deckEntry.name} (${deckEntry.code})`);
       savedDeckRef.current = null;
+      setSleeve(undefined);
+      pendingSleeve.current = undefined;
       setBracket(getPreconBracket(deckId) ?? null);
       setComboDeclaration(UNDECLARED_COMBO);
       return true;
@@ -741,6 +783,8 @@ export function useDeckBuilder({
     }
     setDeckName(name);
     savedDeckRef.current = stored;
+    setSleeve(getDeckMeta(name)?.sleeve);
+    pendingSleeve.current = undefined;
     setBracket(loadSavedDeckBracket(name));
     setComboDeclaration(loadSavedDeckComboDeclaration(name));
     return true;
@@ -963,6 +1007,9 @@ export function useDeckBuilder({
 
   return {
     // State
+    sleeve,
+    sleeveEditorIdentity: deckIdentityRevision.current,
+    handleSleeveChange,
     deck,
     searchResults,
     deckName,
