@@ -8214,7 +8214,8 @@ pub(crate) enum AuraHostPostReplaceOutcome {
     /// Attach to the host recorded on the event (the sole legal host, or the
     /// one the effect specified), or no Aura work. `judged` is the CR 614.12
     /// view of the Aura the host was judged on, handed to delivery so it is not
-    /// projected again; `None` when there is nothing to project onto.
+    /// projected again; `None` when the entry has no Aura-host question to
+    /// answer (no Aura entrant with an enchant filter entering with a host).
     Deliver { judged: Option<Box<GameObject>> },
     /// CR 303.4g: the entry does not happen and the Aura is put into its
     /// owner's graveyard instead — a FRESH, never-consulted move.
