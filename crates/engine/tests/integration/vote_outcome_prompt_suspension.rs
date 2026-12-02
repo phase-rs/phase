@@ -51,6 +51,9 @@ const PLEA_FOR_POWER: &str = "Will of the council — Starting with you, each pl
 /// Grudge Keeper {1}{B} Creature — Zombie Wizard 2/1 (Scryfall Oracle text).
 const GRUDGE_KEEPER: &str = "Whenever players finish voting, each opponent who voted for a choice you didn't vote for loses 2 life.";
 
+/// Expropriate {7}{U}{U} Sorcery (Scryfall Oracle text).
+const EXPROPRIATE: &str = "Council's dilemma — Starting with you, each player votes for time or money. For each time vote, take an extra turn after this one. For each money vote, choose a permanent owned by the voter and gain control of it. Exile Expropriate.";
+
 const LIBRARY_SIZE: usize = 10;
 
 fn seat(runner: &GameRunner, player: PlayerId) -> &engine::types::player::Player {
@@ -1055,4 +1058,108 @@ fn braids_conjurer_adept_upkeep_player_conceding_at_their_offer_finishes_the_tri
         runner.state().turn_number > start_turn
     });
     assert_eq!(runner.state().active_player, P2);
+}
+
+/// CR 701.38 + CR 117.2e: Expropriate resolves per-ballot outcomes across
+/// successive money votes through public actions. After the final ballot, the
+/// controller is prompted for P1's permanent and then immediately for P2's
+/// permanent without any intervening priority window; both chosen permanents
+/// change control to the caster, Expropriate is exiled, and resolution settles.
+#[test]
+fn expropriate_money_votes_prompt_successively_without_priority_and_gain_control() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let expropriate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Expropriate", false, EXPROPRIATE)
+        .id();
+    let p0_perm = scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let p1_perm = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let p2_perm = scenario.add_creature(P2, "Hill Giant", 3, 3).id();
+    stock_seats(&mut scenario, &[P0, P1, P2], 0);
+    let mut runner = scenario.build();
+
+    let tally_events = cast_and_vote(
+        &mut runner,
+        expropriate,
+        &[(P0, "time"), (P1, "money"), (P2, "money")],
+    );
+    assert_vote_resolved(&tally_events, "time", 1);
+    assert_vote_resolved(&tally_events, "money", 2);
+
+    // First money ballot (P1): P0 chooses a permanent owned by P1 with no priority window.
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            player,
+            cards,
+            count,
+            ..
+        } => {
+            assert_eq!(
+                *player, P0,
+                "Expropriate's controller chooses for P1's ballot"
+            );
+            assert_eq!(*count, 1);
+            assert!(
+                cards.contains(&p1_perm),
+                "P1's permanent must be offered for P1's money vote, got {cards:?}"
+            );
+            assert!(
+                !cards.contains(&p2_perm) && !cards.contains(&p0_perm),
+                "only permanents owned by P1 may be offered, got {cards:?}"
+            );
+        }
+        other => panic!("expected first Expropriate money prompt, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![p1_perm],
+        })
+        .expect("P0 selects P1's permanent");
+
+    // Second money ballot (P2): P0 is prompted immediately for P2's permanent, still no priority.
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            player,
+            cards,
+            count,
+            ..
+        } => {
+            assert_eq!(
+                *player, P0,
+                "Expropriate's controller chooses for P2's ballot"
+            );
+            assert_eq!(*count, 1);
+            assert!(
+                cards.contains(&p2_perm),
+                "P2's permanent must be offered for P2's money vote, got {cards:?}"
+            );
+            assert!(
+                !cards.contains(&p1_perm) && !cards.contains(&p0_perm),
+                "only permanents owned by P2 may be offered, got {cards:?}"
+            );
+        }
+        other => panic!("expected second Expropriate money prompt, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![p2_perm],
+        })
+        .expect("P0 selects P2's permanent");
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&p1_perm].controller, P0,
+        "P0 gained control of P1's permanent"
+    );
+    assert_eq!(
+        state.objects[&p2_perm].controller, P0,
+        "P0 gained control of P2's permanent"
+    );
+    assert_eq!(
+        state.objects[&expropriate].zone,
+        Zone::Exile,
+        "Expropriate exiles itself as it resolves"
+    );
+    assert_no_object_on_stack(&runner);
+    assert_resolved_and_turn_advances(&mut runner, P0);
 }

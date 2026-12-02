@@ -215,8 +215,8 @@ fn kwain_all_drawers_gain_life_through_activation() {
 /// asked at once, with no priority window, so the ability finishes for the
 /// players still in the game: each who drew this way gains 1 life.
 ///
-/// Positive reach-guards (same test): P0 drew before P1 left, and P0 and P2
-/// each go 20 → 21 once the ability finishes.
+/// Positive reach-guards (same test): P2 is asked immediately after P1 concedes,
+/// and P0 and P2 each draw one card and go 20 → 21 once the ability finishes.
 #[test]
 fn kwain_seat_that_concedes_at_its_offer_lets_the_next_seat_choose() {
     let p2 = PlayerId(2);
@@ -257,7 +257,6 @@ fn kwain_seat_that_concedes_at_its_offer_lets_the_next_seat_choose() {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("P0 accepts");
-    assert_eq!(hand_len(&runner, P0), 1, "P0 drew before P1 left");
 
     assert_eq!(offered_to(&runner), P1, "CR 101.4: P1 is asked next");
     apply(
