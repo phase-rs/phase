@@ -1101,7 +1101,7 @@ pub fn apply_verified_ai_priority_pass(
         ));
     };
     // CR 805.5a: the verified pass belongs to the window's team, which the
-    // representative parks on — a teammate's pass continues the same window,
+    // representative anchors — a teammate's pass continues the same window,
     // so the owner check admits every living team decision owner, not just
     // the holder. CR 805.5b: the authorization is recorded against the
     // semantic owner, never the parked representative — recording the
@@ -11018,18 +11018,24 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
         };
     }
 
-    // Shared team turn: the holder consults the live session seam only while
-    // it has not passed. A passed holder already took its cohort beat, so the
-    // runner scans the members' own preferences directly.
-    if !state.priority_passes.contains(&holder) {
+    // Shared team turn: the live session seam speaks for the team's
+    // representative only, and only while the representative has not passed.
+    // A passed representative already took its cohort beat, so the runner
+    // scans the members' own preferences directly. The window itself rotates
+    // across unpassed members (CR 805.5b), but sessions record
+    // representatives — the seat the session drives is always the
+    // representative, never a teammate without its own preference passed on
+    // the representative's consent.
+    let representative = super::topology::priority_pass_representative(state, holder);
+    if !state.priority_passes.contains(&representative) {
         match stack_resolution_session_priority_decision(
             state,
-            holder,
+            representative,
             StackResolutionSessionPassKind::Automatic,
         ) {
             StackResolutionSessionPriorityDecision::Resolve { limit } => {
                 return AutoPassDrive::Drive {
-                    seat: holder,
+                    seat: representative,
                     limit: Some(limit),
                 };
             }

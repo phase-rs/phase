@@ -67,7 +67,7 @@ use super::mana::{
 };
 use super::match_config::{MatchConfig, MatchForfeitResult, MatchPhase, MatchScore};
 use super::object_map::ObjectMap;
-use super::phase::{Phase, PhaseStop, TurnDirection, TurnSegment};
+use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment};
 use super::player::{Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
     AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
@@ -31835,7 +31835,8 @@ declare_game_state! {
     /// empty blockers during Declare Blockers, so users can pause the step to
     /// activate instants / Ninjutsu even when no legal blockers exist. Each stop
     /// carries a `PhaseStopScope` (all turns / own turn / opponents' turns),
-    /// resolved against `active_player` (CR 102.1) by `phase_stop_hit`.
+    /// resolved against the owner's team turn (CR 102.1 + CR 805.4/CR 805.4a)
+    /// by `phase_stop_hit`.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub phase_stops: HashMap<PlayerId, Vec<PhaseStop>>,
@@ -42771,13 +42772,27 @@ impl GameState {
     /// on the current turn. Consulted at every engine-driven auto-pass site so the
     /// user's preference is respected whether or not an auto-pass session is active.
     ///
-    /// CR 102.1: scope (`AllTurns` / `OwnTurn` / `OpponentsTurns`) is resolved
-    /// against `active_player` (the player whose turn it is).
+    /// CR 102.1 + CR 102.3 + CR 805.4a: scope (`AllTurns` / `OwnTurn` /
+    /// `OpponentsTurns`) is matched against `is_turn_player` /
+    /// `is_opponents_turn` — seat equality on individual turns, team
+    /// membership on shared team turns. The two directional scopes are NOT
+    /// complements: CR 800.4j (a turn with no active player continues without
+    /// one) means a departed-active-player turn is no one's turn, so both
+    /// predicates read false and both directional scopes stay quiet.
     pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
         self.phase_stops.get(&player).is_some_and(|stops| {
-            stops
-                .iter()
-                .any(|stop| stop.phase == self.phase && stop.applies(player, self.active_player))
+            stops.iter().any(|stop| {
+                stop.phase == self.phase
+                    && match stop.scope {
+                        PhaseStopScope::AllTurns => true,
+                        PhaseStopScope::OwnTurn => {
+                            crate::game::players::is_turn_player(self, player)
+                        }
+                        PhaseStopScope::OpponentsTurns => {
+                            crate::game::players::is_opponents_turn(self, player)
+                        }
+                    }
+            })
         })
     }
 
