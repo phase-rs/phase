@@ -2195,7 +2195,9 @@ mod tests {
             .condition(AbilityCondition::ConditionInstead {
                 inner: Box::new(AbilityCondition::QuantityCheck {
                     lhs: QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource,
+                        qty: QuantityRef::CardsExiledBySource {
+                            card_types: Vec::new(),
+                        },
                     },
                     comparator: Comparator::GE,
                     rhs: QuantityExpr::Fixed { value: 1 },

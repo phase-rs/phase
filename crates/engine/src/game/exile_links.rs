@@ -1374,7 +1374,9 @@ mod tests {
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: crate::types::ability::PtValue::Quantity(QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 }),
                 toughness: crate::types::ability::PtValue::Quantity(QuantityExpr::Fixed {
                     value: 1,

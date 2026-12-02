@@ -1409,10 +1409,11 @@ fn offer_witness_cost_measurement() {
 
 /// D3 (CR 119.4 + CR 704.5a): at 6 life two Treasonous Ogres pay Arc Trail's
 /// {1}{R} down to 0 life; the cast completes and the state-based action then
-/// ends the game, clearing the stack. A branch that loses the root without a
-/// finalization the witness can recognize is unexplored, so the verdict makes
-/// no claim (`Indeterminate`), never a refusal (`NotFound`). Not offered: a
-/// known limit of the shared finalization predicate.
+/// ends the game. The finished two-player game keeps Arc Trail on the stack
+/// (CR 800.1 + CR 104.1), but a step that ends the game finalizes nothing the
+/// witness can stand on, so the verdict makes no claim (`Indeterminate`),
+/// never a refusal (`NotFound`). Not offered: a known limit of the shared
+/// finalization predicate.
 #[test]
 fn completion_that_ends_the_game_is_no_claim_either_way() {
     let (runner, spell, ogres, bear) = arc_trail_board(6);

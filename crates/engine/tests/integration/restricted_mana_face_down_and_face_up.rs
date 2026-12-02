@@ -488,7 +488,7 @@ fn negative_spell_restriction_pays_willbender_while_positive_restriction_does_no
         if can_turn_up {
             let result = result.expect("Hydraulic Helper pays Willbender's blue pip");
             assert!(result.events.iter().any(|event| {
-                matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == willbender)
+                matches!(event, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == willbender)
             }));
             assert_eq!(runner.state().objects[&willbender].name, "Willbender");
             assert_eq!(runner.state().players[0].mana_pool.total(), 0);

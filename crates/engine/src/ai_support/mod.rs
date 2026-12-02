@@ -2040,7 +2040,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
 
     // Lazy, compute-once locals shared across rungs (§C):
     //  - `cast_probe`: one `PriorityCastProbe` built when the first castability
-    //    rung is reached (rungs 7/8 are mutually exclusive on `active_player`,
+    //    rung is reached (rungs 7/8 are mutually exclusive on `on_own_turn` (CR 805.4),
     //    so it is built at most once), reused so the auto-tap source cache and
     //    layer flush are not rebuilt per candidate spell.
     //  - `object_mana_actions`: one activatable mana-action sweep shared by the
@@ -2083,6 +2083,12 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
         StandingPriorityPass::Undecided => {}
     }
 
+    // CR 805.4: whether the window seat acts on the active turn — the active
+    // player themselves, or any living teammate on a shared team turn. The
+    // preference-map reads below still use `mode_owner`; only turn-scope
+    // evaluation moves to the seat's team turn.
+    let on_own_turn = crate::game::restrictions::acts_on_active_turn(state, player);
+
     if state.priority_passing_mode(mode_owner) == PriorityPassingMode::SkipLowUseWindows {
         // CR 117.3a + CR 503.1 + CR 504.2 + CR 513.1: the active player gets
         // the ordinary priority window in these steps after turn-based actions
@@ -2091,7 +2097,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
         // meaningful instant-speed action exists. CR 117.3d/117.4 remain
         // authoritative because the frontend still submits PassPriority.
         if state.stack.is_empty()
-            && player == state.active_player
+            && on_own_turn
             && matches!(state.phase, Phase::Upkeep | Phase::Draw | Phase::End)
         {
             return true;
@@ -2103,12 +2109,13 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     // non-mana tap trigger (opponent-scoped damage/life-loss or controller-scoped
     // life gain — Zhur-Taa Druid's "deals 1 damage to each opponent"). Such a
     // trigger USES THE STACK (it fails CR 605.1b's mana-ability test), so a real
-    // priority window exists to hold in. Scoped to own-turn, empty-stack MAIN
-    // phases (the deliberate residual instant-speed windows delegate to phase
-    // stops). Stage 1 is a clone-free AST gate (§C.2); the mana-action sweep is
-    // computed lazily only past the gate and shared with the rung-9 sac check.
+    // priority window exists to hold in. Scoped to the window seat's own team
+    // turn (CR 805.4) on empty-stack MAIN phases (the deliberate residual
+    // instant-speed windows delegate to phase stops). Stage 1 is a clone-free
+    // AST gate (§C.2); the mana-action sweep is computed lazily only past the
+    // gate and shared with the rung-9 sac check.
     if state.stack.is_empty()
-        && state.active_player == player
+        && on_own_turn
         && matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
     {
         let beneficial_sources =
@@ -2127,7 +2134,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
         }
     }
 
-    // CR 117.1d (issue #4388): On an opponent's turn the priority player may
+    // CR 117.1d (issue #4388): On an opposing team turn (CR 805.4) the priority player may
     // hold to cast an instant/flash spell paid for with their own mana
     // abilities (Gaea's Cradle, Itlimoc, basic lands). Hold ONLY when they
     // actually have a feasibly castable spell to spend that mana on — a bare
@@ -2139,7 +2146,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     // Meaningful non-mana activated abilities, grouped mana that would queue
     // non-mana triggers, and issue #544 sac-for-mana on an opponent's turn are
     // held below by the same engine-authoritative legality predicates.
-    if state.active_player != player {
+    if !on_own_turn {
         let probe: &_ = cast_probe.get_or_insert_with(|| {
             crate::game::casting::PriorityCastProbe::from_flushed_state(state.clone(), player)
         });
@@ -2156,13 +2163,13 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     // Own-turn upkeep/draw fast path (G2, gated). This MUST stay above the
     // own-turn castability rung so a routine own upkeep/draw window
     // short-circuits here BEFORE any hand sweep (perf; preserves today's
-    // behavior). The rung above is gated on `active_player != player` and the
-    // rung below on `active_player == player`, so the two are mutually
+    // behavior). The rung above is gated on `!on_own_turn` (CR 805.4) and the
+    // rung below on `on_own_turn`, so the two are mutually
     // exclusive: `has_feasibly_castable_spell` runs at most once per call, and
     // zero times on your own upkeep/draw.
     //
     // Gated (G2) so it fast-passes ONLY a genuinely empty window:
-    //  - `active_player == player`: the "own upkeep/draw" intent this rung
+    //  - `on_own_turn`: the "own team-turn upkeep/draw" intent this rung
     //    claims. On an OPPONENT's upkeep/draw the meaningful-action holds below
     //    must still apply, so this fast path must not fire there.
     //  - `!flat_actions_have_meaningful_noncast_priority`: a meaningful NON-cast
@@ -2174,14 +2181,14 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     //    regression). The distinct noncast predicate is used (not
     //    `flat_actions_have_meaningful_priority`) precisely so casts pass while
     //    the CR 732.5 loop-firewall primitive stays byte-identical.
-    if state.active_player == player
+    if on_own_turn
         && auto_passes_initial_priority_by_default(state)
         && !flat_actions_have_meaningful_noncast_priority(state, actions)
     {
         return true;
     }
 
-    if state.active_player == player {
+    if on_own_turn {
         let probe: &_ = cast_probe.get_or_insert_with(|| {
             crate::game::casting::PriorityCastProbe::from_flushed_state(state.clone(), player)
         });
@@ -5455,7 +5462,7 @@ mod tests {
 
         // Own-turn control arm: HOLD via the own-turn castability rung (the
         // rung below the upkeep/draw fast path), proving the two castability
-        // rungs are gated symmetrically on `active_player` (in)equality.
+        // rungs are gated symmetrically on `on_own_turn` (team-turn membership).
         runner.state_mut().active_player = P0;
         assert!(
             !super::auto_pass_recommended(
@@ -6562,6 +6569,7 @@ mod tests {
                 Effect::DamageEachPlayer {
                     amount: QuantityExpr::Fixed { value: 1 },
                     player_filter: PlayerFilter::Opponent,
+                    damage_source: None,
                 },
             ))
             .valid_card(TargetFilter::SelfRef)
@@ -6774,7 +6782,7 @@ mod tests {
         );
     }
 
-    /// Opponent's turn: G1 requires `active_player == player`, but the broader
+    /// Opponent's turn: G1 requires `on_own_turn`, but the broader
     /// grouped-mana probe still holds because tapping the source for mana queues
     /// a non-mana tap trigger. Reach-guard: the same board on P0's turn holds.
     #[test]
@@ -8863,10 +8871,10 @@ mod tests {
         );
     }
 
-    /// G2 (active_player gate, REV2): a meaningful non-cast flat action on the
+    /// G2 (`on_own_turn` gate, REV2): a meaningful non-cast flat action on the
     /// OPPONENT's upkeep now HOLDS. The pre-Stage-2 bare fast path fast-passed any
     /// upkeep/draw window regardless of whose turn it was; gating on
-    /// `active_player == player` flips this to `false`. The reach-guard proves the
+    /// `on_own_turn` flips this to `false`. The reach-guard proves the
     /// meaningful action is the discriminator.
     #[test]
     fn auto_pass_false_for_meaningful_action_on_opponents_upkeep() {
@@ -8891,7 +8899,7 @@ mod tests {
         );
         assert!(
             !super::auto_pass_recommended(&state, &actions),
-            "G2 active_player: a meaningful action on the OPPONENT's upkeep now HOLDS"
+            "G2 on_own_turn: a meaningful action on the OPPONENT's upkeep now HOLDS"
         );
     }
 }

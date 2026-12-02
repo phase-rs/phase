@@ -10410,6 +10410,50 @@ fn validate_x_mana_sacrifice_residual(
     Ok(recognized_count)
 }
 
+/// CR 606.3 + CR 606.4: Check the unpaid loyalty cost's activation
+/// prerequisites independently of target selection and cost settlement.
+fn validate_activation_cost_prerequisites(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    cost: &AbilityCost,
+) -> Result<bool, EngineError> {
+    let pays_loyalty = crate::types::ability::is_loyalty_ability_cost(cost);
+    if pays_loyalty
+        && !super::planeswalker::can_activate_loyalty_ability(
+            state,
+            source_id,
+            player,
+            ability_index,
+        )
+    {
+        return Err(EngineError::ActionNotAllowed(
+            "Cannot activate loyalty ability".to_string(),
+        ));
+    }
+    Ok(pays_loyalty)
+}
+
+pub(super) fn validate_pending_activation_cost_prerequisites(
+    state: &GameState,
+    pending: &PendingCast,
+) -> Result<(), EngineError> {
+    if let (Some(ability_index), Some(cost)) = (
+        pending.activation_ability_index,
+        pending.activation_cost.as_ref(),
+    ) {
+        validate_activation_cost_prerequisites(
+            state,
+            pending.ability.controller,
+            pending.object_id,
+            ability_index,
+            cost,
+        )?;
+    }
+    Ok(())
+}
+
 /// Push an activated ability to the stack after costs are paid.
 /// Shared by: direct path in `handle_activate_ability`, sacrifice detour, and
 /// waterbend/ManaPayment finalization in the PassPriority handler.
@@ -10569,8 +10613,9 @@ pub(super) fn push_activated_ability_to_stack(
     // Pay the exact activation-cost suffix still outstanding. Interactive cost
     // handlers remove the leg they paid before this boundary, so a parked mana
     // root never replays an earlier selection.
-    if let Some(cost) = remaining_cost {
-        let recognized_count = validate_x_mana_sacrifice_residual(cost, activation_residual)?;
+    if let Some(unpaid_cost) = remaining_cost {
+        let recognized_count =
+            validate_x_mana_sacrifice_residual(unpaid_cost, activation_residual)?;
 
         let mut pending_interactive = PendingCast::for_activation(
             source_id,
@@ -10580,7 +10625,7 @@ pub(super) fn push_activated_ability_to_stack(
             carrier(),
             payment_mode,
         );
-        pending_interactive.activation_cost = Some(cost.clone());
+        pending_interactive.activation_cost = Some(unpaid_cost.clone());
         if recognized_count {
             pending_interactive.activation_residual = ActivationResidual::XMana;
             pending_interactive.crime_candidate = crime_candidate;
@@ -10603,18 +10648,15 @@ pub(super) fn push_activated_ability_to_stack(
             return finish_pending_cost_or_cast(state, player, pending_interactive, events);
         }
 
-        // CR 606.3 + CR 606.5: Capture the symbolic `[−X]` loyalty shape before
-        // chosen-X concretization turns it into a fixed counter-removal count.
-        let should_record_loyalty = crate::types::ability::is_loyalty_ability_cost(cost);
         let concretized_cost;
         let cost = if let Some(chosen_x) = resolved.chosen_x {
             // CR 602.2b + CR 601.2f + CR 122.1: Once X is announced for an
             // activation cost, the symbolic counter-removal cost becomes a
             // concrete count before payment removes counters.
-            concretized_cost = concretize_chosen_x_cost(cost, chosen_x);
+            concretized_cost = concretize_chosen_x_cost(unpaid_cost, chosen_x);
             &concretized_cost
         } else {
-            cost
+            unpaid_cost
         };
         if super::casting::variable_speed_payment_range(
             cost,
@@ -10662,18 +10704,15 @@ pub(super) fn push_activated_ability_to_stack(
             &mut resolved,
             cost,
         );
-        if should_record_loyalty
-            && !super::planeswalker::can_activate_loyalty_ability(
-                state,
-                source_id,
-                player,
-                ability_index,
-            )
-        {
-            return Err(EngineError::ActionNotAllowed(
-                "Cannot activate loyalty ability".to_string(),
-            ));
-        }
+        // CR 606.3 + CR 107.3a: Classify the symbolic cost before payment
+        // using the original `[−X]` shape, which concretization erases.
+        let should_record_loyalty = validate_activation_cost_prerequisites(
+            state,
+            player,
+            source_id,
+            ability_index,
+            unpaid_cost,
+        )?;
         if let super::casting::PaymentOutcome::Paused { remaining_cost } =
             super::costs::pay_ability_cost_for_activation_with_loyalty_tally(
                 state,

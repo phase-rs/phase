@@ -47,6 +47,7 @@
     "disconnected": "Rozłączono"
   },
   "connectionToast": {
+    "lobbyOnly": "Ten serwer obsługuje wyłącznie połączenia z poczekalnią.",
     "opponentDisconnected": "Przeciwnik się rozłączył",
     "forfeitCountdown": "— {{seconds}}s do walkowera",
     "retry": "Ponów",

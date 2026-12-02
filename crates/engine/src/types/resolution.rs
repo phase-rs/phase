@@ -6,7 +6,7 @@
 
 mod frame_vec;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -38,7 +38,7 @@ use crate::types::game_state::{
     ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ABILITY_ONSET_RECORD_FIELD,
 };
 use crate::types::identifiers::{
-    DiscardFrameId, LogicalZoneChangeGroupId, ObjectId, ObjectIncarnationRef,
+    DiscardFrameId, LogicalZoneChangeGroupId, ObjectId, ObjectIncarnationRef, TrackedSetId,
 };
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
@@ -649,6 +649,13 @@ pub struct PendingDieRoll {
     /// through the legacy reconstruction.
     #[serde(default)]
     pub declared_player: Option<crate::game::filter::DeclaredPlayerTarget>,
+    /// CR 706.3a + CR 608.2c: Enclosing chain's `chain_tracked_set_id` captured
+    /// when this die roll began, carried across CR 706.6 keep choices and
+    /// mid-loop results-table branch pauses so every surviving die's branch and
+    /// any post-roll sibling sees the same pre-roll tracked set. Omitted on the
+    /// wire when absent; v17 and earlier payloads decode as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_tracked_set_id: Option<TrackedSetId>,
 }
 
 /// CR 706.1 + CR 616.1: A die-roll INSTRUCTION parked across a replacement
@@ -5786,6 +5793,81 @@ impl ResolutionStack {
         let mut direct_choice_count = 0;
         let mut buried_direct_choice = None;
         for (index, frame) in self.frames.iter().enumerate() {
+            if let ResolutionFrame::RepeatFor(repeat) = frame {
+                if repeat.staged_copies.as_ref().is_some_and(|copies| {
+                    repeat.total_iterations != repeat.tracked_members.len()
+                        || repeat.next_iteration > repeat.total_iterations
+                        || copies.len() > repeat.next_iteration
+                        || !matches!(
+                            repeat.ability.effect,
+                            crate::types::ability::Effect::CopySpell { .. }
+                        )
+                }) {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy batch cursor or template".into(),
+                    });
+                }
+                if !repeat.spell_copy_sources.is_empty()
+                    && (repeat.staged_copies.is_none()
+                        || repeat
+                            .spell_copy_sources
+                            .windows(2)
+                            .any(|pair| pair[0].entry.id >= pair[1].entry.id)
+                        || repeat.spell_copy_sources.iter().any(|snapshot| {
+                            let spell = snapshot.entry.id;
+                            !repeat.tracked_members.contains(&spell)
+                                || !snapshot.matches_stack_spell(spell)
+                        }))
+                {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy source snapshot".into(),
+                    });
+                }
+                if let (Some(base_counts), Some(copies)) =
+                    (&repeat.spell_copy_base_counts, &repeat.staged_copies)
+                {
+                    let mut started = HashMap::<ObjectId, usize>::new();
+                    for &spell in &repeat.tracked_members[..repeat.next_iteration] {
+                        *started.entry(spell).or_default() += 1;
+                    }
+                    let mut occurrences = HashMap::<ObjectId, usize>::new();
+                    for &spell in &repeat.tracked_members {
+                        *occurrences.entry(spell).or_default() += 1;
+                    }
+                    // Supported copy-count replacements only add copies.
+                    // Removing each entry also checks that each spell occurs once in base_counts.
+                    if base_counts.iter().any(|&(spell, base)| {
+                        occurrences
+                            .remove(&spell)
+                            .is_none_or(|expanded| base > expanded)
+                    }) || !occurrences.is_empty()
+                    {
+                        return Err(ResolutionStackError::InvalidPayload {
+                            frame: FrameKind::RepeatFor,
+                            message: "invalid staged spell-copy base counts".into(),
+                        });
+                    }
+                    for copy in copies {
+                        let Some(remaining) =
+                            started.get_mut(&copy.original_id).filter(|n| **n > 0)
+                        else {
+                            return Err(ResolutionStackError::InvalidPayload {
+                                frame: FrameKind::RepeatFor,
+                                message: "staged spell copy has no current started iteration"
+                                    .into(),
+                            });
+                        };
+                        *remaining -= 1;
+                    }
+                } else if repeat.spell_copy_base_counts.is_some() {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy base counts".into(),
+                    });
+                }
+            }
             // CR 603.2c: an owner with no linked component child above it has
             // been handed everything it collected before a departure, so each
             // such record names one of its own occurrences. (A linked child's
@@ -6209,7 +6291,9 @@ impl ResolutionStack {
 /// payloads migrate the event shared set into key-less appended batches.
 /// Version 17 lets a draw frame hold `this_way_antecedent_ledger`, omitted when
 /// absent; earlier versions decode it as absent.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 17;
+/// Version 18 lets `PendingDieRoll` carry `chain_tracked_set_id`, omitted when
+/// absent; v17 and earlier decode it as `None`.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 18;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -7513,6 +7597,7 @@ impl ResolutionStateWire {
             | 14
             | LEGACY_SHARED_TOKEN_BATCH_APPLIED_RESOLUTION_STATE_WIRE_VERSION
             | 16
+            | 17
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -7989,6 +8074,7 @@ fn normalize_legacy_completed_resolution_carrier(state: &mut GameState) {
         state.resolving_trigger_firing = None;
         state.resolving_spell_final_part = None;
         state.resolving_stack_object = None;
+        state.resolving_stack_metadata = None;
         state.resolution_source_relatch = None;
     }
 }
@@ -12213,6 +12299,9 @@ mod tests {
                 next_iteration: 0,
                 total_iterations: 0,
                 order_fixed: None,
+                staged_copies: None,
+                spell_copy_sources: Default::default(),
+                spell_copy_base_counts: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());
@@ -14062,20 +14151,20 @@ mod tests {
     }
 
     #[test]
-    fn the_current_wire_declares_17_and_v16_still_decodes() {
+    fn the_current_wire_declares_18_and_v17_still_decodes() {
         let wire = serde_json::to_value(ResolutionStateWire::from_game_state(
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 17);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 18);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
         let mut legacy = wire.clone();
-        legacy["resolution_state_version"] = Value::from(16);
+        legacy["resolution_state_version"] = Value::from(17);
         serde_json::from_value::<ResolutionStateWire>(legacy)
-            .expect("a declared-16 payload still decodes");
+            .expect("a declared-17 payload still decodes");
         let mut future = wire;
         future["resolution_state_version"] = Value::from(RESOLUTION_STATE_WIRE_VERSION + 1);
         let error = serde_json::from_value::<ResolutionStateWire>(future)
@@ -14088,9 +14177,9 @@ mod tests {
     }
 
     #[test]
-    fn decode_mode_for_version_admits_16_as_v4_and_refuses_the_next_version() {
+    fn decode_mode_for_version_admits_17_as_v4_and_refuses_the_next_version() {
         assert!(matches!(
-            ResolutionStateWire::decode_mode_for_version(16, RESOLUTION_STATE_WIRE_VERSION),
+            ResolutionStateWire::decode_mode_for_version(17, RESOLUTION_STATE_WIRE_VERSION),
             Ok(GameStateDecodeMode::ResolutionWireV4)
         ));
         let error = ResolutionStateWire::decode_mode_for_version(
@@ -14101,6 +14190,94 @@ mod tests {
         assert!(
             error.contains("unsupported resolution_state_version"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn pending_die_roll_chain_tracked_set_id_round_trips_v18_and_defaults_none_on_v17() {
+        let mut state = GameState::new_two_player(42);
+        state.push_die_roll_frame(PendingDieRoll {
+            source_id: ObjectId(7),
+            controller: PlayerId(0),
+            roller: PlayerId(0),
+            quantity_controller: None,
+            scoped_player: None,
+            targets: vec![],
+            sides: 1,
+            results: vec![1, 1],
+            ignore_rules: vec![crate::types::ability::DieRollIgnoreRule::Lowest],
+            results_table: vec![],
+            modifier: None,
+            die_result: None,
+            next_index: 0,
+            running_total: 0,
+            rolled_any: false,
+            forced_ignored: vec![],
+            chain_root_targets: vec![],
+            trigger_context: None,
+            illegal_target_slots: vec![],
+            chain_root_target_pins: vec![],
+            declared_capture: None,
+            local_target_pins: vec![],
+            keyed_target_incarnations: vec![],
+            declared_player: None,
+            chain_tracked_set_id: Some(TrackedSetId(7)),
+        });
+        state.waiting_for = WaitingFor::DieKeepChoice {
+            player: PlayerId(0),
+            results: vec![1, 1],
+            ignorable_indices: vec![0, 1],
+            ignore_count: 1,
+        };
+
+        let wire = serde_json::to_value(ResolutionStateWire::from_game_state(state))
+            .expect("v18 wire serializes");
+        assert_eq!(wire["resolution_state_version"], Value::from(18));
+
+        let restored_v18 =
+            serde_json::from_value::<ResolutionStateWire>(wire.clone()).expect("v18 wire restores");
+        let v18_state = restored_v18.into_game_state();
+        assert_eq!(
+            v18_state
+                .resolution_stack
+                .active_die_roll()
+                .expect("parked die roll survives v18 round-trip")
+                .chain_tracked_set_id,
+            Some(TrackedSetId(7))
+        );
+
+        let mut v17_wire = wire;
+        v17_wire["resolution_state_version"] = Value::from(17);
+        let mut stripped = false;
+        if let Some(frames) = v17_wire
+            .get_mut("resolution_frames")
+            .and_then(|rf| rf.get_mut("frames"))
+            .and_then(Value::as_array_mut)
+        {
+            for frame in frames {
+                if frame.get("type").and_then(Value::as_str) == Some("DieRoll") {
+                    if let Some(data) = frame.get_mut("data").and_then(Value::as_object_mut) {
+                        if data.remove("chain_tracked_set_id").is_some() {
+                            stripped = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            stripped,
+            "v18 wire must serialize chain_tracked_set_id on DieRoll frame"
+        );
+        let restored_v17 =
+            serde_json::from_value::<ResolutionStateWire>(v17_wire).expect("v17 wire restores");
+        let v17_state = restored_v17.into_game_state();
+        assert_eq!(
+            v17_state
+                .resolution_stack
+                .active_die_roll()
+                .expect("parked die roll survives v17 decode")
+                .chain_tracked_set_id,
+            None
         );
     }
 
@@ -14654,6 +14831,7 @@ mod tests {
             local_target_pins: vec![],
             keyed_target_incarnations: vec![],
             declared_player: None,
+            chain_tracked_set_id: None,
         });
         state.waiting_for = WaitingFor::DieKeepChoice {
             player: PlayerId(0),

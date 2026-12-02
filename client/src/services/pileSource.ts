@@ -1,7 +1,7 @@
 import type { GameFormat } from "../adapter/types";
 import type { DeckChoice } from "../multiplayer/seatTypes";
 import { loadSavedDeck } from "../constants/storage";
-import { expandParsedDeck, type ExpandedDeck } from "./deckParser";
+import { expandParsedDeck, type ExpandedDeck, type ParsedDeck } from "./deckParser";
 import { deckSupplyForFormat } from "./engineRuntime";
 import {
   captureSubmissionArtPreferences,
@@ -51,9 +51,10 @@ export async function pileSeatDeck(
   format: GameFormat,
   source: PileSource,
   snapshot: SubmissionArtSnapshot = captureSubmissionArtPreferences(),
+  capturedDeck?: ParsedDeck | null,
 ): Promise<SubmittedDeck<ExpandedDeck> | null> {
   if (source.type === "Default") return emptySeatDeck();
   if ((await deckSupplyForFormat(format)) !== "HostPile") return emptySeatDeck();
-  const deck = loadSavedDeck(source.name);
+  const deck = capturedDeck === undefined ? loadSavedDeck(source.name) : capturedDeck;
   return deck ? submitParsedDeck(deck, snapshot) : null;
 }

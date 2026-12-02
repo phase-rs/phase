@@ -93,6 +93,7 @@ fn captain_nghathrod_end_step_skips_eliminated_opponent_graveyard() {
             mana_value: 2,
             controller: P1,
             owner: P1,
+            library_pile_seat: Default::default(),
             arrival: engine::types::game_state::ArrivalIdentity {
                 owner: P1,
                 controller: P1,

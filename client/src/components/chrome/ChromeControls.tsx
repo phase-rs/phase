@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { menuButtonClass } from "../menu/buttonStyles";
-import { PreferencesModal } from "../settings/PreferencesModal";
+import { PreferencesModal, type SettingsTabId } from "../settings/PreferencesModal";
 import { LanguageFlag } from "../ui/LanguageFlag";
 import { AccountControl } from "./AccountControl";
 import { FullscreenButton } from "./FullscreenButton";
@@ -13,6 +13,7 @@ import { VolumeControl } from "./VolumeControl";
 interface ChromeControlsProps {
   /** Controlled settings-modal state (e.g. board context-menu deep-link). */
   settingsOpen?: boolean;
+  settingsInitialTab?: SettingsTabId;
   onSettingsOpenChange?: (open: boolean) => void;
   hideVolume?: boolean;
   hideLanguage?: boolean;
@@ -45,6 +46,7 @@ function SettingsIcon() {
  */
 export function ChromeControls({
   settingsOpen,
+  settingsInitialTab,
   onSettingsOpenChange,
   hideVolume = false,
   hideLanguage = false,
@@ -115,6 +117,7 @@ export function ChromeControls({
 
       {showSettings && (
         <PreferencesModal
+          initialTab={settingsInitialTab}
           onClose={() => setShowSettings(false)}
           returnFocusRef={resolvedSettingsReturnFocusRef}
         />

@@ -3299,7 +3299,7 @@ fn turn_face_up_restricted_mana_funds_special_action() {
     assert!(
         result.events.iter().any(|e| matches!(
             e,
-            GameEvent::TurnedFaceUp { object_id } if *object_id == morph
+            GameEvent::TurnedFaceUp { object_id, .. } if *object_id == morph
         )),
         "a TurnedFaceUp event must fire"
     );
@@ -5948,13 +5948,14 @@ fn two_hg_empty_stack_two_team_passes_advance_and_return_priority() {
     };
     state.priority_passes.clear();
 
-    // CR 805.5b: P0 passes alone - the active team retains priority.
+    // CR 805.5b: P0 passes alone - the active team retains priority, and
+    // the window moves to the teammate, who still owes a decision.
     let first = apply(&mut state, PlayerId(0), GameAction::PassPriority)
         .expect("active team representative should pass priority");
     assert_eq!(
         first.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(0)
+            player: PlayerId(1)
         }
     );
     assert!(state.priority_passes.contains(&PlayerId(0)));
