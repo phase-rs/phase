@@ -1342,7 +1342,6 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
         | FilterProp::Owned { .. }
-        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy
@@ -15904,7 +15903,6 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::ManaCostIn { .. }
                 | FilterProp::InZone { .. }
                 | FilterProp::Owned { .. }
-                | FilterProp::ControlledByNonOwner
                 | FilterProp::Foretold
                 | FilterProp::HasAdventure
                 | FilterProp::EnchantedBy
@@ -36636,7 +36634,6 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
-        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy

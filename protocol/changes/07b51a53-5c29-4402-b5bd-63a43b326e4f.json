@@ -1,7 +1,0 @@
-{
-  "surfaces": [
-    "full",
-    "wire"
-  ],
-  "reason": "Encode the object-local nonowner controller filter in shared game state"
-}

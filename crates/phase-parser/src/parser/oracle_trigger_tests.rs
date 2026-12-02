@@ -14357,7 +14357,11 @@ fn trigger_a_player_casts_spell_they_dont_own() {
     assert!(matches!(
         def.valid_card,
         Some(TargetFilter::Typed(ref filter))
-            if filter.properties.contains(&FilterProp::ControlledByNonOwner)
+            if filter.properties.contains(&FilterProp::Not {
+                prop: Box::new(FilterProp::Owned {
+                    controller: ControllerRef::TriggeringPlayer,
+                }),
+            })
     ));
 }
 

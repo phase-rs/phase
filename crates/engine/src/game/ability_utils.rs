@@ -6286,7 +6286,6 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
         | FilterProp::Owned { .. }
-        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy

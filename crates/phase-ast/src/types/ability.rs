@@ -7872,13 +7872,6 @@ pub enum FilterProp {
     Owned {
         controller: ControllerRef,
     },
-    /// CR 108.3 + CR 109.4 + CR 601.2a: The object's owner differs from its
-    /// rules-defined controller. This compares two identities of the same object.
-    /// Projected spells use the prospective caster. Cast-history records lack
-    /// ownership data and never match. Zone-change records also never match:
-    /// the event would need to select arrival for entry or departure for
-    /// look-back. The parser emits this property only for cast triggers.
-    ControlledByNonOwner,
     /// CR 702.143c-d: Matches cards in exile that have the foretold designation.
     /// This is a status of the exiled card, not equivalent to having the
     /// Foretell keyword or a generic exile casting permission.
@@ -8523,7 +8516,6 @@ impl FilterProp {
             | FilterProp::ManaValueParity { .. }
             | FilterProp::ManaCostIn { .. }
             | FilterProp::InZone { .. }
-            | FilterProp::ControlledByNonOwner
             | FilterProp::Owned { .. }
             | FilterProp::Foretold
             | FilterProp::HasAdventure
@@ -9785,7 +9777,6 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
-        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -10044,7 +10035,6 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
-        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -10348,7 +10338,6 @@ pub fn filter_prop_grammar_any(
             | FilterProp::ManaValueParity { .. }
             | FilterProp::ManaCostIn { .. }
             | FilterProp::InZone { .. }
-            | FilterProp::ControlledByNonOwner
             | FilterProp::Owned { .. }
             | FilterProp::Foretold
             | FilterProp::HasAdventure
@@ -11018,7 +11007,6 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
-        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -13571,7 +13559,6 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
-        | FilterProp::ControlledByNonOwner
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy
@@ -30802,7 +30789,6 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
-        | FilterProp::ControlledByNonOwner
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure

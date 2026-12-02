@@ -965,7 +965,6 @@ impl EventObjectSnapshot {
             | FilterProp::CanEnchant { .. }
             | FilterProp::ManaCostIn { .. }
             | FilterProp::ManaSymbolCount { .. }
-            | FilterProp::ControlledByNonOwner
             | FilterProp::Foretold
             | FilterProp::HasAdventure
             // CR 607.2a: This compares against an object linked in the live

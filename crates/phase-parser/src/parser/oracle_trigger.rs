@@ -23539,7 +23539,10 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             if let Some(base_tf) = parse_spell_chosen_number_quality(spell_clause) {
                 let filter = with_spell_designation(TargetFilter::Typed(base_tf), designation);
                 let filter = if spell_not_owned_by_caster {
-                    conjoin_filter_property(filter, FilterProp::ControlledByNonOwner)
+                    conjoin_filter_property(
+                        filter,
+                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
+                    )
                 } else {
                     filter
                 };
@@ -23558,7 +23561,10 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                     designation,
                 );
                 let filter = if spell_not_owned_by_caster {
-                    conjoin_filter_property(filter, FilterProp::ControlledByNonOwner)
+                    conjoin_filter_property(
+                        filter,
+                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
+                    )
                 } else {
                     filter
                 };
@@ -23572,7 +23578,10 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                     _ => false,
                 };
                 let filter = if spell_not_owned_by_caster {
-                    conjoin_filter_property(filter, FilterProp::ControlledByNonOwner)
+                    conjoin_filter_property(
+                        filter,
+                        super::oracle_util::not_owned_by(ControllerRef::TriggeringPlayer),
+                    )
                 } else {
                     filter
                 };
