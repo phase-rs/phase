@@ -1,3 +1,4 @@
+import type { CardPrinting, DeckPrinting } from "../types";
 /**
  * Integration-style tests for `P2PHostAdapter` covering the 3-4p multiplayer
  * additions (per-guest fan-out, token issuance, action verification, kick,
@@ -9,7 +10,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type Peer from "peerjs";
 import type { DataConnection } from "peerjs";
 
@@ -136,7 +137,8 @@ const mocks = vi.hoisted(() => {
   // when in bounds, rejects with the engine's reason on abuse. The host's
   // admission check is fail-closed, so a mock that did not resolve would kick
   // every guest in this suite.
-  const checkDeckPrintingsBounds = vi.fn(async (_printings: unknown) => undefined);
+  const admitDeckPrintings = vi.fn(async (printings: unknown) => printings ?? []);
+  const decodeDeckSleeve = vi.fn(async (sleeve: unknown) => sleeve);
   const getViewerSnapshot = vi.fn(async (pid: number) => ({
     state: { filteredFor: pid, players: [] },
     actions: [],
@@ -160,7 +162,8 @@ const mocks = vi.hoisted(() => {
     })),
     checkDeckCompatibility,
     evaluateDeckFormatGate,
-    checkDeckPrintingsBounds,
+    admitDeckPrintings,
+    decodeDeckSleeve,
     getState,
     getLegalActions,
     /**
@@ -491,7 +494,10 @@ vi.mock("../wasm-adapter", () => {
     previewInteraction: mocks.previewInteraction,
     checkDeckCompatibility: mocks.checkDeckCompatibility,
     evaluateDeckFormatGate: mocks.evaluateDeckFormatGate,
-    checkDeckPrintingsBounds: mocks.checkDeckPrintingsBounds,
+    // Local deck submission still checks art-only sidecars before sending them.
+    checkDeckPrintingsBounds: vi.fn(async () => undefined),
+    admitDeckPrintings: mocks.admitDeckPrintings,
+    decodeDeckSleeve: mocks.decodeDeckSleeve,
     getCardFaceData: ownerArt.face,
     getState: mocks.getState,
     getLegalActions: mocks.getLegalActions,
@@ -541,8 +547,9 @@ beforeEach(() => {
   mockEvaluateDeckFormatGate.mockClear();
   // `mockReset`, then a resolving default: a pending or rejecting override must
   // never leak into the next test's admission.
-  mocks.checkDeckPrintingsBounds.mockReset();
-  mocks.checkDeckPrintingsBounds.mockResolvedValue(undefined);
+  mocks.admitDeckPrintings.mockReset();
+  mocks.admitDeckPrintings.mockImplementation(async (printings) => printings ?? []);
+  mocks.decodeDeckSleeve.mockReset();
   mockGetViewerSnapshot.mockReset();
   mockGetViewerSnapshot.mockImplementation(async (pid: number) => ({
     state: { filteredFor: pid, players: [] },
@@ -2830,6 +2837,65 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(payload.booster_pack_pool).toEqual(pool);
   });
 
+  it("binds Commander draft sleeves by assigned game seat when guests connect out of pod order", async () => {
+    const { peer, onGuestConnected, emitConnection } = createFakePeer();
+    const player = {
+      main_deck: ["Mountain"], sideboard: [], commander: ["Host Commander"],
+      sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" },
+    } as const;
+    const adapter = new P2PHostAdapter(
+      { player, opponent: { main_deck: [], sideboard: [] }, ai_decks: [], draft_set_codes: ["CMM"] },
+      peer as unknown as Peer, onGuestConnected, 4, commanderDraftConfig(),
+    );
+    await adapter.initialize();
+    mocks.applySeatMutation.mockImplementationOnce(async (stateJson: string, mutationJson: string) => {
+      const state = JSON.parse(stateJson) as { seats: unknown[] };
+      const { data } = JSON.parse(mutationJson) as { data: { seatIndex: number; kind: unknown } };
+      state.seats[data.seatIndex] = data.kind;
+      return {
+        state,
+        delta: {
+          mutatedSeats: [data.seatIndex], invalidatedTokens: [], removedAi: [],
+          newAi: [[data.seatIndex, "Medium", { main_deck: ["Swamp"], sideboard: [], commander: [] }]],
+          renumbering: null, nowStarted: false,
+        },
+      } as unknown as Awaited<ReturnType<typeof mocks.applySeatMutation>>;
+    });
+    await adapter.applySeatMutation({
+      type: "SetKind",
+      data: {
+        seatIndex: 2,
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      },
+    });
+    mocks.decodeDeckSleeve.mockImplementation(async (sleeve: unknown) => sleeve);
+    const podSeat3 = {
+      main_deck: ["Island"], sideboard: [], commander: ["Third Commander"],
+      sleeve: { type: "Pattern", pattern: "Waves", color: "#082d39" },
+    };
+    const podSeat1 = {
+      main_deck: ["Forest"], sideboard: [], commander: ["First Commander"],
+      sleeve: { type: "Pattern", pattern: "Panel", color: "#213626" },
+    };
+    const third = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: podSeat3 } });
+    const first = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: podSeat1 } });
+
+    await adapter.startPregameGame();
+
+    const [payload] = mockInitializeHostGame.mock.calls[0] as unknown as [
+      { player: SubmissionDeck; opponent: SubmissionDeck; ai_decks: SubmissionDeck[] },
+    ];
+    const bySeat = [payload.player, payload.opponent, ...payload.ai_decks];
+    expect(bySeat.map((deck) => deck.sleeve)).toEqual([
+      player.sleeve, podSeat3.sleeve, undefined, podSeat1.sleeve,
+    ]);
+    await vi.waitFor(async () => {
+      expect(await third.getSentMessages()).toContainEqual(expect.objectContaining({ type: "game_setup", assignedPlayerId: 1 }));
+      expect(await first.getSentMessages()).toContainEqual(expect.objectContaining({ type: "game_setup", assignedPlayerId: 3 }));
+    });
+    adapter.dispose();
+  });
+
   it("does not reinitialize the host during the lobby-to-game handoff", async () => {
     const { adapter } = makeHost(2);
 
@@ -3110,7 +3176,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(savedSession.guestNames).toEqual({ 1: "Bioplay" });
     expect(savedSession.seatState?.seats[1]).toEqual({ type: "JoinedHuman" });
     expect(savedSession.playerTokens[1]).toBe(setup!.playerToken);
-    expect(savedSession.guestDecks[1]).toEqual({ main_deck: ["Forest"], sideboard: [] });
+    expect(savedSession.guestDecks[1]).toEqual({ main_deck: ["Forest"], sideboard: [], printings: [] });
     expect(savedSession.nativeSession?.playerTokens).toEqual({ 0: "native-host-token", 1: "native-guest-token" });
     original.dispose();
 
@@ -3459,7 +3525,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   });
 
   // ── Printings-sidecar resource bound at admission (phase 2, A3/D8) ────────
-  // The ENGINE decides (`checkDeckPrintingsBounds`, mocked here); these tests pin
+  // The ENGINE decides (`admitDeckPrintings`, mocked here); these tests pin
   // the adapter's routing of the verdict: where it sits relative to storing,
   // persisting, the native attach and the start, and that it fails closed.
 
@@ -3472,7 +3538,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   const sentTypes = (messages: unknown[]) => messages.map((message) => (message as { type?: string }).type);
 
   it("refuses an abusive guest sidecar through the engine before the seat is taken or the game starts", async () => {
-    mocks.checkDeckPrintingsBounds.mockRejectedValueOnce(
+    mocks.admitDeckPrintings.mockRejectedValueOnce(
       new Error("printings must contain at most 2048 entries"),
     );
     // No format configured: the bound is not a format rule, unlike `validateGuestDeck`.
@@ -3487,8 +3553,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     // Reach guard: the engine was asked about the guest's own sidecar (after the
     // fake connection's wire round trip), so the refusal below is its verdict.
-    expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledTimes(1);
-    expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledWith(GUEST_PRINTINGS);
+    expect(mocks.admitDeckPrintings).toHaveBeenCalledTimes(1);
+    expect(mocks.admitDeckPrintings).toHaveBeenCalledWith(GUEST_PRINTINGS);
 
     expect(await guest.getSentMessages()).toContainEqual(
       expect.objectContaining({
@@ -3521,7 +3587,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await flushPromises(20);
 
     // Reach guards: the engine was asked about each guest, with exactly what each sent.
-    expect(mocks.checkDeckPrintingsBounds.mock.calls).toEqual([[GUEST_PRINTINGS], [undefined]]);
+    expect(mocks.admitDeckPrintings.mock.calls).toEqual([[GUEST_PRINTINGS], [undefined]]);
     for (const guest of [withSidecar, withoutSidecar]) {
       expect(sentTypes(await guest.getSentMessages())).not.toContain("kick");
       expect(guest.open).toBe(true);
@@ -3534,7 +3600,35 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     adapter.dispose();
   });
 
-  it.each(["WASM", "native"] as const)("V11 %s host preserves service-selected guest C and an ownerless guest beside host A", async (transport) => {
+  it("admits a guest's submitted finish before retaining the deck used at start", async () => {
+    const { adapter, emitConnection } = makeHost(2);
+    const row: DeckPrinting = {
+      section: "main_deck", name: "Eternal Witness", count: 1,
+      printing: { set_code: "cmm", collector_number: "286", finish: { foil: "future-treatment" } },
+    };
+    const admitted = { ...row, printing: { ...row.printing, finish: { foil: "standard" } } };
+    mocks.admitDeckPrintings.mockResolvedValueOnce([admitted]);
+    try {
+      await adapter.initialize();
+      await joinGuest(emitConnection, {
+        type: "guest_deck", wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        deckData: { player: { main_deck: [row.name], sideboard: [], printings: [row] } },
+      });
+      await flushPromises(20);
+      expect(mocks.admitDeckPrintings).toHaveBeenCalledWith([row]);
+      await adapter.initializeGame();
+      const [outgoing] = mockInitializeHostGame.mock.calls[0] as unknown as [unknown];
+      expect(outgoing).toMatchObject({
+        opponent: { main_deck: [row.name], printings: [admitted] },
+      });
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it.each([
+    ["WASM", undefined], ["WASM", "Future"], ["native", undefined], ["native", "Future"],
+  ] as const)("V11 %s host preserves owner choices beside guest sleeve %s", async (transport, otherDesign) => {
     const catalog: PrintingEntry[] = ["aaa", "ccc"].map((set, index) => ({
       id: set, set, set_name: set, collector_number: index === 0 ? "001" : "003",
       released_at: "2000-01-01", border_color: "black", frame_effects: [], full_art: false, faces: [],
@@ -3545,7 +3639,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     usePreferencesStore.setState({ artChain: [], artOverrides: {
       "island-oracle": { scryfallId: "ccc", setCode: "ccc", collectorNumber: "003" },
     } });
-    const guest = await submitDeckList({ main_deck: ["Island"], sideboard: [] });
+    const sleeve = { type: "Pattern", pattern: "Slash", color: "#763137" } as const;
+    const guest = await submitDeckList({ main_deck: ["Island"], sideboard: [], sleeve });
     expect(guest.printings).toEqual([{ section: "main_deck", name: "Island", count: 1,
       printing: { set_code: "ccc", collector_number: "003" } }]);
     usePreferencesStore.setState({ artOverrides: {} });
@@ -3559,7 +3654,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       printing: { set_code: "aaa", collector_number: "001" } }]);
     ownerArt.face.mockClear();
     ownerArt.printings.mockClear();
-    mocks.checkDeckPrintingsBounds.mockClear();
+    mocks.admitDeckPrintings.mockClear();
     const { peer, onGuestConnected, emitConnection } = createFakePeer();
     nativeWebSocketMocks.real = transport === "native";
     const adapter = new P2PHostAdapter(
@@ -3580,10 +3675,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const init = adapter.initialize();
       if (transport === "native") await attach(0);
       await init;
+      mocks.decodeDeckSleeve.mockResolvedValueOnce(sleeve);
+      mocks.decodeDeckSleeve.mockResolvedValueOnce(undefined);
       const first = joinGuest(emitConnection, { type: "guest_deck", deckData: { player: guest } });
       if (transport === "native") await attach(1);
       await first;
-      const second = joinGuest(emitConnection, { type: "guest_deck", deckData: { player: ownerless } });
+      const second = joinGuest(emitConnection, { type: "guest_deck", deckData: {
+        player: otherDesign ? { ...ownerless, sleeve: { type: "Pattern", pattern: otherDesign, color: "#171e2a" } } : ownerless,
+      } });
       if (transport === "native") await attach(2);
       await second;
       await flushPromises(30);
@@ -3594,8 +3693,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         }];
         expect(outgoing.player).toEqual(player);
         expect(outgoing.opponent).toEqual(guest);
-        expect(outgoing.ai_decks[0]).toEqual(ownerless);
-        expect(outgoing.ai_decks[0]).not.toHaveProperty("printings");
+        expect(outgoing.ai_decks[0]).toEqual({ ...ownerless, printings: [] });
       } else {
         expect(AuditSocket.sockets[0].sent).toContainEqual(expect.objectContaining({
           type: "CreateGameWithSettings", data: expect.objectContaining({ deck: player }),
@@ -3604,10 +3702,13 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           type: "JoinGameWithPassword", data: expect.objectContaining({ deck: guest }),
         }));
         expect(AuditSocket.sockets[2].sent).toContainEqual(expect.objectContaining({
-          type: "JoinGameWithPassword", data: expect.objectContaining({ deck: ownerless }),
+          type: "JoinGameWithPassword", data: expect.objectContaining({ deck: { ...ownerless, printings: [] } }),
         }));
       }
-      expect(mocks.checkDeckPrintingsBounds.mock.calls).toEqual([[guest.printings], [undefined]]);
+      expect(mocks.admitDeckPrintings.mock.calls).toEqual([[guest.printings], [undefined]]);
+      expect(mocks.decodeDeckSleeve.mock.calls).toEqual(otherDesign
+        ? [[sleeve], [{ type: "Pattern", pattern: otherDesign, color: "#171e2a" }]]
+        : [[sleeve]]);
       expect(ownerArt.face).not.toHaveBeenCalled();
       expect(ownerArt.printings).not.toHaveBeenCalled();
     } finally {
@@ -3616,8 +3717,25 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     }
   });
 
+  it("kicks a guest when the engine decoder is unavailable", async () => {
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    mocks.decodeDeckSleeve.mockRejectedValueOnce(new Error("decoder unavailable"));
+    const sleeve = { type: "Pattern", pattern: "Panel", color: "#171e2a" };
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck",
+      deckData: { player: { main_deck: ["Plains"], sideboard: [], sleeve } },
+    });
+    await vi.waitFor(async () => {
+      expect(await guest.getSentMessages()).toContainEqual(expect.objectContaining({ type: "kick" }));
+    });
+    expect(mocks.decodeDeckSleeve).toHaveBeenCalledWith(sleeve);
+    expect(mockInitializeHostGame).not.toHaveBeenCalled();
+    adapter.dispose();
+  });
+
   it("fails closed: a failing sidecar check kicks the guest instead of admitting it unchecked", async () => {
-    mocks.checkDeckPrintingsBounds.mockRejectedValueOnce("engine worker unavailable");
+    mocks.admitDeckPrintings.mockRejectedValueOnce("engine worker unavailable");
     const { adapter, emitConnection } = makeHost(2);
     await adapter.initialize();
 
@@ -3627,7 +3745,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
     await flushPromises(20);
 
-    expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledTimes(1);
+    expect(mocks.admitDeckPrintings).toHaveBeenCalledTimes(1);
     expect(await guest.getSentMessages()).toContainEqual(
       expect.objectContaining({
         type: "kick",
@@ -3643,7 +3761,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const { adapter, emitConnection } = makeNativeHost();
     nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
     nativeWebSocketMocks.initializePregame.mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT);
-    mocks.checkDeckPrintingsBounds.mockRejectedValueOnce(
+    mocks.admitDeckPrintings.mockRejectedValueOnce(
       new Error("printings must contain at most 2048 entries"),
     );
     await adapter.initialize();
@@ -3656,7 +3774,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
     await flushPromises(20);
 
-    expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledWith(GUEST_PRINTINGS);
+    expect(mocks.admitDeckPrintings).toHaveBeenCalledWith(GUEST_PRINTINGS);
     // No native "join" was constructed for the refused guest.
     expect(nativeWebSocketMocks.initializePregame).toHaveBeenCalledTimes(1);
     expect(await guest.getSentMessages()).toContainEqual(
@@ -3684,14 +3802,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         .mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT)
         .mockResolvedValueOnce(NATIVE_GUEST_ATTACHMENT);
       await adapter.initialize();
-      const check = deferred<undefined>();
-      mocks.checkDeckPrintingsBounds.mockImplementationOnce(() => check.promise);
+      const check = deferred<typeof GUEST_PRINTINGS>();
+      mocks.admitDeckPrintings.mockImplementationOnce(() => check.promise);
       persistenceMocks.saveP2PHostSession.mockClear();
       const guest = await joinGuest(emitConnection, {
         type: "guest_deck",
         deckData: { player: { main_deck: ["Plains"], sideboard: [], printings: GUEST_PRINTINGS } },
       });
-      await vi.waitFor(() => expect(mocks.checkDeckPrintingsBounds).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(mocks.admitDeckPrintings).toHaveBeenCalledTimes(1));
       const host = adapter as unknown as {
         authority: { sessionKey: string };
         guestSessions: Map<number, unknown>;
@@ -3706,13 +3824,17 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       expect(nativeWebSocketMocks.initializePregame).toHaveBeenCalledTimes(1);
       expect(host.guestSessions.has(1)).toBe(false);
 
-      check.resolve(undefined);
+      const admitted = GUEST_PRINTINGS.slice(0, 1);
+      check.resolve(admitted);
       await flushPromises(20);
 
       // Reach guard for the negatives below: the native attach and adoption run once
       // the await settles.
       expect(nativeWebSocketMocks.initializePregame).toHaveBeenCalledTimes(2);
       expect(host.guestSessions.has(1)).toBe(true);
+      expect(host.guestDecks.get(1)).toMatchObject({ printings: admitted });
+      const { WebSocketAdapter } = await import("../ws-adapter");
+      expect(vi.mocked(WebSocketAdapter).mock.calls.at(-1)?.[2]).toMatchObject({ printings: admitted });
       expect(sentTypes(await guest.getSentMessages())).not.toContain("kick");
       adapter.dispose();
     });
@@ -3722,7 +3844,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         const { adapter, guest, check, host } = await parkedAdmission();
 
         claimP2PHostLease(host.authority.sessionKey);
-        if (verdict === "admitting") check.resolve(undefined);
+        if (verdict === "admitting") check.resolve(GUEST_PRINTINGS);
         else check.reject(new Error("printings must contain at most 2048 entries"));
         await flushPromises(20);
 
@@ -3739,7 +3861,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         const { adapter, guest, check, host } = await parkedAdmission();
 
         guest.simulateClose();
-        if (verdict === "admitting") check.resolve(undefined);
+        if (verdict === "admitting") check.resolve(GUEST_PRINTINGS);
         else check.reject(new Error("printings must contain at most 2048 entries"));
         await flushPromises(20);
 
@@ -8180,7 +8302,7 @@ describe("P2P wire-protocol version gate", () => {
     expect(oldJoin.open).toBe(false);
     expect(await sentOfType(oldJoin, "game_setup")).toBeUndefined();
 
-    const printing = { set_code: "m21", collector_number: "272", automatic_art_catalog_version: 1 };
+    const printing = { set_code: "m21", collector_number: "272", finish: { foil: "standard" as const } };
     const forest = buildGameObject({ id: 271, name: "Forest", zone: "Battlefield", printing });
     mockGetViewerSnapshot.mockImplementation(async (pid: number) => ({
       state: { ...remoteState("current setup"), filteredFor: pid, players: [], objects: { [forest.id]: forest } },
@@ -13258,4 +13380,144 @@ describe("P2P takeback transport", () => {
     expect(ordered(events, ["bootstrapDelivered", "takebackRequested"])).toEqual(["bootstrapDelivered", "takebackRequested"]);
     guest.dispose();
   });
+});
+
+const neoOracle = "9d9b52b2-2edc-4f7f-a8d9-e024b1398847";
+const neoPrinting = "a11a33ae-e7fa-4bd4-8cd8-3a3239a29bcc";
+const neoFront = "The Restoration of Eiganjo";
+const neoBack = "Architect of Restoration";
+const squallOracle = "e2348e0e-eeca-47b5-9417-bf4470ec29bb";
+const witnessOracle = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+const squallName = "Squall, SeeD Mercenary";
+const witnessName = "Eternal Witness";
+const foilCatalog = [
+  { oracle: neoOracle, id: neoPrinting, set: "neo", collector: "34", path: "a/1", names: [neoFront, neoBack], query: "1783923920" },
+  { oracle: squallOracle, id: "51df7137-8bfc-4140-b436-88834bd78b73", set: "fin", collector: "547", path: "5/1", names: [squallName], query: "1783906439" },
+  { oracle: witnessOracle, id: "39704000-65d3-4d39-849e-a3b617376bbc", set: "cmm", collector: "286", path: "3/9", names: [witnessName], query: "1783915632" },
+];
+function exactFoilUrl(index: number, back: boolean) {
+  const row = foilCatalog[index];
+  return `https://cards.scryfall.io/normal/${back ? "back" : "front"}/${row.path}/${row.id}.jpg?${row.query}`;
+}
+
+function resolvedFinish(expected: "standard" | "surge" | null): CardPrinting["resolved_finish"] {
+  return expected === null ? "nonfoil" : { foil: expected };
+}
+
+function projectedFoils() {
+  // Use the same displayed name on both NEO faces to isolate the grouping
+  // key's face identity from its existing name and characteristics.
+  const specs = [
+    [0, 1, { foil: 7 }, null], [0, 1, undefined, null],
+    [0, 0, { foil: "future-treatment" }, "standard"], [0, 0, { foil: "standard" }, "standard"],
+    [1, 0, { foil: "surge" }, "surge"], [2, 0, undefined, null], [0, 0, "nonfoil", null],
+  ] as const;
+  return specs.map(([index, face, finish, expected], offset) => {
+    const row = foilCatalog[index];
+    // The engine projects `resolved_finish` from the retained raw value.
+    const printing: CardPrinting = {
+      set_code: row.set, collector_number: row.collector,
+      ...(finish === undefined ? {} : { finish, resolved_finish: resolvedFinish(expected) }),
+    };
+    return {
+      expected, url: exactFoilUrl(index, face === 1),
+      object: buildGameObject({
+        id: 401 + offset, name: row.names[0], printing,
+        printed_ref: { oracle_id: row.oracle, face_name: row.names[face] },
+      }),
+    };
+  });
+}
+
+async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<typeof projectedFoils>) {
+  const [{ CardImage }, { groupByName }] = await Promise.all([
+    import("../../components/card/CardImage"), import("../../viewmodel/battlefieldProps"),
+  ]);
+  const before = JSON.stringify(state);
+  const adopted = fixtures.map(({ object }) => state.objects[object.id]);
+  const printings = adopted.map((object) => object.printing);
+  expect(adopted.map(({ id, printed_ref, printing }) => ({ id, printed_ref, printing }))).toEqual(fixtures.map(
+    ({ object: { id, printed_ref, printing } }) => ({ id, printed_ref, printing }),
+  ));
+  expect(groupByName(adopted, undefined, undefined, undefined, true).map((group) => group.ids)).toEqual([
+    [401, 402], [403, 404], [405], [406], [407],
+  ]);
+
+  const original = usePreferencesStore.getState();
+  usePreferencesStore.setState({ showOwnerPrintings: true, language: "en" });
+  const response = (input: string) => {
+    const faces = (i: number) => foilCatalog[i].names.map((_, face) => ({ normal: exactFoilUrl(i, face === 1) }));
+    if (input.includes("scryfall-printings")) {
+      return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
+        id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
+        released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
+      }]])));
+    }
+    if (input.includes("scryfall-data")) {
+      return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, {
+        oracle_id: row.oracle, name: row.names[0], face_names: row.names.map((name) => name.toLowerCase()),
+        layout: row.names.length === 1 ? "normal" : "transform", faces: faces(i),
+        mana_cost: "", cmc: 2, type_line: "", colors: [], color_identity: [], keywords: [],
+      }])));
+    }
+    return new Response(null, { status: 404 });
+  };
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => response(String(input)));
+  try {
+    const { container } = render(React.createElement(React.Fragment, null, ...adopted.map((object) =>
+      React.createElement(CardImage, {
+        key: object.id, cardName: object.name, ownerPrinting: object.printing, ownerPrintedRef: object.printed_ref,
+      }),
+    )));
+    const images = () => [...container.querySelectorAll("img")];
+    await waitFor(() => expect(images().map((node) => node.getAttribute("src"))).toEqual(fixtures.map(({ url }) => url)));
+    for (const [index, node] of images().entries()) {
+      expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+      Object.defineProperties(node, {
+        decode: { value: undefined },
+        currentSrc: { value: fixtures[index].url }, complete: { value: true },
+        naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+      });
+      fireEvent.load(node);
+      expect(node.nextElementSibling?.getAttribute("data-card-foil") ?? null).toBe(fixtures[index].expected);
+    }
+    act(() => usePreferencesStore.getState().setShowOwnerPrintings(false));
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+    expect(JSON.stringify(state)).toBe(before);
+    adopted.forEach((object, index) => {
+      expect(state.objects[object.id]).toBe(object);
+      expect(object.printing).toBe(printings[index]);
+      expect(Object.hasOwn(object.printing!, "finish")).toBe(Object.hasOwn(fixtures[index].object.printing!, "finish"));
+      expect(object.printing?.finish).toEqual(fixtures[index].object.printing?.finish);
+    });
+  } finally {
+    cleanup();
+    fetch.mockRestore();
+    usePreferencesStore.setState(original);
+  }
+}
+
+it("reads but preserves projected finishes received in the guest's admitted setup", async () => {
+  const { peer } = createFakePeer();
+  const conn = new FakeDataConnection();
+  const guest = new P2PGuestAdapter(
+    { player: { main_deck: [], sideboard: [] } }, peer as unknown as Peer,
+    "host-peer", conn as unknown as DataConnection,
+  );
+  const fixtures = projectedFoils();
+  try {
+    await guest.initialize();
+    await conn.simulateData({
+      type: "game_setup", wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+      assignedPlayerId: 1, playerToken: "foil-guest", events: [], legalActions: [], autoPassRecommended: false,
+      state: { ...remoteState("foil-setup"), objects: Object.fromEntries(fixtures.map(({ object }) => [object.id, object])) },
+    });
+    await guest.initializeGame();
+    const snapshot = await guest.getSnapshot();
+    expect(snapshot.seq).toBeGreaterThan(0);
+    expect(Object.keys(snapshot.state.objects)).toEqual(fixtures.map(({ object }) => String(object.id)));
+    await assertReceivedFoilReaders(snapshot.state, fixtures);
+  } finally {
+    guest.dispose();
+  }
 });

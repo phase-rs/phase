@@ -54,6 +54,7 @@ export const LAND_STATIONARY_OPACITY = 0.002;
  *  latency does not change with animation speed. */
 export const LAND_REVEAL_WAIT_MAX_MS = 400;
 export const CARD_FLIGHT_MAX_AWAIT_MS = 4000;
+const SLEEVE_READY_MAX_MS = 100;
 export const ABANDON_FADE_MS = 150;
 export const LANDING_CROSSFADE_MS = 150;
 /** Frames after the engine commit on which a missing own node abandons. */
@@ -243,6 +244,7 @@ const cardVert = /* glsl */ `
 const cardFrag = /* glsl */ `
   uniform sampler2D uFront, uBack; uniform vec2 uSize; uniform float uRadius, uAlpha, uWash, uWashTime;
   uniform vec3 uWashTint;
+  uniform vec2 uFrontCrop, uBackCrop;
   varying vec2 vUv; varying vec3 vN;
   ${ROUNDED_BOX_GLSL}
   void main() {
@@ -253,7 +255,9 @@ const cardFrag = /* glsl */ `
     float d = length(c);
     vec2 uv = vUv + c / max(d, 0.001) * sin(d * 70.0 - uWashTime * 16.0) * 0.004 * uWash * (1.0 - uWash) * 4.0;
     vec3 n = gl_FrontFacing ? vN : -vN;
-    vec3 col = gl_FrontFacing ? texture2D(uFront, uv).rgb : texture2D(uBack, vec2(1.0 - uv.x, uv.y)).rgb;
+    vec2 frontUv = (uv - 0.5) * uFrontCrop + 0.5;
+    vec2 backUv = (vec2(1.0 - uv.x, uv.y) - 0.5) * uBackCrop + 0.5;
+    vec3 col = gl_FrontFacing ? texture2D(uFront, frontUv).rgb : texture2D(uBack, backUv).rgb;
     float luma = dot(col, vec3(0.299, 0.587, 0.114));
     col = mix(col, mix(vec3(luma), uWashTint, 0.55) * 0.5 + uWashTint * 0.45, uWash * 0.8);
     vec3 L = normalize(vec3(-0.35, 0.55, 0.76));
@@ -291,6 +295,8 @@ function createCardMesh(front: Texture, back: Texture, alpha: number): Mesh<Plan
       uniforms: {
         uFront: { value: front },
         uBack: { value: back },
+        uFrontCrop: { value: front.repeat },
+        uBackCrop: { value: back.repeat },
         uSize: { value: new Vector2(1, 1) },
         uRadius: { value: RADIUS_FRACTION },
         uAlpha: { value: alpha },
@@ -368,6 +374,12 @@ export interface FlightWash {
   look: RippleLook;
 }
 
+export interface FlightBackImage {
+  seat: number;
+  local?: true;
+  image: { loading: boolean; texture: Texture | null };
+}
+
 export interface CardFlightParams {
   objectId: ObjectId;
   route: CardFlightRoute;
@@ -375,6 +387,8 @@ export interface CardFlightParams {
   /** The face texture, owned by the flight; `null` shows the back on both sides. */
   front: Texture | null;
   back: Texture | null;
+  startBack?: FlightBackImage;
+  endBack?: FlightBackImage;
   flip: FlightFlip;
   pace: number;
   /** How long the card waits, resting on its source, before it leaves. */
@@ -395,6 +409,8 @@ export interface CardFlight extends SceneEffect {
   readonly objectId: ObjectId;
   /** The pose last drawn, where a handoff continues from. */
   currentState(): FlightState;
+  /** The custom back currently bound to the card. */
+  shownBack(): FlightBackImage | undefined;
   /** True from the release frame on (revealing or fading), false while the
    *  card is still flying or settling. */
   isReleased(): boolean;
@@ -432,6 +448,9 @@ class CardFlightEffect implements CardFlight {
   private phase: FlightPhase = { kind: "flying" };
   private flightStartMs: number | null = null;
   private leg: Leg | null = null;
+  private reachedMidpoint = false;
+  private readonly startBack: FlightBackImage | undefined;
+  private readonly endBack: FlightBackImage | undefined;
   private absentAfterCommit = 0;
   private arrivedMs: number | null = null;
   private previousAim: { key: AimKey; pose: CardPose; opacity: number | null } | null = null;
@@ -445,7 +464,9 @@ class CardFlightEffect implements CardFlight {
     this.targetFlip = flipAngle(params.flip, true);
     this.state = params.from;
     this.holdPose = { ...params.from, y: params.from.y - params.from.h * HOLD_RISE_FRACTION };
-    const back = params.back ?? host.placeholderTexture;
+    this.startBack = params.startBack;
+    this.endBack = params.endBack;
+    const back = this.startBack?.image.texture ?? params.back ?? host.placeholderTexture;
     this.card = createCardMesh(params.front ?? back, back, 1);
     this.card.name = "card-flight";
     if (params.wash) this.card.material.uniforms.uWashTint.value.set(...WASH_TINTS[params.wash.look]);
@@ -490,6 +511,29 @@ class CardFlightEffect implements CardFlight {
     return this.state;
   }
 
+  shownBack(): FlightBackImage | undefined {
+    const back = this.reachedMidpoint ? this.endBack : this.startBack;
+    return back?.image.texture && this.card.material.uniforms.uBack.value === back.image.texture
+      ? back
+      : undefined;
+  }
+
+  private updateBack() {
+    const image = this.reachedMidpoint ? this.endBack : this.startBack;
+    const back = image?.image.texture ?? this.params.back ?? this.host.placeholderTexture;
+    const uniforms = this.card.material.uniforms;
+    uniforms.uBack.value = back;
+    uniforms.uBackCrop.value = back.repeat;
+    if (!this.params.front) {
+      uniforms.uFront.value = back;
+      uniforms.uFrontCrop.value = back.repeat;
+    }
+    if (this.rest) {
+      this.rest.material.uniforms.uBack.value = back;
+      this.rest.material.uniforms.uBackCrop.value = back.repeat;
+    }
+  }
+
   isReleased(): boolean {
     switch (this.phase.kind) {
       case "flying":
@@ -504,6 +548,7 @@ class CardFlightEffect implements CardFlight {
   update(nowMs: number): boolean {
     this.flightStartMs ??= nowMs + this.params.delayMs;
     this.applyWash(nowMs);
+    this.updateBack();
     const { pace } = this.params;
     switch (this.phase.kind) {
       case "revealing":
@@ -520,14 +565,19 @@ class CardFlightEffect implements CardFlight {
         if (s >= 1) this.release("land", { kind: "revealing", sinceMs: nowMs, then: "dispose", baseOpacity: null });
         return true;
       }
-      case "flying":
-        if (nowMs >= this.flightStartMs) {
+      case "flying": {
+        const loadingSleeves = this.startBack?.image.loading || this.endBack?.image.loading;
+        if (
+          nowMs >= this.flightStartMs &&
+          (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS)
+        ) {
           this.leaveRest();
           return this.fly(nowMs, this.flightStartMs);
         }
-        // A staggered card rests on its veiled source until its turn to leave.
+        // Staggered flights and flights waiting for sleeve art rest on their source.
         if (!this.rest) this.draw(flightPose(this.profile.curve, 0, this.state, this.state, this.state.flip), 1, 1);
         return true;
+      }
     }
   }
 
@@ -554,6 +604,10 @@ class CardFlightEffect implements CardFlight {
       this.leg = { start: this.state, startMs: nowMs, durationMs: legMs, aimKey: key };
     }
     const t = clamp01((nowMs - this.leg.startMs) / this.leg.durationMs);
+    if (!this.reachedMidpoint && t >= 0.5) {
+      this.reachedMidpoint = true;
+      this.updateBack();
+    }
     const frame = flightPose(this.profile.curve, t, this.leg.start, target, this.targetFlip);
     this.state = frame;
     this.draw(frame, 1, 1);

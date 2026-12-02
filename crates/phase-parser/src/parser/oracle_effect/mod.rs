@@ -1844,6 +1844,83 @@ enum RevealThisWayGate {
     Unsupported,
 }
 
+/// CR 603.12: The outcome head names the attachment set and the producer's host.
+fn parse_attach_this_way_reflexive_head(input: &str) -> OracleResult<'_, (&str, &str)> {
+    let (input, _) = tag("when ").parse(input)?;
+    let (input, phrase) = take_until(" this way, ").parse(input)?;
+    let (rest, _) = tag(" this way, ").parse(input)?;
+    let (host, attachment) = take_until(" attached to").parse(phrase)?;
+    let (host, _) = tag(" attached to ").parse(host)?;
+    Ok((rest, (attachment, host)))
+}
+
+fn attach_this_way_reflexive_body<'a>(
+    attachment: &str,
+    host: &str,
+    body: &'a str,
+    clauses: &[ClauseIr],
+) -> Option<(&'a str, TargetFilter)> {
+    let (attachment, _) = tag::<_, _, OracleError<'_>>("one or more ")
+        .parse(attachment)
+        .ok()?;
+    let (_, attachment) = all_consuming(terminated(
+        take_until(" become"),
+        tag::<_, _, OracleError<'_>>(" become"),
+    ))
+    .parse(attachment)
+    .ok()?;
+    all_consuming(tag::<_, _, OracleError<'_>>("that creature"))
+        .parse(host)
+        .ok()?;
+    let (TargetFilter::Typed(event_filter), "") = parse_type_phrase_folding(attachment) else {
+        return None;
+    };
+    let producer = clauses.last()?;
+    let Effect::Attach {
+        attachment: TargetFilter::Typed(producer_filter),
+        target: TargetFilter::Typed(host_filter),
+        selection: AttachSelection::Targeted,
+    } = &producer.parsed.effect
+    else {
+        return None;
+    };
+    let implies_type = |required: &TypeFilter| {
+        producer_filter.type_filters.contains(required)
+            // CR 205.3g: Equipment and Fortification are artifact types.
+            || (*required == TypeFilter::Artifact
+                && producer_filter.type_filters.iter().any(|ty| {
+                    matches!(ty, TypeFilter::Subtype(name) if crate::parser::oracle_util::infer_core_type_for_subtype(name) == Some(CoreType::Artifact))
+                }))
+    };
+    if !matches!(producer.disposition, ClauseDisposition::Emit { .. })
+        || !host_filter.type_filters.contains(&TypeFilter::Creature)
+        || producer_filter.type_filters.contains(&TypeFilter::Creature)
+        || event_filter.type_filters.is_empty()
+        || event_filter.controller.is_some()
+        || !event_filter.properties.is_empty()
+        || !event_filter.type_filters.iter().all(implies_type)
+    {
+        return None;
+    }
+    let lower = body.to_ascii_lowercase();
+    let (after_damage, _) = tag::<_, _, OracleError<'_>>("that creature deals damage ")
+        .parse(lower.as_str())
+        .ok()?;
+    let recipient = explicit_self_damage_recipient(after_damage)?;
+    let (recipient, bounds) = strip_optional_target_prefix(recipient);
+    if bounds != Some(MultiTargetSpec::fixed(0, 1)) {
+        return None;
+    }
+    // Parse the printed recipient without the Attach's parent-target context.
+    let (recipient, remainder) = parse_target(recipient);
+    all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+        .parse(remainder.trim())
+        .ok()?;
+    matches!(&recipient, TargetFilter::Typed(filter)
+        if filter.type_filters == [TypeFilter::Creature])
+    .then_some((body, recipient))
+}
+
 /// CR 603.12: nom head for "when you reveal <filter phrase> this way, ";
 /// returns the filter phrase (still carrying its article).
 fn parse_when_you_reveal_this_way_head(input: &str) -> OracleResult<'_, &str> {
@@ -7308,8 +7385,30 @@ fn try_parse_damage_prevention_disabled(tp: TextPair) -> Option<ParsedEffectClau
     // Determine expiry: "this turn" → EndOfTurn, otherwise EndOfTurn as default
     let expiry = crate::types::ability::RestrictionExpiry::EndOfTurn;
 
+    // CR 608.2c + CR 615.12: an anaphoric subject ("The damage can't be
+    // prevented." — Combust, Pinpoint Avalanche, Flames of the Blood Hand) names
+    // the damage the preceding instruction deals, not every damage event this
+    // turn. Scope it to the resolving source; the `ObjectId` is a placeholder
+    // bound to that source at resolution, exactly like `source` below. The chain
+    // finalizer (`order_source_damage_prevention_disabled_before_its_damage`)
+    // then orders it ahead of the damage it modifies.
+    let names_preceding_damage = pair(
+        alt((
+            tag::<_, _, OracleError<'_>>("the "),
+            tag("that "),
+            tag("this "),
+        )),
+        tag("damage "),
+    )
+    .parse(tp.lower)
+    .is_ok();
+
     // Determine scope from the subject phrase
-    let scope = if scan_contains_phrase(tp.lower, "creatures you control")
+    let scope = if names_preceding_damage {
+        Some(crate::types::ability::RestrictionScope::SpecificSource(
+            crate::types::identifiers::ObjectId(0),
+        ))
+    } else if scan_contains_phrase(tp.lower, "creatures you control")
         || scan_contains_phrase(tp.lower, "sources you control")
     {
         Some(
@@ -54822,6 +54921,30 @@ fn parse_effect_chain_ir_body(
                 (Some(cond), Some(head)) => (difference_expr(cond), head.to_string()),
                 _ => (None, text),
             };
+        // CR 603.12: Prove the Attach producer and the subject before lowering
+        // the grouped outcome head into the generic reflexive creation gate.
+        let attach_reflexive_body = if condition.is_none() {
+            let lower = text.to_ascii_lowercase();
+            if let Ok((rest, (attachment, host))) = parse_attach_this_way_reflexive_head(&lower) {
+                let body = &text[text.len() - rest.len()..];
+                let Some((body, recipient)) =
+                    attach_this_way_reflexive_body(attachment, host, body, builder.clauses())
+                else {
+                    unimplemented_clause(
+                        &mut builder,
+                        "attach_this_way_reflexive",
+                        normalized_text,
+                        chunk.boundary_after,
+                    );
+                    continue 'chunks;
+                };
+                Some((body.to_owned(), recipient))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         // CR 603.12 + CR 701.20a: "When you reveal a <filter> card this way,
         // <body>" after a reveal-until. Owned here, before the generic
         // reflexive connectors, so the head can never fall through unparsed
@@ -54849,7 +54972,15 @@ fn parse_effect_chain_ir_body(
             None
         };
         let (if_you_do, text, deferred_when_you_do_guard, reflexive_guard_route, zone_change_head) =
-            if let Some((remainder, gate_condition)) = reveal_gate {
+            if let Some((remainder, _)) = attach_reflexive_body.as_ref() {
+                (
+                    Some(AbilityCondition::WhenYouDo),
+                    remainder.clone(),
+                    None,
+                    None,
+                    None,
+                )
+            } else if let Some((remainder, gate_condition)) = reveal_gate {
                 // CR 603.12 + CR 701.20a: the reflexive's trigger event is the
                 // preceding reveal's own event, so its creation gate carries
                 // that reveal's guard — the until-hit guard after a
@@ -55689,33 +55820,43 @@ fn parse_effect_chain_ir_body(
             .or_else(|| pending_repeat_for.take().map(RepeatCount::sequential));
         let owner_relative_player_scope = chain_parent_target_owner_scope_for_chunk
             .zip(strip_owner_relative_each_other_player_subject(&text));
-        let (player_scope, text, subject_worded_exile) =
-            match (early_player_scope, owner_relative_player_scope) {
-                (Some(scope), _) => (Some(scope), text, false),
-                (None, Some((scope, stripped))) => (Some(scope), stripped.to_string(), true),
-                (None, None) => {
-                    if let Some((group, stripped)) = chain_plural_player_group(builder.clauses())
-                        .zip(strip_each_of_them_subject(&text))
-                    {
-                        (
-                            Some(PlayerFilter::DeclaredPlayers { group }),
-                            stripped,
-                            true,
-                        )
-                    } else {
-                        let subject_worded = nom_on_lower(&text, &text.to_lowercase(), |i| {
-                            value((), tag("each ")).parse(i)
-                        })
-                        .is_some();
-                        let (scope, stripped) = super::clause_shell::peel_player_scope_subject(
-                            &text,
-                            chain_prior_targeted_player(builder.clauses()),
-                        );
-                        let subject_worded_exile = subject_worded && scope.is_some();
-                        (scope, stripped, subject_worded_exile)
-                    }
-                }
+        let each_player_fanout =
+            if early_player_scope.is_none() && owner_relative_player_scope.is_none() {
+                lower::probe_each_player_target_fanout(&text, ctx)
+            } else {
+                None
             };
+        let (player_scope, text, subject_worded_exile) = match (
+            early_player_scope,
+            owner_relative_player_scope,
+            each_player_fanout.as_ref(),
+        ) {
+            (Some(scope), _, _) => (Some(scope), text, false),
+            (None, Some((scope, stripped)), _) => (Some(scope), stripped.to_string(), true),
+            (None, None, Some(fanout)) => (None, fanout.body(&text).to_string(), false),
+            (None, None, None) => {
+                if let Some((group, stripped)) = chain_plural_player_group(builder.clauses())
+                    .zip(strip_each_of_them_subject(&text))
+                {
+                    (
+                        Some(PlayerFilter::DeclaredPlayers { group }),
+                        stripped,
+                        true,
+                    )
+                } else {
+                    let subject_worded = nom_on_lower(&text, &text.to_lowercase(), |i| {
+                        value((), tag("each ")).parse(i)
+                    })
+                    .is_some();
+                    let (scope, stripped) = super::clause_shell::peel_player_scope_subject(
+                        &text,
+                        chain_prior_targeted_player(builder.clauses()),
+                    );
+                    let subject_worded_exile = subject_worded && scope.is_some();
+                    (scope, stripped, subject_worded_exile)
+                }
+            }
+        };
         let pending_player_scope_for_clause = pending_player_scope.take();
         let carried_player_scope = if player_scope.is_none()
             && !sequence::starts_clause_text(&text)
@@ -57282,7 +57423,23 @@ fn parse_effect_chain_ir_body(
         // parser reports the window it actually lowers at the clause's head (see
         // `ParseContext::head_window`). Lifted onto the clause's `ClauseIr` below.
         ctx.head_window = HeadWindowProbe::Armed;
-        let (clause, repeat_for) = if let Some(retained_type_clause) = retained_type_clause {
+        let (clause, repeat_for) = if let Some(fanout) = each_player_fanout {
+            if let Some((clause, spec)) = fanout.lower(&text_no_qty, ctx, damage_context) {
+                multi_target = Some(spec);
+                (clause, None)
+            } else {
+                // An admitted body that preparation reshaped no longer has the
+                // fanout's shape. Its player-scope decisions were made for the
+                // fanout, so report the gap instead of guessing a reading.
+                (
+                    parsed_clause(Effect::unimplemented(
+                        "each_player_target_fanout",
+                        text_no_qty.as_str(),
+                    )),
+                    repeat_for,
+                )
+            }
+        } else if let Some(retained_type_clause) = retained_type_clause {
             let duration_binding = retained_type_duration_binding(builder.clauses());
             (retained_type_clause.lower(duration_binding), repeat_for)
         } else if let Some(draw) = difference_draw {
@@ -59518,6 +59675,33 @@ fn parse_effect_chain_ir_body(
                     chunk.boundary_after,
                 );
                 continue 'chunks;
+            }
+
+            if let Some((_, recipient)) = attach_reflexive_body {
+                let Effect::DealDamage {
+                    amount:
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::Power { scope },
+                        },
+                    target,
+                    damage_source,
+                    ..
+                } = &mut clause.effect
+                else {
+                    unimplemented_clause(
+                        &mut builder,
+                        "attach_this_way_reflexive_body",
+                        normalized_text,
+                        chunk.boundary_after,
+                    );
+                    continue 'chunks;
+                };
+                // CR 603.3d + CR 120.1: the host deals the damage, and the
+                // reflexive chooses its own recipient when it goes on the stack.
+                *scope = ObjectScope::Demonstrative;
+                *damage_source = Some(DamageSource::Referent { object: None });
+                *target = recipient;
+                clause.multi_target = Some(MultiTargetSpec::fixed(0, 1));
             }
 
             preserve_self_damage_source(&mut clause.effect, &text_lower);

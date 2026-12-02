@@ -279,13 +279,13 @@ export function zoneSurface(zone: Zone, id: ObjectId, ownerId: PlayerId): HTMLEl
  *  cast already on the stack, a command-zone cast, the held mobile card)
  *  presents Classic. */
 export function sourceElement(route: CardFlightRoute, sourceId: ObjectId): HTMLElement | null {
-  return zoneSurface(route.from, sourceId, route.ownerId);
+  return zoneSurface(route.from, sourceId, route.from === "Library" ? route.libraryPileSeat ?? route.ownerId : route.ownerId);
 }
 
 /** The object's own surface in the route's destination zone — the only node a
  *  flight lands on. It exists only once the engine commit has moved the object. */
 export function ownNode(route: CardFlightRoute, id: ObjectId): HTMLElement | null {
-  return zoneSurface(route.to, id, route.ownerId);
+  return zoneSurface(route.to, id, route.to === "Library" ? route.libraryPileSeat ?? route.ownerId : route.ownerId);
 }
 
 /** A node that stands in for the destination before the own node exists. */

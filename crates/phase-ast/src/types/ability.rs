@@ -22896,6 +22896,12 @@ pub enum DamageSource {
     /// enchanted creature is dealt damage, it deals that much damage to each
     /// opponent."
     EventTarget,
+    /// CR 120.1 + CR 608.2h: An earlier instruction's object refers to the
+    /// same incarnation at resolution. The parsed clause receives its pin
+    /// when the instruction's reflexive trigger is created.
+    Referent {
+        object: Option<ObjectIncarnationRef>,
+    },
     /// CR 120.1 + CR 601.2c: Every leading object target is an independent
     /// damage source; each deals damage to the shared recipient (the final
     /// object target). The amount (`QuantityExpr::Power { scope: Target }`) is

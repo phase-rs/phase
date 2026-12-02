@@ -36,14 +36,14 @@ interface DeckListProps {
   format?: string;
   commanderInferenceFormat?: GameFormat;
   compatibility?: DeckCompatibilityResult | null;
-  onChooseArt?: (cardName: string, x: number, y: number) => void;
+  onChooseArt?: (entry: DeckEntry, section: "main" | "sideboard", x: number, y: number) => void;
   /** When provided, each main-deck row of a commander-eligible card renders a
    *  crown button that promotes the card to commander. Format-gated by the
    *  parent (DeckBuilder); MoveList/CardEntryRow stay format-agnostic. */
   onSetAsCommander?: (entry: DeckEntry) => void;
   isCommanderEligible?: (name: string) => boolean;
   /** Touch path for art selection — forwarded to each row's ✦ badge. */
-  onOpenArtPicker?: (name: string, launcher: HTMLButtonElement) => void;
+  onOpenArtPicker?: (entry: DeckEntry, section: "main" | "sideboard", launcher: HTMLButtonElement) => void;
   /** Designated commander(s). Rendered as a pinned section above the section
    *  tabs (mirroring the visual stack's Commander lane) so the commander stays
    *  visible/removable in list view — on mobile the Info-panel CommanderPanel

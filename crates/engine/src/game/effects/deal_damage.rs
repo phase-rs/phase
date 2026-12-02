@@ -569,7 +569,12 @@ pub(crate) fn pre_replacement_damage_gate(
 
     // CR 120.2: Source-side "can't deal damage" prohibition. The source deals
     // zero damage of any kind, regardless of target.
-    if crate::game::static_abilities::object_has_static_other(
+    if ctx.source_incarnation.is_none_or(|incarnation| {
+        state
+            .objects
+            .get(&ctx.source_id)
+            .is_some_and(|source| source.incarnation == incarnation)
+    }) && crate::game::static_abilities::object_has_static_other(
         state,
         ctx.source_id,
         "CantDealDamage",
@@ -4337,6 +4342,14 @@ fn single_damage_source(
                 })
                 .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
         ),
+        Some(DamageSource::Referent { object }) => object.and_then(|pin| {
+            filter::read_pinned_permanent(
+                state,
+                pin,
+                |live| Some(exact_live_damage_context(state, live)),
+                |lki| Some(latched_damage_context(pin.object_id, pin.incarnation, lki)),
+            )
+        }),
         None => Some(damage_context_from_ability(state, ability)),
         // CR 120.1: multi-source per-power damage is dispatched to
         // `resolve_each_target_power_damage` (each source has its own
@@ -4376,7 +4389,8 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
                 Some(
                     DamageSource::Target
                     | DamageSource::TriggeringSource
-                    | DamageSource::EventTarget,
+                    | DamageSource::EventTarget
+                    | DamageSource::Referent { .. },
                 )
                 | None => single_damage_source(state, pending_effect, *damage_source)
                     .is_some_and(|ctx| ctx.has_deathtouch),

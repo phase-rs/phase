@@ -1,4 +1,7 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useCallback, useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { libraryBack } from "../../services/sleeves.ts";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject, ObjectId } from "../../adapter/types.ts";
@@ -37,7 +40,7 @@ interface LibraryPileProps {
 
 function VisibleTopCard({ object }: { object: GameObject }) {
   const imageProps = objectImageProps(object);
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(
     imageProps.cardName,
     {
       size: "normal",
@@ -61,7 +64,9 @@ function VisibleTopCard({ object }: { object: GameObject }) {
   }
 
   return (
-    <img
+    <CardFoilImage
+      ownerFace={ownerFace}
+      foilObjectId={object.id}
       src={src}
       {...getCardImageSrcSetProps(src, rungs)}
       alt={object.name}
@@ -72,14 +77,11 @@ function VisibleTopCard({ object }: { object: GameObject }) {
   );
 }
 
-function HiddenTopCard() {
-  return <CardBackFallback className="h-full w-full rounded-lg" />;
-}
-
 export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
   const { t } = useTranslation("game");
   const myId = usePlayerId();
   const pileSeat = useGameStore((s) => resolvePileSeat(s.gameState, "library", playerId));
+  const sleeve = useGameStore(useShallow((s) => libraryBack(s.gameState, pileSeat)));
   const count = useGameStore(
     (s) => s.gameState?.players[pileSeat]?.library?.length ?? 0,
   );
@@ -219,7 +221,11 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
         {visibleTopObject && !topInFlight ? (
           <VisibleTopCard object={visibleTopObject} />
         ) : (
-          <HiddenTopCard />
+          // An opponent's library faces them, so its back reads upside down to the viewer.
+          <CardBackFallback
+            sleeve={sleeve}
+            className={`h-full w-full rounded-lg ${sleeve && sleeve.seat !== myId ? "rotate-180" : ""}`}
+          />
         )}
       </button>
 

@@ -2359,6 +2359,12 @@ pub struct ZoneChangeRecord {
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
+    /// Display key for the library endpoint of this move. Shared piles have no seat key.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub library_pile_seat: crate::types::display_only::DisplayOnly<Option<PlayerId>>,
     /// Owner and controller the destination object holds; equals the departure pair unless an entry rebind or a CR 110.2a override installed another.
     pub arrival: ArrivalIdentity,
     /// CR 603.6a + CR 111.1: `None` when the object was created directly in the
@@ -2570,6 +2576,8 @@ struct ZoneChangeRecordWire {
     owner: PlayerId,
     #[serde(default)]
     arrival: Option<ArrivalIdentity>,
+    #[serde(default)]
+    library_pile_seat: crate::types::display_only::DisplayOnly<Option<PlayerId>>,
     from_zone: Option<Zone>,
     #[serde(default)]
     cast_from_zone: Option<Zone>,
@@ -2627,6 +2635,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             controller,
             owner,
             arrival,
+            library_pile_seat,
             from_zone,
             cast_from_zone,
             played_from_zone,
@@ -2665,6 +2674,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             controller,
             owner,
             arrival: arrival.unwrap_or(ArrivalIdentity { owner, controller }),
+            library_pile_seat,
             from_zone,
             cast_from_zone,
             played_from_zone,
@@ -3218,6 +3228,7 @@ impl ZoneChangeRecord {
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
+            library_pile_seat: Default::default(),
             arrival: ArrivalIdentity {
                 owner: PlayerId(0),
                 controller: PlayerId(0),
@@ -4218,6 +4229,15 @@ pub struct PendingAttachmentChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingAttachmentRemainder {
     pub producer: Box<ResolvedAbility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) operation: Option<crate::types::identifiers::AttachOperationId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AttachCompletion {
+    pub(crate) operation: crate::types::identifiers::AttachOperationId,
+    pub(crate) host: ObjectIncarnationRef,
+    pub(crate) delivered: Vec<ObjectIncarnationRef>,
 }
 
 /// Private continuation authority for an interactive player-scope instruction
@@ -4321,6 +4341,9 @@ pub struct PendingContinuation {
     /// unprocessed members of a selected multi-attachment operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_remainder: Option<PendingAttachmentRemainder>,
+    /// The printed tail settles this operation after all its members and children.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) attach_completion: Option<AttachCompletion>,
     /// CR 608.2f: the detached unscoped tail of a generated player-scope
     /// continuation and the channels it reads (linked-exile batch, per-seat
     /// creation results). Legacy saves default to `None`.
@@ -4475,6 +4498,7 @@ impl PendingContinuation {
             trigger_firing: state.resolving_trigger_firing,
             attachment_choice: None,
             attachment_remainder: None,
+            attach_completion: None,
             player_scope_tail: state.resolving_player_scope_tail.clone(),
             player_scope_queue_end: false,
             x_announcement: None,
@@ -4502,6 +4526,7 @@ impl PendingContinuation {
             trigger_firing: state.resolving_trigger_firing,
             attachment_choice: None,
             attachment_remainder: None,
+            attach_completion: None,
             player_scope_tail: state.resolving_player_scope_tail.clone(),
             player_scope_queue_end: false,
             x_announcement: None,
@@ -14497,6 +14522,16 @@ impl GameState {
         DamageDeliveryOwnerId(id)
     }
 
+    pub(crate) fn allocate_attach_operation(
+        &mut self,
+    ) -> crate::types::identifiers::AttachOperationId {
+        self.next_attach_operation_id = self
+            .next_attach_operation_id
+            .checked_add(1)
+            .expect("Attach operation allocator exhausted");
+        crate::types::identifiers::AttachOperationId(self.next_attach_operation_id)
+    }
+
     /// CR 500.7: mint the nonzero identity of one granted extra turn. The
     /// allocator is persisted, so an id minted after a reload never repeats one
     /// already on a queued turn or bound trigger.
@@ -20329,11 +20364,10 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                     None => false,
                 },
                 DamageSource::Target => has_object_target,
-                DamageSource::EachTarget => {
-                    return Err(
-                        "legacy persisted damage trigger cannot carry DamageSource::EachTarget"
-                            .to_string(),
-                    );
+                DamageSource::EachTarget | DamageSource::Referent { .. } => {
+                    return Err(format!(
+                        "legacy persisted damage trigger cannot carry DamageSource::{expected:?}"
+                    ));
                 }
             };
             if !authorized {
@@ -31629,6 +31663,9 @@ declare_game_state! {
     pub active_player: PlayerId,
     pub phase: Phase,
     pub players: Vec<Player>,
+    /// Viewer-projected references to the seat providing each decorated object back.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none", skip_deserializing)]
+    pub card_back_seats: DisplayOnly<Option<std::collections::BTreeMap<ObjectId, PlayerId>>>,
     pub priority_player: PlayerId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_decision_controller: Option<PlayerId>,
@@ -31682,6 +31719,8 @@ declare_game_state! {
     /// Persisted allocator for damage instructions that can resume after a pause.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub(crate) next_damage_delivery_owner_id: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) next_attach_operation_id: u64,
     /// Monotonic allocator for [`LogicalZoneChangeGroupId`]. It is pure
     /// identity, so equality intentionally compares the active owner rather
     /// than this historical counter.
@@ -43853,6 +43892,7 @@ impl GameState {
             active_player: starting_player,
             phase: Phase::Untap,
             players,
+            card_back_seats: DisplayOnly::default(),
             priority_player: starting_player,
             turn_decision_controller: None,
             turn_decision_control_timestamp: None,
@@ -43866,6 +43906,7 @@ impl GameState {
             next_delayed_trigger_instance: initial_delayed_trigger_instance_id(),
             next_resolution_cast_offer_id: 1,
             next_damage_delivery_owner_id: 1,
+            next_attach_operation_id: 0,
             next_logical_zone_change_group_id: initial_logical_zone_change_group_id(),
             // CR 118.3a: start at 1 so minted pip ids never collide with the
             // `ManaPipId(0)` unstamped sentinel.
@@ -45485,6 +45526,7 @@ impl GameState {
         clone.next_delayed_trigger_instance = 0;
         clone.next_resolution_cast_offer_id = 0;
         clone.next_damage_delivery_owner_id = 0;
+        clone.next_attach_operation_id = 0;
         // CR 608.2e + CR 104.4b: fan-out control-change captures are
         // resolution-scoped working memory keyed by a monotone id, not game
         // position.
@@ -46624,6 +46666,7 @@ impl GameState {
                 is_suspected: _,
                 was_prepared: _,
                 departure: _,
+                library_pile_seat: _,
             } = record;
             let minted_by = *object_id;
             attachment_incarnations(attachments, incarnations);
@@ -48080,6 +48123,7 @@ impl GameState {
             active_player: _,
             phase: _,
             players: _,
+            card_back_seats: _,
             priority_player: _,
             turn_decision_controller: _,
             turn_decision_control_timestamp: _,
@@ -48091,6 +48135,7 @@ impl GameState {
             next_delayed_trigger_instance: _,
             next_resolution_cast_offer_id: _,
             next_damage_delivery_owner_id: _,
+            next_attach_operation_id: _,
             next_logical_zone_change_group_id: _,
             next_pip_id: _,
             next_spell_announcement: _,
@@ -49686,6 +49731,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_player: _,
         phase: _,
         players: _,
+        card_back_seats: _,
         priority_player: _,
         turn_decision_controller: _,
         turn_decision_control_timestamp: _,
@@ -49699,6 +49745,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_delayed_trigger_instance: _,
         next_resolution_cast_offer_id: _,
         next_damage_delivery_owner_id: _,
+        next_attach_operation_id: _,
         next_logical_zone_change_group_id: _,
         next_pip_id: _,
         next_spell_announcement: _,
@@ -50501,6 +50548,7 @@ impl PartialEq for GameState {
             && self.next_delayed_trigger_instance == other.next_delayed_trigger_instance
             && self.next_resolution_cast_offer_id == other.next_resolution_cast_offer_id
             && self.next_damage_delivery_owner_id == other.next_damage_delivery_owner_id
+            && self.next_attach_operation_id == other.next_attach_operation_id
             && self.next_pip_id == other.next_pip_id
             && self.next_spell_announcement == other.next_spell_announcement
             && self.resolved_rules_journal == other.resolved_rules_journal

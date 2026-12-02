@@ -47,6 +47,7 @@
     "disconnected": "切断"
   },
   "connectionToast": {
+    "lobbyOnly": "このサーバーはロビーへの接続のみに対応しています。",
     "opponentDisconnected": "対戦相手が切断しました",
     "forfeitCountdown": "— {{seconds}}秒で投了",
     "retry": "再試行",
