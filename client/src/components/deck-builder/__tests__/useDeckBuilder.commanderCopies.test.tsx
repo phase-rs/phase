@@ -11,7 +11,7 @@ import {
   evaluateDeckCompatibility,
   type DeckCompatibilityResult,
 } from "../../../services/deckCompatibility";
-import { STORAGE_KEY_PREFIX, loadSavedDeck, loadSavedDeckFormat } from "../../../constants/storage";
+import { getDeckMeta, STORAGE_KEY_PREFIX, loadSavedDeck, loadSavedDeckFormat } from "../../../constants/storage";
 
 import {
   installFifoWebLocks,
@@ -242,6 +242,7 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
           commanderCandidates={builder.commanderCandidateNames}
           onSetCommander={builder.handleSetCommander}
           onRemoveCommander={builder.handleRemoveCommander}
+          commanderColorIdentity={builder.commanderColorIdentity}
         />
         <output>{builder.deck.main.length}</output>
       </>;
@@ -485,6 +486,83 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
       expect(result.current.colorDistribution).toEqual(distribution);
     });
   });
+
+  /**
+   * CR 903.4b: The Prismatic Piper prints no color, and Grizzly Bears fixes its choice as green.
+   * The panel shows the engine's commander identity only for the request it answers: after the
+   * deck switches to The Second Doctor, the Piper deck's green never shows beside the Doctor,
+   * neither while the Doctor's request is pending nor after it fails.
+   */
+  it("shows the engine commander identity only for the current request", async () => {
+    const piper = "The Prismatic Piper";
+    const doctor = "The Second Doctor";
+    const piperDeck = {
+      main: [{ name: "Grizzly Bears", count: 1 }, { name: "Forest", count: 98 }],
+      sideboard: [],
+      commander: [piper],
+    };
+    const doctorDeck = { main: [{ name: "Island", count: 99 }], sideboard: [], commander: [doctor] };
+    const engineResult = (identity: DeckCompatibilityResult["commander_color_identity"]) => ({
+      standard: { compatible: false, reasons: [] },
+      commander: { compatible: true, reasons: [] },
+      bo3_ready: false,
+      unknown_cards: [],
+      selected_format_reasons: [],
+      color_identity: [],
+      commander_color_identity: identity,
+      color_distribution: [],
+    } satisfies DeckCompatibilityResult);
+    const doctorAnswer = deferred<DeckCompatibilityResult>();
+    vi.mocked(evaluateDeckCompatibility).mockImplementation(async (request) =>
+      request.commander?.includes(piper) ? engineResult(["Green"]) : doctorAnswer.promise);
+    function Consumer() {
+      const builder = useDeckBuilder({ format: "Commander", onFormatChange: vi.fn(), searchFilters: {} as never });
+      return <>
+        <button onClick={() => builder.handleImport(piperDeck)}>Load Piper</button>
+        <button onClick={() => builder.handleImport(doctorDeck)}>Load Doctor</button>
+        <CommanderPanel
+          commanders={builder.commanders}
+          deck={builder.deck.main}
+          deckComposition="commanders-outside"
+          cardDataCache={new Map()}
+          deckSizeRule={builder.deckSizeRule}
+          commanderCandidates={builder.commanderCandidateNames}
+          onSetCommander={builder.handleSetCommander}
+          onRemoveCommander={builder.handleRemoveCommander}
+          commanderColorIdentity={builder.commanderColorIdentity}
+        />
+      </>;
+    }
+    const expectUnlit = (symbols: string[]) => {
+      for (const symbol of symbols) {
+        expect(screen.getByText(symbol)).toHaveClass("bg-gray-800", "text-gray-600");
+      }
+    };
+    render(<Consumer />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Load Piper" }));
+    await waitFor(() => expect(screen.getByText("G")).toHaveClass("bg-green-600"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Load Doctor" }));
+    expect(await screen.findByText(doctor)).toBeInTheDocument();
+    expectUnlit(["W", "U", "B", "R", "G"]);
+    await waitFor(() => expect(evaluateDeckCompatibility).toHaveBeenLastCalledWith(
+      expect.objectContaining({ commander: [doctor] }),
+      { selectedFormat: "Commander" },
+    ));
+    expectUnlit(["W", "U", "B", "R", "G"]);
+
+    await act(async () => doctorAnswer.reject(new Error("engine unavailable")));
+    expectUnlit(["W", "U", "B", "R", "G"]);
+
+    // A later request for the Doctor deck resolves white and blue.
+    vi.mocked(evaluateDeckCompatibility).mockImplementation(async (request) =>
+      engineResult(request.commander?.includes(piper) ? ["Green"] : ["White", "Blue"]));
+    fireEvent.click(screen.getByRole("button", { name: "Load Doctor" }));
+    await waitFor(() => expect(screen.getByText("W")).toHaveClass("bg-amber-100"));
+    expect(screen.getByText("U")).toHaveClass("bg-blue-500");
+    expectUnlit(["B", "R", "G"]);
+  });
 });
 
 describe("useDeckBuilder — commander-only compatibility", () => {
@@ -703,5 +781,60 @@ describe("useDeckBuilder — counted Commander inference", () => {
     await act(async () => expect(await result.current.handleSave()).toBe("saved"));
     expect(inference).not.toHaveBeenCalled();
     expect(loadSavedDeck(name)).toMatchObject({ main: rows, commander: pair });
+  });
+});
+
+describe("useDeckBuilder sleeves", () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await resetSavedDeckLibraryForTests();
+    installFifoWebLocks();
+  });
+
+  afterEach(async () => {
+    cleanup();
+    await resetSavedDeckLibraryForTests();
+    uninstallWebLocks();
+  });
+
+  it("persists saved-deck sleeve picks and resets without saving pending deck edits", async () => {
+    const name = "Immediate sleeve";
+    const raw = JSON.stringify({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+    localStorage.setItem(STORAGE_KEY_PREFIX + name, raw);
+    const { result } = renderHook(() => useDeckBuilder({
+      format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    await act(async () => expect(await result.current.handleLoad(name)).toBe(true));
+    expect(result.current.dirty).toBe(false);
+    await act(async () => result.current.handleSleeveChange({ pattern: "Panel", color: "#213626" }));
+    const picked = getDeckMeta(name)?.sleeve;
+    expect(picked).toEqual({ choice: { pattern: "Panel", color: "#213626" }, updatedAt: expect.any(Number) });
+    expect(result.current.dirty).toBe(false);
+
+    act(() => {
+      result.current.handleImport({ main: [{ name: "Mountain", count: 8 }], sideboard: [] });
+      result.current.handleDeckNameChange("Unsaved rename");
+    });
+    await act(async () => result.current.handleSleeveChange(null));
+    const reset = getDeckMeta(name)?.sleeve;
+    expect(reset).toEqual({ choice: "profileDefault", updatedAt: expect.any(Number) });
+    expect(reset!.updatedAt).toBeGreaterThan(picked!.updatedAt);
+    expect(result.current.dirty).toBe(true);
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + name)).toBe(raw);
+    expect(getDeckMeta("Unsaved rename")).toBeNull();
+  });
+
+  it("stages the sleeve of a new deck until the first save", async () => {
+    const { result } = renderHook(() => useDeckBuilder({
+      format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    act(() => {
+      result.current.handleDeckNameChange("First sleeve");
+      result.current.handleImport({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+    });
+    await act(async () => result.current.handleSleeveChange({ pattern: "Orbit", color: "#1b183e" }));
+    expect(getDeckMeta("First sleeve")).toBeNull();
+    await act(async () => expect(await result.current.handleSave()).toBe("saved"));
+    expect(getDeckMeta("First sleeve")?.sleeve?.choice).toEqual({ pattern: "Orbit", color: "#1b183e" });
   });
 });

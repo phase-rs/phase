@@ -1419,6 +1419,7 @@ fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PtComparison { .. }
@@ -5186,7 +5187,7 @@ pub(crate) fn find_continuous_predicate_start(lower: &str) -> Option<usize> {
 /// creatures you control `) consume the `you control` controller anchor before
 /// the predicate, so a trailing "but don't own" qualifier would otherwise be
 /// silently dropped from the affected filter. Returns the
-/// `FilterProp::Owned { Opponent }` property ("controller doesn't own it") and
+/// negation of `FilterProp::Owned { You }` and
 /// the remaining predicate text when the qualifier is present. The companion
 /// "but don't own" handling in `parse_type_phrase_folding` covers the full-subject path
 /// (Laughing Jasper Flint's "Creatures you control but don't own are
@@ -5201,9 +5202,7 @@ pub(crate) fn strip_negated_ownership_qualifier(after_prefix: &str) -> Option<(F
     ] {
         if let Ok((rest, _)) = tag::<_, _, VE>(qualifier).parse(after_prefix) {
             return Some((
-                FilterProp::Owned {
-                    controller: ControllerRef::Opponent,
-                },
+                crate::parser::oracle_util::not_owned_by(ControllerRef::You),
                 rest,
             ));
         }
@@ -5313,6 +5312,21 @@ fn subject_list_separator(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+fn coordinated_spell_descriptor(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            opt(terminated(nom_primitives::parse_color, space1)),
+            separated_list1(
+                alt((subject_list_separator, value((), tag(" or ")))),
+                nom_primitives::parse_core_type,
+            ),
+            preceded(space1, alt((tag("spells"), tag("spell")))),
+        )),
+    )
+    .parse(input)
+}
+
 fn parse_shared_controller_compound_subject_filter(subject: &TextPair<'_>) -> Option<TargetFilter> {
     let (descriptor, suffix) = parse_subject_suffix(subject, " you control")
         .map(|descriptor| (descriptor, " you control"))
@@ -5320,6 +5334,21 @@ fn parse_shared_controller_compound_subject_filter(subject: &TextPair<'_>) -> Op
             parse_subject_suffix(subject, " your opponents control")
                 .map(|descriptor| (descriptor, " your opponents control"))
         })?;
+
+    // CR 109.2b + CR 109.5 + CR 205.2b: every coordinated card type shares
+    // the terminal spell noun and controller. Fold the whole phrase so a
+    // leading color also applies across the shared description.
+    let descriptor_lower = descriptor.lower.trim();
+    if list_has_coordinator(descriptor_lower)
+        && coordinated_spell_descriptor(descriptor_lower).is_ok()
+    {
+        let (filter, rest) = parse_type_phrase_folding(subject.original);
+        if rest.trim().is_empty()
+            && matches!(&filter, TargetFilter::Or { filters } if filters.len() > 1)
+        {
+            return Some(scope_target_spell_phrase(filter, subject.lower));
+        }
+    }
 
     // A leading distribution word ("Other <list>", "Each other <list>", "Each
     // <list>") applies across EVERY list item, so strip it here and re-attach

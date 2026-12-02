@@ -1,10 +1,17 @@
 import { BASIC_LAND_NAMES } from "../constants/game";
 import type { SourcePrinting } from "../hooks/useCardImage";
 
+export type FinishIntent = "foil" | "etched" | "surge";
+
+export interface DeckSourcePrinting extends SourcePrinting {
+  selection?: "explicit";
+}
+
 export interface DeckEntry {
   count: number;
   name: string;
-  sourcePrinting?: SourcePrinting;
+  sourcePrinting?: DeckSourcePrinting;
+  finishIntent?: FinishIntent;
 }
 
 export interface ParsedDeck {
@@ -108,12 +115,25 @@ const COMPANION_ANNOTATION_RE = /\s*(?:\[Companion(?:\s*\{[^}]*\})?\]|\*Companio
 // others use words or bracketed/parenthesized forms:
 //   "1 Bolt (FDN) 123 *F*"  /  "... *E*"  /  "[Foil]"  /  "(Etched)"  /  "*Foil*"  /  "F"
 const FOIL_INDICATOR_RE =
-  /\s+(?:\*F\*|\*E\*|\*Foil\*|\*Etched\*|\[Foil\]|\[Etched\]|\(Foil\)|\(Etched\)|F)\s*$/i;
+  /\s+(?:(\*E\*|\*Etched\*|\[Etched\]|\(Etched\))|\*F\*|\*Foil\*|\[Foil\]|\(Foil\)|F)\s*$/i;
+const IGNORED_FINISH_RE = /(?:^|\s)(foil|etched|<surge foil>)\s*$/i;
 
 // Forge serializes a selected printing as `count Card Name+|SET|[collector]`.
-// The optional `+` marks a foil; finishes are not represented in ParsedDeck,
-// so it is intentionally discarded while retaining the printing information.
-const FORGE_LINE_PATTERN = /^(\d+)x?\s+(.+?)\|([A-Za-z0-9]+)\|\[([^\]]+)\](?:\|#.*)?$/;
+const FORGE_LINE_PATTERN = /^(\d+)x?\s+(.+?)\|([A-Za-z0-9]+)\|\[([^\]]+)\](?:\|#(.*))?$/;
+
+function normalizedFinishIntent(intent: unknown, source?: SourcePrinting): FinishIntent | undefined {
+  switch (intent) {
+    case "surge": return source ? "surge" : "foil";
+    case "foil":
+    case "etched": return intent;
+    default: return undefined;
+  }
+}
+
+function ignoredFinishIntent(annotation: string | undefined): FinishIntent | undefined {
+  const token = annotation?.match(IGNORED_FINISH_RE)?.[1]?.toLowerCase();
+  return token === "<surge foil>" ? "surge" : normalizedFinishIntent(token);
+}
 
 // "Commanders" is the section label Archidekt uses when exporting with categories.
 function getNamedSection(line: string): DeckSection | null {
@@ -170,29 +190,37 @@ function parseDeckEntryLine(line: string): LineParseResult | null {
     annotation = "companion";
   }
 
+  const marker = remainder.match(FOIL_INDICATOR_RE);
+  const strippedFinish = marker ? (marker[1] ? "etched" : "foil") : undefined;
   remainder = remainder.replace(FOIL_INDICATOR_RE, "");
 
-  const forgeMatch = remainder.match(FORGE_LINE_PATTERN);
-  if (forgeMatch) {
-    const name = forgeMatch[2].replace(/\+$/, "").trim();
+  function result(count: string, name: string, source?: SourcePrinting, intent?: FinishIntent): LineParseResult {
+    const finishIntent = name ? normalizedFinishIntent(strippedFinish ?? intent, source) : undefined;
     return {
       entry: {
-        count: parseInt(forgeMatch[1], 10),
+        count: parseInt(count, 10),
         name,
-        sourcePrinting: {
-          setCode: forgeMatch[3].toLowerCase(),
-          collectorNumber: forgeMatch[4],
-        },
+        ...(source ? { sourcePrinting: source } : {}),
+        ...(finishIntent ? { finishIntent } : {}),
       },
       annotation,
     };
   }
 
+  const forgeMatch = remainder.match(FORGE_LINE_PATTERN);
+  if (forgeMatch) {
+    const name = forgeMatch[2].replace(/\+$/, "").trim();
+    return result(forgeMatch[1], name, {
+      setCode: forgeMatch[3].toLowerCase(),
+      collectorNumber: forgeMatch[4],
+    }, ignoredFinishIntent(forgeMatch[5]) ?? (forgeMatch[2].endsWith("+") ? "foil" : undefined));
+  }
+
   // The collector number is the token after the set parens, and may not start
   // with "(": a card name can end in a parenthesized word ("Hazmat Suit
   // (Used)"), and without that exclusion the lazy name group stops there and
-  // hands the word over as the set code. Tolerate (and discard) any trailing
-  // annotation the foil/finish strip above didn't catch — e.g. an unrecognized
+  // hands the word over as the set code. Preserve the existing trailing
+  // annotation span (which can contain an unrecognized
   // finish code or a language tag — so the set/number is still extracted rather
   // than the line falling through to the simple matcher, which would swallow
   // them into the card name.
@@ -200,25 +228,19 @@ function parseDeckEntryLine(line: string): LineParseResult | null {
   // exporters emit it that way. `setCode.toLowerCase()` below already normalizes
   // case, so widening the char class only keeps the line from being demoted to
   // the simple matcher (which would swallow the set/number into the card name).
-  const mtgaMatch = remainder.match(/^(\d+)x?\s+(.+?)\s+\(([A-Za-z0-9]*)\)\s+([^\s(]\S*)(?:\s+.*)?$/);
+  const mtgaMatch = remainder.match(/^(\d+)x?\s+(.+?)\s+\(([A-Za-z0-9]*)\)\s+([^\s(]\S*)(?:\s+(.*))?$/);
   if (mtgaMatch) {
     const setCode = mtgaMatch[3];
     const collectorNumber = mtgaMatch[4];
     const sourcePrinting: SourcePrinting | undefined = setCode
       ? { setCode: setCode.toLowerCase(), collectorNumber }
       : undefined;
-    return {
-      entry: { count: parseInt(mtgaMatch[1], 10), name: mtgaMatch[2].trim(), sourcePrinting },
-      annotation,
-    };
+    return result(mtgaMatch[1], mtgaMatch[2].trim(), sourcePrinting, ignoredFinishIntent(mtgaMatch[5]));
   }
 
   const simpleMatch = remainder.match(/^(\d+)x?\s+(.+)$/);
   if (simpleMatch) {
-    return {
-      entry: { count: parseInt(simpleMatch[1], 10), name: simpleMatch[2].trim() },
-      annotation,
-    };
+    return result(simpleMatch[1], simpleMatch[2].trim());
   }
 
   return null;
@@ -251,13 +273,16 @@ function hasUsablePrinting(printing: SourcePrinting | undefined): printing is So
 }
 
 function normalizeEntries(entries: DeckEntry[]): DeckEntry[] {
-  return entries.map(({ sourcePrinting, ...entry }) => ({
-    ...entry,
-    name: normalizeCardName(entry.name),
-    ...(hasUsablePrinting(sourcePrinting)
-      ? { sourcePrinting }
-      : {}),
-  }));
+  return entries.map(({ sourcePrinting, finishIntent, ...entry }) => {
+    const source = hasUsablePrinting(sourcePrinting) ? sourcePrinting : undefined;
+    const intent = normalizedFinishIntent(finishIntent, source);
+    return {
+      ...entry,
+      name: normalizeCardName(entry.name),
+      ...(source ? { sourcePrinting: source } : {}),
+      ...(intent ? { finishIntent: intent } : {}),
+    };
+  });
 }
 
 function normalizeNames(names: string[] | undefined): string[] | undefined {
@@ -345,9 +370,24 @@ export function removeOneCopy(entries: DeckEntry[], card: string | DeckEntry): D
 }
 
 export function addOneCopy(entries: DeckEntry[], name: string): DeckEntry[] {
-  const index = entries.findIndex((entry) => entry.name === name);
-  if (index === -1) return [...entries, { count: 1, name }];
-  return entries.map((entry, i) => i === index ? { ...entry, count: entry.count + 1 } : entry);
+  const selected = entries.findIndex((entry) => entry.name === name);
+  const unmarked: DeckEntry = { name, count: 1 };
+  if (selected === -1) return [...entries, unmarked];
+
+  const { sourcePrinting } = entries[selected];
+  if (sourcePrinting) unmarked.sourcePrinting = sourcePrinting;
+  const printingKey = deckEntryPrintingKey(unmarked);
+  const unmarkedKey = deckEntryKey(unmarked);
+  const index = entries.findIndex((entry) => deckEntryKey(entry) === unmarkedKey);
+  if (index !== -1) {
+    return entries.map((entry, i) => i === index ? { ...entry, count: entry.count + 1 } : entry);
+  }
+
+  let groupEnd = selected + 1;
+  while (groupEnd < entries.length && deckEntryPrintingKey(entries[groupEnd]) === printingKey) {
+    groupEnd += 1;
+  }
+  return [...entries.slice(0, groupEnd), unmarked, ...entries.slice(groupEnd)];
 }
 
 export function removeCommandersFromMain(deck: ParsedDeck): ParsedDeck {
@@ -431,23 +471,34 @@ export function repairParsedDeck(deck: ParsedDeck): ParsedDeck {
   });
 }
 
-export function deckEntryKey({ name, sourcePrinting }: DeckEntry): string {
+export function deckEntryPrintingKey({ name, sourcePrinting }: DeckEntry): string {
   const printing = hasUsablePrinting(sourcePrinting) ? sourcePrinting : undefined;
   return JSON.stringify([name, printing?.setCode.toLowerCase(), printing?.collectorNumber]);
 }
 
+export function deckEntryKey(entry: DeckEntry): string {
+  const source = hasUsablePrinting(entry.sourcePrinting) ? entry.sourcePrinting : undefined;
+  return JSON.stringify([deckEntryPrintingKey(entry), source?.selection, normalizedFinishIntent(entry.finishIntent, source)]);
+}
+
 export function deduplicateEntries(entries: DeckEntry[]): DeckEntry[] {
-  const map = new Map<string, DeckEntry>();
+  const groups = new Map<string, Map<string, DeckEntry>>();
   for (const entry of entries) {
+    const printingKey = deckEntryPrintingKey(entry);
+    let group = groups.get(printingKey);
+    if (!group) {
+      group = new Map();
+      groups.set(printingKey, group);
+    }
     const key = deckEntryKey(entry);
-    const existing = map.get(key);
+    const existing = group.get(key);
     if (existing) {
       existing.count += entry.count;
     } else {
-      map.set(key, { ...entry });
+      group.set(key, { ...entry });
     }
   }
-  return Array.from(map.values());
+  return [...groups.values()].flatMap((group) => [...group.values()]);
 }
 
 function pushPlanarDeckEntry(deck: ParsedDeck, entry: DeckEntry): void {
@@ -654,23 +705,35 @@ export function detectAndParseDeck(content: string): ParsedDeck {
 }
 
 function formatPrintedEntry(
-  { count, name, sourcePrinting }: DeckEntry,
-  formatPrinting: (setCode: string, collectorNumber: string) => string,
+  { count, name, sourcePrinting, finishIntent }: DeckEntry,
+  format: ExportFormat,
 ): string {
   const card = `${count} ${name}`;
-  if (!hasUsablePrinting(sourcePrinting)) return card;
-  const { setCode, collectorNumber } = sourcePrinting;
-  if (!/^[A-Za-z0-9]+$/.test(setCode) || /[\r\n]/.test(collectorNumber)) return card;
-
-  const line = card + formatPrinting(setCode.toUpperCase(), collectorNumber);
-  // Use the import grammar, including its handling of trailing annotations.
-  const parsed = parseDeckEntryLine(line.trim());
-  return parsed?.annotation === null &&
-    parsed.entry.name === name &&
-    parsed.entry.sourcePrinting?.setCode === setCode.toLowerCase() &&
-    parsed.entry.sourcePrinting.collectorNumber === collectorNumber
-    ? line
-    : card;
+  const source = hasUsablePrinting(sourcePrinting) ? sourcePrinting : undefined;
+  const intent = normalizedFinishIntent(finishIntent, source);
+  const suffix = intent === "etched" ? " *E*" : intent === "foil" ? " *F*" : "";
+  const matches = (line: string, printing: SourcePrinting | undefined, expected: FinishIntent | undefined) => {
+    const parsed = parseDeckEntryLine(line.trim());
+    return parsed?.annotation === null && parsed.entry.count === count
+      && parsed.entry.name === name && parsed.entry.finishIntent === expected
+      && parsed.entry.sourcePrinting?.setCode === printing?.setCode.toLowerCase()
+      && parsed.entry.sourcePrinting?.collectorNumber === printing?.collectorNumber;
+  };
+  if (source && /^[A-Za-z0-9]+$/.test(source.setCode) && !/[\r\n]/.test(source.collectorNumber)) {
+    const set = source.setCode.toUpperCase();
+    const collector = source.collectorNumber;
+    const mtga = `${card} (${set}) ${collector}${intent === "surge" ? " <surge foil>" : suffix}`;
+    const forge = `${card}${intent === "foil" ? "+" : ""}|${set}|[${collector}]${intent === "surge" ? "|# <surge foil>" : intent === "etched" ? suffix : ""}`;
+    const candidates = format === "dck" ? [forge, mtga] : [mtga, forge];
+    const printed = candidates.find((line) => matches(line, source, intent));
+    if (printed !== undefined) return printed;
+  }
+  const fallbackIntent = normalizedFinishIntent(intent);
+  const fallbackSuffix = fallbackIntent === "foil" ? " *F*" : suffix;
+  const bare = card + fallbackSuffix;
+  if (matches(bare, undefined, fallbackIntent)) return bare;
+  const emptySet = `${card} () 0${fallbackSuffix}`;
+  return matches(emptySet, undefined, fallbackIntent) ? emptySet : bare;
 }
 
 /**
@@ -679,7 +742,7 @@ function formatPrintedEntry(
 export function exportDeckFile(deck: ParsedDeck): string {
   const lines: string[] = [];
   const formatEntry = (entry: DeckEntry) =>
-    formatPrintedEntry(entry, (setCode, collectorNumber) => `|${setCode}|[${collectorNumber}]`);
+    formatPrintedEntry(entry, "dck");
 
   if (deck.commander && deck.commander.length > 0) {
     lines.push("[Commander]");
@@ -739,7 +802,7 @@ export type ExportFormat = "dck" | "mtga";
 export function exportMtgaDeck(deck: ParsedDeck): string {
   const lines: string[] = [];
   const formatEntry = (entry: DeckEntry) =>
-    formatPrintedEntry(entry, (setCode, collectorNumber) => ` (${setCode}) ${collectorNumber}`);
+    formatPrintedEntry(entry, "mtga");
 
   if (deck.commander && deck.commander.length > 0) {
     lines.push("Commander");

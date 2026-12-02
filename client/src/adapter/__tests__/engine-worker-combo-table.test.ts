@@ -7,6 +7,8 @@ const wasm = vi.hoisted(() => ({
   initializeMultiplayerHostGame: vi.fn(),
   estimateBracketForDeck: vi.fn(),
   loadReplayForPlayback: vi.fn(),
+  importGameState: vi.fn(),
+  restoreGameState: vi.fn(),
 }));
 
 vi.mock("@wasm/engine", () => {
@@ -29,7 +31,6 @@ vi.mock("@wasm/engine", () => {
     "get_legal_actions_js",
     "get_legal_actions_for_viewer_js",
     "get_viewer_snapshot_js",
-    "restore_game_state",
     "resume_restored_game_state",
     "resume_multiplayer_host_state",
     "load_card_database",
@@ -64,7 +65,25 @@ vi.mock("@wasm/engine", () => {
     initialize_multiplayer_host_game: wasm.initializeMultiplayerHostGame,
     estimate_bracket_for_deck: wasm.estimateBracketForDeck,
     load_replay_for_playback: wasm.loadReplayForPlayback,
+    import_game_state: wasm.importGameState,
+    restore_game_state: wasm.restoreGameState,
   };
+});
+
+it("routes external imports to the import binding and preserves its refusal", async () => {
+  const scope = installWorkerScope();
+  await loadWorker(scope);
+  const stateJson = "{}";
+  const reason = "state.players[0].companion.printing.finish must be at most 256 compact JSON bytes";
+  wasm.importGameState.mockImplementationOnce(() => { throw reason; });
+  await dispatch(scope, { type: "restoreState", id: 1, stateJson, source: "external" });
+  expect(wasm.importGameState).toHaveBeenCalledExactlyOnceWith(stateJson);
+  expect(wasm.restoreGameState).not.toHaveBeenCalled();
+  expect(scope.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "error", id: 1, message: reason }));
+
+  await dispatch(scope, { type: "restoreState", id: 2, stateJson });
+  expect(wasm.restoreGameState).toHaveBeenCalledExactlyOnceWith(stateJson);
+  expect(wasm.importGameState).toHaveBeenCalledOnce();
 });
 
 interface WorkerScopeStub {

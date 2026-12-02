@@ -10,7 +10,8 @@ use super::card_type::CoreType;
 use super::counter::CounterType;
 use super::events::ManaTapState;
 use super::game_state::{
-    CastOccurrence, CyclingOccurrence, LKISnapshot, MayTriggerOrigin, TriggerSourceContext,
+    CastOccurrence, CyclingOccurrence, LKISnapshot, ManaSpentSourceSnapshot, MayTriggerOrigin,
+    TriggerSourceContext,
 };
 use super::game_state_kinds::{DistributionUnit, TargetSelectionConstraint};
 use super::identifiers::{
@@ -390,14 +391,16 @@ pub enum ResolutionCastCost {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         additional_cost: Option<crate::types::mana::ManaCost>,
     },
-    /// CR 118.9 + CR 702.62a: Cast paying a specific alternative mana cost
-    /// borrowed from a keyword (e.g., The Face of Boe's suspend cost). The
-    /// mana cost is explicit (not `SelfManaCost`) and payment is `Auto` so the
-    /// pool is drained automatically during resolution (the triggering player's
-    /// pool already holds the keyword cost before the trigger resolves). `None`
-    /// from `effective_keyword_mana_cost` aborts before this is constructed
-    /// (see `cast_from_zone::complete_hand_pick_cast_from_zone`).
-    AlternativeMana { cost: crate::types::mana::ManaCost },
+    /// CR 118.9: Cast paying an alternative cost instead of the mana cost, with
+    /// `Auto` payment. A mana alternative (`AbilityCost::Mana`) is borrowed from
+    /// a keyword (The Face of Boe's suspend cost; the triggering player's pool
+    /// already holds it) and becomes the permission's mana cost. A non-mana one
+    /// (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+    /// Mindrender's life) zeroes the mana cost and rides the permission as its
+    /// `alt_ability_cost`, which the cast pays through the additional-cost
+    /// authority. `None` from `effective_keyword_mana_cost` aborts before this
+    /// is constructed (see `cast_from_zone::complete_hand_pick_cast_from_zone`).
+    Alternative { cost: AbilityCost },
 }
 
 #[cfg(test)]
@@ -872,6 +875,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         // CR 701.33b: abandoning moves command-zone→scheme-deck, never a
@@ -1553,11 +1557,64 @@ pub(crate) fn cost_paid_object_snapshot_ids_eq(
 /// `GameObject::incarnation` at that same moment — a companion "note the
 /// type of mana spent to pay this activation cost" effect (Jeweled Amulet)
 /// must refuse to act if the object's live incarnation no longer matches
-/// (CR 400.7: bounced/flickered since).
+/// (CR 400.7: bounced/flickered since). `mana_spent_source_snapshots` names
+/// the source of each mana unit at payment time, which "mana from a Treasure
+/// was spent to activate this ability" reads (CR 602.2b applies CR 601.2h's
+/// payment to activation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotedManaPayment {
     pub types: Vec<ManaType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
     pub source_incarnation: u64,
+}
+
+/// CR 601.2h + CR 602.2b: the mana that paid one activation's mana sub-cost —
+/// each unit's type and its source at payment time. The shape of the source's
+/// transient `GameObject::mana_spent_to_activate` latch, drained into that
+/// activation's `NotedManaPayment` by `push_ability_entry`. A save written before
+/// the latch named sources holds the bare type list; it decodes with no sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ActivationManaSpend {
+    pub types: Vec<ManaType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+}
+
+impl<'de> Deserialize<'de> for ActivationManaSpend {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Current {
+            types: Vec<ManaType>,
+            #[serde(default)]
+            mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Legacy(Vec<ManaType>),
+            Current(Current),
+        }
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Legacy(types) => Self {
+                types,
+                mana_spent_source_snapshots: Vec::new(),
+            },
+            Wire::Current(Current {
+                types,
+                mana_spent_source_snapshots,
+            }) => Self {
+                types,
+                mana_spent_source_snapshots,
+            },
+        })
+    }
+}
+
+impl ActivationManaSpend {
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty() && self.mana_spent_source_snapshots.is_empty()
+    }
 }
 
 pub fn is_x_remove_counter_cost_count(count: u32) -> bool {
@@ -1795,12 +1852,22 @@ pub struct DiscardedCardResult {
     pub final_zone: Zone,
 }
 
+/// CR 110.2: One object a forwarded instruction put onto the battlefield, with
+/// the controller it entered under (the move's recorded arrival controller).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattlefieldArrival {
+    pub object: ObjectIncarnationRef,
+    pub controller: PlayerId,
+}
+
 /// CR 608.2c: Objects produced by a `forward_result` instruction, retained for
 /// the remainder of that resolution chain. This is distinct from declared
 /// targets: a producer may move zero objects (`Some(vec![])`), and that result
 /// must not fall back to an earlier target selection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardedResultContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battlefield_arrivals: Option<Vec<BattlefieldArrival>>,
     pub targets: Vec<TargetRef>,
     /// CR 400.7: Exact identities of object results at the moment the producer
     /// completed. A later continuation must not bind a new incarnation that
@@ -1829,6 +1896,7 @@ impl ForwardedResultContext {
                 .iter()
                 .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
                 .collect(),
+            battlefield_arrivals: None,
             phase_population: false,
         }
     }
@@ -2040,6 +2108,10 @@ pub enum DamageInstructionResult {
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 109.5 + CR 707.10: Controller of the resolving spell or ability,
+    /// captured when an instruction first rebinds its acting controller to a participant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolving_controller: Option<PlayerId>,
     /// CR 400.7 + CR 603.7c: The announced occurrence a death watcher names.
     /// The queued firing retains it to follow the recorded departure's split
     /// components. The move's target pin still names the graveyard arrival.
@@ -2438,6 +2510,20 @@ pub struct SpellContext {
         skip_serializing_if = "Option::is_none"
     )]
     pub trigger_bound_player: Option<crate::types::player::PlayerId>,
+    /// CR 608.2c + CR 701.23a: the player actions an instruction of this chain performed, carried on the
+    /// ability so a later "if you … this way" gate reads THIS chain's earlier instruction.
+    /// The per-resolution `GameState::player_actions_this_way` ledger is cleared by every
+    /// nested top-level chain (a copy-choice entry runs one between the search and the
+    /// shuffle), so a gate that must survive reads this snapshot instead. Stamped only by
+    /// `ResolvedAbility::record_performed_actions_this_way_recursive`, and only on a chain that
+    /// carries such a gate. The ledger's other readers (`PlayerFilter::PerformedActionThisWay`
+    /// in a player-scope population or a quantity) are not moved to this snapshot.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::game_state::LazyBoxedVec::is_empty"
+    )]
+    pub performed_actions_this_way:
+        crate::types::game_state::LazyBoxedVec<(PlayerId, crate::types::events::PlayerActionKind)>,
 }
 
 /// CR 608.2c + CR 608.2d: one entry of a per-object player assignment — the
@@ -3735,8 +3821,8 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_player_target_slots: Vec<DeclaredPlayerTargetSlot>,
     pub controller: PlayerId,
-    /// CR 109.5: The controller of the spell or ability before any
-    /// resolution-time player-scope iteration rebinds the acting player.
+    /// CR 109.5: Controller captured for source observations, including
+    /// the trigger source's controller on a copied triggered ability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_controller: Option<PlayerId>,
     /// CR 115.10 + CR 608.2c: Runtime-only current player for an "each
@@ -4800,6 +4886,7 @@ impl ResolvedAbility {
             | Effect::VentureIntoDungeon
             | Effect::VentureInto { .. }
             | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
             | Effect::ArrangePlanarDeckTop { .. }
             | Effect::Planeswalk
             | Effect::AbandonScheme
@@ -5618,8 +5705,8 @@ impl ResolvedAbility {
     /// carries, so loop normalization ranks the incarnations inside it (its
     /// attachment pins) through the same visitor it uses for the stored
     /// snapshots: the activation record's source, a discarded card's, and the
-    /// paid, effect-context and amassed-army objects', and every captured
-    /// `cost_paid_objects` record's.
+    /// paid, effect-context and amassed-army objects', every captured
+    /// `cost_paid_objects` record's, and the noted activation payment's sources.
     pub(crate) fn for_each_loop_lki_snapshot_mut(
         &mut self,
         f: &mut impl FnMut(&mut crate::types::game_state::LKISnapshot),
@@ -5642,6 +5729,11 @@ impl ResolvedAbility {
             )
         {
             f(&mut snapshot.lki);
+        }
+        if let Some(noted) = self.noted_mana_payment.as_mut() {
+            for snapshot in &mut noted.mana_spent_source_snapshots {
+                f(&mut snapshot.lki);
+            }
         }
         for (_, child) in self.child_links_mut() {
             child.for_each_loop_lki_snapshot_mut(f);
@@ -6832,6 +6924,50 @@ impl ResolvedAbility {
                 .any(|(_, child)| child.has_optional_effect_performed_gate())
     }
 
+    /// CR 608.2c: Does any node in this local ability chain carry a gate that reads the player
+    /// actions an earlier instruction performed ("if you search your library this way")?
+    /// Mirrors the traversal of [`Self::has_optional_effect_performed_gate`].
+    pub fn has_performed_action_this_way_gate(&self) -> bool {
+        self.condition
+            .as_ref()
+            .is_some_and(AbilityCondition::reads_performed_action_this_way)
+            || self
+                .child_links()
+                .any(|(_, child)| child.has_performed_action_this_way_gate())
+    }
+
+    /// CR 608.2c: Stamp the player actions an instruction just performed across the local
+    /// ability chain, so a later "this way" gate of the chain reads them from its own context
+    /// (the per-resolution ledger is cleared by every nested top-level chain).
+    ///
+    /// The result rides the context of every node because a suspended chain is parked in
+    /// separate continuation frames and only each node's own `SpellContext` survives the
+    /// suspension and a serialize/restore; this is the same carrier as
+    /// `set_guess_outcome_recursive` and `set_optional_effect_performed_recursive`. Each call
+    /// adds the `(player, action)` pairs of one instruction's event window, skipping pairs a
+    /// node already holds, so each node's list is the deduplicated union of every stamp its
+    /// chain received (a later search by another player is kept next to an earlier one). It is
+    /// stamped only on chains that carry a `PerformedActionThisWay` gate
+    /// (`with_performed_actions_stamped` returns `None` otherwise).
+    pub fn record_performed_actions_this_way_recursive(
+        &mut self,
+        actions: &[(PlayerId, crate::types::events::PlayerActionKind)],
+    ) {
+        for action in actions {
+            if !self
+                .context
+                .performed_actions_this_way
+                .iter()
+                .any(|recorded| recorded == action)
+            {
+                self.context.performed_actions_this_way.push(*action);
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.record_performed_actions_this_way_recursive(actions);
+        }
+    }
+
     /// CR 608.2d: Stamp `context.guess_outcome` across the local ability chain.
     /// Used when the `Effect::OpponentGuess` answer arrives after the prompt
     /// suspended the parent chain — the stashed branch continuation was captured
@@ -6873,6 +7009,20 @@ impl ResolvedAbility {
         for (_, child) in self.child_links_mut() {
             child.set_original_controller_recursive(player);
         }
+    }
+
+    /// Rebind the instruction's actor while retaining the controller of the
+    /// resolving spell or ability across nested scopes and continuations.
+    pub(crate) fn bind_resolution_actor_recursive(&mut self, player: PlayerId) {
+        fn bind(node: &mut ResolvedAbility, actor: PlayerId, cause: PlayerId) {
+            node.context.resolving_controller = Some(cause);
+            node.controller = actor;
+            for (_, child) in node.child_links_mut() {
+                bind(child, actor, cause);
+            }
+        }
+        let cause = self.context.resolving_controller.unwrap_or(self.controller);
+        bind(self, player, cause);
     }
 
     /// CR 608.2: Rebind the acting controller across this ability and every
@@ -7346,6 +7496,7 @@ mod tests {
             Some(Box::new(ForwardedResultContext {
                 targets: vec![],
                 object_incarnations: vec![],
+                battlefield_arrivals: None,
                 phase_population: false,
             }))
         );

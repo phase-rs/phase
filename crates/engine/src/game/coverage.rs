@@ -36,20 +36,22 @@ use crate::types::ability::{
     EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
     LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
     ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity, PtStat,
-    PtValue, PtValueScope, QuantityExpr, QuantityRef, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, SeatDirection, SharedQuality, SharedQualityRelation, SourceExclusion,
-    SpeedDelta, SpellCastingOption, SpellCastingOptionKind, SpellStackToGraveyardReplacement,
-    StackAbilityKind, StaticCondition, StaticDefinition, TapStateChange, TargetFilter,
-    TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, ZoneRef,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
+    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
+    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
+    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
+    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+    ZoneRef,
 };
+use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::ActivatedAbilityKind;
-use crate::types::keywords::{Keyword, ProtectionTarget};
+use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, ProtectionTarget};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
@@ -1108,6 +1110,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::AttachedTo {
                 to: AttachmentReferent::Host { filter },
             } => parts.push(format!("attached to {}", fmt_target(filter))),
+            FilterProp::OtherThanEarlierTargets => parts.push("other than earlier targets".into()),
             FilterProp::Unpaired => parts.push("unpaired".into()),
             FilterProp::HasAttachment {
                 kind,
@@ -2105,7 +2108,20 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 }
             }
         }
-        QuantityRef::CardsExiledBySource => "cards exiled with source".into(),
+        QuantityRef::CardsExiledBySource { card_types } => {
+            if card_types.is_empty() {
+                "cards exiled with source".into()
+            } else {
+                format!(
+                    "{} cards exiled with source",
+                    card_types
+                        .iter()
+                        .map(fmt_type_filter)
+                        .collect::<Vec<_>>()
+                        .join("/")
+                )
+            }
+        }
         QuantityRef::DeployedBossCount => "deployed bosses".into(),
         QuantityRef::ExiledCardPower { index } => format!("power of exiled card {index}"),
         QuantityRef::ZoneCardCount {
@@ -2569,6 +2585,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         PlayerFilter::ParentObjectTargetOwner => "the parent target's owner",
         PlayerFilter::GrantingObjectCaster => "the player who cast the granting object",
         PlayerFilter::TargetPlayer => "the target player",
+        PlayerFilter::DeclaredPlayers { .. } => "each of the target players",
         // CR 109.4 + CR 109.5: "each [player class] who controls [comparator]
         // [count] matching permanents"
         PlayerFilter::ControlsCount {
@@ -3610,6 +3627,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 d.push(("position".into(), format!("{position:?}")));
             }
         }
+        Effect::ArrangeLibraryTop { count, holder } => {
+            d.push(("count".into(), fmt_quantity(count)));
+            d.push(("holder".into(), fmt_target(holder)));
+        }
         Effect::Scry { count, .. } | Effect::Surveil { count, .. } => {
             d.push(("count".into(), fmt_quantity(count)));
         }
@@ -4091,11 +4112,27 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         Effect::CastFromZone {
             target,
             without_paying_mana_cost,
+            driver,
             ..
         } => {
             d.push(("target".into(), fmt_target(target)));
             if *without_paying_mana_cost {
                 d.push(("free cast".into(), "yes".into()));
+            }
+            // CR 608.2c + CR 611.2a: a lingering permission that spends one
+            // cast budget across the pile is a different route from a
+            // per-object permission, so the parse-diff signature must expose
+            // it. The resolution-scoped drivers (CR 608.2g) leave no later
+            // priority window in which a budget could be elected.
+            match driver {
+                CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::SharedSingleCast,
+                } => d.push(("cast budget".into(), "shared single cast".into())),
+                CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                }
+                | CastFromZoneDriver::DuringResolution
+                | CastFromZoneDriver::ResolutionWindow { .. } => {}
             }
         }
         Effect::FreeCastFromZones {
@@ -5297,10 +5334,21 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination,
-        } => match destination {
-            Some(zone) => format!("{} was put into {zone:?} this way", fmt_target(filter)),
-            None => format!("{} changed zones this way", fmt_target(filter)),
-        },
+            arrival_controller,
+        } => {
+            if let Some(controller) = arrival_controller {
+                format!(
+                    "{} entered with controller matching ({})",
+                    fmt_target(filter),
+                    fmt_controller(controller)
+                )
+            } else {
+                match destination {
+                    Some(zone) => format!("{} was put into {zone:?} this way", fmt_target(filter)),
+                    None => format!("{} changed zones this way", fmt_target(filter)),
+                }
+            }
+        }
         AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
             format!("cost-paid object is {}", fmt_target(filter))
         }
@@ -8460,6 +8508,8 @@ pub fn compute_card_face_coverage(
         &mut missing,
     );
     check_shared_source_graveyard_slot(face, &mut missing);
+    check_shared_budget_pile_election(face, &mut missing);
+    check_untargeted_opponent_pile_assimilate(face, &mut missing);
     check_confirmed_misparse(face, &mut missing);
     check_unrun_card_type(face, &mut missing);
     match entry_projection {
@@ -9006,6 +9056,235 @@ fn check_shared_source_graveyard_slot(face: &CardFace, missing: &mut Vec<String>
         > 1
     {
         push_shared_source_graveyard_slot_gap(missing);
+    }
+}
+
+/// The coverage label for a face that writes a shared-budget free cast over a
+/// source-linked exile pile AND another cast/play route over exiled cards.
+///
+/// CR 601.2b + CR 118.9a: the player announces which method of casting a spell
+/// uses (the free permission versus the ordinary one), and only one alternative
+/// cost applies to a spell. Court of Locthwain prints the shape: "You may
+/// play that card for as long as it remains exiled, and mana of any type can be
+/// spent to cast it. If you're the monarch, until end of turn, you may cast a
+/// spell from among cards exiled with this enchantment without paying its mana
+/// cost" puts two routes over one pile, so paying for one card and then casting
+/// another free is a legal sequence. `GameAction::CastSpell` carries no
+/// permission selector, so the free-first election
+/// (`casting::selected_object_cast_permission_index`, `actions.rs`) would spend a
+/// shared budget before the player can pay the ordinary cost, and that sequence
+/// is lost. A face with that typed shape fails closed until the engine can offer
+/// the election through `GameAction::CastSpell`.
+///
+/// No printed face currently writes a shared-budget FREE cast: the parser stamps
+/// `SharedSingleCast` only on a normal-cost grant, and a free grant keeps the
+/// per-object permission unchanged from the base (Court of Locthwain and Idol of
+/// Endurance included). The check is keyed on the typed shape rather than on a
+/// card, so it remains a guard for any future card whose free pile cast is
+/// stamped with the shared budget. A face whose only pile route is a
+/// shared-budget cast (Serpent's Soul-Jar, normal cost) has nothing to elect and
+/// stays supported.
+pub const SHARED_BUDGET_PILE_ELECTION_GAP: &str = "LingeringPermission:shared_budget_pile_election";
+
+fn push_shared_budget_pile_election_gap(missing: &mut Vec<String>) {
+    if !missing
+        .iter()
+        .any(|label| label == SHARED_BUDGET_PILE_ELECTION_GAP)
+    {
+        missing.push(SHARED_BUDGET_PILE_ELECTION_GAP.to_string());
+    }
+}
+
+/// `ChangeZoneAll:untargeted_opponent_pile_assimilate`: a face that exiles one
+/// opponent's graveyard and later reads that pile with a linked "exiled with
+/// it" clause.
+///
+/// CR 115.1d: the opponent in "exile target opponent's graveyard" is a target
+/// chosen as the ability is put on the stack; CR 607.2a: the later read refers
+/// only to cards the exile instruction put there. The lowering carries the
+/// chosen opponent only as an opponent-scoped `Typed` filter with no player
+/// slot, so a resolver that scans every opponent's graveyard widens the move to
+/// each opponent in a multiplayer game, and the linked read then ranges over
+/// cards from graveyards the ability never chose. The face fails closed until
+/// the mass move declares the chosen player. Keyed on the PAIR of typed shapes —
+/// the opponent graveyard mass exile AND the assimilate read — because the label
+/// is about that read: the same mass-move shape with no reader (Release to
+/// Memory, Hedonist's Trove) is not reported for this. Over-approximating only
+/// withholds a support claim: a face that says "each opponent's graveyard" and
+/// reads the pile also carries the label.
+pub const UNTARGETED_OPPONENT_PILE_ASSIMILATE_GAP: &str =
+    "ChangeZoneAll:untargeted_opponent_pile_assimilate";
+
+/// The cast/play routes one face writes over source-linked exiled cards.
+#[derive(Default)]
+struct PileCastRoutes {
+    /// `CastFromZone` over the source's pile whose lingering permissions share
+    /// one cast budget (CR 608.2c + CR 611.2a).
+    shared_budget_casts: usize,
+    /// Every other route the face writes over exiled cards.
+    other_routes: usize,
+}
+
+impl PileCastRoutes {
+    /// The face's routes over exiled cards: its abilities, trigger bodies and
+    /// replacement payloads, every ability granted by a modification, and its
+    /// static permissions (including statics granted to other objects).
+    fn of_face(face: &CardFace) -> Self {
+        let mut routes = Self::default();
+        for ability in &face.abilities {
+            routes.observe_ability(ability);
+        }
+        for execute in face
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.execute.as_deref())
+        {
+            routes.observe_ability(execute);
+        }
+        for replacement in &face.replacements {
+            visit_replacement_ability_payloads(replacement, |_, payload| {
+                routes.observe_ability(payload);
+            });
+        }
+        for definition in &face.static_abilities {
+            let _ = definition.walk_self_and_granted(&mut |granted| {
+                routes.observe_static(granted);
+                ControlFlow::Continue(())
+            });
+            visit_static_modifications(definition, &mut |modification| {
+                routes.observe_grant(modification);
+            });
+        }
+        routes
+    }
+
+    fn observe_ability(&mut self, def: &AbilityDefinition) {
+        let mut effects = Vec::new();
+        crate::analysis::ability_graph::collect_effects(def, &mut effects);
+        for (effect, _) in effects {
+            self.observe_effect(effect);
+        }
+        visit_ability_modifications(def, TokenStaticTraversal::Include, &mut |modification| {
+            self.observe_grant(modification);
+        });
+    }
+
+    fn observe_grant(&mut self, modification: &ContinuousModification) {
+        if let ContinuousModification::GrantAbility { definition } = modification {
+            self.observe_ability(definition);
+        }
+    }
+
+    fn observe_effect(&mut self, effect: &Effect) {
+        match effect {
+            Effect::CastFromZone { target, driver, .. } if target.references_exiled_by_source() => {
+                match driver {
+                    CastFromZoneDriver::LingeringPermission {
+                        budget: LingeringCastBudget::SharedSingleCast,
+                    } => self.shared_budget_casts += 1,
+                    CastFromZoneDriver::LingeringPermission {
+                        budget: LingeringCastBudget::PerObject,
+                    } => self.other_routes += 1,
+                    // CR 608.2g: cast as the granting ability resolves, so no
+                    // later `CastSpell` action exists to elect between routes.
+                    CastFromZoneDriver::DuringResolution
+                    | CastFromZoneDriver::ResolutionWindow { .. } => {}
+                }
+            }
+            // Any permission the face writes onto exiled cards counts as a
+            // route over the pile: the grant's target is a tracked set whose
+            // membership in the source's pile the AST cannot prove, and
+            // over-approximating only withholds a support claim.
+            Effect::GrantCastingPermission { .. } => self.other_routes += 1,
+            _ => {}
+        }
+    }
+
+    fn observe_static(&mut self, definition: &StaticDefinition) {
+        use crate::types::statics::ExileCardPool;
+        if let StaticMode::ExileCastPermission { pool, .. } = &definition.mode {
+            match pool {
+                ExileCardPool::ThisTurn | ExileCardPool::Persistent => self.other_routes += 1,
+                // A counter-keyed pool is a different pile, not the source's.
+                ExileCardPool::CounterLinked { .. } => {}
+            }
+        }
+    }
+
+    /// CR 601.2b + CR 118.9a: electing between two methods of casting needs
+    /// at least two routes over the pile, one of them the shared-budget cast.
+    fn needs_player_election(&self) -> bool {
+        self.shared_budget_casts > 0 && self.other_routes > 0
+    }
+}
+
+/// See `SHARED_BUDGET_PILE_ELECTION_GAP`.
+fn check_shared_budget_pile_election(face: &CardFace, missing: &mut Vec<String>) {
+    if PileCastRoutes::of_face(face).needs_player_election() {
+        push_shared_budget_pile_election_gap(missing);
+    }
+}
+
+/// Is this the "exile target opponent's graveyard" mass move lowered with no
+/// player slot for the chosen opponent?
+fn is_opponent_graveyard_mass_exile(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZoneAll {
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Exile,
+            target:
+                TargetFilter::Typed(TypedFilter {
+                    controller: Some(ControllerRef::Opponent),
+                    type_filters,
+                    ..
+                }),
+            ..
+        } if type_filters.is_empty()
+    )
+}
+
+/// Is this the "assimilate a creature card exiled with it" read: a linked-pile
+/// (CR 607.2a) move from exile to the battlefield under the ability's
+/// controller, with an entry counter?
+fn is_linked_pile_assimilate_read(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Exile),
+            destination: Zone::Battlefield,
+            target,
+            enters_under: Some(ControllerRef::You),
+            enter_with_counters,
+            ..
+        } if !enter_with_counters.is_empty() && target.references_exiled_by_source()
+    )
+}
+
+/// See `UNTARGETED_OPPONENT_PILE_ASSIMILATE_GAP`. The two halves live on
+/// separate triggers, so both are collected face-wide: `collect_effects` walks
+/// one `AbilityDefinition`, and the face's ability list and trigger bodies are
+/// its two entry points here.
+fn check_untargeted_opponent_pile_assimilate(face: &CardFace, missing: &mut Vec<String>) {
+    let mut effects = Vec::new();
+    for ability in &face.abilities {
+        crate::analysis::ability_graph::collect_effects(ability, &mut effects);
+    }
+    for execute in face
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+    {
+        crate::analysis::ability_graph::collect_effects(execute, &mut effects);
+    }
+    let mut has_mass_exile = false;
+    let mut has_assimilate_read = false;
+    for (effect, _) in effects {
+        has_mass_exile |= is_opponent_graveyard_mass_exile(effect);
+        has_assimilate_read |= is_linked_pile_assimilate_read(effect);
+    }
+    if has_mass_exile && has_assimilate_read {
+        missing.push(UNTARGETED_OPPONENT_PILE_ASSIMILATE_GAP.to_string());
     }
 }
 
@@ -11397,44 +11676,37 @@ fn counter_exile_rider_drops_its_tail(def: &AbilityDefinition) -> bool {
 /// and grants nothing at runtime. ("that player" no longer lands here: it is
 /// typed as `FromPlayer(TargetPlayer)` and fixed to the declared target.)
 ///
-/// The predicate below mirrors `source_matches_card_type`'s two acceptance paths
-/// exactly, so the two cannot drift.
-fn protection_card_type_is_satisfiable(quality: &str) -> bool {
-    const CORE_TYPE_WORDS: [&str; 14] = [
-        "artifact",
-        "artifacts",
-        "creature",
-        "creatures",
-        "enchantment",
-        "enchantments",
-        "instant",
-        "instants",
-        "sorcery",
-        "sorceries",
-        "planeswalker",
-        "planeswalkers",
-        "land",
-        "lands",
-    ];
-    if CORE_TYPE_WORDS
-        .iter()
-        .any(|word| quality.eq_ignore_ascii_case(word))
-    {
-        return true;
-    }
-    // Same subtype gate `source_subtype_matches_protection_quality` applies:
-    // the quality must parse as a subtype and be fully consumed.
-    let lowered = quality.to_ascii_lowercase();
-    crate::parser::oracle_util::parse_subtype(&lowered)
-        .is_some_and(|(_, consumed)| consumed == lowered.len())
-}
-
+/// The predicate (`protection_card_type_is_satisfiable`, shared with the parser's
+/// lowering) mirrors `source_matches_card_type`'s two acceptance paths exactly,
+/// so the two cannot drift.
+///
+/// CR 702.16a: a typed `ProtectionTarget::Filter` quality is honoured only when
+/// every part of it is something `matching_protection_quality` reads from the
+/// protection source (`TypedFilter::protection_source_read`); any other filter
+/// shape matches nothing and is inert for the same reason.
 fn keyword_is_inert_protection_grant(keyword: &Keyword) -> bool {
-    matches!(
-        keyword,
-        Keyword::Protection(ProtectionTarget::CardType(quality))
-            if !protection_card_type_is_satisfiable(quality)
-    )
+    let Keyword::Protection(quality) = keyword else {
+        return false;
+    };
+    match quality {
+        ProtectionTarget::CardType(quality) => !protection_card_type_is_satisfiable(quality),
+        ProtectionTarget::Filter(filter) => !matches!(
+            filter,
+            TargetFilter::Typed(typed)
+                if typed.protection_source_read() == ProtectionSourceRead::SourceIntrinsic
+        ),
+        ProtectionTarget::Color(_)
+        | ProtectionTarget::Quality(_)
+        | ProtectionTarget::Multicolored
+        | ProtectionTarget::ChosenColor
+        | ProtectionTarget::ChosenCardType
+        | ProtectionTarget::ChosenCardName
+        | ProtectionTarget::ChosenPlayer
+        | ProtectionTarget::Everything
+        | ProtectionTarget::FromPlayer(_)
+        | ProtectionTarget::RingBearers
+        | ProtectionTarget::EachColor(_) => false,
+    }
 }
 
 /// The per-card feature map's only write path. A key minted by several sites
@@ -12090,7 +12362,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::DistinctCardTypes { .. }
         | QuantityRef::SharedCardTypes { .. }
         | QuantityRef::DistinctSubtypes { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -12627,7 +12899,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctSubtypes { source, .. } => {
             ("DistinctSubtypes", batch_filter_support(source))
         }
-        QuantityRef::CardsExiledBySource => ("CardsExiledBySource", Handled),
+        QuantityRef::CardsExiledBySource { .. } => ("CardsExiledBySource", Handled),
         QuantityRef::DeployedBossCount => ("DeployedBossCount", Handled),
         QuantityRef::ExiledCardPower { .. } => ("ExiledCardPower", Handled),
         QuantityRef::ZoneCardCount { .. } => ("ZoneCardCount", Handled),
@@ -12784,7 +13056,7 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
             "AnyOf",
             if filters
                 .iter()
-                .all(|member| any_of_member_support(member) == Handled)
+                .all(|member| player_filter_feature(member).1 == Handled)
             {
                 Handled
             } else {
@@ -12802,8 +13074,9 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
             ("OpponentAttackingEnchantedPlayer", Handled)
         }
         PlayerFilter::HighestSpeed => ("HighestSpeed", Handled),
-        // Previously emitted via Debug formatting; never appeared in the handled set.
-        PlayerFilter::Controller => ("Controller", Unhandled),
+        // CR 109.4: the ability's controller alone. Resolved by
+        // `speed_effects::players_for_filter` and `matches_player_scope`.
+        PlayerFilter::Controller => ("Controller", Handled),
         PlayerFilter::ZoneChangedThisWay => ("ZoneChangedThisWay", Unhandled),
         PlayerFilter::PerformedActionThisWay { .. } => ("PerformedActionThisWay", Handled),
         PlayerFilter::OwnersOfCardsExiledBySource => ("OwnersOfCardsExiledBySource", Handled),
@@ -12826,6 +13099,7 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         // CR 115.1: resolved from the declared player target by
         // `speed_effects::players_for_filter`.
         PlayerFilter::TargetPlayer => ("TargetPlayer", Handled),
+        PlayerFilter::DeclaredPlayers { .. } => ("DeclaredPlayers", Handled),
         PlayerFilter::ControlsCount { .. } => ("ControlsCount", Handled),
         PlayerFilter::PlayerAttribute { attr, .. } => {
             ("PlayerAttribute", window_attr_support(attr))
@@ -12833,17 +13107,6 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         // CR 608.2c + CR 109.4: resolved by `quantity::possessed_tracked_set_member`
         // via both `resolve_player_count` and `matches_player_scope`.
         PlayerFilter::TrackedSetPossessor { .. } => ("TrackedSetPossessor", Handled),
-    }
-}
-
-/// The support of one `PlayerFilter::AnyOf` member: its top-level verdict, except
-/// `Controller`, which `speed_effects::players_for_filter` (the union's resolver)
-/// names directly. Deferring to `player_filter_feature` keeps the member rule
-/// exhaustive through that match, and a nested `AnyOf` folds recursively.
-fn any_of_member_support(member: &PlayerFilter) -> FeatureSupport {
-    match member {
-        PlayerFilter::Controller => FeatureSupport::Handled,
-        other => player_filter_feature(other).1,
     }
 }
 
@@ -16154,6 +16417,21 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn library_arrangement_details_report_count_and_holder() {
+        let details = effect_details(&Effect::ArrangeLibraryTop {
+            count: QuantityExpr::Fixed { value: 5 },
+            holder: TargetFilter::Player,
+        });
+        assert_eq!(
+            details,
+            [
+                ("count".to_owned(), "5".to_owned()),
+                ("holder".to_owned(), "player".to_owned()),
+            ],
+        );
+    }
+
+    #[test]
     fn sacrifice_details_report_entire_referent_only() {
         use crate::types::ability::SacrificeSelection;
 
@@ -18260,8 +18538,8 @@ mod tests {
         );
         assert_eq!(
             player_filter_feature(&PlayerFilter::Controller),
-            ("Controller", FeatureSupport::Unhandled),
-            "the Controller override is member-only"
+            ("Controller", FeatureSupport::Handled),
+            "a bare Controller scope resolves to the ability's controller"
         );
     }
 
@@ -19712,6 +19990,57 @@ mod tests {
                 .any(|k| k == "enters_attacking"),
             "a plain (non-attacking) ChangeZone must not add the row",
         );
+    }
+
+    /// CR 608.2c + CR 611.2a: a shared single-cast budget is a different route
+    /// over the pile from a per-object lingering permission, so the parse-diff
+    /// signature must expose it.
+    #[test]
+    fn cast_from_zone_signature_exposes_the_shared_cast_budget() {
+        let rows = |driver: CastFromZoneDriver| -> Vec<(String, String)> {
+            effect_details(&pile_cast(driver).effect)
+        };
+
+        let shared = rows(CastFromZoneDriver::LingeringPermission {
+            budget: LingeringCastBudget::SharedSingleCast,
+        });
+        let per_object = rows(CastFromZoneDriver::PER_OBJECT_LINGERING);
+        assert!(
+            shared
+                .iter()
+                .any(|(key, value)| key == "cast budget" && value == "shared single cast"),
+            "a shared single-cast budget must appear in the parse-diff signature",
+        );
+        assert!(
+            !per_object.iter().any(|(key, _)| key == "cast budget"),
+            "a per-object permission must not add the budget row",
+        );
+        let shared_without_budget: Vec<(String, String)> = shared
+            .iter()
+            .filter(|(key, _)| key != "cast budget")
+            .cloned()
+            .collect();
+        assert_eq!(
+            shared_without_budget, per_object,
+            "the budget row must be the only difference between the two routes",
+        );
+
+        for driver in [
+            CastFromZoneDriver::DuringResolution,
+            CastFromZoneDriver::ResolutionWindow {
+                bounds: crate::types::ability::ResolutionCastWindow::UNBOUNDED,
+            },
+        ] {
+            let resolution_rows = rows(driver);
+            assert!(
+                !resolution_rows.iter().any(|(key, _)| key == "cast budget"),
+                "{driver:?} must not add a cast-budget row",
+            );
+            assert_eq!(
+                resolution_rows, per_object,
+                "{driver:?} must match a per-object lingering permission",
+            );
+        }
     }
 
     /// CR 608.2c: a subject the parser bound as a zone move's performer must
@@ -21288,6 +21617,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             is_oathbreaker: false,
             deck_copy_limit: None,
             deck_size_override: None,
+            pregame_color_choice: None,
             metadata: Default::default(),
             rarities: Default::default(),
             attraction_lights: vec![],
@@ -22624,6 +22954,161 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         .affected(TargetFilter::Typed(
             crate::types::ability::TypedFilter::creature(),
         ))
+    }
+
+    fn pile_cast(driver: crate::types::ability::CastFromZoneDriver) -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CastFromZone {
+                target: TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
+                        TargetFilter::ExiledBySource,
+                    ],
+                },
+                without_paying_mana_cost: true,
+                mode: crate::types::ability::CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: Some(crate::types::ability::Duration::UntilEndOfTurn),
+                driver,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+            },
+        )
+    }
+
+    fn shared_budget_pile_cast() -> AbilityDefinition {
+        pile_cast(
+            crate::types::ability::CastFromZoneDriver::LingeringPermission {
+                budget: crate::types::ability::LingeringCastBudget::SharedSingleCast,
+            },
+        )
+    }
+
+    fn play_from_exile_grant() -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::GrantCastingPermission {
+                permission: serde_json::from_value(serde_json::json!({
+                    "type": "PlayFromExile", "duration": "Permanent", "granted_to": 0
+                }))
+                .expect("PlayFromExile permission deserializes"),
+                target: TargetFilter::Any,
+                grantee: Default::default(),
+            },
+        )
+    }
+
+    fn exile_cast_static(pool: crate::types::statics::ExileCardPool) -> StaticDefinition {
+        StaticDefinition::new(StaticMode::ExileCastPermission {
+            frequency: crate::types::statics::CastFrequency::Unlimited,
+            play_mode: crate::types::ability::CardPlayMode::Cast,
+            cost: Default::default(),
+            pool,
+            timing: Default::default(),
+            mana_spend_permission: None,
+            grants_flash: false,
+            extra_cost: None,
+            enters_with_counter: None,
+            grantee: crate::types::statics::ExileCastGrantee::SourceController,
+        })
+    }
+
+    fn face_with_abilities(abilities: Vec<AbilityDefinition>) -> CardFace {
+        let mut face = make_face();
+        face.abilities = abilities;
+        face
+    }
+
+    fn has_election_gap(face: &CardFace) -> bool {
+        card_face_gaps(face)
+            .iter()
+            .any(|gap| gap == SHARED_BUDGET_PILE_ELECTION_GAP)
+    }
+
+    /// CR 601.2b + CR 118.9a: a shared-budget pile cast next to another route
+    /// over exiled cards is a player election the engine can't offer, so the
+    /// face is unsupported with the named reason; reported once.
+    #[test]
+    fn shared_budget_pile_cast_beside_a_play_grant_is_a_named_gap() {
+        let face = face_with_abilities(vec![shared_budget_pile_cast(), play_from_exile_grant()]);
+        assert!(has_election_gap(&face));
+        assert_eq!(
+            card_face_gaps(&face)
+                .iter()
+                .filter(|label| *label == SHARED_BUDGET_PILE_ELECTION_GAP)
+                .count(),
+            1
+        );
+        assert!(!coverage_result_for_face(face).supported);
+
+        // Reach guards: each route alone is not the shape.
+        assert!(!has_election_gap(&face_with_abilities(vec![
+            shared_budget_pile_cast()
+        ])));
+        assert!(!has_election_gap(&face_with_abilities(vec![
+            play_from_exile_grant()
+        ])));
+    }
+
+    #[test]
+    fn shared_budget_pile_election_gap_reads_every_route_carrier() {
+        use crate::types::ability::CastFromZoneDriver;
+        use crate::types::statics::ExileCardPool;
+        // A static permission over the source's persistent pile is a second route.
+        let mut with_static = face_with_abilities(vec![shared_budget_pile_cast()]);
+        with_static
+            .static_abilities
+            .push(exile_cast_static(ExileCardPool::Persistent));
+        assert!(has_election_gap(&with_static));
+
+        // ... a counter-keyed pool is a different pile.
+        let mut counter_pool = face_with_abilities(vec![shared_budget_pile_cast()]);
+        counter_pool
+            .static_abilities
+            .push(exile_cast_static(ExileCardPool::CounterLinked {
+                matcher: CounterMatch::Any,
+            }));
+        assert!(!has_election_gap(&counter_pool));
+
+        // A standing per-object pile cast is a second route.
+        assert!(has_election_gap(&face_with_abilities(vec![
+            shared_budget_pile_cast(),
+            pile_cast(CastFromZoneDriver::PER_OBJECT_LINGERING),
+        ])));
+        // ... a cast during resolution has no later election.
+        assert!(!has_election_gap(&face_with_abilities(vec![
+            shared_budget_pile_cast(),
+            pile_cast(CastFromZoneDriver::DuringResolution),
+        ])));
+
+        // Court's layout: both routes chained under one trigger body.
+        let mut chained = play_from_exile_grant();
+        chained.sub_ability = Some(Box::new(shared_budget_pile_cast()));
+        let mut in_trigger = make_face();
+        in_trigger.triggers.push(TriggerDefinition {
+            execute: Some(Box::new(chained)),
+            ..TriggerDefinition::new(TriggerMode::Phase)
+        });
+        assert!(has_election_gap(&in_trigger));
+
+        // The shape inside a granted ability is read too.
+        let mut granted = make_face();
+        granted
+            .static_abilities
+            .push(StaticDefinition::continuous().modifications(vec![
+                ContinuousModification::GrantAbility {
+                    definition: Box::new({
+                        let mut def = shared_budget_pile_cast();
+                        def.sub_ability = Some(Box::new(play_from_exile_grant()));
+                        def
+                    }),
+                },
+            ]));
+        assert!(has_election_gap(&granted));
     }
 
     /// Two once-per-turn graveyard permissions printed on one face share the
@@ -28097,6 +28582,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 AbilityCondition::ZoneChangedThisWay {
                     filter: TargetFilter::Any,
                     destination: None,
+                    arrival_controller: None,
                 },
                 "ZoneChangedThisWay",
             ),
@@ -29893,6 +30379,337 @@ mod unpublished_event_source_tests {
             "{:?}",
             card_face_gaps(&kain)
         );
+    }
+}
+
+/// CR 702.16a: the coverage fence for typed protection qualities. A protection
+/// the parser lowered to a typed `Filter` is honoured exactly when every part of
+/// it is read from the protection source (`TypedFilter::protection_source_read`);
+/// every other shape, and every raw `CardType` text the matcher cannot read,
+/// stays flagged `structural:inert_protection_quality_grant`.
+#[cfg(test)]
+mod typed_protection_fence_tests {
+    use super::*;
+    use crate::types::counter::{CounterMatch, CounterType};
+
+    const TAG: &str = "structural:inert_protection_quality_grant";
+
+    fn parsed_face(
+        name: &str,
+        oracle: &str,
+        keywords: &[&str],
+        types: &[&str],
+        subtypes: &[&str],
+    ) -> CardFace {
+        let keywords: Vec<String> = keywords.iter().map(|k| k.to_string()).collect();
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+        let parsed = crate::parser::parse_oracle_text(oracle, name, &keywords, &types, &subtypes);
+        CardFace {
+            name: name.to_string(),
+            oracle_text: Some(oracle.to_string()),
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            keywords: parsed.extracted_keywords,
+            ..Default::default()
+        }
+    }
+
+    fn features_of(face: &CardFace) -> HashMap<String, FeatureSupport> {
+        let mut features = HashMap::new();
+        extract_card_features(face, &mut features);
+        features
+    }
+
+    fn filter_keyword(filter: TypedFilter) -> Keyword {
+        Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
+    }
+
+    /// A face whose quality is a typed object description the matcher reads
+    /// from the source is no longer flagged. A granted quality and the
+    /// hidden-zone-fragile printed qualities are FENCED (asserted below); every
+    /// inline face carries a neutral label because the name is only a label.
+    #[test]
+    fn lowered_typed_qualities_are_not_flagged_inert() {
+        use crate::types::card_type::Supertype;
+
+        // (name, Oracle text, keyword names, card types, subtypes, protection quality)
+        type PrintedCard<'a> = (
+            &'a str,
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a [&'a str],
+            TypedFilter,
+        );
+        let cases: [PrintedCard<'_>; 1] = [
+            (
+                // Printed text of Ronom Hulk.
+                "Synthetic Snow Protection Face",
+                "Protection from snow\nCumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)",
+                &["Cumulative upkeep", "Protection"],
+                &["Creature"],
+                &["Beast"],
+                TypedFilter {
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Snow,
+                    }],
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (name, oracle, keywords, types, subtypes, expected) in cases {
+            let face = parsed_face(name, oracle, keywords, types, subtypes);
+            let protection = filter_keyword(expected);
+            assert!(
+                face.keywords.contains(&protection), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+                "{name}: production parse must retain {protection:?}"
+            );
+            let features = features_of(&face);
+            assert!(
+                !features.contains_key(TAG),
+                "{name}: a lowered typed protection quality must not be flagged inert"
+            );
+        }
+        // CR 702.16a + CR 400.7 + CR 608.2h: a granted "non-Human creatures"
+        // quality is FENCED — the parser's hidden-zone fence keeps it raw, so
+        // coverage keeps flagging it instead of claiming a protection the
+        // matcher cannot read from a source that never sat on the battlefield
+        // and left no exit last-known information.
+        let spare = parsed_face(
+            // Printed text of Spare from Evil.
+            "Fenced Protection Spell",
+            "Creatures you control gain protection from non-Human creatures until end of turn.",
+            &[],
+            &["Instant"],
+            &[],
+        );
+        let fenced = Keyword::Protection(ProtectionTarget::CardType(
+            "non-human creatures".to_string(),
+        ));
+        let mut fenced_granted = false;
+        for ability in &spare.abilities {
+            if let Effect::GenericEffect {
+                static_abilities,
+                duration: _,
+                target: _,
+                end_cost: _,
+            } = ability.effect.as_ref()
+            {
+                for definition in static_abilities {
+                    fenced_granted |= definition.modifications.iter().any(|modification| {
+                        matches!(
+                            modification,
+                            ContinuousModification::AddKeyword { keyword } if keyword == &fenced
+                        )
+                    });
+                }
+            }
+        }
+        assert!(
+            fenced_granted,
+            "the fenced grant must keep the raw non-Human quality"
+        );
+        assert!(
+            features_of(&spare).contains_key(TAG),
+            "the fenced grant must stay flagged {TAG}"
+        );
+        // CR 810: "creatures your opponents control" needs the team topology the
+        // protection check lacks, so the opponent-controller quality stays raw
+        // text and flagged.
+        assert!(
+            features_of(&parsed_face(
+                // Printed text of Crypsis.
+                "Synthetic Opponent-Controller Quality Face",
+                "Target creature you control gains protection from creatures your opponents control until end of turn. Untap it.",
+                &[],
+                &["Instant"],
+                &[],
+            ))
+            .contains_key(TAG),
+            "an opponent-controller quality is not team-aware and must stay flagged"
+        );
+        // Reach guard: a quality that stays raw text is still flagged.
+        let features = features_of(&parsed_face(
+            // Printed text of Devoted Caretaker.
+            "Fenced Spell-Scoped Grant",
+            "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
+            &[],
+            &["Creature"],
+            &["Human", "Cleric"],
+        ));
+        assert!(
+            features.contains_key(TAG),
+            "a spell-scoped quality is not read by the matcher and must stay flagged"
+        );
+    }
+
+    /// CR 702.16a + CR 400.7 + CR 608.2h: the printed qualities below stay the
+    /// raw `CardType` text, and coverage keeps flagging them instead of claiming
+    /// a protection the matcher cannot read from a source in a hidden zone — an
+    /// ability activated from hand and discarded as a cost can still deal
+    /// damage, but it leaves no characteristics to read (the hand-source damage
+    /// gap). The face names are neutral so no fixture entry is needed; the
+    /// Oracle texts are the printed ones.
+    #[test]
+    fn dropped_qualities_stay_flagged_inert() {
+        for (name, oracle, keywords, types, subtypes, quality) in [
+            (
+                // Printed text of Harbinger of Spring.
+                "Non-Spirit-protection fence case",
+                "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
+                &["Protection", "Soulshift"][..],
+                &["Creature"][..],
+                &["Spirit"][..],
+                "non-spirit creatures",
+            ),
+            (
+                // Printed text of Tsabo Tavoc.
+                "Legend-protection fence case",
+                "First strike, protection from legendary creatures\n{B}{B}, {T}: Destroy target legendary creature. It can't be regenerated.",
+                &["First strike", "Protection"][..],
+                &["Creature"][..],
+                &["Phyrexian", "Horror"][..],
+                "legendary creatures",
+            ),
+        ] {
+            let face = parsed_face(name, oracle, keywords, types, subtypes);
+            let raw = Keyword::Protection(ProtectionTarget::CardType(quality.to_string()));
+            assert!(
+                face.keywords.contains(&raw), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+                "{name}: production parse must retain the raw {raw:?}, got {:?}",
+                face.keywords
+            );
+            assert!(
+                features_of(&face).contains_key(TAG),
+                "{name}: a fenced quality must stay flagged {TAG}"
+            );
+        }
+    }
+
+    /// CR 702.16a + CR 400.7 + CR 608.2h: a positive subtype quality is decided
+    /// from a type line a continuous effect (Changeling plus Maskwood Nexus) can
+    /// give a hidden-zone card, and the live read then honours it, so the parser
+    /// keeps it raw text and coverage flags the grant instead of claiming a
+    /// protection answered from the wrong characteristics. The face name is
+    /// neutral so no fixture entry is needed.
+    #[test]
+    fn god_subtype_quality_stays_flagged_inert() {
+        let face = parsed_face(
+            // Excerpt of Sigrid, God-Favored's printed text.
+            "God-protection fence case",
+            "Protection from God creatures",
+            &["Protection"],
+            &["Creature"],
+            &[],
+        );
+        let raw = Keyword::Protection(ProtectionTarget::CardType("god creatures".to_string()));
+        assert!(
+            face.keywords.contains(&raw), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+            "production parse must retain the raw {raw:?}, got {:?}",
+            face.keywords
+        );
+        assert!(
+            features_of(&face).contains_key(TAG),
+            "a positive subtype quality must stay flagged {TAG}"
+        );
+    }
+
+    #[test]
+    fn typed_filter_qualities_are_flagged_unless_every_part_is_source_intrinsic() {
+        let creature = || TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![],
+        };
+        // Readable: types, subtypes, supertypes, colors, controller you.
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                controller: Some(ControllerRef::You),
+                ..creature()
+            }
+        )));
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Creature,
+                    TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string()))),
+                ],
+                ..creature()
+            }
+        )));
+        // A mana-value filter keeps working (Mistmeadow Skulk, Reaver Titan).
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                type_filters: vec![],
+                controller: None,
+                properties: vec![FilterProp::Cmc {
+                    comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 3 },
+                }],
+            }
+        )));
+        // Unreadable parts.
+        for unreadable in [
+            TypedFilter {
+                properties: vec![FilterProp::Counters {
+                    counters: CounterMatch::OfType(CounterType::Plus1Plus1),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                }],
+                ..creature()
+            },
+            TypedFilter {
+                properties: vec![FilterProp::Modified],
+                ..creature()
+            },
+            TypedFilter {
+                properties: vec![FilterProp::IsChosenCreatureType],
+                ..creature()
+            },
+            TypedFilter {
+                type_filters: vec![TypeFilter::Subtype("Squirrels".to_string())],
+                ..creature()
+            },
+            TypedFilter {
+                controller: Some(ControllerRef::TargetPlayer),
+                ..creature()
+            },
+            TypedFilter {
+                type_filters: vec![TypeFilter::Card],
+                ..creature()
+            },
+        ] {
+            assert!(
+                keyword_is_inert_protection_grant(&filter_keyword(unreadable.clone())),
+                "{unreadable:?} is read from more than the source and must stay flagged"
+            );
+        }
+        assert!(keyword_is_inert_protection_grant(&Keyword::Protection(
+            ProtectionTarget::Filter(TargetFilter::Any)
+        )));
+    }
+
+    #[test]
+    fn card_type_qualities_keep_their_fence_verdict() {
+        for readable in ["artifacts", "creatures", "elves", "sorceries"] {
+            assert!(
+                !keyword_is_inert_protection_grant(&Keyword::Protection(
+                    ProtectionTarget::CardType(readable.to_string())
+                )),
+                "{readable} is read by the matcher"
+            );
+        }
+        for unreadable in ["each color", "the chosen type", "wordy"] {
+            assert!(
+                keyword_is_inert_protection_grant(&Keyword::Protection(
+                    ProtectionTarget::CardType(unreadable.to_string())
+                )),
+                "{unreadable} is not read by the matcher"
+            );
+        }
     }
 }
 

@@ -50,8 +50,9 @@ use super::lower::{
     cast_cost_modifier_rider, chain_references_chosen_card, clone_would_transplant_gated_referent,
     consolidate_die_and_coin_defs, definition_targets_self_source,
     effect_publishes_revealed_subject, ensure_remember_card_after_object_choice,
-    extract_bounded_target_multi_target, extract_exact_target_multi_target,
-    extract_verb_up_to_multi_target, fold_copy_spell_gains_haste_and_quoted_grant,
+    exclude_this_way_cards_from_other_linked_pile, extract_bounded_target_multi_target,
+    extract_exact_target_multi_target, extract_verb_up_to_multi_target,
+    fold_copy_spell_gains_haste_and_quoted_grant,
     fold_deal_damage_then_prevent_into_computed_amount, fold_enters_this_way_counter_rider,
     fold_exile_resolving_rider, fold_search_choose_type_conditional_destination,
     fold_token_it_has_grants_into_token_statics, gate_other_revealed_card_on_multiplayer_reveal,
@@ -60,6 +61,7 @@ use super::lower::{
     is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount,
     nest_whenever_this_turn_token_cleanup_delayed_trigger,
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
+    order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
     parse_same_zone_owner_target_constraint, parse_total_mana_value_target_constraint,
     patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
@@ -2602,6 +2604,7 @@ fn optional_decline_exile_origin(
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -3546,10 +3549,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         let clause_effect = unabsorbed_rider_gap.unwrap_or_else(|| clause_ir.parsed.effect.clone());
         let is_target_only = matches!(clause_effect, Effect::TargetOnly { .. });
         let mut def = AbilityDefinition::new(kind, clause_effect);
-        def.declares_chosen_group = clause_ir
-            .declares_chosen_clause
-            .map(|id| ChosenGroupId(id.0))
-            .or(clause_ir.declared_player_group);
+        def.declares_chosen_group = clause_ir.declared_group();
         def.reads_chosen_group = clause_ir.reads_chosen_clause.map(|id| ChosenGroupId(id.0));
         def.target_reads = clause_ir.target_reads;
         if ir.clauses.iter().any(|reader| {
@@ -3763,12 +3763,12 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         let is_lingering_cast_from_zone = matches!(
             &clause_ir.parsed.effect,
             Effect::CastFromZone {
-                driver: CastFromZoneDriver::LingeringPermission,
+                driver,
                 constraint: None,
                 alt_ability_cost: None,
                 duration: Some(_),
                 ..
-            }
+            } if driver.is_lingering()
         );
         // CR 608.2g + CR 608.2c: the resolution-scoped BATCH window
         // (`CastFromZoneDriver::ResolutionWindow` — "you may cast any number
@@ -4723,12 +4723,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 // step") would not have its `origin: Exile` stamped, so the
                 // resolver's referent-zone guard would erroneously suppress the
                 // recall even when the card is still in exile.
-                let prev_zone: Option<Zone> = match prev_eff {
-                    Effect::ChangeZone { destination, .. }
-                    | Effect::ChangeZoneAll { destination, .. } => Some(*destination),
-                    Effect::ExileTop { .. } => Some(Zone::Exile),
-                    _ => None,
-                };
+                let prev_zone = super::delayed_return_origin_from_prior_effect(prev_eff);
                 for current in &mut current_defs {
                     let decline_inferred_return = defs.last().is_some_and(|prev| {
                         prev.optional
@@ -4903,10 +4898,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // because the alternative (pass-through) can only ADD mis-attachments. Reopen with a card
     // whose installer carries an absorbed rider AND a following continuation; the fix is to
     // resolve the absorb target before the fold, not to widen the disposition gate.
-    // Deferred — coin/die consolidation is top-level only. Goblin Kites, Fickle
-    // Efreet, and Frenetic Sliver keep their flip and branch on opposite sides of
-    // the payload boundary. Reopen when they share a payload, a fourth row appears,
-    // or a double-flip report arrives; a payload-descending pass needs review.
+    // Deferred — coin/die consolidation is top-level only. Goblin Kites and Fickle
+    // Efreet keep their flip and branch on opposite sides of the payload boundary.
+    // Reopen when they share a payload, a third row appears, or a double-flip
+    // report arrives for either; a payload-descending pass needs review.
     // Deferred — payload-`sub_ability`-invisible anaphor rewrite: the effect-space
     // recursion below delayed-trigger payloads cannot rewrite a continuation's
     // LastCreated binding. Reopen on T-ROW5, a wider Elemental Appeal consumer
@@ -5169,6 +5164,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // (max(N − X, 0)). Must run after where-X binding has populated the
     // prevention node's `amount_dynamic`, which happens during IR lowering above.
     fold_deal_damage_then_prevent_into_computed_amount(&mut result);
+    // CR 608.2c + CR 615.12: a source-scoped "The damage can't be prevented."
+    // rider modifies the damage printed before it, so it must be in force when
+    // that damage is dealt.
+    order_source_damage_prevention_disabled_before_its_damage(&mut result);
     // CR 105.4 + CR 608.2c: supply a colour choice for a clause that printed its
     // own ("of the color of your choice") on an object filter. Gated on DECLARED
     // per-clause provenance, never on a shape scan. Runs BEFORE the keyword-grant
@@ -5322,6 +5321,13 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // moved object instead, and do so before `oracle_trigger::lower_trigger_ir`
     // can otherwise blindly lift that same `ParentTarget` to `TriggeringSource`.
     rebind_zone_changed_this_way_pronoun_to_moved_object(&mut result);
+
+    // CR 608.2c + CR 607.2a: "each other card exiled with ~" behind a
+    // put-into-exile-this-way gate must exclude the card(s) that gated
+    // instruction just exiled — spell the exclusion as a typed
+    // `Not { LastZoneChanged }` leg on the linked pile's `And` (Mysterious
+    // Limousine) instead of leaving it to the pile reader.
+    exclude_this_way_cards_from_other_linked_pile(&mut result);
     // CR 608.2c: a leading "If it's a [type] card" rider on a single-card
     // library-edge move names the moved card. Bare "it" lowers to `ParentTarget`,
     // which a `Mill` head cannot resolve. Rebind it before trigger lowering can
@@ -5440,7 +5446,33 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // Temporal Pilgrim -12 follow-up), so no object target is announced.
     refuse_unsupported_target_opponent_choice(&mut result);
 
+    bind_arrival_controller_guards(&mut result, false);
     history_transport.finish(result)
+}
+
+/// CR 608.2c: install forwarding only once the preceding instruction and its rider
+/// are adjacent in the assembled chain, including inside a relocated delayed payload.
+fn bind_arrival_controller_guards(def: &mut AbilityDefinition, has_producer: bool) {
+    if super::is_arrival_controller_guard(def.condition.as_ref()) && !has_producer {
+        *def.effect = Effect::unimplemented(
+            "entry controller condition",
+            "The preceding instruction does not supply an entry result.",
+        );
+    }
+    if let Effect::CreateDelayedTrigger { effect, .. } = def.effect.as_mut() {
+        bind_arrival_controller_guards(effect, false);
+    }
+    if let Some(other) = def.else_ability.as_mut() {
+        bind_arrival_controller_guards(other, false);
+    }
+    if let Some(sub) = def.sub_ability.as_mut() {
+        let forwards = super::battlefield_return_subject(&def.effect).is_some()
+            && super::is_arrival_controller_guard(sub.condition.as_ref());
+        if forwards {
+            def.forward_result = true;
+        }
+        bind_arrival_controller_guards(sub, forwards);
+    }
 }
 
 fn refuse_unsupported_target_opponent_choice(def: &mut AbilityDefinition) {

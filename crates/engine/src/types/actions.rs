@@ -148,6 +148,13 @@ pub enum OutsideGameSelection {
     Companion,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LibraryTopArrangement {
+    pub holder: PlayerId,
+    pub top: Vec<ObjectId>,
+    pub bottom: Vec<ObjectId>,
+}
+
 #[derive(
     Debug, Clone, PartialEq, Serialize, Deserialize, strum::IntoStaticStr, strum::EnumDiscriminants,
 )]
@@ -317,6 +324,9 @@ pub enum GameAction {
     UnspendPoolMana {
         pip_id: ManaPipId,
     },
+    ArrangeLibraryTop {
+        arrangements: Vec<LibraryTopArrangement>,
+    },
     SelectCards {
         cards: Vec<ObjectId>,
     },
@@ -457,6 +467,11 @@ pub enum GameAction {
     },
     /// CR 103.1: answer to `WaitingFor::ChooseStartingPlayer` — the seat that takes the first turn.
     ChooseStartingPlayer {
+        player: PlayerId,
+    },
+    /// CR 121.2d + CR 805.6a: answer to `WaitingFor::ChooseDrawStepOrder` —
+    /// the team member who draws next in the draw step.
+    ChooseDrawStepPlayer {
         player: PlayerId,
     },
     ChooseOption {
@@ -2190,6 +2205,7 @@ impl GameAction {
             | Self::SubmitSideboard { .. }
             | Self::ChoosePlayDraw { .. }
             | Self::ChooseStartingPlayer { .. }
+            | Self::ChooseDrawStepPlayer { .. }
             | Self::ChooseOption { .. }
             | Self::SubmitVoteCandidate { .. }
             | Self::SubmitSpellbookDraft { .. }
@@ -2316,6 +2332,14 @@ impl GameAction {
             Self::MulliganDecision { choice } => {
                 if let MulliganChoice::UseSerumPowder { object_id } = choice {
                     push_related_object_id(&mut ids, *object_id);
+                }
+            }
+            Self::ArrangeLibraryTop { arrangements } => {
+                for id in arrangements
+                    .iter()
+                    .flat_map(|entry| entry.top.iter().chain(&entry.bottom))
+                {
+                    push_related_object_id(&mut ids, *id);
                 }
             }
             Self::ReorderHand { order }
@@ -2522,6 +2546,7 @@ impl GameAction {
             | GameAction::DeclareBlockers { .. }
             | GameAction::MulliganDecision { .. }
             | GameAction::ReorderHand { .. }
+            | GameAction::ArrangeLibraryTop { .. }
             | GameAction::SelectCards { .. }
             | GameAction::ChooseRemoveCounterCostDistribution { .. }
             | GameAction::SelectCoinFlips { .. }
@@ -2539,6 +2564,7 @@ impl GameAction {
             | GameAction::SubmitSideboard { .. }
             | GameAction::ChoosePlayDraw { .. }
             | GameAction::ChooseStartingPlayer { .. }
+            | GameAction::ChooseDrawStepPlayer { .. }
             | GameAction::ChooseOption { .. }
             | GameAction::SubmitVoteCandidate { .. }
             | GameAction::SubmitSpellbookDraft { .. }

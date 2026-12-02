@@ -553,7 +553,7 @@ fn grant_answers_harmful_effect(
                 && source.is_some_and(|src| hexproof_from_blocks_source(filter, protected, src))
         }
         DefensiveGrant::Protection(pt) => {
-            source.is_some_and(|src| source_matches_protection_target(pt, protected, src))
+            source.is_some_and(|src| source_matches_protection_target(state, pt, protected, src))
                 && protection_stops(effect, targeted)
         }
         DefensiveGrant::Indestructible => matches!(effect, Effect::Destroy { .. }),
@@ -954,9 +954,9 @@ fn grant_answers_targeted_effect(
                 DefensiveGrant::HexproofFrom(filter) => {
                     Some(aimed && hexproof_from_blocks_source(filter, protected, source))
                 }
-                DefensiveGrant::Protection(protection) => {
-                    Some(aimed && source_matches_protection_target(protection, protected, source))
-                }
+                DefensiveGrant::Protection(protection) => Some(
+                    aimed && source_matches_protection_target(state, protection, protected, source),
+                ),
                 DefensiveGrant::Indestructible | DefensiveGrant::PreventDamage => None,
             };
         }
@@ -982,7 +982,7 @@ fn grant_answers_targeted_effect(
         DefensiveGrant::Protection(protection) => {
             let answer = protection_stops(effect, targeted)
                 && source.is_some_and(|source| {
-                    source_matches_protection_target(protection, protected, source)
+                    source_matches_protection_target(state, protection, protected, source)
                 });
             if answer {
                 Some(true)
@@ -1110,9 +1110,8 @@ fn grant_answers_mass_effect(
                 ..
             },
         ) => None,
-        (DefensiveGrant::Protection(protection), Effect::DamageAll { .. }) => {
-            source.map(|source| source_matches_protection_target(protection, protected, source))
-        }
+        (DefensiveGrant::Protection(protection), Effect::DamageAll { .. }) => source
+            .map(|source| source_matches_protection_target(state, protection, protected, source)),
         (DefensiveGrant::PreventDamage, Effect::DamageAll { .. }) => None,
         _ => Some(false),
     }
@@ -1229,7 +1228,7 @@ fn combat_payoff_for_opportunity(
                         continue;
                     };
                     if state.objects.get(&blocker_id).is_some_and(|blocker| {
-                        source_matches_protection_target(protection, protected, blocker)
+                        source_matches_protection_target(state, protection, protected, blocker)
                     }) {
                         return Some(true);
                     }
@@ -1257,7 +1256,9 @@ fn combat_payoff_for_opportunity(
                         };
                         if paired_ids.iter().any(|paired_id| {
                             state.objects.get(paired_id).is_some_and(|paired| {
-                                source_matches_protection_target(protection, protected, paired)
+                                source_matches_protection_target(
+                                    state, protection, protected, paired,
+                                )
                             })
                         }) {
                             return Some(true);
@@ -1307,7 +1308,9 @@ fn combat_payoff_for_opportunity(
                         };
                         if paired_ids.iter().any(|paired_id| {
                             state.objects.get(paired_id).is_some_and(|paired| {
-                                source_matches_protection_target(protection, protected, paired)
+                                source_matches_protection_target(
+                                    state, protection, protected, paired,
+                                )
                             })
                         }) {
                             return Some(true);

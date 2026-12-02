@@ -109,7 +109,7 @@ impl AiDecisionContract {
     pub fn permits(&self, state: &GameState, actor: PlayerId, action: &GameAction) -> bool {
         // CR 805.5a: the semantic owner is whoever owns this decision. On a
         // shared-turn Priority window that is every living teammate — the
-        // window is parked on the representative, but any member may act —
+        // window names one member at a time, but any member may act —
         // not just the single holder named by `acting_players`. Gating on
         // the holder here rejected every AI teammate action, so the AI
         // driver stopped with ApplyFailed and allies never acted.

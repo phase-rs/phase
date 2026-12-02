@@ -3087,6 +3087,7 @@ fn a_room_cast_from_exile_offers_the_face_choice_per_cast() {
         exiled_id: room,
         source_id: permission_source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
 
     cast_room_choosing_front(&mut state, room, CardId(908), "exile");
@@ -3104,6 +3105,7 @@ fn a_room_cast_from_exile_offers_the_face_choice_per_cast() {
         exiled_id: room,
         source_id: permission_source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
     let second = apply_as_current(
         &mut state,
@@ -5946,13 +5948,14 @@ fn two_hg_empty_stack_two_team_passes_advance_and_return_priority() {
     };
     state.priority_passes.clear();
 
-    // CR 805.5b: P0 passes alone - the active team retains priority.
+    // CR 805.5b: P0 passes alone - the active team retains priority, and
+    // the window moves to the teammate, who still owes a decision.
     let first = apply(&mut state, PlayerId(0), GameAction::PassPriority)
         .expect("active team representative should pass priority");
     assert_eq!(
         first.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(0)
+            player: PlayerId(1)
         }
     );
     assert!(state.priority_passes.contains(&PlayerId(0)));

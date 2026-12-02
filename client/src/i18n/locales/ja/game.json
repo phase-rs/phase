@@ -454,6 +454,7 @@
     "playerTarget": "{{name}}（プレイヤー — ライフ{{life}}）",
     "playerTargetProjected": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}}）",
     "playerTargetLethal": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}} · 致死）",
+    "hordeTarget": "{{name}}（Horde — 残り{{library}}枚）",
     "planeswalkerTarget": "{{name}}（プレインズウォーカー）",
     "battleTarget": "{{name}}（バトル）",
     "you": "あなた",
@@ -499,7 +500,11 @@
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "libraryLabel": "CARDS",
-    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
+    "libraryTooltip": "Hordeにライフ総量はなく、ダメージは代わりにライブラリーを切削する。Hordeはライブラリーが空でクリーチャーをコントロールしていないときに敗北する（このデッキ：残り{{library}}枚、クリーチャー{{creatures}}体）。",
+    "creaturesLeft_one": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_few": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_many": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_other": "残り{{count}}体のクリーチャー"
   },
   "phaseStop": {
     "untapLabel": "アンタップ・ステップ",
@@ -869,8 +874,12 @@
     "unsatisfiedMustBlock_one": "クリーチャー{{count}}体はブロックしなければならない",
     "unsatisfiedMustBlock_other": "クリーチャー{{count}}体はブロックしなければならない",
     "assignDamageTitle": "戦闘ダメージ{{amount}}点を割り振り",
+    "noDamageToAssignTitle": "割り振る戦闘ダメージなし",
     "assignDamageSubtitle": "{{name}} — 残り: {{remaining}}",
     "assignDamageButton": "ダメージを割り振る",
+    "damageAssignmentMode": "ダメージの割り振り方法",
+    "assignDamageNormally": "通常どおりにダメージを割り振る",
+    "assignDamageAsThoughUnblocked": "ブロックされなかったかのようにダメージを割り振る",
     "lethalLabel": "致死: {{amount}}",
     "lethalBadge": "致死",
     "planeswalkerLoyalty": "プレインズウォーカー（忠誠度: {{loyalty}}）",
@@ -901,7 +910,12 @@
     "readAbility": "能力の原文とカード本文を見る",
     "title": "スタック",
     "collapsePanel": "スタックパネルを折りたたむ",
-    "expandPanel": "スタックパネルを展開",
+    "expandPanelWithCount": "スタックを表示（{{count}}件）、次: {{next}}",
+    "allTargets": "すべての対象",
+    "moreTargets_one": "他{{count}}件",
+    "moreTargets_other": "他{{count}}件",
+    "moreTargets_few": "他{{count}}件",
+    "moreTargets_many": "他{{count}}件",
     "dockLeft": "スタックを左に固定",
     "dockRight": "スタックを右に固定",
     "casting": "唱えています…",
@@ -910,10 +924,6 @@
     "triggered": "誘発",
     "triggeredFrom": "誘発 — {{source}}から",
     "selectedModes": "選択したモード",
-    "controllerYou": "あなた",
-    "controllerOpp": "対戦相手",
-    "controllerInitialYou": "自",
-    "controllerInitialOpp": "P{{seat}}",
     "targetingLabel": "{{label}}を対象指定中",
     "titleTargets": "対象: {{targets}}",
     "titlePaid": "支払い: {{paid}}",
@@ -1523,6 +1533,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "コピーするクリーチャーを1体選択",
+      "singlePrompt": "選んだクリーチャーをコピーします。",
       "title": "コピーするクリーチャーを選択",
       "prompt": "最初に選んだクリーチャーをコピーします。2体目も選んだ場合、そのパワーに等しい数の+1/+1カウンターをコピーの上に置きます。",
       "confirm": "確認",
@@ -1603,9 +1615,11 @@
       "badgeTop": "上から{{order}}番目",
       "badgeBottom": "一番下",
       "hintSplit": "ドラッグして並べ替え · 緑のカードは一番上（左端が最上）、灰色のカードは一番下に置く",
-      "moveEarlier": "{{card}}を前に移動",
-      "moveLater": "{{card}}を後ろに移動",
       "hintSplitOrderOnly": "ドラッグまたは矢印ボタンで各グループ内の順番を変更 · 一番上に置くカードは別のプレイヤーが選択済み"
+    },
+    "reorder": {
+      "moveEarlier": "{{position}}番目の{{card}}を前に移動",
+      "moveLater": "{{position}}番目の{{card}}を後ろに移動"
     },
     "surveil": {
       "title": "諜報",
@@ -2017,9 +2031,15 @@
       "title": "残りを一番下に並べる",
       "subtitle_one": "公開したカード{{count}}枚をあなたのライブラリーの一番下に置く",
       "subtitle_other": "公開したカード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
-      "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる",
-      "moveLeft": "左へ移動",
-      "moveRight": "右へ移動"
+      "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる"
+    },
+    "libraryArrangement": {
+      "title": "ライブラリーのカードを並べ替える",
+      "subtitle": "カードを束の間で移動し、それぞれの束を最初から最後まで並べ替えてください。",
+      "library": "{{player}}のライブラリー",
+      "moveEarlier": "前へ移動",
+      "moveToTop": "一番上へ",
+      "moveToBottom": "一番下へ"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2225,6 +2245,10 @@
     "title": "戦場に出る際のコントローラーを選択",
     "subtitle": "このパーマネントが戦場に出る際にコントロールする対戦相手を選択"
   },
+  "drawStepOrder": {
+    "title": "ドロー順を選択",
+    "subtitle": "このドローステップで次にカードを引くチームメイトを選択"
+  },
   "replacementDecisionOrder": {
     "title": "先に行う選択を選ぶ",
     "subtitle": "これらの置換の選択は同時に行われます。先に行う選択を選んでください。",
@@ -2311,7 +2335,17 @@
     "decline": "断る",
     "discoverDeclineSuffix": "（残りを一番下に置く）",
     "cascadeDeclineSuffix": "（追放されたカードをすべて一番下に置く）",
-    "graveyardPaidDeclineSuffix": "（墓地に残す）"
+    "graveyardPaidDeclineSuffix": "（墓地に残す）",
+    "alternativePaidEyebrow": "代替コスト",
+    "subtitleAlternativePaid": "マナ・コストを支払う代わりに{{cost}}ことで{{name}}を唱える。または断ってそのままにする。",
+    "castAlternativeSuffix": "（マナ・コストの代わりに{{cost}}）",
+    "alternativePaidDeclineSuffix": "（そのままにする）",
+    "altCostEnergyAmount": "{{amount}}個のエネルギーを支払う",
+    "altCostEnergyManaValue": "そのマナ総量に等しい量のエネルギーを支払う",
+    "altCostLifeAmount": "{{amount}}点のライフを支払う",
+    "altCostLifeManaValue": "そのマナ総量に等しい点数のライフを支払う",
+    "altCostDiscard": "カード1枚を捨てる",
+    "altCostGeneric": "代替コストを支払う"
   },
   "freeCastWindow": {
     "eyebrow": "無料で唱える",
@@ -2553,6 +2587,10 @@
     "dontAskAgainForSameCard": "このゲームではこのカードのすべてのコピーにこの選択を使用"
   },
   "keywordDetail": {
+    "protectionOr": "または",
+    "protectionYouControl": "あなたがコントロールする{{quality}}",
+    "protectionOpponentsControl": "対戦相手がコントロールする{{quality}}",
+    "protectionFrom": "{{quality}}からの",
     "selfManaCost": "そのマナ・コスト",
     "selfManaValue": "そのマナ総量",
     "manaCostReduced": "そのマナ・コストから{{reduction}}少ないコスト",

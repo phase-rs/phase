@@ -1150,6 +1150,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         // CR 205.3m + CR 903.3: POISON, and deliberately NOT grouped with
         // `IsCommander` above. `IsCommander` reads `obj.is_commander` — a field ON
         // the candidate. This one reads the CONTROLLER'S COMMANDER (the deck-pool
@@ -3681,6 +3682,7 @@ mod tests {
                     leading_aims: Vec::new(),
                     counted_take: Default::default(),
                     period: Default::default(),
+                    deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
                 },
             };
             state
@@ -3757,6 +3759,7 @@ mod tests {
                     leading_aims: Vec::new(),
                     counted_take,
                     period: Default::default(),
+                    deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
                 },
             };
             state

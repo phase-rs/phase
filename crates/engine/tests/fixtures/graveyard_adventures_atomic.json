@@ -1,0 +1,215 @@
+{
+  "meta": {
+    "date": "2026-11-23",
+    "version": "5.3.0+20261123"
+  },
+  "data": {
+    "Mosswood Dreadknight // Dread Whispers": [
+      {
+        "name": "Mosswood Dreadknight // Dread Whispers",
+        "faceName": "Mosswood Dreadknight",
+        "layout": "adventure",
+        "side": "a",
+        "type": "Creature — Human Knight",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Human",
+          "Knight"
+        ],
+        "supertypes": [],
+        "manaCost": "{1}{G}",
+        "manaValue": 2.0,
+        "faceManaValue": 2.0,
+        "power": "3",
+        "toughness": "2",
+        "text": "Trample\nWhen this creature dies, you may cast it from your graveyard as an Adventure until the end of your next turn.",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "B",
+          "G"
+        ],
+        "keywords": [
+          "Trample"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "5783facf-d26e-4aae-a753-b9dc553361c1"
+        }
+      },
+      {
+        "name": "Mosswood Dreadknight // Dread Whispers",
+        "faceName": "Dread Whispers",
+        "layout": "adventure",
+        "side": "b",
+        "type": "Sorcery — Adventure",
+        "types": [
+          "Sorcery"
+        ],
+        "subtypes": [
+          "Adventure"
+        ],
+        "supertypes": [],
+        "manaCost": "{1}{B}",
+        "manaValue": 2.0,
+        "faceManaValue": 2.0,
+        "text": "You draw a card and you lose 1 life. (Then exile this card. You may cast the creature later from exile.)",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B",
+          "G"
+        ],
+        "keywords": [
+          "Trample"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "5783facf-d26e-4aae-a753-b9dc553361c1"
+        }
+      }
+    ],
+    "Hildibrand Manderville // Gentleman's Rise": [
+      {
+        "name": "Hildibrand Manderville // Gentleman's Rise",
+        "faceName": "Hildibrand Manderville",
+        "layout": "adventure",
+        "side": "a",
+        "type": "Legendary Creature — Human Detective",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Human",
+          "Detective"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{1}{W}",
+        "manaValue": 2.0,
+        "faceManaValue": 2.0,
+        "power": "2",
+        "toughness": "2",
+        "text": "Creature tokens you control get +1/+1.\nWhen Hildibrand Manderville dies, you may cast it from your graveyard as an Adventure until the end of your next turn.",
+        "colors": [
+          "W"
+        ],
+        "colorIdentity": [
+          "B",
+          "W"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "6df03db9-e4b3-4931-94e3-c582d2b04110"
+        }
+      },
+      {
+        "name": "Hildibrand Manderville // Gentleman's Rise",
+        "faceName": "Gentleman's Rise",
+        "layout": "adventure",
+        "side": "b",
+        "type": "Instant — Adventure",
+        "types": [
+          "Instant"
+        ],
+        "subtypes": [
+          "Adventure"
+        ],
+        "supertypes": [],
+        "manaCost": "{2}{B}",
+        "manaValue": 2.0,
+        "faceManaValue": 3.0,
+        "text": "Create a 2/2 black Zombie creature token. (Then exile this card. You may cast the creature later from exile.)",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B",
+          "W"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "6df03db9-e4b3-4931-94e3-c582d2b04110"
+        }
+      }
+    ],
+    "Beluna Grandsquall // Seek Thrills": [
+      {
+        "name": "Beluna Grandsquall // Seek Thrills",
+        "faceName": "Beluna Grandsquall",
+        "layout": "adventure",
+        "side": "a",
+        "type": "Legendary Creature — Giant Noble",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Giant",
+          "Noble"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{G}{U}{R}",
+        "manaValue": 3.0,
+        "faceManaValue": 3.0,
+        "power": "4",
+        "toughness": "4",
+        "text": "Trample\nPermanent spells you cast that have an Adventure cost {1} less to cast.",
+        "colors": [
+          "U",
+          "R",
+          "G"
+        ],
+        "colorIdentity": [
+          "G",
+          "R",
+          "U"
+        ],
+        "keywords": [
+          "Mill",
+          "Trample"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "06374e6d-62fa-4833-81cd-b4d0a35e7365"
+        }
+      },
+      {
+        "name": "Beluna Grandsquall // Seek Thrills",
+        "faceName": "Seek Thrills",
+        "layout": "adventure",
+        "side": "b",
+        "type": "Instant — Adventure",
+        "types": [
+          "Instant"
+        ],
+        "subtypes": [
+          "Adventure"
+        ],
+        "supertypes": [],
+        "manaCost": "{2}{G}{U}{R}",
+        "manaValue": 3.0,
+        "faceManaValue": 5.0,
+        "text": "Mill seven cards. Then put all cards that have an Adventure from among the milled cards into your hand.",
+        "colors": [
+          "U",
+          "R",
+          "G"
+        ],
+        "colorIdentity": [
+          "G",
+          "R",
+          "U"
+        ],
+        "keywords": [
+          "Mill",
+          "Trample"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "06374e6d-62fa-4833-81cd-b4d0a35e7365"
+        }
+      }
+    ]
+  }
+}

@@ -78,6 +78,15 @@ export function useKeyboardShortcuts({
         return;
       }
 
+      // Nested dialog/stack controls must not also invoke global game shortcuts.
+      if (
+        (e.key === "Enter" || e.key === " " || e.key === "Spacebar") &&
+        target instanceof Element &&
+        target.closest("[role=dialog], [data-stack-entry]") !== null
+      ) {
+        return;
+      }
+
       const {
         gameState,
         waitingFor,

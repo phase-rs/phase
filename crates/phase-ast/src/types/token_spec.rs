@@ -10,6 +10,15 @@ use super::player::PlayerId;
 use crate::types::attack_target::AttackTarget;
 use crate::types::object_data::AttachTarget;
 
+/// CR 303.4i: whether a token's subtype list makes it an Aura.
+///
+/// The subtype is one exact word, so this is an equality test rather than a
+/// prefix match. Single authority for every seam that must tell an Aura token
+/// from every other token before the object exists.
+pub fn is_aura_subtype(subtypes: &[String]) -> bool {
+    subtypes.iter().any(|subtype| subtype == "Aura")
+}
+
 /// CR 111.1 + CR 111.4 + CR 111.10: The body characteristics of a token —
 /// the fields that constitute its identity as a permanent, independent of
 /// the runtime context in which it's created.
@@ -220,10 +229,13 @@ impl TokenAttackRequest {
 /// them apart could not. [`TokenHostRequest::Unbound`] is the state that
 /// `None` could not express.
 ///
-/// Carried through the CR 614 replacement pipeline rather than consumed before
-/// it: a replacement effect may change the entering token's characteristics,
-/// so whether CR 303.4i applies is a question about the ACTUAL entrant and can
-/// only be answered per token, after replacements.
+/// An Aura token whose named host nothing bound is dropped from the batch
+/// before the proposal reaches the CR 614 replacement pipeline: CR 303.4i says
+/// it isn't created, so the event never happens and no replacement may act on it
+/// (CR 614.7). The state is still carried through the pipeline for every entrant
+/// that does reach it — a replacement effect may change the entering token's
+/// characteristics, so whether CR 303.4i applies stays a question about the
+/// ACTUAL entrant, answered per token after replacements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TokenHostRequest {
     /// The instruction named no host. An ordinary token.

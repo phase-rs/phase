@@ -491,6 +491,7 @@ mod tests {
         CardDataProvenance {
             source_corpus_sha256: source_corpus_sha256(),
             card_data_sha256: sha256_bytes(card_data.as_bytes()),
+            unfiltered: true,
         }
         .write_atomic(&dir.path().join("card-data.provenance.json"))
         .unwrap();
@@ -548,6 +549,7 @@ mod tests {
         CardDataProvenance {
             source_corpus_sha256: source_corpus_sha256(),
             card_data_sha256: "b".repeat(64),
+            unfiltered: true,
         }
         .write_atomic(&mismatched.path().join("card-data.provenance.json"))
         .unwrap();

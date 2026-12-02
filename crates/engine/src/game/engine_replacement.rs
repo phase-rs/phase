@@ -1352,24 +1352,6 @@ fn finish_replacement_execute_epilogue(
         super::casting::complete_foretell_cost_move(state, events);
     }
 
-    // CR 805.4b: a draw-step draw that paused on the choice just
-    // resolved above may have queued teammate(s) still owed their
-    // own draw this step (`turns::execute_draw` seeds the queue; the
-    // `ProposedEvent::Draw` arm above already popped the
-    // just-completed player off the FRONT so this drain doesn't
-    // redraw them; `drain_pending_team_draw_step` is the single
-    // authority that empties the rest). Drain before falling through
-    // to the generic Priority reset so a 2HG teammate's mandatory
-    // draw is never silently dropped when the active player's own
-    // draw needed a CR 616.1 competing-replacement choice.
-    if matches!(waiting_for, WaitingFor::Priority { .. })
-        && !state.pending_team_draw_step.is_empty()
-    {
-        if let Some(wf) = super::turns::drain_pending_team_draw_step(state, events) {
-            waiting_for = wf;
-        }
-    }
-
     // CR 121.6b: a draw instruction (`Effect::Draw{count: N}`) paused
     // mid-sequence because a per-unit replacement (Dredge, Notion Thief,
     // Hullbreacher, a count-doubling static, etc.) needed this choice. The
@@ -1378,9 +1360,21 @@ fn finish_replacement_execute_epilogue(
     // parked and sets `state.waiting_for` (via `draw_through_replacement`)
     // if the next unit surfaces its own choice, so an arbitrary number of
     // sequential re-pauses compose — each resume re-addresses the same
-    // frame by ID.
+    // frame by ID. CR 121.2c: this runs BEFORE the draw-step queue below
+    // advances, so the paused player finishes all of their draws first.
     if matches!(waiting_for, WaitingFor::Priority { .. }) {
         if let Some(wf) = resume_active_draw_sequences(state, events) {
+            waiting_for = wf;
+        }
+    }
+
+    // CR 121.2c + CR 805.4b: a draw-step draw that paused on the choice just
+    // resolved above may have queued players still owed a draw this step
+    // (`turns::execute_draw` seeds the queue: the active team, then granted
+    // draws in turn order). Only once the paused player's instruction has
+    // finished above does the queue advance to them.
+    if matches!(waiting_for, WaitingFor::Priority { .. }) {
+        if let Some(wf) = super::turns::continue_draw_step_queue(state, events) {
             waiting_for = wf;
         }
     }
@@ -1504,7 +1498,7 @@ fn finish_replacement_execute_epilogue(
             // CR 603.2 + CR 603.3b: the action ends on this prompt, so the
             // damage events dealt so far must be collected for the next
             // priority window.
-            super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+            super::triggers::defer_observer_triggers_for_paused_choice(
                 state,
                 events,
                 replacement_action_event_start,
@@ -1557,7 +1551,7 @@ fn finish_replacement_execute_epilogue(
             effects::PendingDiscardBatchOutcome::Idle => {}
             effects::PendingDiscardBatchOutcome::PausedForReplacement => {
                 waiting_for = state.waiting_for.clone();
-                super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                super::triggers::defer_observer_triggers_for_paused_choice(
                     state,
                     events,
                     replacement_action_event_start,
@@ -1567,7 +1561,7 @@ fn finish_replacement_execute_epilogue(
                 effects::drain_pending_continuation(state, events);
                 if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
                     waiting_for = state.waiting_for.clone();
-                    super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                    super::triggers::defer_observer_triggers_for_paused_choice(
                         state,
                         events,
                         replacement_action_event_start,
@@ -1585,7 +1579,7 @@ fn finish_replacement_execute_epilogue(
             super::boss::HeroEventDrainOutcome::Idle => {}
             super::boss::HeroEventDrainOutcome::PausedForReplacement => {
                 waiting_for = state.waiting_for.clone();
-                super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                super::triggers::defer_observer_triggers_for_paused_choice(
                     state,
                     events,
                     replacement_action_event_start,
@@ -1595,7 +1589,7 @@ fn finish_replacement_execute_epilogue(
                 effects::drain_pending_continuation(state, events);
                 if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
                     waiting_for = state.waiting_for.clone();
-                    super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                    super::triggers::defer_observer_triggers_for_paused_choice(
                         state,
                         events,
                         replacement_action_event_start,
@@ -2385,7 +2379,7 @@ fn handle_replacement_choice_inner(
                             {
                                 let settle_start = events.len();
                                 effects::settle_paused_single_discard(state, events);
-                                super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                                super::triggers::defer_observer_triggers_for_paused_choice(
                                     state,
                                     events,
                                     settle_start,
@@ -2545,7 +2539,7 @@ fn handle_replacement_choice_inner(
                             // CR 603.2 + CR 603.3b + CR 120.4b: this action ends on
                             // a prompt, so the post-action scan never sees the
                             // damage events dealt so far; defer their observers.
-                            super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                            super::triggers::defer_observer_triggers_for_paused_choice(
                                 state,
                                 events,
                                 replacement_action_event_start,
@@ -2662,21 +2656,13 @@ fn handle_replacement_choice_inner(
                 // does not prevent the turn-up), so there is nothing to apply on
                 // the post-replacement Execute path here.
                 ProposedEvent::TurnFaceUp { .. } => {}
-                // CR 701.3a + CR 616.1: Attach accepted after a replacement
-                // ordering choice (2+ "as it becomes attached, choose …"
-                // definitions on the same attachment). Unreachable today — the
-                // parser pool has exactly one `ReplacementEvent::Attached`
-                // producer (Psychic Paper) — but wired for correctness if a
-                // future card shares the class. `source_id` for the
-                // `EffectResolved` push is approximated as `attachment_id`:
-                // `ProposedEvent::Attach` doesn't carry the original ability's
-                // source, which only differs from the attachment for a
-                // non-Equip "attach ~ to" effect (e.g. a triggered ability on
-                // another permanent) — no such card has BOTH that shape AND a
-                // second Attached-event replacement to order against today.
+                // CR 701.3a + CR 616.1: the replay delivers the original
+                // member. Its operation owns the verdict even though the
+                // EffectResolved event uses the attachment as its source.
                 ProposedEvent::Attach {
                     attachment_id,
                     target_id,
+                    operation,
                     ..
                 } => {
                     if let Some(waiting_for) = crate::game::effects::attach::deliver_attach(
@@ -2684,6 +2670,8 @@ fn handle_replacement_choice_inner(
                         attachment_id,
                         target_id,
                         attachment_id,
+                        operation,
+                        None,
                         events,
                     ) {
                         state.waiting_for = waiting_for;
@@ -2696,17 +2684,12 @@ fn handle_replacement_choice_inner(
                 // draws, each with its own consult.
                 instruction @ ProposedEvent::Draw {
                     stage: DrawEventStage::Instruction,
-                    player_id,
                     ..
                 } => {
+                    // CR 121.2c + CR 805.4b: a draw-step draw stays at the front
+                    // of `pending_team_draw_step` until its settled frame finishes;
+                    // the epilogue's `continue_draw_step_queue` retires it then.
                     settle_draw_instruction(state, instruction);
-                    // CR 805.4b: as in the individual-draw arm below, the draw-step
-                    // draw is now owned by its settled frame, which the resume loop
-                    // completes; pop it so the team drain does not re-enter
-                    // `execute_draw_for` and draw this player a second time.
-                    if state.pending_team_draw_step.first() == Some(&player_id) {
-                        state.pending_team_draw_step.remove(0);
-                    }
                 }
                 // CR 121.1 + CR 614.6 + CR 614.11: Draw accepted after
                 // replacement choice — delegate to the shared post-replacement
@@ -2730,20 +2713,10 @@ fn handle_replacement_choice_inner(
                             frame.accumulated += drawn_count;
                         }
                     }
-                    // CR 805.4b: if this resumed draw IS the front of the
-                    // team draw-step queue (the active player's mandatory
-                    // draw, parked here by a CR 616.1 competing-replacement
-                    // choice), it has now actually completed — pop it so the
-                    // drain below advances to any remaining queued teammate
-                    // instead of re-entering `execute_draw_for` for the same
-                    // player and drawing them a second card. A Draw choice
-                    // unrelated to the team draw-step queue (a spell's "draw
-                    // two cards" hitting a competing replacement, e.g.) finds
-                    // a front that doesn't match `player_id` and is correctly
-                    // left untouched.
-                    if state.pending_team_draw_step.first() == Some(&player_id) {
-                        state.pending_team_draw_step.remove(0);
-                    }
+                    // CR 121.2c + CR 805.4b: a draw-step draw parked here stays
+                    // at the front of `pending_team_draw_step` until its whole
+                    // instruction finishes (the frame's remaining units resume
+                    // in the epilogue); `continue_draw_step_queue` retires it.
                 }
                 // CR 701.22a: Scry accepted after replacement choice.
                 scry @ ProposedEvent::Scry { .. } => {
@@ -3800,7 +3773,7 @@ fn handle_replacement_choice_inner(
                 match super::boss::drain_pending_hero_event(state, events) {
                     super::boss::HeroEventDrainOutcome::Idle => {}
                     super::boss::HeroEventDrainOutcome::PausedForReplacement => {
-                        super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                        super::triggers::defer_observer_triggers_for_paused_choice(
                             state,
                             events,
                             replacement_action_event_start,
@@ -3810,7 +3783,7 @@ fn handle_replacement_choice_inner(
                     super::boss::HeroEventDrainOutcome::Completed => {
                         effects::drain_pending_continuation(state, events);
                         if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                            super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+                            super::triggers::defer_observer_triggers_for_paused_choice(
                                 state,
                                 events,
                                 replacement_action_event_start,
@@ -3867,7 +3840,7 @@ fn defer_damage_chain_observers_at_pause(
     action_event_start: usize,
 ) {
     if damage_chain {
-        super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+        super::triggers::defer_observer_triggers_for_paused_choice(
             state,
             events,
             action_event_start,
@@ -3915,7 +3888,7 @@ fn drain_settled_non_combat_damage_stash(
     });
     match outcome {
         effects::deal_damage::DamagePostLossDrainOutcome::PausedForReplacement => {
-            super::engine_resolution_choices::defer_observer_triggers_for_paused_choice(
+            super::triggers::defer_observer_triggers_for_paused_choice(
                 state,
                 events,
                 action_event_start,
@@ -8988,6 +8961,9 @@ pub fn find_copy_targets(
     // Clone / Phantasmal Image / Vesuvan Doppelganger / Cackling Counterpart behaviour.
     let source_zone = filter.extract_in_zone().unwrap_or(Zone::Battlefield);
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, controller);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = super::filter::scan_linked_pile(state, filter, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     state
         .objects
         .iter()
@@ -9965,11 +9941,26 @@ mod tests {
         );
 
         let mut events = Vec::new();
-        let paused = super::super::turns::execute_draw(&mut state, &mut events);
+        let order_prompt = super::super::turns::execute_draw(&mut state, &mut events);
         assert!(
-            paused.is_some(),
-            "P0's draw must pause on the competing-replacement choice"
+            matches!(
+                order_prompt,
+                Some(WaitingFor::ChooseDrawStepOrder {
+                    player: PlayerId(0),
+                    ref candidates,
+                    ..
+                }) if candidates == &[PlayerId(0), PlayerId(1)]
+            ),
+            "CR 121.2d: 2HG active team chooses its draw order first; got {order_prompt:?}"
         );
+        state.priority_player = PlayerId(0);
+        apply_as_current(
+            &mut state,
+            GameAction::ChooseDrawStepPlayer {
+                player: PlayerId(0),
+            },
+        )
+        .expect("choose P0 first");
         assert_eq!(
             state.pending_team_draw_step,
             vec![PlayerId(0), PlayerId(1)],

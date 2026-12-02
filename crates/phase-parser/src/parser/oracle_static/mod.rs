@@ -71,8 +71,8 @@ mod prelude {
         CostModifyMode, CostPaymentProhibition, CostReductionReach, CrewAction,
         CrewContributionKind, ExileCardPool, ExileCastCost, ExileCastGrantee, ExileCastTiming,
         GraveyardPermissionPool, HandSizeModification, PermissionCastLimit, PlayerCauseAction,
-        ProhibitionScope, RequiredDefender, StaticMode, SuppressedTriggerEvent, TriggerCause,
-        ZoneChangeQualifier,
+        ProhibitionScope, RequiredDefender, SearchProhibitionSubject, StaticMode,
+        SuppressedTriggerEvent, TriggerCause, ZoneChangeQualifier,
     };
     pub(super) use crate::types::zones::Zone;
 }

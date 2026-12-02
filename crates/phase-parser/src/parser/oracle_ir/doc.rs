@@ -1115,7 +1115,7 @@ fn stamp_permission_printed_slot(
             enters_with_modifications,
             ..
         } => stamp_retained_mods(&mut enters_with_modifications.modifications, slot, kind),
-        CastingPermission::AdventureCreature | CastingPermission::ExileWithEnergyCost => {}
+        CastingPermission::AdventureCreature => {}
         CastingPermission::PlayFromExile { .. }
         | CastingPermission::ExileWithAltAbilityCost { .. }
         | CastingPermission::WarpExile { .. }
@@ -1423,7 +1423,7 @@ fn stamp_effect_printed_slot(effect: &mut Effect, slot: usize, kind: PrintedItem
         Effect::VentureIntoDungeon => {}
         Effect::VentureInto { .. } => {}
         Effect::TakeTheInitiative => {}
-        Effect::ArrangePlanarDeckTop { .. } => {}
+        Effect::ArrangeLibraryTop { .. } | Effect::ArrangePlanarDeckTop { .. } => {}
         Effect::Planeswalk => {}
         Effect::AbandonScheme => {}
         Effect::SetSchemeInMotion { .. } => {}

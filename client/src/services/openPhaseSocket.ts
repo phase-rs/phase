@@ -1,3 +1,4 @@
+import i18n from "i18next";
 import {
   LOBBY_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -138,6 +139,8 @@ export interface OpenOptions<T extends PhaseSocketTransport = WebSocket> {
    * default.
    */
   surface?: ProtocolSurface;
+  /** Gameplay attachments require a server that can run the game. */
+  requireFull?: true;
   /**
    * Prepared StateCodecV1 decoder session, or a best-effort pending lease.
    * Pending leases never delay dialing: only a lease ready at the first
@@ -181,6 +184,7 @@ export class HandshakeError extends Error {
      * instead of placeholder zeroes.
      */
     public readonly serverInfo?: ServerInfo,
+    public readonly reason?: "lobby_only",
   ) {
     super(message);
     this.name = "HandshakeError";
@@ -439,12 +443,15 @@ export function openPhaseSocket(
         stateCodecs: parseStateCodecs(data.state_codecs),
       };
 
-      const rejection = serverProtocolRejection(info, surface);
+      const reason = opts.requireFull && info.mode === "LobbyOnly" ? "lobby_only" : undefined;
+      const rejection = opts.requireFull && info.mode !== "Full"
+        ? i18n.t("multiplayer:connectionToast.lobbyOnly")
+        : serverProtocolRejection(info, surface);
       if (rejection) {
         settle(() => {
           releaseLease();
           ws.close();
-          reject(new HandshakeError("protocol_mismatch", rejection, info));
+          reject(new HandshakeError("protocol_mismatch", rejection, info, reason));
         });
         return;
       }
