@@ -593,14 +593,10 @@ fn stolen_vronos_activation_reverses_with_an_unanswered_surviving_target() {
     assert_eq!(runner.state().objects[&vronos].zone, Zone::Exile);
     // CR 704.5d + CR 117.5: the exiled Spirit ceases to exist when state-based
     // actions are checked before P0 regains priority.
-    assert!(matches!(
-        runner
-            .state()
-            .objects
-            .get(&departing_spirit)
-            .map(|object| object.zone),
-        Some(Zone::Exile) | None
-    ));
+    assert!(
+        !runner.state().objects.contains_key(&departing_spirit),
+        "the exiled Spirit token must cease to exist before priority"
+    );
     assert_eq!(
         runner.state().objects[&surviving_spirit].zone,
         Zone::Battlefield

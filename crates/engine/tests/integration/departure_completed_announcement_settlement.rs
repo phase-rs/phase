@@ -2630,6 +2630,15 @@ fn restore_announcement_snapshot(state: GameState) -> Result<GameState, Persiste
         .finalize_after_rehydration(|_| Ok(()))
 }
 
+fn assert_stale_announcement_repair_rejected(snapshot: GameState) {
+    assert_eq!(
+        restore_announcement_snapshot(snapshot).err(),
+        Some(PersistedRestoreError::RehydrationFailed(
+            "ordinary target repair no longer matches its announcement".into(),
+        )),
+    );
+}
+
 /// R2 (departure-completed spell, non-active caster): P2 casts A Good Day to
 /// Pie, whose only legal target leaves with P1; the completed cast triggers
 /// P0's synthetic cast observer (Kaervek's printed trigger text on a fictional,
@@ -6047,6 +6056,21 @@ fn r33_boom_box_consumes_its_held_creature_decline_after_departure() {
             .all(|id| battlefield.contains(id)));
         if pick_artifact {
             let mut snapshot = trace.runner.state().clone();
+            let restored = save_and_restore(&trace.runner);
+            let (_, selection) = announcing_targets(&restored, boom, Some(0));
+            assert!(
+                selection.repair.is_some(),
+                "restore keeps the creature decline"
+            );
+
+            let mut stale = snapshot.clone();
+            let WaitingFor::TargetSelection { pending_cast, .. } = &mut stale.waiting_for else {
+                unreachable!("the public actions reached a live activation repair");
+            };
+            // The proposed object still exists, but it is not the ability's source.
+            pending_cast.object_id = a2;
+            assert_stale_announcement_repair_rejected(stale);
+
             let WaitingFor::TargetSelection { selection, .. } = &mut snapshot.waiting_for else {
                 panic!("expected the live Boom Box repair");
             };
@@ -6250,6 +6274,13 @@ fn r33_lich_repairs_one_declaration_without_overwriting_a_different_player_targe
     let selection = r33_lich_target_prompt(&trace, lich, entry, &[]);
     assert_live_choices(selection, &[TargetRef::Player(P2), TargetRef::Player(P4)]);
     let mut snapshot = trace.runner.state().clone();
+    let restored = save_and_restore(&trace.runner);
+    assert_eq!(restored.state().pending_trigger_entry, Some(entry));
+
+    let mut stale_entry = snapshot.clone();
+    stale_entry.pending_trigger_entry = Some(lich);
+    assert_stale_announcement_repair_rejected(stale_entry);
+
     let WaitingFor::TriggerTargetSelection { selection, .. } = &mut snapshot.waiting_for else {
         unreachable!("the same Lich trigger is still choosing targets");
     };

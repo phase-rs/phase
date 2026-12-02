@@ -33711,4 +33711,69 @@ mod tests {
         )
         .is_none());
     }
+
+    fn keyed_announcing_receipt_with_held_answers() -> KeyedAnnouncingTargetReceipt {
+        KeyedAnnouncingTargetReceipt {
+            specs: [0, 1, 1, 2]
+                .into_iter()
+                .map(|declaration| TargetSlotSpec {
+                    filter: TargetFilter::Player,
+                    optional: true,
+                    instance: TargetInstanceId::Ordinary(declaration),
+                    shared_qualities: Vec::new(),
+                    group: None,
+                    path: Vec::new(),
+                })
+                .collect(),
+            answers: [(1, P0), (2, P1), (3, P0)]
+                .into_iter()
+                .map(|(position, player)| HeldTargetAnswer {
+                    position,
+                    target: Some(TargetRef::Player(player)),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn keyed_announcing_receipt_rejects_duplicate_position() {
+        let mut receipt = keyed_announcing_receipt_with_held_answers();
+        assert!(receipt.is_structurally_valid());
+        // Keep the picks distinct; only the second slot's position is wrong.
+        receipt.answers[1].position = receipt.answers[0].position;
+        assert!(!receipt.is_structurally_valid());
+    }
+
+    #[test]
+    fn keyed_announcing_receipt_rejects_unsorted_positions() {
+        let mut receipt = keyed_announcing_receipt_with_held_answers();
+        assert!(receipt.is_structurally_valid());
+        // Move the last declaration ahead of the first without splitting a run.
+        receipt.answers.rotate_right(1);
+        assert!(!receipt.is_structurally_valid());
+    }
+
+    #[test]
+    fn keyed_announcing_receipt_rejects_pick_after_decline() {
+        let mut held = keyed_announcing_receipt_with_held_answers();
+        assert!(held.is_structurally_valid());
+        held.answers[0].target = None;
+        assert!(!held.is_structurally_valid());
+        assert!(!valid_held_runs(&held.specs, 0, &held.answers));
+
+        // A contiguous prefix bypasses the held-run check, so it must reject
+        // the same ordering on its own.
+        let mut prefix = park_announcing_receipt(
+            held.specs.into_vec(),
+            vec![
+                None,
+                Some(TargetRef::Player(P0)),
+                Some(TargetRef::Player(P1)),
+            ],
+            None,
+        );
+        assert!(prefix.is_structurally_valid());
+        prefix.answers[1].target = None;
+        assert!(!prefix.is_structurally_valid());
+    }
 }
