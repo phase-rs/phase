@@ -248,13 +248,18 @@ fn aetherspark_plus_one_with_no_creature_puts_no_counter() {
 /// prompt whose cursor already sits past the last slot.
 #[test]
 fn aetherspark_plus_one_completes_when_the_only_hosts_owner_concedes() {
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
-    let spark = scenario
-        .add_planeswalker_from_oracle(P0, "The Aetherspark", "Aetherspark", 4, AETHERSPARK_ORACLE)
-        .as_artifact()
-        .with_subtypes(vec!["Equipment"])
-        .id();
+    let spark = GameScenarioDbExt::add_real_card(
+        &mut scenario,
+        P0,
+        "The Aetherspark",
+        Zone::Battlefield,
+        db,
+    );
     let host = scenario.add_creature(P1, "Donated Host", 2, 2).id();
     let mut runner = scenario.build();
     {
