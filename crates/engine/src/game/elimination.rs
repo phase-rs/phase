@@ -2116,8 +2116,8 @@ fn reconcile_cast_announcing_election_after_departure(
     let Some(reversal) = &state.spell_cast_reversal else {
         return DepartureResume::Settled;
     };
-    // CR 733.1 + CR 800.4a: only reverse an ordinary unpaid proposal here.
-    // Replaying a paid cost's inverse before rebasing it could undo the departure.
+    // CR 733.1 + CR 800.4a: reverse only unpaid proposals here. Replaying a
+    // paid cost's inverse before rebasing it could undo the departure.
     if player != pending_cast.ability.controller
         || !players::is_alive(state, player)
         || pending_cast.activation_ability_index.is_some()
@@ -2126,7 +2126,6 @@ fn reconcile_cast_announcing_election_after_departure(
         || reversal.player != player
         || reversal.cost_mutations
         || reversal.library_undo_forbidden
-        || super::casting::announcement_resolution_live(state, &state.waiting_for)
         || !state.stack.iter().any(|entry| {
             entry.id == pending_cast.object_id
                 && entry.controller == player
@@ -2135,6 +2134,41 @@ fn reconcile_cast_announcing_election_after_departure(
     {
         return DepartureResume::Settled;
     }
+    let resolution_owned = super::casting::announcement_resolution_live(state, &state.waiting_for);
+    if resolution_owned
+        && !pending_cast.casting_permission_index.is_some_and(|index| {
+            matches!(
+                super::casting::resolution_cast_cleanup(
+                    state,
+                    player,
+                    pending_cast.object_id,
+                    pending_cast.card_id,
+                    index,
+                ),
+                Ok(Some(_))
+            )
+        })
+    {
+        return DepartureResume::Settled;
+    }
+
+    let finish_tail = |state: &mut GameState, events: &[GameEvent], events_from, resume| {
+        // CR 608.2g + CR 117.3b: the resolution owner owes no caster priority.
+        // A Priority tail goes to shared settlement with its event offset; a
+        // further prompt retains its wait and defers any unclaimed observers.
+        if resolution_owned
+            && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && events_from < events.len()
+        {
+            super::triggers::collect_unclaimed_triggers_into_deferred(
+                state,
+                events,
+                events_from,
+                None,
+            );
+        }
+        resume
+    };
 
     let can_complete = match ability_utils::announcing_target_assignment_exists(
         state,
@@ -2161,12 +2195,13 @@ fn reconcile_cast_announcing_election_after_departure(
                     only,
                 ) {}
                 let prefix = Some(resume_target_prefix.clone().unwrap_or_default());
+                let events_from = events.len();
                 match try_departure_announcement_tail(state, events, |state, events| {
                     super::casting_costs::continue_deferred_target_selection(
                         state, player, pending, prefix, events,
                     )
                 }) {
-                    Ok(resume) => return resume,
+                    Ok(resume) => return finish_tail(state, events, events_from, resume),
                     Err(error) => {
                         tracing::debug!(%error, "cast announcing election could not resume after a departure");
                     }
@@ -2198,7 +2233,24 @@ fn reconcile_cast_announcing_election_after_departure(
         .pending_cast_ref()
         .expect("the announcing election still owns the proposal")
         .clone();
-    cancel_after_failed_rebuild(state, &pending_cast, events)
+    if !resolution_owned {
+        return cancel_after_failed_rebuild(state, &pending_cast, events);
+    }
+
+    let events_from = events.len();
+    match try_departure_announcement_tail(state, events, |state, events| {
+        super::engine_casting::cancel_pending_cast(state, player, &pending_cast, events)
+    }) {
+        Ok(resume) => finish_tail(state, events, events_from, resume),
+        Err(error) => {
+            tracing::error!(%error, "resolution-owned cast election could not be canceled after a departure");
+            debug_assert!(
+                false,
+                "resolution-owned cast election could not be canceled after a departure: {error}"
+            );
+            DepartureResume::Settled
+        }
+    }
 }
 
 /// CR 601.2c + CR 800.4a: Rebuild a live spell/ability target prompt after a

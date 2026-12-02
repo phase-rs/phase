@@ -29,7 +29,7 @@ use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, CastingPermission, Effect, TargetRef};
+use engine::types::ability::{AbilityCost, CastingPermission, Effect, EffectKind, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
@@ -4718,4 +4718,777 @@ fn n1_nissa_departure_does_not_answer_the_land_declaration() {
     assert_eq!(runner.state().objects[&nissa].loyalty, Some(7));
     assert!(runner.state().stack.is_empty());
     assert_priority(&runner, P0);
+}
+
+const R31_FIVE_SEATS: [PlayerId; 5] = [P0, P1, P2, P3, P4];
+
+struct R31Trace {
+    runner: GameRunner,
+    events: Vec<GameEvent>,
+}
+
+impl R31Trace {
+    fn new(scenario: GameScenario) -> Self {
+        Self {
+            runner: scenario.build(),
+            events: Vec::new(),
+        }
+    }
+
+    fn act(&mut self, action: GameAction) {
+        let result = self
+            .runner
+            .act(action)
+            .expect("the scripted R31 action is legal at this boundary");
+        self.events.extend(result.events);
+    }
+
+    fn cast(&mut self, object_id: ObjectId) {
+        self.act(GameAction::CastSpell {
+            object_id,
+            card_id: self.runner.state().objects[&object_id].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        });
+    }
+
+    fn pass(&mut self, seats: &[PlayerId]) {
+        for &seat in seats {
+            assert_priority(&self.runner, seat);
+            self.act(GameAction::PassPriority);
+        }
+    }
+
+    fn concede(&mut self, player_id: PlayerId) {
+        self.act(GameAction::Concede { player_id });
+        assert!(self.runner.state().players[player_id.0 as usize].is_eliminated);
+        assert!(self.runner.state().game_end.is_none());
+    }
+
+    fn trigger_on_top(&self, source: ObjectId) -> ObjectId {
+        let entry = self
+            .runner
+            .state()
+            .stack
+            .last()
+            .expect("the trigger is stacked");
+        assert_eq!(entry.source_id, source);
+        assert_eq!(entry.controller, P0);
+        assert!(matches!(
+            entry.kind,
+            StackEntryKind::TriggeredAbility { .. }
+        ));
+        assert_ne!(entry.id, source);
+        entry.id
+    }
+
+    fn assert_resolving(&self, trigger: ObjectId) {
+        let state = self.runner.state();
+        assert_eq!(
+            state.resolving_stack_entry.as_ref().map(|entry| entry.id),
+            Some(trigger)
+        );
+        assert!(state.stack.iter().all(|entry| entry.id != trigger));
+        assert!(!matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    }
+
+    fn assert_drained(&self, stack: &[ObjectId], priority: PlayerId) {
+        let state = self.runner.state();
+        assert!(state
+            .stack
+            .iter()
+            .map(|entry| entry.id)
+            .eq(stack.iter().copied()));
+        assert!(state.resolving_stack_entry.is_none());
+        assert!(state.resolution_stack.is_empty());
+        assert!(state.pending_resolution_completion.is_none());
+        assert_priority(&self.runner, priority);
+    }
+
+    fn assert_election(
+        &self,
+        spell: ObjectId,
+        candidates: &[PlayerId],
+        group: usize,
+        target: CoreType,
+    ) -> Option<usize> {
+        let WaitingFor::ChooseAnnouncingOpponent {
+            player,
+            candidates: offered,
+            choice_index,
+            choice_count,
+            target_type,
+            pending_cast,
+            resume_target_prefix,
+        } = &self.runner.state().waiting_for
+        else {
+            panic!(
+                "expected Offering's {target:?} election, got {:?}",
+                self.runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        assert_eq!(offered.as_slice(), candidates);
+        assert_eq!((*choice_index, *choice_count), (group, 2));
+        assert_eq!(*target_type, Some(target));
+        assert_eq!(pending_cast.object_id, spell);
+        assert_eq!(pending_cast.ability.controller, P0);
+        resume_target_prefix.as_deref().map(<[_]>::len)
+    }
+
+    fn elect(&mut self, opponent: PlayerId) {
+        self.act(GameAction::ChooseAnnouncingOpponent { opponent });
+    }
+
+    fn assert_proposal(&self, hit: ObjectId, source: ObjectId, trigger: ObjectId, origin: Zone) {
+        self.assert_resolving(trigger);
+        let state = self.runner.state();
+        let pending = state
+            .waiting_for
+            .pending_cast_ref()
+            .expect("the Offering proposal is open");
+        assert_eq!(pending.object_id, hit);
+        assert_eq!(pending.ability.controller, P0);
+        assert_eq!(pending.origin_zone, origin);
+        let object = &state.objects[&hit];
+        assert_eq!(object.card_id, pending.card_id);
+        assert_eq!(object.zone, origin);
+        let index = pending
+            .casting_permission_index
+            .expect("the hit has an elected grant");
+        assert!(matches!(
+            object.casting_permissions.get(index.0),
+            Some(CastingPermission::ExileWithAltCost {
+                granted_to: Some(P0),
+                resolution_cleanup: Some(cleanup),
+                ..
+            }) if cleanup.source_id == source
+        ));
+        let placeholder = state.stack.last().expect("the proposed Offering");
+        assert_eq!(
+            (
+                placeholder.id,
+                placeholder.source_id,
+                placeholder.controller
+            ),
+            (hit, hit, P0)
+        );
+        assert!(matches!(
+            placeholder.kind,
+            StackEntryKind::Spell {
+                ability: None,
+                actual_mana_spent: 0,
+                ..
+            }
+        ));
+    }
+
+    fn assert_retired_proposal(&self, hit: ObjectId) {
+        let state = self.runner.state();
+        assert!(state.waiting_for.pending_cast_ref().is_none());
+        assert!(state.pending_cast.is_none());
+        assert!(state.stack.iter().all(|entry| entry.id != hit));
+        assert!(state.objects[&hit].casting_permissions.is_empty());
+    }
+
+    fn target_prompt(
+        &self,
+        spell: ObjectId,
+        seat: PlayerId,
+        prefix: &[ObjectId],
+    ) -> (&[TargetSelectionSlot], &TargetSelectionProgress) {
+        let WaitingFor::TargetSelection {
+            player,
+            pending_cast,
+            target_slots,
+            selection,
+            ..
+        } = &self.runner.state().waiting_for
+        else {
+            panic!(
+                "expected Offering's target slot, got {:?}",
+                self.runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, seat);
+        assert_eq!(pending_cast.object_id, spell);
+        assert_eq!(pending_cast.ability.controller, P0);
+        assert_eq!(target_slots.len(), 4);
+        assert_eq!(selection.current_slot, prefix.len());
+        assert_eq!(selection.selected_slots.len(), prefix.len());
+        assert!(selection
+            .selected_slots
+            .iter()
+            .zip(prefix)
+            .all(|(selected, &id)| selected.as_ref() == Some(&TargetRef::Object(id))));
+        (target_slots, selection)
+    }
+
+    fn announce(&mut self, spell: ObjectId, seats: [PlayerId; 4], picks: [ObjectId; 4]) {
+        for (slot, (seat, pick)) in seats.into_iter().zip(picks).enumerate() {
+            let (slots, selection) = self.target_prompt(spell, seat, &picks[..slot]);
+            assert_eq!(slots[slot].chooser.unwrap_or(P0), seat);
+            assert!(selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(pick)));
+            assert!(!self.events.iter().any(|event| matches!(
+                event, GameEvent::SpellCast { object_id, .. } if *object_id == spell
+            )));
+            self.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(pick)),
+            });
+        }
+        assert_eq!(
+            declared_targets_in_chain(
+                self.runner
+                    .state()
+                    .stack
+                    .iter()
+                    .find(|entry| entry.id == spell)
+                    .and_then(StackEntry::ability)
+                    .expect("finalized Offering")
+            ),
+            picks.map(TargetRef::Object)
+        );
+    }
+
+    fn assert_unannounced(&self, spell: ObjectId) {
+        assert!(!self.events.iter().any(|event| match event {
+            GameEvent::BecomesTarget { source_id, .. } => *source_id == spell,
+            GameEvent::SpellCast { object_id, .. } => *object_id == spell,
+            _ => false,
+        }));
+    }
+
+    fn assert_cast(&self, spell: ObjectId, mana_value: u32, paid: u32) {
+        let casts: Vec<_> = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::SpellCast {
+                    object_id,
+                    controller,
+                    cast_mana_value,
+                    cast_mana_spent,
+                    ..
+                } if *object_id == spell => Some((*controller, *cast_mana_value, *cast_mana_spent)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(casts, [(P0, Some(mana_value), Some(paid))]);
+    }
+
+    fn assert_zone_move(&self, object: ObjectId, origin: Zone, destination: Zone) {
+        assert_eq!(
+            self.events
+                .iter()
+                .filter(|event| matches!(
+                    event, GameEvent::ZoneChanged { object_id, from: Some(from), to, .. }
+                        if *object_id == object && *from == origin && *to == destination
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(self.runner.state().objects[&object].zone, destination);
+    }
+}
+
+fn r31_targets(
+    scenario: &mut GameScenario,
+    db: &CardDatabase,
+    second_land_owner: PlayerId,
+    bear_owners: [PlayerId; 2],
+) -> ([ObjectId; 2], [ObjectId; 2]) {
+    let lands = [P2, second_land_owner]
+        .map(|owner| scenario.add_real_card(owner, "Evolving Wilds", Zone::Battlefield, db));
+    let bears =
+        bear_owners.map(|owner| scenario.add_real_card(owner, VICTIM, Zone::Battlefield, db));
+    (lands, bears)
+}
+
+struct R31Cascade {
+    trace: R31Trace,
+    wurm: ObjectId,
+    hit: ObjectId,
+    sentinel: ObjectId,
+    trigger: ObjectId,
+    lands: [ObjectId; 2],
+    bears: [ObjectId; 2],
+    offer_event: usize,
+}
+
+impl R31Cascade {
+    fn open(
+        seats: &[PlayerId],
+        active: PlayerId,
+        second_land_owner: PlayerId,
+        bear_owners: [PlayerId; 2],
+    ) -> Self {
+        let db = shared_card_db().expect("printed cascade and Offering fixtures");
+        let mut scenario = OfferingAnnouncement::scenario(u8::try_from(seats.len()).unwrap());
+        for name in ["Forest", "Forest", "Forest", "Plains", "Plains", "Plains"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        if active != P0 {
+            scenario.add_real_card(P0, "Vedalken Orrery", Zone::Battlefield, db);
+        }
+        let (lands, bears) = r31_targets(&mut scenario, db, second_land_owner, bear_owners);
+        let wurm = scenario.add_real_card(P0, "Enlisted Wurm", Zone::Hand, db);
+        let hit = scenario.add_real_card(P0, "Volcanic Offering", Zone::Library, db);
+        let sentinel = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+        let mut trace = R31Trace::new(scenario);
+        // Start at P0's ordinary priority window, including when P0 is not active.
+        trace.runner.state_mut().active_player = active;
+        assert_priority(&trace.runner, P0);
+        assert!(trace
+            .runner
+            .state()
+            .library_of(P0)
+            .iter()
+            .copied()
+            .eq([hit, sentinel]));
+        trace.cast(wurm);
+        trace.assert_cast(wurm, 6, 6);
+        assert_priority(&trace.runner, P0);
+        let trigger = trace.trigger_on_top(wurm);
+        trace.pass(seats);
+        assert!(matches!(
+            &trace.runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::Cascade { hit_card, exiled_misses, source_mv: 6, source_id },
+            } if *hit_card == hit && *source_id == wurm && exiled_misses.is_empty()
+        ));
+        trace.assert_resolving(trigger);
+        assert_eq!(trace.runner.state().objects[&hit].zone, Zone::Exile);
+        assert_eq!(trace.runner.state().objects[&wurm].zone, Zone::Stack);
+        let offer_event = trace
+            .events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event, GameEvent::EffectResolved { kind: EffectKind::Cascade, source_id, .. }
+                        if *source_id == wurm
+                )
+            })
+            .expect("Wurm's cascade produced the offer");
+        trace.act(GameAction::CascadeChoice {
+            choice: CastChoice::Cast,
+        });
+        trace.assert_proposal(hit, wurm, trigger, Zone::Exile);
+        assert_eq!(
+            trace.assert_election(hit, &seats[1..], 1, CoreType::Land),
+            None
+        );
+        Self {
+            trace,
+            wurm,
+            hit,
+            sentinel,
+            trigger,
+            lands,
+            bears,
+            offer_event,
+        }
+    }
+
+    fn reopen_land_election(&mut self) {
+        self.trace.elect(P1);
+        assert_eq!(
+            self.trace
+                .assert_election(self.hit, &[P1, P2, P3, P4], 2, CoreType::Creature),
+            None
+        );
+        self.trace.elect(P1);
+        let (slots, selection) = self.trace.target_prompt(self.hit, P0, &[]);
+        assert_eq!(slots[1].chooser, Some(P1));
+        assert_eq!(slots[3].chooser, Some(P1));
+        assert_live_choices(selection, &self.lands.map(TargetRef::Object));
+
+        self.trace.concede(P1);
+        assert_eq!(
+            self.trace
+                .assert_election(self.hit, &[P2, P3, P4], 1, CoreType::Land),
+            Some(0)
+        );
+        self.trace
+            .assert_proposal(self.hit, self.wurm, self.trigger, Zone::Exile);
+        assert!(self
+            .lands
+            .iter()
+            .all(|land| self.trace.runner.state().battlefield.contains(land)));
+        self.trace.assert_unannounced(self.hit);
+    }
+
+    fn assert_bottomed(&self, active: PlayerId) {
+        self.trace.assert_retired_proposal(self.hit);
+        self.trace.assert_drained(&[self.wurm], active);
+        let state = self.trace.runner.state();
+        assert_eq!(state.objects[&self.wurm].zone, Zone::Stack);
+        assert!(state
+            .library_of(P0)
+            .iter()
+            .copied()
+            .eq([self.sentinel, self.hit]));
+        self.trace
+            .assert_zone_move(self.hit, Zone::Exile, Zone::Library);
+        self.trace.assert_unannounced(self.hit);
+        let tail = &self.trace.events[self.offer_event..];
+        let disposal = tail
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        object_id, from: Some(Zone::Exile), to: Zone::Library, ..
+                    } if *object_id == self.hit
+                )
+            })
+            .expect("the hit is bottomed after it was offered");
+        assert!(!tail[..disposal]
+            .iter()
+            .any(|event| matches!(event, GameEvent::PriorityPassed { .. })));
+        assert!(!tail[disposal..].iter().any(|event| matches!(
+            event, GameEvent::PriorityPassed { player_id } if *player_id != active
+        )));
+        assert!(!tail.iter().any(|event| matches!(
+            event, GameEvent::ZoneChanged { object_id, to: Zone::Hand | Zone::Stack, .. }
+                if *object_id == self.hit
+        )));
+    }
+
+    fn resolve_wurm(&mut self, seats: &[PlayerId]) {
+        self.trace.pass(seats);
+        self.trace
+            .assert_zone_move(self.wurm, Zone::Stack, Zone::Battlefield);
+        self.trace.assert_drained(&[], seats[0]);
+        assert_eq!(
+            self.trace
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event, GameEvent::EffectResolved { kind: EffectKind::Cascade, source_id, .. }
+                        if *source_id == self.wurm
+                ))
+                .count(),
+            1
+        );
+    }
+
+    fn finish_offering(
+        &mut self,
+        seats: &[PlayerId],
+        announcers: [PlayerId; 4],
+        picks: [ObjectId; 4],
+    ) {
+        self.trace.announce(self.hit, announcers, picks);
+        self.trace.assert_cast(self.hit, 5, 0);
+        self.trace.assert_drained(&[self.wurm, self.hit], P0);
+        assert_eq!(
+            self.trace.runner.state().objects[&self.wurm].zone,
+            Zone::Stack
+        );
+        self.trace.pass(seats);
+        self.trace
+            .assert_zone_move(self.hit, Zone::Stack, Zone::Graveyard);
+        for id in picks {
+            let state = self.trace.runner.state();
+            let object = &state.objects[&id];
+            assert_eq!(object.zone, Zone::Graveyard);
+            assert!(state.players[object.owner.0 as usize]
+                .graveyard
+                .contains(&id));
+        }
+        self.trace.assert_drained(&[self.wurm], P0);
+        self.resolve_wurm(seats);
+        self.trace.assert_cast(self.hit, 5, 0);
+    }
+}
+
+#[test]
+fn r31_cascade_replacement_loss() {
+    let mut cast = R31Cascade::open(&R31_FIVE_SEATS, P0, P2, [P3, P4]);
+    cast.reopen_land_election();
+    cast.trace.concede(P2);
+
+    cast.assert_bottomed(P0);
+    let state = cast.trace.runner.state();
+    for seat in [P0, P3, P4] {
+        assert!(!state.players[seat.0 as usize].is_eliminated);
+    }
+    assert!(state.players[P1.0 as usize].is_eliminated);
+    assert!(cast
+        .lands
+        .iter()
+        .all(|land| !state.battlefield.contains(land)));
+    for bear in cast.bears {
+        assert!(state.battlefield.contains(&bear));
+        assert_eq!(state.objects[&bear].damage_marked, 0);
+    }
+    cast.resolve_wurm(&[P0, P3, P4]);
+}
+
+#[test]
+fn r31_cascade_initial_loss_nonactive() {
+    let mut cast = R31Cascade::open(&R31_FIVE_SEATS, P4, P2, [P3, P4]);
+    cast.trace.concede(P2);
+
+    cast.assert_bottomed(P4);
+    let state = cast.trace.runner.state();
+    assert_eq!(state.active_player, P4);
+    assert!(cast
+        .lands
+        .iter()
+        .all(|land| !state.battlefield.contains(land)));
+    for seat in [P0, P1, P3, P4] {
+        assert!(!state.players[seat.0 as usize].is_eliminated);
+    }
+    cast.resolve_wurm(&[P4, P0, P1, P3]);
+}
+
+#[test]
+fn r31_cascade_survives() {
+    let mut cast = R31Cascade::open(&R31_FIVE_SEATS, P0, P4, [P3, P4]);
+    cast.reopen_land_election();
+    cast.trace.concede(P2);
+    cast.trace
+        .assert_proposal(cast.hit, cast.wurm, cast.trigger, Zone::Exile);
+    assert_eq!(
+        cast.trace
+            .assert_election(cast.hit, &[P3, P4], 1, CoreType::Land),
+        Some(0)
+    );
+    let [lost_land, surviving_land] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    let battlefield = &cast.trace.runner.state().battlefield;
+    assert!(!battlefield.contains(&lost_land));
+    assert!(battlefield.contains(&surviving_land));
+    assert!(cast
+        .trace
+        .runner
+        .act(GameAction::ChooseAnnouncingOpponent { opponent: P2 })
+        .is_err());
+    assert_eq!(
+        cast.trace
+            .assert_election(cast.hit, &[P3, P4], 1, CoreType::Land),
+        Some(0)
+    );
+
+    cast.trace.elect(P3);
+    assert_eq!(
+        cast.trace
+            .assert_election(cast.hit, &[P3, P4], 2, CoreType::Creature),
+        Some(0)
+    );
+    cast.trace.elect(P4);
+    cast.trace
+        .assert_proposal(cast.hit, cast.wurm, cast.trigger, Zone::Exile);
+    cast.finish_offering(
+        &[P0, P3, P4],
+        [P0, P3, P0, P4],
+        [surviving_land, surviving_land, bear_p3, bear_p4],
+    );
+}
+
+#[test]
+fn r31_cascade_singleton() {
+    let mut cast = R31Cascade::open(&[P0, P1, P2], P0, P2, [P2, P2]);
+    cast.trace.elect(P1);
+    assert_eq!(
+        cast.trace
+            .assert_election(cast.hit, &[P1, P2], 2, CoreType::Creature),
+        None
+    );
+    cast.trace.concede(P1);
+
+    cast.trace
+        .assert_proposal(cast.hit, cast.wurm, cast.trigger, Zone::Exile);
+    let (slots, selection) = cast.trace.target_prompt(cast.hit, P0, &[]);
+    assert_eq!(slots[1].chooser, Some(P2));
+    assert_eq!(slots[3].chooser, Some(P2));
+    assert_live_choices(selection, &cast.lands.map(TargetRef::Object));
+    let [land_a, land_b] = cast.lands;
+    let [bear_a, bear_b] = cast.bears;
+    cast.finish_offering(
+        &[P0, P2],
+        [P0, P2, P0, P2],
+        [land_a, land_b, bear_a, bear_b],
+    );
+}
+
+#[test]
+fn r31_discover_distinct_disposition() {
+    let db = shared_card_db().expect("printed Discover and Offering fixtures");
+    let mut scenario = OfferingAnnouncement::scenario(5);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let (lands, _) = r31_targets(&mut scenario, db, P2, [P3, P4]);
+    let carnosaur = scenario.add_real_card(P0, "Trumpeting Carnosaur", Zone::Hand, db);
+    let hit = scenario.add_real_card(P0, "Volcanic Offering", Zone::Library, db);
+    let mut trace = R31Trace::new(scenario);
+    trace.cast(carnosaur);
+    trace.assert_cast(carnosaur, 6, 6);
+    trace.pass(&R31_FIVE_SEATS);
+    trace.assert_zone_move(carnosaur, Zone::Stack, Zone::Battlefield);
+    let trigger = trace.trigger_on_top(carnosaur);
+    trace.pass(&R31_FIVE_SEATS);
+    assert!(matches!(
+        &trace.runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::Discover { hit_card, exiled_misses, discover_value: 5, source_id },
+        } if *hit_card == hit && *source_id == carnosaur && exiled_misses.is_empty()
+    ));
+    trace.assert_resolving(trigger);
+    assert_eq!(trace.runner.state().objects[&hit].zone, Zone::Exile);
+    trace.act(GameAction::DiscoverChoice {
+        choice: CastChoice::Cast,
+    });
+    assert_eq!(
+        trace.assert_election(hit, &[P1, P2, P3, P4], 1, CoreType::Land),
+        None
+    );
+    trace.assert_proposal(hit, carnosaur, trigger, Zone::Exile);
+    trace.concede(P2);
+
+    trace.assert_retired_proposal(hit);
+    trace.assert_drained(&[], P0);
+    trace.assert_zone_move(hit, Zone::Exile, Zone::Hand);
+    trace.assert_unannounced(hit);
+    let state = trace.runner.state();
+    assert!(state.players[P0.0 as usize].hand.contains(&hit));
+    assert!(!state.library_of(P0).contains(&hit));
+    assert!(state.battlefield.contains(&carnosaur));
+    assert!(lands.iter().all(|land| !state.battlefield.contains(land)));
+    trace.pass(&[P0]);
+    assert_priority(&trace.runner, P1);
+}
+
+#[test]
+fn r31_ripple_pause() {
+    let db = shared_card_db().expect("printed Ripple and Offering fixtures");
+    let mut scenario = OfferingAnnouncement::scenario(5);
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Thrumming Stone", Zone::Battlefield, db);
+    let ([land_a, land_b], [bear_p3, bear_p4]) = r31_targets(&mut scenario, db, P2, [P3, P4]);
+    let original = scenario.add_real_card(P0, "Volcanic Offering", Zone::Hand, db);
+    let hit = scenario.add_real_card(P0, "Volcanic Offering", Zone::Library, db);
+    let misses = ["Forest", "Plains", "Mountain"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Library, db));
+    let sentinel = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let mut trace = R31Trace::new(scenario);
+    trace.cast(original);
+    assert_eq!(
+        trace.assert_election(original, &[P1, P2, P3, P4], 1, CoreType::Land),
+        None
+    );
+    trace.elect(P1);
+    assert_eq!(
+        trace.assert_election(original, &[P1, P2, P3, P4], 2, CoreType::Creature),
+        None
+    );
+    trace.elect(P4);
+    trace.announce(
+        original,
+        [P0, P1, P0, P4],
+        [land_a, land_b, bear_p3, bear_p4],
+    );
+    trace.assert_cast(original, 5, 5);
+    let trigger = trace.trigger_on_top(original);
+    trace.pass(&R31_FIVE_SEATS);
+    assert!(matches!(
+        trace.runner.state().waiting_for,
+        WaitingFor::RippleRevealChoice { player: P0, source_id, count: 4 } if source_id == original
+    ));
+    trace.assert_resolving(trigger);
+    trace.act(GameAction::RippleChoice {
+        choice: CastChoice::Cast,
+    });
+    assert!(matches!(
+        &trace.runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::Ripple { hit_card, remaining_hits, revealed_misses, source_id },
+        } if *hit_card == hit && *source_id == original && remaining_hits.is_empty()
+            && revealed_misses.as_slice() == misses
+    ));
+    trace.act(GameAction::RippleChoice {
+        choice: CastChoice::Cast,
+    });
+    assert_eq!(
+        trace.assert_election(hit, &[P1, P2, P3, P4], 1, CoreType::Land),
+        None
+    );
+    trace.assert_proposal(hit, original, trigger, Zone::Library);
+    trace.concede(P2);
+
+    let WaitingFor::RippleBottomOrder {
+        player,
+        source_id,
+        cards,
+        final_cast,
+    } = &trace.runner.state().waiting_for
+    else {
+        panic!(
+            "the reversed Ripple cast must leave its bottom-order prompt: {:?}",
+            trace.runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, *source_id, *final_cast), (P0, original, None));
+    let [miss_a, miss_b, miss_c] = misses;
+    assert_eq!(cards.as_slice(), [miss_a, miss_b, miss_c, hit]);
+    trace.assert_resolving(trigger);
+    trace.assert_retired_proposal(hit);
+    trace.assert_unannounced(hit);
+    assert_eq!(trace.runner.state().stack.len(), 1);
+    assert_eq!(trace.runner.state().stack[0].id, original);
+    assert_eq!(trace.runner.state().objects[&original].zone, Zone::Stack);
+
+    let order = [miss_b, hit, miss_c, miss_a];
+    trace.act(GameAction::SelectCards {
+        cards: order.to_vec(),
+    });
+    trace.assert_drained(&[original], P0);
+    assert!(trace
+        .runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .copied()
+        .eq([sentinel].into_iter().chain(order)));
+    let survivors = [P0, P1, P3, P4];
+    trace.pass(&survivors);
+    trace.assert_drained(&[], P0);
+    trace.assert_cast(original, 5, 5);
+    trace.assert_zone_move(original, Zone::Stack, Zone::Graveyard);
+    trace.assert_unannounced(hit);
+    for bear in [bear_p3, bear_p4] {
+        assert!(trace.events.iter().any(|event| matches!(
+            event,
+            GameEvent::DamageDealt {
+                source_id, target: TargetRef::Object(target), amount: 7, ..
+            } if *source_id == original && *target == bear
+        )));
+        trace.assert_zone_move(bear, Zone::Battlefield, Zone::Graveyard);
+    }
+    for land in [land_a, land_b] {
+        assert!(!trace.runner.state().battlefield.contains(&land));
+        assert!(!trace.events.iter().any(|event| matches!(
+            event, GameEvent::ZoneChanged { object_id, to: Zone::Graveyard, .. } if *object_id == land
+        )));
+    }
+    assert_eq!(
+        trace
+            .events
+            .iter()
+            .filter(|event| matches!(
+                event, GameEvent::EffectResolved { kind: EffectKind::Ripple, source_id, .. }
+                    if *source_id == original
+            ))
+            .count(),
+        1
+    );
 }
