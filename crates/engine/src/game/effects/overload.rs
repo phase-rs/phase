@@ -646,31 +646,81 @@ mod tests {
         assert!(saw_evasion, "the CantBeBlocked grant must survive");
     }
 
-    /// A non-restriction inherited rider keeps today's behavior: Mizzium
-    /// Skin's hexproof grant is a keyword-grant remainder, not a
-    /// restriction remainder, so the overload carry leaves it untouched.
+    /// CR 702.96b + CR 702.96c: the printed non-restriction rider path for
+    /// Chemister's Trick — verbatim Oracle text (Scryfall): "Target
+    /// creature you don't control gets -2/-0 until end of turn and attacks
+    /// this turn if able." It exports as a `Pump` head with a `MustAttack`
+    /// force-attack sub whose statics carry `affected: ParentTarget` and
+    /// whose `target` inherits the head's declared slot — the exact
+    /// Pump-plus-inherited-rider shape that ENTERS the overload carry
+    /// guard — but the carry rewrites only the bare-`CantBeBlocked`
+    /// restriction rider, so this rider keeps its inherited binding
+    /// untouched. (Mizzium Skin's hexproof grant is NOT this shape: it
+    /// exports as one `GenericEffect` with AddToughness + AddKeyword and
+    /// never reaches the Pump-child guard, so a hand-built Pump→Hexproof
+    /// fixture would prove nothing about the guard.)
+    /// REVERT-FAIL: broadening the carry to rewrite this rider (e.g.
+    /// dropping the `CantBeBlocked`-only gate) flips `affected`/`target`
+    /// off `ParentTarget` and fails the untouched assertions below.
     #[test]
     fn non_restriction_rider_not_rehomed() {
         use crate::types::statics::StaticMode;
-        let mut def = AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::Pump {
-                power: PtValue::Fixed(0),
-                toughness: PtValue::Fixed(1),
-                target: creature_filter(),
-            },
-        )
-        .sub_ability(leaf(Effect::GenericEffect {
-            static_abilities: vec![crate::types::ability::StaticDefinition::new(
-                StaticMode::Other("Hexproof".to_string()),
-            )
-            .affected(TargetFilter::ParentTarget)],
-            duration: None,
-            target: Some(TargetFilter::ParentTarget),
-            end_cost: None,
-        }));
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Target creature you don't control gets -2/-0 until end of turn and attacks this turn if able.\nOverload {3}{U}{R} (You may cast this spell for its overload cost. If you do, change \"target\" in its text to \"each.\")",
+            "Chemister's Trick",
+            &["Overload".to_string()],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_eq!(parsed.abilities.len(), 1, "one spell ability");
+        let mut def = parsed.abilities.into_iter().next().unwrap();
+        // Guard-entry shape: a Pump head with an inherited non-evasion
+        // rider. Without this shape the untouched assertions below would
+        // pass vacuously (a rider the guard never sees).
+        assert!(
+            matches!(*def.effect, Effect::Pump { .. }),
+            "head must be Pump, got {:?}",
+            def.effect
+        );
+        match def
+            .sub_ability
+            .as_ref()
+            .expect("rider survives")
+            .effect
+            .as_ref()
+        {
+            Effect::GenericEffect {
+                static_abilities,
+                target,
+                ..
+            } => {
+                assert_eq!(
+                    *target,
+                    Some(TargetFilter::ParentTarget),
+                    "the rider inherits the head's slot, got {target:?}"
+                );
+                assert!(
+                    static_abilities
+                        .iter()
+                        .any(|sd| matches!(sd.mode, StaticMode::MustAttack)
+                            && sd.affected == Some(TargetFilter::ParentTarget)),
+                    "the rider must carry an inherited MustAttack grant, got {static_abilities:?}"
+                );
+                assert!(
+                    !static_abilities
+                        .iter()
+                        .any(|sd| matches!(sd.mode, StaticMode::CantBeBlocked)),
+                    "no evasion grant: this is the non-restriction leg"
+                );
+            }
+            other => panic!("rider must be a GenericEffect, got {other:?}"),
+        }
         transform_ability_def(&mut def);
-        assert!(matches!(*def.effect, Effect::PumpAll { .. }));
+        assert!(
+            matches!(*def.effect, Effect::PumpAll { .. }),
+            "head must promote to PumpAll, got {:?}",
+            def.effect
+        );
         let Effect::GenericEffect {
             static_abilities,
             target,
@@ -679,10 +729,26 @@ mod tests {
         else {
             panic!("rider shape changed");
         };
-        assert_eq!(*target, Some(TargetFilter::ParentTarget));
+        assert_eq!(
+            *target,
+            Some(TargetFilter::ParentTarget),
+            "the carry must not rewrite the force-attack slot, got {target:?}"
+        );
+        assert_eq!(
+            static_abilities.len(),
+            1,
+            "the rider keeps its single grant, got {static_abilities:?}"
+        );
+        assert!(
+            matches!(static_abilities[0].mode, StaticMode::MustAttack),
+            "the grant stays MustAttack, got {:?}",
+            static_abilities[0].mode
+        );
         assert_eq!(
             static_abilities[0].affected,
-            Some(TargetFilter::ParentTarget)
+            Some(TargetFilter::ParentTarget),
+            "the carry must not re-home the force-attack population, got {:?}",
+            static_abilities[0].affected
         );
     }
 

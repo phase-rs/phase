@@ -659,11 +659,23 @@ fn bind_transient_effect(
     // `MustAttackAwayFromSource` branch above; like it, this one IS grafted
     // onto objects (bare `CantBeBlocked` is not in the layer skip list), so
     // combat keeps reading the grafted statics and no combat change is
-    // needed. Targeted (Distortion Strike, Invisible Woman) and self
-    // (Devourer of Memory) grants carry an inherited `affected` and fall
-    // through to their existing arms, as do the `CantBeBlockedBy` /
+    // needed.
+    //
+    // The admission is POSITIVE (`names_enumerable_population`): only a
+    // genuine broadcast population keeps its filter intact. Targeted
+    // (Distortion Strike, Invisible Woman: `affected: ParentTarget`) and
+    // self (Devourer of Memory, Aetherling, Ghostly Pilferer, Kappa
+    // Cannoneer, Lochmere Serpent, Prismari Apprentice: `affected:
+    // SelfRef`) grants name no enumerable population and fall through to
+    // their existing arms, as do the `CantBeBlockedBy` /
     // `CantBeBlockedExceptBy` family (whose opponent-relative members keep
-    // their own live read in `combat.rs`).
+    // their own live read in `combat.rs`). The positive form is
+    // load-bearing for SelfRef in particular: the inherited-targets guard
+    // does NOT list SelfRef, so a negated guard would install the self
+    // grant intact and bypass the dedicated self-reference installer
+    // below — whose `SpecificObject` binding is what zone-exit pruning
+    // removes (CR 400.7: a blinked Devourer is a new object), while the
+    // layer matcher would keep resolving an intact SelfRef by storage id.
     if modifications.iter().any(|m| {
         matches!(
             m,
@@ -673,7 +685,7 @@ fn bind_transient_effect(
         )
     }) {
         if let Some(affected) = static_def.affected.clone() {
-            if !generic_effect_affected_uses_inherited_targets(&affected) {
+            if affected.names_enumerable_population() {
                 install_transient(
                     state,
                     end_permission,
