@@ -5922,6 +5922,23 @@ impl BattlefieldEntrantProjection {
     /// `None` also when such a member has no entry record (not expected).
     pub(crate) fn for_proposed_entry(state: &GameState, event: &ProposedEvent) -> Option<Self> {
         let ProposedEvent::ZoneChange {
+            to: Zone::Battlefield,
+            with_entry_effect: Some(_),
+            ..
+        } = event
+        else {
+            return None;
+        };
+        #[cfg(test)]
+        PROPOSED_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        Self::for_battlefield_entry(state, event)
+    }
+
+    /// CR 614.12 + CR 400.7 + CR 110.2a + CR 613.1: the entrant of a proposed battlefield entry as
+    /// it would exist on the battlefield, with any carried CR 611.2e effect; `None` as for
+    /// [`Self::for_proposed_entry`], minus the carried-effect requirement.
+    pub(crate) fn for_battlefield_entry(state: &GameState, event: &ProposedEvent) -> Option<Self> {
+        let ProposedEvent::ZoneChange {
             object_id,
             to: Zone::Battlefield,
             controller_override,
@@ -5930,15 +5947,13 @@ impl BattlefieldEntrantProjection {
             chain_referent,
             enter_as_copy,
             enter_with_choices,
-            with_entry_effect: Some(effect),
+            with_entry_effect,
             co_entrants,
             ..
         } = event
         else {
             return None;
         };
-        #[cfg(test)]
-        PROPOSED_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(builds.get() + 1));
         // CR 614.12 + CR 614.4: the continuous effects that "already exist" are those of the
         // board before the event; a member of this event delivered earlier is not on it.
         let pre_event = Self::pre_event_board(state, co_entrants.as_deref())?;
@@ -5958,7 +5973,7 @@ impl BattlefieldEntrantProjection {
             scratch,
             Some((&*pre_event, Some(origin))),
             *object_id,
-            Some(effect),
+            with_entry_effect.as_deref(),
         ))
     }
 

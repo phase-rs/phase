@@ -48,8 +48,11 @@ fn forward_result_search_attach_host(
 /// frame ([`take_paused_pick_attach_host`] reads it back at the answer).
 ///
 /// A host the effect determines (a context reference: `SelfRef`,
-/// `ParentTarget`, `Controller`, ...) is specified, so CR 303.4i judges the
-/// entry against it. A host filter that claims a target slot (`Typed`, `Or`,
+/// `ParentTarget`, `Controller`, ...) is specified: when it binds, CR 303.4i
+/// judges whether the Aura can legally enchant it. A reference that binds
+/// nothing returns `None`, like an unnamed host, and one that now names a new
+/// object (CR 400.7) is not detected; CR 303.4i's undefined host is #11713.
+/// A host filter that claims a target slot (`Typed`, `Or`,
 /// `Player`) is a described host on this route, as in Storm Herald's "return
 /// any number of Aura cards from your graveyard to the battlefield attached to
 /// creatures you control": the effect does not specify the object, so the

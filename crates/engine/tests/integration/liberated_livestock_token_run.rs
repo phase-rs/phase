@@ -265,8 +265,17 @@ struct Script {
     zone: ZonePolicy,
     copy: CopyPolicy,
     branch: Box<dyn FnMut(usize) -> usize>,
-    /// Stop at the first consumer prompt, unanswered.
-    stop_at_consumer: bool,
+    /// How far [`drive`] runs the resolution.
+    until: DriveUntil,
+}
+
+/// Where [`drive`] stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriveUntil {
+    /// At the first consumer prompt, unanswered.
+    FirstConsumer,
+    /// Once the trigger has resolved.
+    ResolutionComplete,
 }
 
 impl Default for Script {
@@ -278,7 +287,7 @@ impl Default for Script {
             zone: Box::new(|cards| vec![cards[0]]),
             copy: Box::new(|valid| valid.first().copied()),
             branch: Box::new(|_| 0),
-            stop_at_consumer: false,
+            until: DriveUntil::ResolutionComplete,
         }
     }
 }
@@ -317,7 +326,7 @@ fn trigger_on_stack(runner: &GameRunner, source: ObjectId) -> bool {
 
 /// Answer every prompt with `script` until `source`'s trigger has resolved
 /// (it was put on the stack and has left it, with priority back), or until the
-/// first consumer prompt when `script.stop_at_consumer`.
+/// first consumer prompt when `script.until` is [`DriveUntil::FirstConsumer`].
 fn drive(runner: &mut GameRunner, source: ObjectId, script: &mut Script) -> Drive {
     let mut seen = Vec::new();
     let mut events = Vec::new();
@@ -373,7 +382,7 @@ fn drive(runner: &mut GameRunner, source: ObjectId, script: &mut Script) -> Driv
             } => {
                 if source_id == source {
                     assert_eq!(player, P0, "the instruction's controller chooses");
-                    if script.stop_at_consumer {
+                    if script.until == DriveUntil::FirstConsumer {
                         seen.push(Seen::Consumer(decision_subject_id));
                         return Drive { seen, events };
                     }
@@ -805,7 +814,7 @@ fn the_derived(board: &Board, name: &str) -> ObjectId {
 fn attached_to(board: &Board, aura: ObjectId) -> Option<ObjectId> {
     match board.runner.state().objects[&aura].attached_to {
         Some(AttachTarget::Object(host)) => Some(host),
-        _ => None,
+        Some(AttachTarget::Player(_)) | None => None,
     }
 }
 
@@ -1481,7 +1490,15 @@ fn r4_each_aura_attaches_to_its_own_token() {
         .iter()
         .filter_map(|seen| match seen {
             Seen::Zone(cards) => Some(cards),
-            _ => None,
+            Seen::Order(_)
+            | Seen::OptionalReplacement(_)
+            | Seen::Consumer(_)
+            | Seen::Optional(_)
+            | Seen::Copy(_)
+            | Seen::Branch(_)
+            | Seen::AuraHost
+            | Seen::Named(_)
+            | Seen::Target => None,
         })
         .collect();
     assert!(
@@ -1555,7 +1572,7 @@ fn rs1_paused_pick_delivers_the_member_host_across_save() {
     );
     let rancor = board.auras[1];
     let mut stop = Script {
-        stop_at_consumer: true,
+        until: DriveUntil::FirstConsumer,
         ..Script::default()
     };
     let _ = run(&mut board, &mut stop);

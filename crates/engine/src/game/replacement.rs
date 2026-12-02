@@ -10838,10 +10838,10 @@ fn stored_entrant_superseded_by_projection(
 /// `event` is a transformed entry of a stored object that is front face up now
 /// (the [`transformed_entry_entrant`] guard, applied whole). Pure: the stored
 /// object is untouched. The single derivation behind both the staged
-/// `TransformedEntry` projection ([`stage_transformed_entry_projection`]) and
-/// the Aura-host consult's view of an entrant with a specified host
-/// (`zone_pipeline::consult_aura_host_post_replace`), which runs after the
-/// staged projection has been released.
+/// `TransformedEntry` projection ([`stage_transformed_entry_projection`])
+/// and the cheap first read of the Aura-host consult's entrant view
+/// (`zone_pipeline::aura_entry_view`, both consult branches), which runs
+/// after the staged projection has been released.
 pub(crate) fn transformed_entry_view(
     state: &GameState,
     event: &ProposedEvent,

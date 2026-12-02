@@ -8,6 +8,12 @@
 //! isn't created." The entry never happens, so the Aura does not enter and then
 //! die to CR 704.5m: there is no battlefield arrival and no departure event.
 //!
+//! Scope: these rows cover a specified host that is bound at the entry and that
+//! the Aura can't legally enchant. The rule's undefined host (the named object
+//! is gone, or is now a new object, CR 400.7) is not covered here: #11713.
+//! The rows also pin that the Aura is judged as it would exist on the
+//! battlefield (CR 614.12), with a specified host or with a chosen one.
+//!
 //! CR 303.4f: when the effect does NOT specify the object ("attached to
 //! creatures you control", Storm Herald), the Aura's controller chooses a legal
 //! one as it enters.
@@ -44,11 +50,16 @@ use engine::types::ability::{
     Effect, MultiTargetSpec, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{PendingContinuation, PersistedGameState, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, PendingContinuation, PersistedGameState, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 
@@ -774,7 +785,34 @@ fn parked_hosts(runner: &GameRunner) -> Vec<AttachTarget> {
         .iter()
         .filter_map(|frame| match frame {
             ResolutionFrame::AbilityContinuation(frame) => frame.pending.search_attach_host,
-            _ => None,
+            ResolutionFrame::RepeatFor(_)
+            | ResolutionFrame::RepeatUntil(_)
+            | ResolutionFrame::RepeatedOptionalPayment(_)
+            | ResolutionFrame::ChangeZone(_)
+            | ResolutionFrame::BatchDelivery(_)
+            | ResolutionFrame::CounterMoves(_)
+            | ResolutionFrame::CounterRemovals(_)
+            | ResolutionFrame::CounterAdditions(_)
+            | ResolutionFrame::CopyToken(_)
+            | ResolutionFrame::DebugCardEntries(_)
+            | ResolutionFrame::EachPlayerCopyChosen(_)
+            | ResolutionFrame::ChooseOneOf(_)
+            | ResolutionFrame::VoteBallot(_)
+            | ResolutionFrame::PerPlayerZoneChoice(_)
+            | ResolutionFrame::PerCategoryZoneChoice(_)
+            | ResolutionFrame::OptionalEffect(_)
+            | ResolutionFrame::CoinFlip(_)
+            | ResolutionFrame::DieRoll(_)
+            | ResolutionFrame::Proliferate(_)
+            | ResolutionFrame::MultiDraw(_)
+            | ResolutionFrame::Discard(_)
+            | ResolutionFrame::ConniveReentry(_)
+            | ResolutionFrame::LifeTotalAssignment(_)
+            | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::MutateMerge(_)
+            | ResolutionFrame::CipherEncode(_)
+            | ResolutionFrame::EntryAttackSeat(_)
+            | ResolutionFrame::PostReplacement(_) => None,
         })
         .collect()
 }
@@ -1077,7 +1115,35 @@ fn pick_frame_host(runner: &GameRunner, source: ObjectId) -> Option<Option<Attac
             {
                 Some(frame.pending.search_attach_host)
             }
-            _ => None,
+            ResolutionFrame::AbilityContinuation(_) => None,
+            ResolutionFrame::RepeatFor(_)
+            | ResolutionFrame::RepeatUntil(_)
+            | ResolutionFrame::RepeatedOptionalPayment(_)
+            | ResolutionFrame::ChangeZone(_)
+            | ResolutionFrame::BatchDelivery(_)
+            | ResolutionFrame::CounterMoves(_)
+            | ResolutionFrame::CounterRemovals(_)
+            | ResolutionFrame::CounterAdditions(_)
+            | ResolutionFrame::CopyToken(_)
+            | ResolutionFrame::DebugCardEntries(_)
+            | ResolutionFrame::EachPlayerCopyChosen(_)
+            | ResolutionFrame::ChooseOneOf(_)
+            | ResolutionFrame::VoteBallot(_)
+            | ResolutionFrame::PerPlayerZoneChoice(_)
+            | ResolutionFrame::PerCategoryZoneChoice(_)
+            | ResolutionFrame::OptionalEffect(_)
+            | ResolutionFrame::CoinFlip(_)
+            | ResolutionFrame::DieRoll(_)
+            | ResolutionFrame::Proliferate(_)
+            | ResolutionFrame::MultiDraw(_)
+            | ResolutionFrame::Discard(_)
+            | ResolutionFrame::ConniveReentry(_)
+            | ResolutionFrame::LifeTotalAssignment(_)
+            | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::MutateMerge(_)
+            | ResolutionFrame::CipherEncode(_)
+            | ResolutionFrame::EntryAttackSeat(_)
+            | ResolutionFrame::PostReplacement(_) => None,
         })
 }
 
@@ -1428,5 +1494,654 @@ fn untargeted_pick_without_host_beside_outer_host_is_not_given_it() {
     assert_eq!(
         runner.state().objects[&auras[0]].attached_to,
         Some(AttachTarget::Object(host))
+    );
+}
+
+// ---------------------------------------------------------------------------
+// CR 614.12: the Aura is judged as it would exist on the battlefield
+// ---------------------------------------------------------------------------
+//
+// Iridescent Drake: "Flying / When this creature enters, put target Aura card
+// from a graveyard onto the battlefield under your control attached to this
+// creature." Its parse drops "attached to this creature", so its entry reaches
+// the CR 303.4f consult with no host; the Drake is the sole creature, so it is
+// the only possible host.
+//
+// Encroaching Mycosynth: "Nonland permanents you control are artifacts in
+// addition to their other types. The same is true for permanent spells you
+// control and nonland permanent cards you own that aren't on the battlefield."
+// Mycosynth Lattice: "All permanents are artifacts in addition to their other
+// types. / All cards that aren't on the battlefield, spells, and permanents are
+// colorless. / Players may spend mana as though it were mana of any color."
+// March of the Machines: "Each noncreature artifact is an artifact creature
+// with power and toughness each equal to its mana value. (Equipment that's a
+// creature can't equip a creature.)"
+// Tower of the Magistrate: "{T}: Add {C}. / {1}, {T}: Target creature gains
+// protection from artifacts until end of turn."
+// Pacifism: "Enchant creature / Enchanted creature can't attack or block."
+
+/// The extra permanent a projection row puts on the battlefield under P0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Extra {
+    /// Nothing more.
+    Nothing,
+    /// Tower of the Magistrate, used on the host while the trigger is on the
+    /// stack, and one mana to activate it.
+    TowerOnTheHost,
+    /// March of the Machines.
+    March,
+}
+
+/// Tower of the Magistrate's protection ability (index 1, after its mana
+/// ability).
+const TOWER_PROTECTION: usize = 1;
+
+/// Activate Tower of the Magistrate on `creature` through the public action
+/// path and resolve only that ability, leaving anything below it on the stack.
+/// The `{1}` comes from P0's pool.
+fn tower_protects(
+    runner: &mut GameRunner,
+    tower: ObjectId,
+    creature: ObjectId,
+    events: &mut Vec<GameEvent>,
+) {
+    let below = runner.state().stack.len();
+    act(
+        runner,
+        GameAction::ActivateAbility {
+            source_id: tower,
+            ability_index: TOWER_PROTECTION,
+            payment_mode: CastPaymentMode::Auto,
+        },
+        events,
+    );
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => act(
+                runner,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(creature)),
+                },
+                events,
+            ),
+            WaitingFor::ManaPayment { .. } => act(runner, GameAction::PassPriority, events),
+            WaitingFor::Priority { .. } => break,
+            other => panic!("the Tower activation stalled at {other:?}"),
+        }
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        below + 1,
+        "reach guard: the Tower ability is on the stack above the trigger"
+    );
+    for _ in 0..8 {
+        if runner.state().stack.len() == below {
+            break;
+        }
+        act(runner, GameAction::PassPriority, events);
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        below,
+        "the Tower ability resolved"
+    );
+    assert!(
+        has_protection(runner, creature),
+        "reach guard: the creature has protection from artifacts"
+    );
+}
+
+/// Put `extra` on the battlefield under P0; the Tower's id when it is the Tower.
+fn add_extra(scenario: &mut GameScenario, extra: Extra) -> Option<ObjectId> {
+    let db = shared_card_db().expect("the projection rows need the integration card fixture");
+    match extra {
+        Extra::Nothing => None,
+        Extra::TowerOnTheHost => {
+            scenario.with_mana_pool(P0, mana(&[ManaType::Colorless]));
+            Some(scenario.add_real_card(P0, "Tower of the Magistrate", Zone::Battlefield, db))
+        }
+        Extra::March => {
+            scenario.add_real_card(P0, "March of the Machines", Zone::Battlefield, db);
+            None
+        }
+    }
+}
+
+fn has_protection(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id]
+        .keywords
+        .iter()
+        .any(|keyword| matches!(keyword, Keyword::Protection(_)))
+}
+
+fn has_core_type(runner: &GameRunner, id: ObjectId, core_type: CoreType) -> bool {
+    runner.state().objects[&id]
+        .card_types
+        .core_types
+        .contains(&core_type)
+}
+
+/// Whether `events` hold a `GameEvent::Attached` for `id`.
+fn attached_event(events: &[GameEvent], id: ObjectId) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::Attached { attachment_id, .. } if *attachment_id == id
+        )
+    })
+}
+
+fn resolved_from(events: &[GameEvent], source: ObjectId) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::EffectResolved { source_id, .. } if *source_id == source
+        )
+    })
+}
+
+/// Iridescent Drake enters (P0) with Pacifism in P1's graveyard, Encroaching
+/// Mycosynth on the battlefield under `mycosynth_controller`, and `extra`. The
+/// Drake's trigger is put on the stack with Pacifism as its target; with
+/// [`Extra::TowerOnTheHost`], the Tower ability then resolves on the Drake.
+struct DrakeBoard {
+    runner: GameRunner,
+    drake: ObjectId,
+    pacifism: ObjectId,
+    mycosynth: ObjectId,
+    events: Vec<GameEvent>,
+}
+
+fn drake_board(mycosynth_controller: PlayerId, extra: Extra) -> DrakeBoard {
+    let db = shared_card_db().expect("the Drake rows need the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mycosynth = scenario.add_real_card(
+        mycosynth_controller,
+        "Encroaching Mycosynth",
+        Zone::Battlefield,
+        db,
+    );
+    let tower = add_extra(&mut scenario, extra);
+    let drake = scenario.add_real_card(P0, "Iridescent Drake", Zone::Hand, db);
+    let pacifism = scenario.add_real_card(P1, "Pacifism", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+    move_and_trigger(&mut runner, drake, Zone::Battlefield, &mut events);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. }
+    ) {
+        act(
+            &mut runner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(pacifism)),
+            },
+            &mut events,
+        );
+    }
+    assert!(
+        !runner.state().stack.is_empty(),
+        "reach guard: the Drake's trigger is on the stack"
+    );
+    if let Some(tower) = tower {
+        tower_protects(&mut runner, tower, drake, &mut events);
+    }
+    DrakeBoard {
+        runner,
+        drake,
+        pacifism,
+        mycosynth,
+        events,
+    }
+}
+
+/// CR 614.12 + CR 303.4f: P1's Encroaching Mycosynth makes P1's graveyard
+/// Pacifism an artifact, but not the Pacifism that enters under P0's control.
+/// The Drake has protection from artifacts, yet Pacifism as it would exist on
+/// the battlefield can enchant it, so it enters attached.
+#[test]
+fn drake_aura_judged_under_entering_controller_enters_attached() {
+    let DrakeBoard {
+        mut runner,
+        drake,
+        pacifism,
+        mut events,
+        ..
+    } = drake_board(P1, Extra::TowerOnTheHost);
+    assert!(
+        has_core_type(&runner, pacifism, CoreType::Artifact),
+        "reach guard: P1's Mycosynth makes P1's graveyard Pacifism an artifact"
+    );
+    pass_until_prompt(&mut runner, &mut events);
+
+    assert_settled(&runner);
+    let entered = &runner.state().objects[&pacifism];
+    assert_eq!(entered.zone, Zone::Battlefield);
+    assert_eq!(
+        entered.attached_to,
+        Some(AttachTarget::Object(drake)),
+        "CR 614.12: Pacifism under P0 is not an artifact, so the protected Drake is a legal host"
+    );
+    assert_eq!(
+        entered.controller, P0,
+        "it enters under the Drake's controller"
+    );
+    assert!(
+        attached_event(&events, pacifism),
+        "CR 614.12: the entry's attach is judged on the entrant, not on the stored artifact card"
+    );
+}
+
+/// CR 614.12 + CR 303.4g: P0's Encroaching Mycosynth does not touch P1's
+/// graveyard Pacifism, but the Pacifism that would enter under P0 is an
+/// artifact, and the Drake (the only creature) has protection from artifacts.
+/// No legal host: Pacifism stays in P1's graveyard and never enters.
+#[test]
+fn drake_aura_artifact_as_it_enters_stays_in_graveyard() {
+    let DrakeBoard {
+        mut runner,
+        drake,
+        pacifism,
+        mut events,
+        ..
+    } = drake_board(P0, Extra::TowerOnTheHost);
+    assert!(
+        !has_core_type(&runner, pacifism, CoreType::Artifact),
+        "reach guard: P0's Mycosynth does not make P1's card an artifact"
+    );
+    pass_until_prompt(&mut runner, &mut events);
+
+    assert!(
+        resolved_from(&events, drake),
+        "reach guard: the Drake's trigger resolved"
+    );
+    assert_settled(&runner);
+    let stayed = &runner.state().objects[&pacifism];
+    assert_eq!(stayed.zone, Zone::Graveyard);
+    assert_eq!(stayed.owner, P1, "it stays in its owner's graveyard");
+    assert!(
+        !crossed_battlefield(&events, pacifism),
+        "CR 303.4g: the entry does not happen"
+    );
+    assert!(runner.state().objects[&drake].attachments.is_empty());
+}
+
+/// CR 303.4d + CR 303.4g: with P0's Encroaching Mycosynth and March of the
+/// Machines, the Pacifism that would enter under P0 is an artifact creature, and
+/// an Aura that's also a creature can't enchant anything. It stays in P1's
+/// graveyard, although several creatures are on the battlefield.
+#[test]
+fn drake_aura_creature_as_it_enters_stays_in_graveyard() {
+    let DrakeBoard {
+        mut runner,
+        drake,
+        pacifism,
+        mycosynth,
+        mut events,
+        ..
+    } = drake_board(P0, Extra::March);
+    assert!(
+        !has_core_type(&runner, pacifism, CoreType::Creature),
+        "reach guard: the graveyard Pacifism is not a creature"
+    );
+    assert!(
+        has_core_type(&runner, mycosynth, CoreType::Creature),
+        "reach guard: March and Mycosynth both apply on the battlefield"
+    );
+    pass_until_prompt(&mut runner, &mut events);
+
+    assert!(
+        resolved_from(&events, drake),
+        "reach guard: the Drake's trigger resolved"
+    );
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&pacifism].zone, Zone::Graveyard);
+    assert!(
+        !crossed_battlefield(&events, pacifism),
+        "CR 303.4d: the creature Aura has no legal host, so the entry does not happen"
+    );
+    assert!(runner.state().objects[&drake].attachments.is_empty());
+}
+
+/// Boonweaver Giant (text above `boonweaver_search`) enters with Mycosynth
+/// Lattice on the battlefield, Pacifism in P0's hand, and `extra`; there are no
+/// lands (with March, the Lattice would make them 0/0 creatures). With
+/// [`Extra::TowerOnTheHost`], the Giant has protection from artifacts by the
+/// time its trigger resolves. Returns at the open search.
+fn lattice_giant(extra: Extra) -> (GameRunner, ObjectId, ObjectId, Vec<GameEvent>) {
+    let db = shared_card_db().expect("the Lattice rows need the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let lattice = scenario.add_real_card(P0, "Mycosynth Lattice", Zone::Battlefield, db);
+    let tower = add_extra(&mut scenario, extra);
+    let giant = scenario.add_real_card(P0, "Boonweaver Giant", Zone::Hand, db);
+    let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+    move_and_trigger(&mut runner, giant, Zone::Battlefield, &mut events);
+    assert!(
+        !runner.state().stack.is_empty(),
+        "reach guard: the Giant's trigger is on the stack"
+    );
+    if let Some(tower) = tower {
+        tower_protects(&mut runner, tower, giant, &mut events);
+    }
+    assert!(
+        !has_core_type(&runner, pacifism, CoreType::Artifact),
+        "reach guard: the Lattice does not make a card in hand an artifact"
+    );
+    if extra == Extra::March {
+        assert!(
+            has_core_type(&runner, lattice, CoreType::Creature),
+            "reach guard: March makes the Lattice a creature"
+        );
+    }
+    pass_until_prompt(&mut runner, &mut events);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ),
+        "the Giant's ETB offers its \"you may\"; got {:?}",
+        runner.state().waiting_for
+    );
+    act(
+        &mut runner,
+        GameAction::DecideOptionalEffect { accept: true },
+        &mut events,
+    );
+    (runner, giant, pacifism, events)
+}
+
+/// CR 614.12 + CR 303.4i: the Lattice makes the Pacifism that would enter an
+/// artifact, so it can't legally enchant the specified host, a Giant with
+/// protection from artifacts. The Pacifism in hand is not an artifact, so a read
+/// of the hand card would deliver it. It stays in the hand.
+#[test]
+fn boonweaver_aura_artifact_as_it_enters_stays_in_hand() {
+    let (mut runner, giant, pacifism, mut events) = lattice_giant(Extra::TowerOnTheHost);
+    choose_search(&mut runner, pacifism, &mut events);
+
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&pacifism].zone, Zone::Hand);
+    assert!(
+        !crossed_battlefield(&events, pacifism),
+        "CR 303.4i: the entry does not happen"
+    );
+    assert!(runner.state().objects[&giant].attachments.is_empty());
+}
+
+/// Positive pair: without the protection, the projected (artifact) Pacifism is
+/// a legal Aura for the Giant and enters attached.
+#[test]
+fn boonweaver_aura_artifact_as_it_enters_attaches_to_unprotected_giant() {
+    let (mut runner, giant, pacifism, mut events) = lattice_giant(Extra::Nothing);
+    choose_search(&mut runner, pacifism, &mut events);
+
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&pacifism].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&pacifism].attached_to,
+        Some(AttachTarget::Object(giant))
+    );
+}
+
+/// CR 303.4d + CR 303.4i: with the Lattice and March of the Machines, the
+/// Pacifism that would enter is an artifact creature, which can't enchant
+/// anything, so it can't legally enchant the specified host. It stays in hand.
+#[test]
+fn boonweaver_aura_creature_as_it_enters_stays_in_hand() {
+    let (mut runner, giant, pacifism, mut events) = lattice_giant(Extra::March);
+    assert!(
+        !has_core_type(&runner, pacifism, CoreType::Creature),
+        "reach guard: the Pacifism in hand is not a creature"
+    );
+    choose_search(&mut runner, pacifism, &mut events);
+
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&pacifism].zone, Zone::Hand);
+    assert!(
+        !crossed_battlefield(&events, pacifism),
+        "CR 303.4d: the creature Aura can't enchant the Giant, so the entry does not happen"
+    );
+    assert!(runner.state().objects[&giant].attachments.is_empty());
+}
+
+/// Soul Summons: "Manifest the top card of your library. (Put it onto the
+/// battlefield face down as a 2/2 creature. Turn it face up any time for its
+/// mana cost if it's a creature card.)"
+///
+/// CR 701.40a + CR 708.2a + CR 614.12: a manifested Pacifism enters as a
+/// face-down 2/2 creature with no subtypes. It is not an Aura as it would
+/// enter, so it needs no host and enters although no creature is on the
+/// battlefield.
+#[test]
+fn manifested_aura_card_enters_face_down_without_a_host() {
+    let db = shared_card_db().expect("the Soul Summons row needs the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(&[ManaType::White, ManaType::Colorless]));
+    let summons = scenario.add_real_card(P0, "Soul Summons", Zone::Hand, db);
+    let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Library, db);
+    let mut runner = scenario.build();
+    let outcome = runner.cast(summons).resolve();
+    let mut events = outcome.events().to_vec();
+    pass_until_prompt(&mut runner, &mut events);
+
+    assert!(
+        resolved_from(&events, summons),
+        "reach guard: Soul Summons resolved"
+    );
+    assert_settled(&runner);
+    let manifested = &runner.state().objects[&pacifism];
+    assert_eq!(
+        manifested.zone,
+        Zone::Battlefield,
+        "CR 708.2a: the face-down permanent is not an Aura, so it needs no host"
+    );
+    assert!(manifested.face_down, "it is manifested face down");
+    assert_eq!(manifested.attached_to, None);
+}
+
+/// Open the Vaults: "Return all artifact and enchantment cards from all
+/// graveyards to the battlefield under their owners' control. (Auras with
+/// nothing to enchant remain in graveyards.)" Grizzly Bears has no rules text.
+///
+/// CR 614.12 + CR 303.4f: Encroaching Mycosynth and Pacifism return in one
+/// event. Mycosynth's effect does not "already exist" as Pacifism enters, so
+/// Pacifism is not an artifact then and the protected Bears (the only creature)
+/// are a legal host: it enters attached, and the attach is judged as the consult
+/// judged it, so a `GameEvent::Attached` is emitted. Once both are on the
+/// battlefield, Pacifism is an artifact, so CR 704.5m + CR 702.16c put it into
+/// P0's graveyard.
+///
+/// The members are delivered in `ObjectId` iteration order, not graveyard
+/// order. The setup asserts Mycosynth comes first, and the event log shows
+/// Mycosynth is on the battlefield when Pacifism's entry is judged.
+#[test]
+fn open_the_vaults_aura_judged_on_the_pre_event_board() {
+    let db = shared_card_db().expect("the Open the Vaults row needs the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless]));
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let tower = scenario.add_real_card(P0, "Tower of the Magistrate", Zone::Battlefield, db);
+    let vaults = scenario.add_real_card(P0, "Open the Vaults", Zone::Hand, db);
+    let mycosynth = scenario.add_real_card(P0, "Encroaching Mycosynth", Zone::Graveyard, db);
+    let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    let order: Vec<ObjectId> = runner
+        .state()
+        .objects
+        .keys()
+        .copied()
+        .filter(|id| *id == mycosynth || *id == pacifism)
+        .collect();
+    assert_eq!(
+        order,
+        vec![mycosynth, pacifism],
+        "precondition: Mycosynth is delivered before Pacifism"
+    );
+    let mut events = Vec::new();
+    tower_protects(&mut runner, tower, bears, &mut events);
+    for kind in [
+        ManaType::White,
+        ManaType::White,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ] {
+        let _ = runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(kind, ObjectId(0), false, vec![]));
+    }
+    let outcome = runner.cast(vaults).resolve();
+    events.extend(outcome.events().iter().cloned());
+    pass_until_prompt(&mut runner, &mut events);
+
+    assert_settled(&runner);
+    let entered_at = |id: ObjectId| {
+        events.iter().position(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. } if *object_id == id
+            )
+        })
+    };
+    let mycosynth_at = entered_at(mycosynth).expect("reach guard: Mycosynth returned");
+    let pacifism_at = entered_at(pacifism)
+        .expect("CR 614.12: Pacifism is judged before Mycosynth's effect exists, so it enters");
+    assert!(
+        mycosynth_at < pacifism_at,
+        "reach guard: Mycosynth is on the battlefield before Pacifism's entry"
+    );
+    assert!(crossed_battlefield(&events, pacifism));
+    assert!(
+        attached_event(&events, pacifism),
+        "CR 614.12: the entry attaches as the consult judged it, before Mycosynth's effect applies"
+    );
+    assert_eq!(
+        runner.state().objects[&pacifism].zone,
+        Zone::Graveyard,
+        "CR 704.5m: the artifact Pacifism can't stay on a creature with protection from artifacts"
+    );
+    assert!(runner.state().objects[&bears].attachments.is_empty());
+}
+
+/// Nomad Mythmaker: "{W}, {T}: Put target Aura card from a graveyard onto the
+/// battlefield under your control attached to a creature you control."
+///
+/// CR 614.12 + CR 303.4f: P1's Encroaching Mycosynth makes P1's graveyard
+/// Pacifism an artifact, and P0's Grizzly Bears have protection from artifacts.
+/// The Pacifism that enters under P0 is not an artifact, so both P0 creatures
+/// are legal hosts: P0 is asked, chooses the Bears, and Pacifism enters
+/// attached to them. P1 controls no creature, so the offer does not depend on
+/// the "you control" restriction.
+///
+/// Revert-failing assertion (consult judged on the stored card): the
+/// `ReturnAsAuraTarget` offer. Judged on the graveyard artifact, the Bears are
+/// excluded and Mythmaker is attached as the sole host, with no prompt.
+#[test]
+fn nomad_mythmaker_offer_and_answer_agree_on_the_entrant() {
+    let db = shared_card_db().expect("the Mythmaker row needs the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless]));
+    let mythmaker = scenario.add_real_card(P0, "Nomad Mythmaker", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let tower = scenario.add_real_card(P0, "Tower of the Magistrate", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Encroaching Mycosynth", Zone::Battlefield, db);
+    let pacifism = scenario.add_real_card(P1, "Pacifism", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+    tower_protects(&mut runner, tower, bears, &mut events);
+    // The {W} is added only after the Tower's {1} is paid, so the Auto payment
+    // cannot spend it there.
+    let _ = runner.state_mut().add_mana_to_pool(
+        P0,
+        ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]),
+    );
+    assert!(
+        has_core_type(&runner, pacifism, CoreType::Artifact),
+        "reach guard: P1's Mycosynth makes P1's graveyard Pacifism an artifact"
+    );
+
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: mythmaker,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+        &mut events,
+    );
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => act(
+                &mut runner,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(pacifism)),
+                },
+                &mut events,
+            ),
+            WaitingFor::ManaPayment { .. } => {
+                act(&mut runner, GameAction::PassPriority, &mut events)
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("the Mythmaker activation stalled at {other:?}"),
+        }
+    }
+    assert!(
+        !runner.state().stack.is_empty(),
+        "reach guard: the Mythmaker ability is on the stack"
+    );
+    pass_until_prompt(&mut runner, &mut events);
+
+    let WaitingFor::ReturnAsAuraTarget {
+        returned_id,
+        legal_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "CR 303.4f: two legal hosts, so P0 chooses; waiting_for = {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*returned_id, pacifism);
+    assert!(
+        legal_targets.len() == 2
+            && legal_targets.contains(&TargetRef::Object(mythmaker))
+            && legal_targets.contains(&TargetRef::Object(bears)),
+        "CR 614.12: the entrant under P0 is not an artifact, so exactly Mythmaker and the \
+         protected Bears are offered; got {legal_targets:?}"
+    );
+
+    act(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        },
+        &mut events,
+    );
+    pass_until_prompt(&mut runner, &mut events);
+
+    assert_settled(&runner);
+    let entered = &runner.state().objects[&pacifism];
+    assert_eq!(entered.zone, Zone::Battlefield);
+    assert_eq!(
+        entered.controller, P0,
+        "it enters under Mythmaker's controller"
+    );
+    assert_eq!(
+        entered.attached_to,
+        Some(AttachTarget::Object(bears)),
+        "the chosen host is attached"
+    );
+    assert!(
+        attached_event(&events, pacifism),
+        "the answer attaches Pacifism to the chosen host"
     );
 }
