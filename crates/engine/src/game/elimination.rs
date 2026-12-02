@@ -1209,18 +1209,22 @@ pub(crate) fn eliminate_players(
         }
         super::effects::finish_player_scope_reveal_if_complete(state, events);
 
-        // CR 800.4a + CR 800.4g: a copy announcement is reconciled with the
-        // players still in the game: its prefix is replayed on the current
-        // board, and the copy's controller chooses the replacement announcer
-        // (`reconcile_copy_announcement_after_departure`). Runs before the
-        // generic dead-actor repoint below, which would otherwise replace the
+        let cleared_spell_copy_prompt =
+            super::effects::copy_choice::reconcile_staged_spell_copy_batch_after_departure(
+                state,
+                &leaving_set,
+            );
+
+        // CR 800.4a + CR 115.7d + CR 800.4g: replay the copy's target
+        // choices on the current board and replace a departed announcer.
+        // Reconcile before the generic dead-actor repoint can replace the
         // walk with unrelated priority. CR 601.2e: when no legal announcement
         // remains, the copy's cast is illegal; CR 704.5e: the copy ceases to
         // exist (`abandon_copy_walk`).
         let announcement =
             super::effects::copy_choice::walk_of(&state.waiting_for).map(|(walk, _)| walk);
         let unannounceable =
-            match super::effects::copy_choice::reconcile_copy_announcement_after_departure(state) {
+            match super::effects::copy_choice::reconcile_copy_target_walk_after_departure(state) {
                 Ok(Some((walk, picks))) => {
                     super::engine::advance_copy_walk(state, &walk, picks, events)
                         .is_err()
@@ -1490,7 +1494,7 @@ pub(crate) fn eliminate_players(
                 .is_none();
         if state.pending_replacement.is_none()
             && matches!(state.waiting_for, WaitingFor::Priority { .. })
-            && (settled_interrupted_resolution || unpaused_zone_tail)
+            && (settled_interrupted_resolution || unpaused_zone_tail || cleared_spell_copy_prompt)
         {
             resume = DepartureResume::ResolutionTail;
         }

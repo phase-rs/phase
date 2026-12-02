@@ -6,7 +6,7 @@
 
 mod frame_vec;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -5786,6 +5786,81 @@ impl ResolutionStack {
         let mut direct_choice_count = 0;
         let mut buried_direct_choice = None;
         for (index, frame) in self.frames.iter().enumerate() {
+            if let ResolutionFrame::RepeatFor(repeat) = frame {
+                if repeat.staged_copies.as_ref().is_some_and(|copies| {
+                    repeat.total_iterations != repeat.tracked_members.len()
+                        || repeat.next_iteration > repeat.total_iterations
+                        || copies.len() > repeat.next_iteration
+                        || !matches!(
+                            repeat.ability.effect,
+                            crate::types::ability::Effect::CopySpell { .. }
+                        )
+                }) {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy batch cursor or template".into(),
+                    });
+                }
+                if !repeat.spell_copy_sources.is_empty()
+                    && (repeat.staged_copies.is_none()
+                        || repeat
+                            .spell_copy_sources
+                            .windows(2)
+                            .any(|pair| pair[0].entry.id >= pair[1].entry.id)
+                        || repeat.spell_copy_sources.iter().any(|snapshot| {
+                            let spell = snapshot.entry.id;
+                            !repeat.tracked_members.contains(&spell)
+                                || !snapshot.matches_stack_spell(spell)
+                        }))
+                {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy source snapshot".into(),
+                    });
+                }
+                if let (Some(base_counts), Some(copies)) =
+                    (&repeat.spell_copy_base_counts, &repeat.staged_copies)
+                {
+                    let mut started = HashMap::<ObjectId, usize>::new();
+                    for &spell in &repeat.tracked_members[..repeat.next_iteration] {
+                        *started.entry(spell).or_default() += 1;
+                    }
+                    let mut occurrences = HashMap::<ObjectId, usize>::new();
+                    for &spell in &repeat.tracked_members {
+                        *occurrences.entry(spell).or_default() += 1;
+                    }
+                    // Supported copy-count replacements only add copies.
+                    // Removing each entry also checks that each spell occurs once in base_counts.
+                    if base_counts.iter().any(|&(spell, base)| {
+                        occurrences
+                            .remove(&spell)
+                            .is_none_or(|expanded| base > expanded)
+                    }) || !occurrences.is_empty()
+                    {
+                        return Err(ResolutionStackError::InvalidPayload {
+                            frame: FrameKind::RepeatFor,
+                            message: "invalid staged spell-copy base counts".into(),
+                        });
+                    }
+                    for copy in copies {
+                        let Some(remaining) =
+                            started.get_mut(&copy.original_id).filter(|n| **n > 0)
+                        else {
+                            return Err(ResolutionStackError::InvalidPayload {
+                                frame: FrameKind::RepeatFor,
+                                message: "staged spell copy has no current started iteration"
+                                    .into(),
+                            });
+                        };
+                        *remaining -= 1;
+                    }
+                } else if repeat.spell_copy_base_counts.is_some() {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy base counts".into(),
+                    });
+                }
+            }
             // CR 603.2c: an owner with no linked component child above it has
             // been handed everything it collected before a departure, so each
             // such record names one of its own occurrences. (A linked child's
@@ -12214,6 +12289,9 @@ mod tests {
                 next_iteration: 0,
                 total_iterations: 0,
                 order_fixed: None,
+                staged_copies: None,
+                spell_copy_sources: Default::default(),
+                spell_copy_base_counts: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());
