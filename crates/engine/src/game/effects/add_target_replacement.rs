@@ -395,6 +395,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
             | PlayerFilter::ChosenPlayer { .. }
             | PlayerFilter::ParentObjectTargetOwner
             | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
             | PlayerFilter::GrantingObjectCaster
             | PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::ControlsCount { .. }
@@ -462,7 +463,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }

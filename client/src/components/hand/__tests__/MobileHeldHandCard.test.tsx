@@ -1,13 +1,14 @@
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { MobileHandGesture } from "../../../stores/uiStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
+import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { MobileHeldHandCard } from "../MobileHeldHandCard.tsx";
 
-vi.mock("../../card/CardImage.tsx", () => ({
-  CardImage: ({ cardName }: { cardName: string }) => <div>{cardName}</div>,
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: vi.fn(() => ({ src: null, isLoading: true, isRotated: false, isFlip: false })),
 }));
 
 afterEach(() => {
@@ -46,6 +47,40 @@ describe("MobileHeldHandCard", () => {
     expect(heldCard?.style.top).toBe("490px");
     expect(heldCard?.style.width).toBe("120px");
     expect(heldCard?.style.height).toBe("168px");
+  });
+
+  it("paints independently in the held portal and retires the proof on cancel", () => {
+    const name = "Eternal Witness";
+    const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+    const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+    const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+    const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+    const card = { ...object, name, printing, printed_ref: { oracle_id: oracleId, face_name: name } };
+    const mock = vi.mocked(useCardImage);
+    mock.mockImplementation((_name, options) => ({
+      src, isLoading: false, isRotated: false, isFlip: false,
+      ownerFace: options?.ownerPrinting ? {
+        printing: options.ownerPrinting, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src },
+      } : undefined,
+    }));
+    try {
+      const { container, rerender } = render(<MobileHeldHandCard gesture={gesture} object={card} />);
+      const node = screen.getByAltText(name);
+      expect(container).not.toContainElement(node);
+      expect(node).toHaveAttribute("src", src);
+      expect(document.querySelector("[data-card-foil]")).toBeNull();
+      Object.defineProperties(node, {
+        decode: { value: undefined }, currentSrc: { value: src }, complete: { value: true },
+        naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+      });
+      fireEvent.load(node);
+      expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+      rerender(<MobileHeldHandCard gesture={null} object={card} />);
+      expect(node).not.toBeInTheDocument();
+      expect(document.querySelector("[data-card-foil]")).toBeNull();
+    } finally {
+      mock.mockReset();
+    }
   });
 
   it("does not render during the stationary large-preview phase", () => {

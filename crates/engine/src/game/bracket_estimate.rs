@@ -728,6 +728,7 @@ pub fn estimate_bracket(
         combo_declaration, // the owner's barometer answer, not a card list
         // Display-only owner choices (CR 203.1 + CR 206.1); never a bracket input.
         printings: _,
+        sleeve: _,
     } = deck;
     let _ = (
         sideboard,

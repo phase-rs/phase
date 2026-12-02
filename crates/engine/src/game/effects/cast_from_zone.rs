@@ -1303,7 +1303,7 @@ pub fn resolve(
     // (`ResolutionPlayRoute::LingeringFaceElection`) until a resolution-owned
     // land//land election exists (follow-up); with this gate suppressed it
     // falls past the paid branch (`!without_paying`) and the per-opponent
-    // fanout (`is_per_opponent_target_fanout`) to `grant_lingering_permissions`,
+    // fanout (`per_player_target_fanout_population`) to `grant_lingering_permissions`,
     // exactly as the lingering driver does.
     let single_card = single_resolution_card(&target_ids);
     let play_route = single_card
@@ -1494,7 +1494,9 @@ pub fn resolve(
     // existing free-cast window as an exact pool: do not rescan graveyards and
     // do not substitute another card from the same opponent. The window's
     // re-offer pipeline casts selected spells one at a time without priority.
-    let is_per_opponent_fanout = crate::game::ability_utils::is_per_opponent_target_fanout(ability);
+    let is_per_opponent_fanout =
+        crate::game::ability_utils::per_player_target_fanout_population(ability)
+            == Some(&crate::types::ability::PlayerFilter::Opponent);
     let graveyard_destination = cast_from_zone_graveyard_destination(ability);
     // CR 608.2c + CR 611.2a: snapshot the gains-modifications rider from the
     // ORIGINAL ability — the clone's `sub_ability` is cleared below when the
@@ -2949,6 +2951,7 @@ pub(crate) fn graveyard_exile_rider_applies_to(
             Some(AbilityCondition::ZoneChangedThisWay {
                 filter,
                 destination: None,
+                arrival_controller: None,
             }) => crate::game::filter::matches_target_filter(
                 state,
                 obj_id,
@@ -6342,6 +6345,7 @@ mod tests {
         let countered_this_way = AbilityCondition::ZoneChangedThisWay {
             filter: TargetFilter::Typed(TypedFilter::card()),
             destination: None,
+            arrival_controller: None,
         };
         let exile = parent_target_move(Zone::Exile);
         assert_eq!(

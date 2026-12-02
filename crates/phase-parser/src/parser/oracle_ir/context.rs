@@ -411,6 +411,17 @@ pub enum SpellAnaphorBinding {
     EventSource,
 }
 
+/// Which object "it" names in a "for each <type> blocking it" quantity —
+/// see [`ParseContext::blocking_it_subject`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockItSubject {
+    /// The ability's source object (legacy default).
+    Source,
+    /// The trigger event's subject, read through the unannounced
+    /// `ParentTarget` narrowing at resolution.
+    EventSubject,
+}
+
 /// CR 608.2c + CR 607.2a: the prior clauses of the current clause's OWN resolution chain (and, for a nested delayed / reflexive / continuation body, its enclosing chain), each treated as a potential tracked-set publisher because runtime publication is generic (`publish_tracked_set_for_resolution`). Distinguishes "no prior publisher"
 /// (the linked-ability LTB return `detect_etb_exile_ltb_return` pairs) from
 /// "only non-exile publishers" (the linked-exile return, `linked_exile_return_binding`: the source's linked exile when the return is printed on the source, the `Exiled`-caused chain members when an effect creates it) and "an exile producer" (same-chain binding).
@@ -1525,6 +1536,45 @@ impl ParseContext {
         }
     }
 
+    /// CR 608.2k: which object "it" names in a "for each <type> blocking it"
+    /// quantity.
+    ///
+    /// `Source` is the legacy default — self-triggers and self-effects
+    /// ("Whenever this creature becomes blocked …", Gang of Elk) and every
+    /// shape whose antecedent cannot be positively established (including all
+    /// context-free entries, which see a default context). The default keeps
+    /// every existing parse byte-identical; the census remains the backstop
+    /// for shapes it misreads (announced-target "it", mixed pinning).
+    ///
+    /// `EventSubject` fires only when the context positively establishes the
+    /// trigger event's subject: the condition stamps a blocked attacker with
+    /// a non-self subject, the pronoun anaphor pins "it" to the unannounced
+    /// `ParentTarget` and no nearer chain object (She-Hulk, Wallbreaker;
+    /// Spined Sliver).
+    pub(crate) fn blocking_it_subject(&self) -> BlockItSubject {
+        let event_subject =
+            // CR 509.3c: a bare "<creature> becomes blocked" condition with a
+            // non-self subject (self, "becomes blocked by", and fused heads
+            // are excluded at the stamp site — no trigger-mode check needed).
+            self.condition_object_antecedent == Some(ConditionObjectAntecedent::BlockedAttacker)
+            // The anaphor authority pinned "it" to the ParentTarget anaphor …
+            && self.object_pronoun_ref == Some(TargetFilter::ParentTarget)
+            // … which no announced target backs (those stay on the legacy
+            // source reading; no printed card pairs them with "blocking it").
+            && self.chain_declared_object_target.is_none()
+            && self.chain_prior_chosen_target.is_none()
+            && !self.parent_target_available
+            // … and no nearer chain object competes (mirror the census guards).
+            && !self.token_created_in_chain
+            && self.chain_prior_mass_population.is_none()
+            && !self.chain_prior_publishers.includes_exile();
+        if event_subject {
+            BlockItSubject::EventSubject
+        } else {
+            BlockItSubject::Source
+        }
+    }
+
     /// Execute `f` with a temporary relative-player scope, restoring the prior
     /// value on return. Replaces thread-local ScopeGuard RAII pattern.
     pub fn with_player_scope<R>(
@@ -1726,6 +1776,70 @@ mod tests {
         assert_eq!(seen, Some(ControllerRef::TargetPlayer));
         assert_eq!(ctx.target_selection_mode, TargetSelectionMode::Chosen);
         assert_eq!(ctx.diagnostics, vec![fallback("sub-parse")]);
+    }
+
+    /// CR 608.2k: "blocking it" binds the trigger event's subject only when
+    /// the condition stamps a blocked attacker with a non-self subject, the
+    /// pronoun pins to the unannounced ParentTarget, and no nearer chain
+    /// object competes. Everything else keeps the legacy source reading.
+    #[test]
+    fn blocking_it_subject_binds_event_subject_only_when_established() {
+        let event_ctx = ParseContext {
+            in_trigger: true,
+            subject: Some(TargetFilter::Typed(TypedFilter::creature())),
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
+            condition_object_antecedent: Some(ConditionObjectAntecedent::BlockedAttacker),
+            trigger_condition_objects: TriggerConditionObjects::NotSourceOnly,
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            event_ctx.blocking_it_subject(),
+            BlockItSubject::EventSubject,
+            "She-Hulk shape: unannounced event anaphor"
+        );
+
+        // Self shape (Gang of Elk): no stamp, source subject.
+        let self_ctx = ParseContext {
+            in_trigger: true,
+            subject: Some(TargetFilter::SelfRef),
+            trigger_condition_objects: TriggerConditionObjects::SourceOnly,
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            self_ctx.blocking_it_subject(),
+            BlockItSubject::Source,
+            "self shape keeps the legacy source reading"
+        );
+
+        // Context-free entries see a default context: legacy preserved.
+        assert_eq!(
+            ParseContext::default().blocking_it_subject(),
+            BlockItSubject::Source,
+            "default context keeps the legacy source reading"
+        );
+
+        // An announced target backing the anaphor stays legacy (no printed
+        // card pairs it with "blocking it"; the census backstops).
+        let announced_ctx = ParseContext {
+            chain_declared_object_target: Some(TargetFilter::ParentTarget),
+            ..event_ctx.clone()
+        };
+        assert_eq!(
+            announced_ctx.blocking_it_subject(),
+            BlockItSubject::Source,
+            "announced anaphor stays legacy"
+        );
+
+        // A nearer chain object competes: legacy.
+        let token_ctx = ParseContext {
+            token_created_in_chain: true,
+            ..event_ctx.clone()
+        };
+        assert_eq!(
+            token_ctx.blocking_it_subject(),
+            BlockItSubject::Source,
+            "nearer chain object keeps legacy"
+        );
     }
 
     #[test]

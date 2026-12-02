@@ -4,6 +4,7 @@
 //! game play, so a printing is display data and no rules path reads these types.
 
 use std::fmt;
+use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::num::NonZeroU8;
 use std::sync::Arc;
@@ -15,12 +16,40 @@ use serde_json::{Map, Number, Value};
 use crate::types::card::CardFace;
 
 /// One printing of a card, with its automatic catalog provenance when assigned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CardPrinting {
     pub set_code: String,
     pub collector_number: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub automatic_art_catalog_version: Option<NonZeroU8>,
+    #[serde(default, deserialize_with = "present_finish")]
+    pub finish: Option<Value>,
+}
+
+impl Serialize for CardPrinting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct PrintingView<'a> {
+            set_code: &'a str,
+            collector_number: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            automatic_art_catalog_version: Option<NonZeroU8>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            finish: Option<&'a Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            resolved_finish: Option<CardFinish>,
+        }
+
+        let finish = self.finish.as_ref();
+        PrintingView {
+            set_code: &self.set_code,
+            collector_number: &self.collector_number,
+            automatic_art_catalog_version: self.automatic_art_catalog_version,
+            finish,
+            resolved_finish: finish.map(resolve_retained_finish),
+        }
+        .serialize(serializer)
+    }
 }
 
 impl CardPrinting {
@@ -28,9 +57,90 @@ impl CardPrinting {
         Self {
             set_code: set_code.into(),
             collector_number: collector_number.into(),
+            finish: None,
             automatic_art_catalog_version: None,
         }
     }
+}
+
+fn present_finish<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    AnyElement::finish().deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardFinish {
+    Nonfoil,
+    Foil(FoilTreatment),
+    Etched,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoilTreatment {
+    Standard,
+    Surge,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishIntent {
+    Foil,
+    Etched,
+    Surge,
+}
+
+/// Finish metadata for a printing already selected by the submission art policy.
+#[derive(Debug, Deserialize)]
+pub struct FinishResolutionInput {
+    pub intent: Option<FinishIntent>,
+    pub games: Option<Vec<String>>,
+    pub finishes: Option<Vec<String>>,
+    pub promo_types: Option<Vec<String>>,
+}
+
+impl FinishResolutionInput {
+    pub fn resolve(&self) -> CardFinish {
+        let contains = |values: &Option<Vec<String>>, expected| {
+            values
+                .as_ref()
+                .is_some_and(|values| values.iter().any(|value| value == expected))
+        };
+        if !contains(&self.games, "paper") {
+            return CardFinish::Nonfoil;
+        }
+        let treatment = if contains(&self.promo_types, "surgefoil") {
+            FoilTreatment::Surge
+        } else {
+            FoilTreatment::Standard
+        };
+        let foil = contains(&self.finishes, "foil").then_some(CardFinish::Foil(treatment));
+        let etched = contains(&self.finishes, "etched").then_some(CardFinish::Etched);
+        let requested = match self.intent {
+            Some(FinishIntent::Foil | FinishIntent::Surge) => foil,
+            Some(FinishIntent::Etched) => etched,
+            None => {
+                return match self.finishes.as_deref() {
+                    Some([_]) => foil.or(etched).unwrap_or(CardFinish::Nonfoil),
+                    _ => CardFinish::Nonfoil,
+                };
+            }
+        };
+        requested.unwrap_or_else(|| {
+            let nonfoil = contains(&self.finishes, "nonfoil").then_some(CardFinish::Nonfoil);
+            fallback_finish([nonfoil, foil, etched].into_iter().flatten())
+        })
+    }
+}
+
+fn fallback_finish(available: impl Iterator<Item = CardFinish>) -> CardFinish {
+    available
+        .min_by_key(|finish| match finish {
+            CardFinish::Nonfoil => 0,
+            CardFinish::Foil(_) => 1,
+            CardFinish::Etched => 2,
+        })
+        .unwrap_or(CardFinish::Nonfoil)
 }
 
 /// The printing an object-level display carrier holds (`GameObject`, `TriggerSourceContext`,
@@ -73,24 +183,93 @@ pub struct DeckPrinting {
     pub printing: CardPrinting,
 }
 
+/// An admitted fresh submission, with a typed finish separate from the carrier codec.
+pub struct SubmittedDeckPrinting {
+    row: DeckPrinting,
+    finish: CardFinish,
+}
+
+impl SubmittedDeckPrinting {
+    pub fn from_validated_row(mut row: DeckPrinting) -> Self {
+        if !matches!(
+            row.section,
+            DeckSection::MainDeck | DeckSection::Sideboard | DeckSection::Commander
+        ) {
+            row.printing.finish = None;
+        }
+        let finish = row
+            .printing
+            .finish
+            .as_ref()
+            .map_or(CardFinish::Nonfoil, resolve_retained_finish);
+        Self { row, finish }
+    }
+}
+
+fn resolve_retained_finish(finish: &Value) -> CardFinish {
+    match finish {
+        Value::String(value) if value == "etched" => CardFinish::Etched,
+        Value::Object(fields) if fields.len() == 1 => match fields.get("foil") {
+            Some(Value::String(value)) if value == "surge" => {
+                CardFinish::Foil(FoilTreatment::Surge)
+            }
+            Some(Value::String(_)) => CardFinish::Foil(FoilTreatment::Standard),
+            _ => CardFinish::Nonfoil,
+        },
+        _ => CardFinish::Nonfoil,
+    }
+}
+
+impl From<SubmittedDeckPrinting> for DeckPrinting {
+    fn from(SubmittedDeckPrinting { mut row, finish }: SubmittedDeckPrinting) -> Self {
+        row.printing.finish = match finish {
+            CardFinish::Nonfoil => None,
+            CardFinish::Etched => Some(Value::String("etched".to_owned())),
+            CardFinish::Foil(FoilTreatment::Standard) => {
+                Some(serde_json::json!({"foil":"standard"}))
+            }
+            CardFinish::Foil(FoilTreatment::Surge) => Some(serde_json::json!({"foil":"surge"})),
+        };
+        row
+    }
+}
+
+pub fn admit_validated_deck_printings(rows: &mut Vec<DeckPrinting>) {
+    *rows = std::mem::take(rows)
+        .into_iter()
+        .map(|row| SubmittedDeckPrinting::from_validated_row(row).into())
+        .collect();
+}
+
 mod owner_printing_pair {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use super::CardPrinting;
+    use super::{present_finish, CardPrinting, Value};
 
-    #[derive(Serialize, Deserialize)]
-    struct Pair<S> {
-        set_code: S,
-        collector_number: S,
+    #[derive(Serialize)]
+    struct BorrowedPair<'a> {
+        set_code: &'a str,
+        collector_number: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        finish: Option<&'a Value>,
+    }
+
+    #[derive(Deserialize)]
+    struct Pair {
+        set_code: String,
+        collector_number: String,
+        #[serde(default, deserialize_with = "present_finish")]
+        finish: Option<Value>,
     }
 
     pub(super) fn serialize<S: Serializer>(
         printing: &CardPrinting,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        Pair {
+        BorrowedPair {
             set_code: printing.set_code.as_str(),
             collector_number: printing.collector_number.as_str(),
+            finish: printing.finish.as_ref(),
         }
         .serialize(serializer)
     }
@@ -101,8 +280,12 @@ mod owner_printing_pair {
         let Pair {
             set_code,
             collector_number,
-        } = Pair::<String>::deserialize(deserializer)?;
-        Ok(CardPrinting::owner(set_code, collector_number))
+            finish,
+        } = Pair::deserialize(deserializer)?;
+        Ok(CardPrinting {
+            finish,
+            ..CardPrinting::owner(set_code, collector_number)
+        })
     }
 }
 
@@ -157,8 +340,95 @@ where
     })
 }
 
+const MAX_FINISH_BYTES: usize = 256;
+const MAX_FINISH_DEPTH: usize = 8;
+
+fn validate_finish_bounds(finish: &Value) -> Result<(), String> {
+    fn walk(value: &Value, depth_left: usize, nodes_left: &mut usize) -> Result<(), String> {
+        *nodes_left = nodes_left.checked_sub(1).ok_or_else(finish_size_error)?;
+        let children: &mut dyn Iterator<Item = &Value> = match value {
+            Value::Array(items) => &mut items.iter(),
+            Value::Object(fields) => &mut fields.values(),
+            _ => return Ok(()),
+        };
+        let depth_left = depth_left.checked_sub(1).ok_or_else(|| {
+            format!("must have at most {MAX_FINISH_DEPTH} nested array/object levels")
+        })?;
+        for child in children {
+            walk(child, depth_left, nodes_left)?;
+        }
+        Ok(())
+    }
+
+    fn finish_size_error() -> String {
+        format!("must be at most {MAX_FINISH_BYTES} compact JSON bytes")
+    }
+
+    struct BudgetWriter(usize);
+
+    impl Write for BudgetWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| io::Error::other("finish byte budget exceeded"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut nodes_left = MAX_FINISH_BYTES;
+    walk(finish, MAX_FINISH_DEPTH, &mut nodes_left)?;
+    serde_json::to_writer(BudgetWriter(MAX_FINISH_BYTES), finish).map_err(|_| finish_size_error())
+}
+
+/// Check every printing in the engine's serialized projection of a decoded
+/// saved state. Both printing codecs emit objects, regardless of input shape.
+pub fn validate_saved_state_finish_bounds(
+    state: &crate::types::game_state::GameState,
+) -> Result<(), String> {
+    fn walk(value: &Value, path: &mut String) -> Result<(), String> {
+        use std::fmt::Write as _;
+
+        let depth = path.len();
+        match value {
+            Value::Object(fields) => {
+                let is_printing =
+                    fields.contains_key("set_code") && fields.contains_key("collector_number");
+                for (key, child) in fields {
+                    write!(path, ".{key}").expect("writing to a String cannot fail");
+                    if is_printing && key == "finish" {
+                        // The finish is opaque. Its own bounds include everything nested in it.
+                        validate_finish_bounds(child)
+                            .map_err(|reason| format!("{path} {reason}"))?;
+                    } else {
+                        walk(child, path)?;
+                    }
+                    path.truncate(depth);
+                }
+            }
+            Value::Array(items) => {
+                for (index, child) in items.iter().enumerate() {
+                    write!(path, "[{index}]").expect("writing to a String cannot fail");
+                    walk(child, path)?;
+                    path.truncate(depth);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    let serialized = serde_json::to_value(state)
+        .map_err(|error| format!("Failed to inspect imported GameState: {error}"))?;
+    walk(&serialized, &mut String::from("state"))
+}
+
 /// Resource bounds on a deck list's printings sidecar: at most
-/// `MAX_DECK_PRINTING_ENTRIES` entries and byte caps on its three strings. Only abuse is
+/// `MAX_DECK_PRINTING_ENTRIES` entries and size limits on printing metadata. Only abuse is
 /// refused; an empty, control-character, unknown-section, zero-count or unknown-name
 /// annotation is a validity problem that normalization drops and is never an error here.
 /// The single authority for every ingress: the server guard, P2P admission and WASM
@@ -181,6 +451,7 @@ pub fn validate_deck_printings_bounds(
                 CardPrinting {
                     set_code,
                     collector_number,
+                    finish,
                     automatic_art_catalog_version: _,
                 },
         } = entry;
@@ -198,6 +469,10 @@ pub fn validate_deck_printings_bounds(
             return Err(format!(
                 "{field}[{index}].printing.collector_number must be at most {MAX_PRINTING_COLLECTOR_NUMBER_LEN} bytes"
             ));
+        }
+        if let Some(finish) = finish {
+            validate_finish_bounds(finish)
+                .map_err(|reason| format!("{field}[{index}].printing.finish {reason}"))?;
         }
     }
     Ok(())
@@ -227,6 +502,7 @@ impl<'de, T: DeserializeOwned> Visitor<'de> for LenientElements<T> {
             // `?` here is the codec failing to read the element at all: propagated.
             let Some(raw) = seq.next_element_seed(AnyElement {
                 depth_left: ELEMENT_DEPTH,
+                location: ElementLocation::Row,
             })?
             else {
                 return Ok(kept);
@@ -281,12 +557,7 @@ impl<'de, T: DeserializeOwned> Visitor<'de> for LenientElements<T> {
     }
 }
 
-/// How many levels of one element are read. Every type this module decodes has its
-/// deepest field two levels below the element, so any cap of 3 or more never changes
-/// whether an element decodes. Levels below the cap are skipped unread with
-/// `IgnoredAny` (serde_json skips iteratively, serde-wasm-bindgen without traversal),
-/// which keeps this decoder's own recursion far under serde_json's 128-level limit.
-/// This is not a resource bound: it never rejects anything.
+/// Skip deeply nested content unrelated to the fields that define a row.
 const ELEMENT_DEPTH: u8 = 16;
 
 /// Materialises one element as a `serde_json::Value` through the codec's
@@ -298,13 +569,57 @@ const ELEMENT_DEPTH: u8 = 16;
 #[derive(Clone, Copy)]
 struct AnyElement {
     depth_left: u8,
+    location: ElementLocation,
+}
+
+#[derive(Clone, Copy)]
+enum ElementLocation {
+    Row,
+    Printing,
+    Finish,
+    Other,
 }
 
 impl AnyElement {
+    fn finish() -> Self {
+        Self {
+            // Bound recursion for self-describing codecs that do not impose
+            // their own JSON nesting limit.
+            depth_left: 128,
+            location: ElementLocation::Finish,
+        }
+    }
+
     fn child(self) -> Self {
         // Only called from a visitor, which runs only when `depth_left > 0`.
         Self {
             depth_left: self.depth_left - 1,
+            location: match self.location {
+                ElementLocation::Finish => ElementLocation::Finish,
+                _ => ElementLocation::Other,
+            },
+        }
+    }
+
+    fn value_at(self, key: &Value) -> Self {
+        let mut child = self.child();
+        match (self.location, key.as_str()) {
+            (ElementLocation::Row, Some("printing")) => {
+                child.location = ElementLocation::Printing;
+            }
+            (ElementLocation::Printing, Some("finish")) => {
+                child = Self::finish();
+            }
+            _ => {}
+        }
+        child
+    }
+
+    fn non_json<E: serde::de::Error>(self) -> Result<Value, E> {
+        if matches!(self.location, ElementLocation::Finish) {
+            Err(E::custom("printing finish must be a JSON value"))
+        } else {
+            Ok(Value::Null)
         }
     }
 }
@@ -314,6 +629,11 @@ impl<'de> DeserializeSeed<'de> for AnyElement {
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
         if self.depth_left == 0 {
+            if matches!(self.location, ElementLocation::Finish) {
+                return Err(serde::de::Error::custom(
+                    "printing finish exceeds nesting limit",
+                ));
+            }
             IgnoredAny::deserialize(deserializer)?;
             return Ok(Value::Null);
         }
@@ -338,14 +658,13 @@ impl<'de> Visitor<'de> for AnyElement {
         Ok(Value::from(v))
     }
     fn visit_i128<E: serde::de::Error>(self, v: i128) -> Result<Value, E> {
-        Ok(Number::from_i128(v).map_or(Value::Null, Value::Number))
+        Number::from_i128(v).map_or_else(|| self.non_json(), |v| Ok(Value::Number(v)))
     }
     fn visit_u128<E: serde::de::Error>(self, v: u128) -> Result<Value, E> {
-        Ok(Number::from_u128(v).map_or(Value::Null, Value::Number))
+        Number::from_u128(v).map_or_else(|| self.non_json(), |v| Ok(Value::Number(v)))
     }
-    // A non-finite float (a JS `Infinity` or `NaN`) becomes `Null`.
     fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Value, E> {
-        Ok(Value::from(v))
+        Number::from_f64(v).map_or_else(|| self.non_json(), |v| Ok(Value::Number(v)))
     }
     fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Value, E> {
         Ok(Value::from(v))
@@ -355,7 +674,7 @@ impl<'de> Visitor<'de> for AnyElement {
     }
     // Bytes (a JS Uint8Array/ArrayBuffer) have no JSON form and no annotation field holds them.
     fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Value, E> {
-        Ok(Value::Null)
+        self.non_json()
     }
     fn visit_unit<E: serde::de::Error>(self) -> Result<Value, E> {
         Ok(Value::Null)
@@ -372,7 +691,19 @@ impl<'de> Visitor<'de> for AnyElement {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         let mut items = Vec::new();
-        while let Some(item) = seq.next_element_seed(self.child())? {
+        loop {
+            let seed = match (self.location, items.len()) {
+                (ElementLocation::Row, 3) => {
+                    let mut child = self.child();
+                    child.location = ElementLocation::Printing;
+                    child
+                }
+                (ElementLocation::Printing, 2) => Self::finish(),
+                _ => self.child(),
+            };
+            let Some(item) = seq.next_element_seed(seed)? else {
+                break;
+            };
             items.push(item);
         }
         Ok(Value::Array(items))
@@ -381,10 +712,14 @@ impl<'de> Visitor<'de> for AnyElement {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut entries = Map::new();
         while let Some(key) = map.next_key_seed(self.child())? {
-            let value = map.next_value_seed(self.child())?;
+            let value = map.next_value_seed(self.value_at(&key))?;
             // A non-string key (a JS `Map` with number keys) names no annotation field.
             if let Value::String(key) = key {
                 entries.insert(key, value);
+            } else if matches!(self.location, ElementLocation::Finish) {
+                return Err(serde::de::Error::custom(
+                    "printing finish keys must be strings",
+                ));
             }
         }
         Ok(Value::Object(entries))
@@ -697,6 +1032,148 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stored_deck_sidecars_decode_finishes_without_fresh_admission() {
+        let mut nested = serde_json::json!({"foil": 7});
+        for _ in 0..24 {
+            nested = serde_json::json!({"history": [nested]});
+        }
+        let rows = [
+            serde_json::json!({"foil": "future-treatment"}),
+            serde_json::json!({"foil": 7}),
+            Value::Null,
+            serde_json::json!("nonfoil"),
+            serde_json::json!("etched"),
+            nested,
+        ];
+        let mut values = vec![serde_json::from_str::<Value>(VALID_ELEMENT).unwrap()];
+        for finish in rows {
+            let mut value = values[0].clone();
+            value["printing"]["finish"] = finish;
+            values.push(value);
+        }
+        let mut elements: Vec<String> = values.iter().map(Value::to_string).collect();
+        elements.insert(2, r#"{"section":"sideboard","name":7}"#.to_owned());
+        for (shape, result) in decode_every_shape(&deck_json(
+            &elements.iter().map(String::as_str).collect::<Vec<_>>(),
+        )) {
+            let deck = result.unwrap_or_else(|err| panic!("{shape}: {err}"));
+            assert_eq!(
+                serde_json::to_value(deck.printings).unwrap(),
+                serde_json::json!(values),
+                "{shape}"
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_finish_admission_changes_only_the_finish() {
+        let input = [
+            (
+                serde_json::json!({"foil": "future-treatment"}),
+                Some(serde_json::json!({"foil": "standard"})),
+            ),
+            (serde_json::json!({"foil": 7}), None),
+            (Value::Null, None),
+            (serde_json::json!("nonfoil"), None),
+            (
+                serde_json::json!("etched"),
+                Some(serde_json::json!("etched")),
+            ),
+            (
+                serde_json::json!({"foil": "surge"}),
+                Some(serde_json::json!({"foil": "surge"})),
+            ),
+        ];
+        for (value, expected) in input {
+            let mut row = entry("Eternal Witness", "cmm", "286");
+            row.printing.finish = Some(value);
+            let mut expected_row = row.clone();
+            expected_row.printing.finish = expected;
+            let mut rows = vec![row];
+            validate_deck_printings_bounds("printings", &rows).unwrap();
+            admit_validated_deck_printings(&mut rows);
+            assert_eq!(rows, [expected_row]);
+        }
+    }
+
+    #[test]
+    fn resolves_finishes_only_from_the_selected_printings_availability() {
+        use CardFinish::{Etched, Foil, Nonfoil};
+        use FoilTreatment::{Standard, Surge};
+
+        for (intent, games, finishes, promo_types, expected) in [
+            (
+                FinishIntent::Foil,
+                &["mtgo"][..],
+                &["nonfoil", "foil"][..],
+                &[][..],
+                Nonfoil,
+            ), // ME4 186
+            (
+                FinishIntent::Foil,
+                &["paper"],
+                &["nonfoil", "foil"],
+                &[],
+                Foil(Standard),
+            ), // CMM 286
+            (
+                FinishIntent::Etched,
+                &["paper"],
+                &["nonfoil", "foil"],
+                &[],
+                Nonfoil,
+            ), // CMM 286
+            (FinishIntent::Foil, &["paper"], &["nonfoil"], &[], Nonfoil), // LEG 276
+            (FinishIntent::Etched, &["paper"], &["etched"], &[], Etched), // CMM 612
+            (FinishIntent::Foil, &["paper"], &["etched"], &[], Etched),   // CMM 612
+            (
+                FinishIntent::Foil,
+                &["paper"],
+                &["foil"],
+                &["surgefoil"],
+                Foil(Surge),
+            ), // FIN 547
+            (
+                FinishIntent::Surge,
+                &["paper"],
+                &["nonfoil", "foil"],
+                &[],
+                Foil(Standard),
+            ), // FIN 243
+            (FinishIntent::Foil, &[], &["foil"], &[], Nonfoil),
+            (FinishIntent::Foil, &["unknown"], &["foil"], &[], Nonfoil),
+            (FinishIntent::Foil, &["paper"], &[], &[], Nonfoil),
+            (FinishIntent::Foil, &["paper"], &["unknown"], &[], Nonfoil),
+            (
+                FinishIntent::Foil,
+                &["paper"],
+                &["unknown", "foil"],
+                &[],
+                Foil(Standard),
+            ),
+        ] {
+            let strings =
+                |values: &[&str]| Some(values.iter().map(|value| (*value).to_owned()).collect());
+            let input = FinishResolutionInput {
+                intent: Some(intent),
+                games: strings(games),
+                finishes: strings(finishes),
+                promo_types: strings(promo_types),
+            };
+            assert_eq!(input.resolve(), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn finish_fallback_prefers_classified_foil_to_etched_without_nonfoil() {
+        let foil = CardFinish::Foil(FoilTreatment::Surge);
+        assert_eq!(
+            fallback_finish([CardFinish::Etched, foil].into_iter()),
+            foil
+        );
+    }
+
     fn entry(name: &str, set_code: &str, collector_number: &str) -> DeckPrinting {
         DeckPrinting {
             section: DeckSection::MainDeck,
@@ -767,6 +1244,70 @@ mod tests {
             &[entry(&multibyte_over, "M21", "1")]
         )
         .is_err());
+    }
+
+    #[test]
+    fn finish_bounds_cover_both_wire_forms_and_count_compact_json() {
+        fn rows(finish: &Value, positional: bool) -> Vec<DeckPrinting> {
+            let mut deck = serde_json::json!({
+                "main_deck": ["Forest"],
+                "printings": [{
+                    "section": "main_deck", "name": "Forest", "count": 1,
+                    "printing": {"set_code": "m21", "collector_number": "272", "finish": finish}
+                }]
+            });
+            if positional {
+                deck["printings"][0] =
+                    serde_json::json!(["main_deck", "Forest", 1, ["m21", "272", finish]]);
+            }
+            let deck: crate::game::deck_loading::PlayerDeckList =
+                serde_json::from_value(deck).expect("decode supported sidecar shape");
+            assert_eq!(deck.printings.len(), 1);
+            assert_eq!(deck.printings[0].printing.finish.as_ref(), Some(finish));
+            deck.printings
+        }
+
+        fn nested(depth: usize) -> Value {
+            (0..depth).fold(Value::Null, |child, level| {
+                if level % 2 == 0 {
+                    serde_json::json!([child])
+                } else {
+                    serde_json::json!({"a": child})
+                }
+            })
+        }
+
+        let cases = [
+            (Value::String("a".repeat(254)), true),
+            (Value::String("a".repeat(255)), false),
+            (Value::String("é".repeat(127)), true),
+            (Value::String("é".repeat(128)), false),
+            (Value::String("\"".repeat(127)), true),
+            (Value::String("\"".repeat(128)), false),
+            (serde_json::json!({ "\"".repeat(125): 0 }), true),
+            (serde_json::json!({ "\"".repeat(126): 0 }), false),
+            (nested(8), true),
+            (nested(9), false),
+            (Value::Array(vec![Value::Null; 256]), false),
+            (Value::Null, true),
+        ];
+        for positional in [false, true] {
+            for (finish, accepted) in &cases {
+                let verdict =
+                    validate_deck_printings_bounds("deck.printings", &rows(finish, positional));
+                if *accepted {
+                    verdict.expect("finish fits the bounds");
+                } else {
+                    assert!(verdict
+                        .unwrap_err()
+                        .starts_with("deck.printings[0].printing.finish "));
+                }
+            }
+            let mut malformed = rows(&serde_json::json!({"foil": 7}), positional);
+            validate_deck_printings_bounds("deck.printings", &malformed).unwrap();
+            admit_validated_deck_printings(&mut malformed);
+            assert_eq!(malformed[0].printing.finish, None);
+        }
     }
 
     /// P2-V2 / R1: validity-only problems are never refused by the resource bound.

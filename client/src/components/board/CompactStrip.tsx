@@ -10,6 +10,7 @@ import {
 } from "../../hooks/useDisplayedLife.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { partitionByType } from "../../viewmodel/battlefieldProps.ts";
+import { HordeClockReadout } from "../controls/HordeClockReadout.tsx";
 import { LandManaRail } from "../mana/LandManaRail.tsx";
 
 interface CompactStripProps {
@@ -73,15 +74,20 @@ export function CompactStrip({ playerId, onClick, isActive }: CompactStripProps)
       className={`flex items-center gap-3 rounded-lg border-2 px-3 py-2 shadow-md transition-all duration-300 hover:border-gray-400 hover:bg-gray-800/80 ${isTheirTurn ? "border-red-400 bg-black/60 ring-2 ring-red-400/40 shadow-[0_0_12px_rgba(248,113,113,0.4)]" : isActive ? "border-amber-400 bg-gray-800/90 ring-2 ring-amber-400/40 shadow-amber-500/20" : "border-gray-500 bg-gray-900/80 shadow-black/30"} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
       data-testid={`compact-strip-${playerId}`}
     >
-      {/* Player name and life */}
+      {/* Player name and life (or the Horde defeat-clock for a seat with no
+          life total — the frozen `life` field would read as a real total). */}
       <div className="flex flex-col items-start">
         <div className="flex items-center gap-1">
           {isTheirTurn && <span className="h-1.5 w-1.5 rounded-full bg-red-400 animate-pulse" />}
           <span className={`text-xs ${isTheirTurn ? "text-red-300 font-semibold" : "text-gray-400"}`}>{t("player.opponent", { seat: playerId + 1 })}</span>
         </div>
-        <span title={lifeTitle} aria-label={lifeTitle} className={`text-lg font-bold tabular-nums ${lifeColor}`}>
-          {formatLifeReadout(displayedLife)}
-        </span>
+        {player.has_no_life_total ? (
+          <HordeClockReadout playerId={playerId} />
+        ) : (
+          <span title={lifeTitle} aria-label={lifeTitle} className={`text-lg font-bold tabular-nums ${lifeColor}`}>
+            {formatLifeReadout(displayedLife)}
+          </span>
+        )}
       </div>
 
       {/* Hand count */}

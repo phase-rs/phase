@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -169,7 +170,7 @@ function CompactCommandDock({
   const firstCard = commanders[0] ?? conspiracies?.[0] ?? bosses?.[0];
   const displayName = useLocalizedCardName(firstCard?.name ?? null) ?? firstCard?.name ?? "";
   const imageProps = firstCard ? objectImageProps(firstCard) : null;
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(
     imageProps?.cardName ?? "",
     {
       size: "normal",
@@ -272,8 +273,10 @@ function CompactCommandDock({
         {firstCard && isLoading ? (
           <span className="h-full w-full animate-pulse rounded-lg bg-gray-700" />
         ) : firstCard && src ? (
-          <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-lg bg-black/70">
-            <img
+          <span className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-lg bg-black/70">
+            <CardFoilImage
+              ownerFace={ownerFace}
+              foilObjectId={firstCard?.id}
               src={src}
               {...getCardImageSrcSetProps(src, rungs)}
               alt={displayName}

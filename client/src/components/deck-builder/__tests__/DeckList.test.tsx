@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameFormat } from "../../../adapter/types";
 import type { DeckCompatibilityResult } from "../../../services/deckCompatibility";
 import { DeckList } from "../DeckList";
+import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
 
 const mocks = vi.hoisted(() => ({
   canonicalCardNames: vi.fn(
@@ -31,6 +32,54 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const emptyDeck = { main: [], sideboard: [] };
+
+it("labels marked list rows and dispatches the complete selected entry", () => {
+  const witness = { count: 1, name: "Eternal Witness", sourcePrinting: { setCode: "cmm", collectorNumber: "286" } };
+  const foil = { ...witness, finishIntent: "foil" as const };
+  const onMoveCard = vi.fn();
+  const onChooseArt = vi.fn();
+  render(
+    <DeckList deck={{ main: [
+      witness, foil,
+      { name: "Pearl Medallion", count: 1, finishIntent: "etched" },
+      { name: "Squall, SeeD Mercenary", count: 1, finishIntent: "surge", sourcePrinting: { setCode: "fin", collectorNumber: "547" } },
+    ], sideboard: [] }}
+      onRemoveCard={vi.fn()} onIncrementCard={vi.fn()} canIncrementCard={() => true}
+      onMoveCard={onMoveCard} onChooseArt={onChooseArt} onImport={vi.fn()} cardDataCache={new Map()} groupMode="type" />,
+  );
+  expect(screen.getByText("CMM 286")).toBeVisible();
+  expect(screen.getByText("Etched")).toBeVisible();
+  expect(screen.getByText("FIN 547 · Surge foil")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /^move (?:one )?Eternal Witness \(CMM 286 · Foil\)/i }));
+  expect(onMoveCard).toHaveBeenCalledWith(foil, "main");
+  fireEvent.contextMenu(screen.getByText("CMM 286 · Foil"), { clientX: 20, clientY: 30 });
+  expect(onChooseArt).toHaveBeenCalledWith(foil, "main", 20, 30);
+});
+
+it("opens the row menu on touch hold without also previewing the card", () => {
+  vi.useFakeTimers();
+  try {
+    const entry = { name: "Seal of Cleansing", count: 1 };
+    const onChooseArt = vi.fn();
+    const onCardHover = vi.fn();
+    render(<DeckList deck={{ main: [entry], sideboard: [] }}
+      onRemoveCard={vi.fn()} onIncrementCard={vi.fn()} canIncrementCard={() => true}
+      onMoveCard={vi.fn()} onImport={vi.fn()} cardDataCache={new Map()} groupMode="type"
+      onChooseArt={onChooseArt} onCardHover={onCardHover}
+    />);
+    const card = screen.getByText(entry.name);
+    fireEvent.pointerDown(card, {
+      isPrimary: true, pointerId: 1, pointerType: "touch", button: 0, clientX: 18, clientY: 35,
+    });
+    act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+    expect(onChooseArt).toHaveBeenCalledWith(entry, "main", 18, 35);
+    fireEvent.pointerUp(card, { pointerId: 1, pointerType: "touch" });
+    fireEvent.click(card);
+    expect(onCardHover).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("DeckList commander section", () => {
   it("shows designated commanders in list view and demotes them via the remove button", () => {
