@@ -20360,15 +20360,17 @@ pub enum SacrificeAggregateStat {
 /// CR 701.21: How many permanents must be sacrificed, or what aggregate
 /// constraint the chosen set must satisfy (Phyrexian Dreadnought).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "requirement", rename_all = "snake_case")]
+#[serde(
+    tag = "requirement",
+    rename_all = "snake_case",
+    from = "SacrificeRequirementWire"
+)]
 pub enum SacrificeRequirement {
-    #[serde(rename = "count")]
-    Count {
-        #[serde(default = "default_one")]
-        count: u32,
+    ObjectCount {
+        bounds: CostObjectCount,
     },
-    /// CR 118.8 + CR 601.2h: A spell additional cost with a typed object-count bound.
-    ObjectCount { bounds: CostObjectCount },
+    /// CR 107.3a + CR 701.21a: A variable selection, either any number or an announced X.
+    Variable,
     Aggregate {
         stat: SacrificeAggregateStat,
         comparator: Comparator,
@@ -20378,21 +20380,76 @@ pub enum SacrificeRequirement {
     All,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "requirement", rename_all = "snake_case")]
+enum SacrificeRequirementWire {
+    Count {
+        #[serde(default = "default_one")]
+        count: u32,
+    },
+    ObjectCount {
+        bounds: CostObjectCount,
+    },
+    Variable,
+    Aggregate {
+        stat: SacrificeAggregateStat,
+        comparator: Comparator,
+        value: i32,
+    },
+    All,
+}
+
+impl From<SacrificeRequirementWire> for SacrificeRequirement {
+    fn from(wire: SacrificeRequirementWire) -> Self {
+        match wire {
+            SacrificeRequirementWire::Count { count } => Self::from_legacy_count(count),
+            SacrificeRequirementWire::ObjectCount { bounds } => Self::ObjectCount { bounds },
+            SacrificeRequirementWire::Variable => Self::Variable,
+            SacrificeRequirementWire::Aggregate {
+                stat,
+                comparator,
+                value,
+            } => Self::Aggregate {
+                stat,
+                comparator,
+                value,
+            },
+            SacrificeRequirementWire::All => Self::All,
+        }
+    }
+}
+
 impl Default for SacrificeRequirement {
     fn default() -> Self {
-        Self::Count { count: 1 }
+        Self::count(1)
     }
 }
 
 impl SacrificeRequirement {
-    pub fn count(n: u32) -> Self {
-        Self::Count { count: n }
+    pub fn count(count: u32) -> Self {
+        Self::ObjectCount {
+            bounds: CostObjectCount::Exactly { count },
+        }
+    }
+
+    fn from_legacy_count(count: u32) -> Self {
+        match count {
+            u32::MAX => Self::Variable,
+            count => Self::count(count),
+        }
     }
 
     pub fn fixed_count(&self) -> Option<u32> {
         match self {
-            Self::Count { count } => Some(*count),
-            Self::ObjectCount { .. } | Self::Aggregate { .. } | Self::All => None,
+            Self::ObjectCount {
+                bounds: CostObjectCount::Exactly { count },
+            } => Some(*count),
+            Self::ObjectCount {
+                bounds: CostObjectCount::AtLeast { .. },
+            }
+            | Self::Variable
+            | Self::Aggregate { .. }
+            | Self::All => None,
         }
     }
 
@@ -20583,8 +20640,6 @@ impl TapCreaturesRequirement {
 pub struct SacrificeCost {
     pub target: TargetFilter,
     pub requirement: SacrificeRequirement,
-    /// Set by the spell parser when a subsequent clause refers to this cost.
-    pub printed_additional_cost_ordinal: Option<u32>,
 }
 
 impl SacrificeCost {
@@ -20592,7 +20647,6 @@ impl SacrificeCost {
         Self {
             target,
             requirement,
-            printed_additional_cost_ordinal: None,
         }
     }
 
@@ -20607,19 +20661,18 @@ impl serde::Serialize for SacrificeCost {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let field_count = 2 + usize::from(self.printed_additional_cost_ordinal.is_some());
-        let mut st = serializer.serialize_struct("SacrificeCost", field_count)?;
+        let mut st = serializer.serialize_struct("SacrificeCost", 2)?;
         st.serialize_field("target", &self.target)?;
         match &self.requirement {
-            SacrificeRequirement::Count { count } => st.serialize_field("count", count)?,
+            SacrificeRequirement::Variable => st.serialize_field("count", &u32::MAX)?,
+            SacrificeRequirement::ObjectCount {
+                bounds: CostObjectCount::Exactly { count },
+            } if *count != u32::MAX => st.serialize_field("count", count)?,
             SacrificeRequirement::ObjectCount { .. }
             | SacrificeRequirement::Aggregate { .. }
             | SacrificeRequirement::All => {
                 st.serialize_field("requirement", &self.requirement)?;
             }
-        }
-        if let Some(ordinal) = self.printed_additional_cost_ordinal {
-            st.serialize_field("printed_additional_cost_ordinal", &ordinal)?;
         }
         st.end()
     }
@@ -20646,14 +20699,15 @@ impl<'de> serde::Deserialize<'de> for SacrificeCost {
                 let mut target: Option<TargetFilter> = None;
                 let mut count: Option<u32> = None;
                 let mut requirement: Option<SacrificeRequirement> = None;
-                let mut printed_additional_cost_ordinal = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "target" => target = Some(map.next_value()?),
                         "count" => count = Some(map.next_value()?),
                         "requirement" => requirement = Some(map.next_value()?),
                         "printed_additional_cost_ordinal" => {
-                            printed_additional_cost_ordinal = Some(map.next_value()?);
+                            // Earlier development data put this field on the cost leaf.
+                            // Only the declaration can provide a linked identity.
+                            map.next_value::<de::IgnoredAny>()?;
                         }
                         other => {
                             return Err(de::Error::unknown_field(
@@ -20671,9 +20725,9 @@ impl<'de> serde::Deserialize<'de> for SacrificeCost {
                 let target = target.ok_or_else(|| de::Error::missing_field("target"))?;
                 Ok(SacrificeCost {
                     target,
-                    requirement: requirement
-                        .unwrap_or_else(|| SacrificeRequirement::count(count.unwrap_or(1))),
-                    printed_additional_cost_ordinal,
+                    requirement: requirement.unwrap_or_else(|| {
+                        SacrificeRequirement::from_legacy_count(count.unwrap_or(1))
+                    }),
                 })
             }
         }
@@ -22220,6 +22274,9 @@ pub enum AdditionalCost {
     /// `SpellContext::additional_cost_payment_count`.
     Optional {
         cost: AbilityCost,
+        /// Printed slot referenced by a successfully bound dependent clause.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        printed_additional_cost_ordinal: Option<u32>,
         #[serde(
             default,
             with = "additional_cost_repeatability_bool_compat",
@@ -22506,9 +22563,9 @@ impl LegacyUnlessCost {
                 selection: CardSelectionMode::Chosen,
                 self_scope: DiscardSelfScope::FromHand,
             },
-            LegacyUnlessCost::Sacrifice { count, filter } => {
-                AbilityCost::Sacrifice(SacrificeCost::count(filter, count))
-            }
+            LegacyUnlessCost::Sacrifice { count, filter } => AbilityCost::Sacrifice(
+                SacrificeCost::new(filter, SacrificeRequirement::from_legacy_count(count)),
+            ),
             LegacyUnlessCost::ReturnToHand {
                 count,
                 filter,
@@ -56564,6 +56621,7 @@ mod created_referent_classification_tests {
                 bounds: CostObjectCount::at_least(1),
             },
         );
+        assert_eq!(ranged.requirement.fixed_count(), None);
         let json = serde_json::to_value(&ranged).expect("serialize ranged cost");
         assert_eq!(
             json["requirement"],
@@ -56577,16 +56635,37 @@ mod created_referent_classification_tests {
             ranged,
         );
 
-        for count in [1, u32::MAX] {
+        for (count, expected, fixed_count) in [
+            (0, SacrificeRequirement::count(0), Some(0)),
+            (1, SacrificeRequirement::count(1), Some(1)),
+            (3, SacrificeRequirement::count(3), Some(3)),
+            (u32::MAX, SacrificeRequirement::Variable, None),
+        ] {
             let json = serde_json::json!({"target": {"type": "Any"}, "count": count});
             let legacy: SacrificeCost =
                 serde_json::from_value(json.clone()).expect("read legacy cost");
-            assert_eq!(legacy.requirement, SacrificeRequirement::count(count));
+            assert_eq!(legacy.requirement, expected);
+            assert_eq!(legacy.requirement.fixed_count(), fixed_count);
             assert_eq!(
                 serde_json::to_value(legacy).expect("serialize legacy cost"),
                 json
             );
+
+            let nested = serde_json::json!({"requirement": "count", "count": count});
+            assert_eq!(
+                serde_json::from_value::<SacrificeRequirement>(nested)
+                    .expect("read nested legacy requirement"),
+                expected,
+            );
         }
+
+        let exact_max = SacrificeCost::count(TargetFilter::Any, u32::MAX);
+        assert_eq!(exact_max.requirement.fixed_count(), Some(u32::MAX));
+        assert_eq!(
+            serde_json::from_value::<SacrificeCost>(serde_json::to_value(&exact_max).unwrap())
+                .expect("read typed exact maximum"),
+            exact_max,
+        );
     }
 
     #[test]
@@ -56605,7 +56684,12 @@ mod created_referent_classification_tests {
         let legacy: SacrificeCost =
             serde_json::from_value(serde_json::json!({"target": {"type": "Any"}, "count": 2}))
                 .expect("legacy decode");
-        assert_eq!(legacy.requirement, SacrificeRequirement::Count { count: 2 });
+        assert_eq!(
+            legacy.requirement,
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::Exactly { count: 2 }
+            }
+        );
     }
 }
 

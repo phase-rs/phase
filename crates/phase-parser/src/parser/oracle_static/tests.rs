@@ -19449,7 +19449,9 @@ fn graveyard_cast_permission_composite_gerund_pay_life_and_sacrifice() {
             &costs[1],
             AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Or { .. },
-                requirement: SacrificeRequirement::Count { count: 1 },
+                requirement: SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                },
                 ..
             })
         ),
@@ -19539,7 +19541,7 @@ fn graveyard_cast_permission_maestros_cost_and_exile_rider() {
             cost,
             AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(TypedFilter { type_filters, .. }),
-                requirement: SacrificeRequirement::Count { count: 1 },
+                requirement: SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 } },
                 ..
             }) if type_filters == &[TypeFilter::Creature]
         ),

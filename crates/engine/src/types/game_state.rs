@@ -70369,6 +70369,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 cost: crate::types::ability::AbilityCost::Blight {
                     count: crate::types::ability::BlightCount::Fixed(1),
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             },
             times_kicked: 0,

@@ -38,7 +38,7 @@
 //!
 //! * **`SacrificeRequirement::Aggregate` / `All`** — a count predicate alone
 //!   cannot judge these constraints, so the gate declines them.
-//! * **The `u32::MAX` X sentinel.** The engine's
+//! * **Variable sacrifice counts.** The engine's
 //!   `casting::sacrifice_cost_bounds` returns a zero minimum, which also
 //!   skips eligibility and plan evaluation. CR 601.2b permits announcing X = 0.
 //! * **`AdditionalCost::OneOf` / `Choice` / `Optional` / `Kicker`** — the payer
@@ -116,7 +116,7 @@
 use engine::game::casting::{find_eligible_sacrifice_targets, sacrifice_cost_bounds};
 use engine::game::game_object::GameObject;
 use engine::game::keywords::effective_flashback_cost;
-use engine::types::ability::{AbilityCost, AdditionalCost, SacrificeCost, SacrificeRequirement};
+use engine::types::ability::{AbilityCost, AdditionalCost, SacrificeCost};
 use engine::types::actions::GameAction;
 use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
@@ -291,11 +291,7 @@ fn gate_rejects(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
 
     // CR 107.3a + CR 118.3: the engine's minimum is independent of the
     // eligible population. Legacy X permits a zero declaration.
-    let required = match cost.requirement {
-        SacrificeRequirement::Count { count } => sacrifice_cost_bounds(count, 0).0,
-        SacrificeRequirement::ObjectCount { bounds } => bounds.min_count(),
-        SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => return None,
-    };
+    let (required, _) = sacrifice_cost_bounds(&cost.requirement, 0, None)?;
     if required == 0 {
         return None;
     }
@@ -906,7 +902,10 @@ mod tests {
                     AbilityCost::Mana {
                         cost: ManaCost::generic(2),
                     },
-                    sac(mountain_filter(), u32::MAX),
+                    AbilityCost::Sacrifice(SacrificeCost::new(
+                        mountain_filter(),
+                        engine::types::ability::SacrificeRequirement::Variable,
+                    )),
                 ],
             },
         );
@@ -916,13 +915,20 @@ mod tests {
             .expect("the Composite recursion must reach the sacrifice leg");
         assert_eq!(
             extracted.requirement,
-            SacrificeRequirement::Count { count: u32::MAX },
+            engine::types::ability::SacrificeRequirement::Variable,
             "and it must carry the X sentinel"
         );
 
         // CR 601.2b: the caster announces X, and X = 0 is legal and free, so the
         // engine's own minimum is 0 and no reject can be produced.
-        assert_eq!(sacrifice_cost_bounds(u32::MAX, 1), (0, 1));
+        assert_eq!(
+            sacrifice_cost_bounds(
+                &engine::types::ability::SacrificeRequirement::Variable,
+                1,
+                None
+            ),
+            Some((0, 1))
+        );
 
         assert_stood_down(&verdict_with_plan(&state, obj, card));
     }
@@ -1244,6 +1250,7 @@ mod tests {
             Zone::Hand,
             Some(AdditionalCost::Optional {
                 cost: sac(artifact_or_creature(), 1),
+                printed_additional_cost_ordinal: None,
                 repeatability: Default::default(),
             }),
         );

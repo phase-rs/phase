@@ -1102,7 +1102,10 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
             let target_phrase = format!("target {filter_text}");
             let (filter, remainder) = parse_target(&target_phrase);
             if remainder.trim().is_empty() {
-                return AbilityCost::Sacrifice(SacrificeCost::count(filter, u32::MAX));
+                return AbilityCost::Sacrifice(SacrificeCost::new(
+                    filter,
+                    SacrificeRequirement::Variable,
+                ));
             }
         }
         // CR 701.21a: only permanents the payer controls can be sacrificed, so "all <filter>" names every such permanent; no count is chosen.
@@ -1139,23 +1142,29 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         // Try to extract a numeric count: "sacrifice two creatures", "sacrifice three lands"
         // CR 107.3a: `X` in an activation or additional cost is chosen as part
         // of activating or casting, so preserve it as a variable cost marker.
-        let (use_count, filter_text) = if let Some(((), rest_after_x)) =
+        let (requirement, filter_text) = if let Some(((), rest_after_x)) =
             nom_on_lower(rest, &rest_lower, |i| value((), tag("x ")).parse(i))
         {
-            (u32::MAX, rest_after_x.trim().to_string())
+            (
+                SacrificeRequirement::Variable,
+                rest_after_x.trim().to_string(),
+            )
         } else if let Some((count, rest_after_count)) = parse_number(&rest_lower) {
             if count > 1 {
                 // Parsed a count > 1 — use it and strip the count from the filter text
-                (count, rest_after_count.trim().to_string())
+                (
+                    SacrificeRequirement::count(count),
+                    rest_after_count.trim().to_string(),
+                )
             } else {
                 // Count was 1 — treat as single sacrifice with article stripping
                 let stripped = strip_article(rest, &rest_lower);
-                (1, stripped.to_string())
+                (SacrificeRequirement::default(), stripped.to_string())
             }
         } else {
             // No number found — strip article
             let stripped = strip_article(rest, &rest_lower);
-            (1, stripped.to_string())
+            (SacrificeRequirement::default(), stripped.to_string())
         };
         // CR 205.2a: a sacrifice cost's filter may be a TYPE UNION whose right
         // conjunct leads with a determiner — "Sacrifice another creature or an
@@ -1186,7 +1195,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                 description: text.to_string(),
             };
         };
-        return AbilityCost::Sacrifice(SacrificeCost::count(filter, use_count));
+        return AbilityCost::Sacrifice(SacrificeCost::new(filter, requirement));
     }
 
     // "Pay N life" / "Pay life equal to <dynamic quantity>" / "N life"
@@ -3239,7 +3248,9 @@ mod tests {
             };
             assert_eq!(
                 *requirement,
-                SacrificeRequirement::Count { count: 1 },
+                SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                },
                 "one permanent is sacrificed"
             );
             let TargetFilter::Or { filters } = target else {
@@ -3835,7 +3846,9 @@ mod tests {
                 &costs[1],
                 AbilityCost::Sacrifice(SacrificeCost {
                     target: TargetFilter::Or { .. },
-                    requirement: SacrificeRequirement::Count { count: 1 },
+                    requirement: SacrificeRequirement::ObjectCount {
+                        bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                    },
                     ..
                 })
             ),
@@ -3881,7 +3894,12 @@ mod tests {
                 panic!("S6 leg must be a typed Sacrifice, got {leg:?}");
             };
             assert_eq!(type_filters, &[expected]);
-            assert_eq!(requirement, &SacrificeRequirement::Count { count: 1 });
+            assert_eq!(
+                requirement,
+                &SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                }
+            );
         }
     }
 
@@ -3958,7 +3976,7 @@ mod tests {
                     costs.iter().any(|c| matches!(
                         c,
                         AbilityCost::Sacrifice(sc)
-                            if matches!(sc.requirement, SacrificeRequirement::Count { count: 1 })
+                            if matches!(sc.requirement, SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 } })
                                 && matches!(&sc.target, TargetFilter::Typed(t)
                                     if t.controller == Some(ControllerRef::You))
                     )),
@@ -4042,7 +4060,7 @@ mod tests {
                     costs.iter().any(|c| matches!(
                         c,
                         AbilityCost::Sacrifice(sc)
-                            if matches!(sc.requirement, SacrificeRequirement::Count { count: 2 })
+                            if matches!(sc.requirement, SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count: 2 } })
                                 && matches!(&sc.target, TargetFilter::Typed(t)
                                     if t.controller == Some(ControllerRef::You)
                                         && t.properties.contains(&FilterProp::Another))
@@ -4065,7 +4083,7 @@ mod tests {
                 assert!(costs.iter().all(|c| matches!(
                     c,
                     AbilityCost::Sacrifice(sc)
-                        if matches!(sc.requirement, SacrificeRequirement::Count { count: 1 })
+                        if matches!(sc.requirement, SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 } })
                 )));
             }
             other => panic!("expected Composite, got {other:#?}"),
@@ -4676,7 +4694,7 @@ mod tests {
             AbilityCost::Sacrifice(cost) => {
                 assert_eq!(
                     cost.requirement,
-                    crate::types::ability::SacrificeRequirement::Count { count: u32::MAX }
+                    crate::types::ability::SacrificeRequirement::Variable
                 );
                 assert!(matches!(
                     cost.target,
@@ -4721,11 +4739,13 @@ mod tests {
         };
         assert_eq!(
             requirement("Sacrifice a creature"),
-            SacrificeRequirement::Count { count: 1 }
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+            }
         );
         assert_eq!(
             requirement("Sacrifice any number of creatures"),
-            SacrificeRequirement::Count { count: u32::MAX }
+            SacrificeRequirement::Variable
         );
         assert!(matches!(
             parse_single_cost("Sacrifice all creatures you control that are quantically entangled"),
@@ -4739,7 +4759,7 @@ mod tests {
             AbilityCost::Sacrifice(cost) => {
                 assert_eq!(
                     cost.requirement,
-                    crate::types::ability::SacrificeRequirement::Count { count: u32::MAX }
+                    crate::types::ability::SacrificeRequirement::Variable
                 );
                 assert!(matches!(
                     cost.target,
@@ -7283,8 +7303,8 @@ mod ranged_spell_sacrifice_tests {
                     bounds: CostObjectCount::at_least(1),
                 },
             ),
-            ("any number of", SacrificeRequirement::count(u32::MAX)),
-            ("x", SacrificeRequirement::count(u32::MAX)),
+            ("any number of", SacrificeRequirement::Variable),
+            ("x", SacrificeRequirement::Variable),
         ] {
             let input = format!("sacrifice {quantifier} creatures");
             let AbilityCost::Sacrifice(cost) =

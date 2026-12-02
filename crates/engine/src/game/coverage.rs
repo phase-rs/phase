@@ -22711,6 +22711,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                         }]),
                 )),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
         face
@@ -24213,6 +24214,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             cost: AbilityCost::Unimplemented {
                 description: "mystery cost".to_string(),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
 

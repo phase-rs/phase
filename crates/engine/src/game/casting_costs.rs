@@ -6,10 +6,10 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     is_chosen_remove_counter_cost_count, AbilityCondition, AbilityCost, AbilityDefinition,
     AbilityKind, AdditionalCost, AdditionalCostInstance, AdditionalCostOrigin, AggregateFunction,
-    BeholdCostAction, CastTimingPermission, Comparator, CostMoveOutcome, CostPaidObjectRecord,
-    CostPaidObjectSnapshot, CounterCostSelection, Duration, Effect, KickerVariant,
-    NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr, QuantityRef,
-    ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
+    BeholdCostAction, CastTimingPermission, Comparator, CostMoveOutcome, CostObjectCount,
+    CostPaidObjectRecord, CostPaidObjectSnapshot, CounterCostSelection, Duration, Effect,
+    KickerVariant, NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr,
+    QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
     SacrificeRequirement, SpellCastingOptionKind, SpellContext, SpellStackToGraveyardReplacement,
     StaticCondition, TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TypeFilter,
     TypedFilter, EXILE_COST_X,
@@ -39,7 +39,7 @@ use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode, Stat
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
 use super::announcement_triggers::stage_with_pending_owner;
-use super::casting::emit_targeting_events;
+use super::casting::{emit_targeting_events, sacrifice_cost_bounds};
 use super::engine::EngineError;
 use super::mana_abilities;
 use super::mana_payment;
@@ -568,7 +568,7 @@ fn declaration_offerable_with_payment_root(
             {
                 let eligible =
                     unreserved_spell_sacrifice_candidates(state, player, pending, &cost.target);
-                if let Some((min, _)) = selected_spell_sacrifice_bounds(
+                if let Some((min, _)) = sacrifice_cost_bounds(
                     &cost.requirement,
                     eligible.len(),
                     pending.ability.chosen_x,
@@ -1285,6 +1285,7 @@ pub(crate) fn handle_decide_additional_cost(
         AdditionalCost::Optional {
             cost,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
+            ..
         } => {
             if pay {
                 if let Some(instance) = current_instance.as_ref() {
@@ -2901,6 +2902,7 @@ fn next_repeatable_additional_cost(pending: &PendingCast) -> Option<AbilityCost>
     let Some(AdditionalCost::Optional {
         cost,
         repeatability: crate::types::ability::AdditionalCostRepeatability::Repeatable,
+        ..
     }) = &pending.additional_cost_flow
     else {
         return None;
@@ -3541,6 +3543,7 @@ pub(crate) fn finish_pending_cost_or_cast(
             }
             AdditionalCost::Optional {
                 cost,
+                printed_additional_cost_ordinal,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             } => {
                 if !additional_cost_declaration_is_offerable(state, player, &pending, cost.clone())?
@@ -3554,6 +3557,7 @@ pub(crate) fn finish_pending_cost_or_cast(
                     player,
                     AdditionalCost::Optional {
                         cost,
+                        printed_additional_cost_ordinal,
                         repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                     },
                     0,
@@ -3562,6 +3566,7 @@ pub(crate) fn finish_pending_cost_or_cast(
             }
             AdditionalCost::Optional {
                 cost,
+                printed_additional_cost_ordinal,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Repeatable,
             } => {
                 if instance.origin == AdditionalCostOrigin::Replicate
@@ -3583,6 +3588,7 @@ pub(crate) fn finish_pending_cost_or_cast(
                     player,
                     AdditionalCost::Optional {
                         cost,
+                        printed_additional_cost_ordinal,
                         repeatability:
                             crate::types::ability::AdditionalCostRepeatability::Repeatable,
                     },
@@ -3633,6 +3639,7 @@ pub(crate) fn finish_pending_cost_or_cast(
                 player,
                 AdditionalCost::Optional {
                     cost: current_cost,
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Repeatable,
                 },
                 times_kicked,
@@ -3721,12 +3728,14 @@ pub(crate) fn finish_pending_cost_or_cast(
     // handle_decide_additional_cost so the general deferred path below fires.
     if let Some(AdditionalCost::Optional {
         cost: ref optional_cost,
+        printed_additional_cost_ordinal,
         repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
     }) = pending.additional_cost_flow
     {
         if pending.deferred_target_selection {
             let optional_cost = AdditionalCost::Optional {
                 cost: optional_cost.clone(),
+                printed_additional_cost_ordinal,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             };
             return Ok(make_optional_cost_choice(
@@ -3762,6 +3771,7 @@ pub(crate) fn finish_pending_cost_or_cast(
             player,
             AdditionalCost::Optional {
                 cost: optional_cost,
+                printed_additional_cost_ordinal,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             },
             0,
@@ -5967,22 +5977,6 @@ fn unreserved_spell_sacrifice_candidates(
     eligible
 }
 
-fn selected_spell_sacrifice_bounds(
-    requirement: &SacrificeRequirement,
-    eligible: usize,
-    chosen_x: Option<u32>,
-) -> Option<(usize, usize)> {
-    match requirement {
-        SacrificeRequirement::Count { count } => Some(
-            super::casting::sacrifice_cost_bounds_with_chosen_x(*count, eligible, chosen_x),
-        ),
-        SacrificeRequirement::ObjectCount { bounds } => {
-            Some((bounds.min_count(), bounds.max_count(eligible)))
-        }
-        SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => None,
-    }
-}
-
 fn can_defer_spell_sacrifice_until_mana_payment(
     pending: &PendingCast,
     chosen: &[ObjectId],
@@ -7399,7 +7393,11 @@ pub(crate) fn handle_sacrifice_for_cost(
     // count; an X already announced for mana remains the same throughout this
     // activated ability, including a separate zero-count sacrifice cost.
     let tracks_legacy_sacrifice_x = match requirement {
-        SacrificeRequirement::Count { .. } => min_count == 0,
+        // The zero-count continuation historically also records X = 0.
+        SacrificeRequirement::Variable
+        | SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::Exactly { count: 0 },
+        } => min_count == 0,
         SacrificeRequirement::ObjectCount { .. }
         | SacrificeRequirement::Aggregate { .. }
         | SacrificeRequirement::All => false,
@@ -9607,8 +9605,11 @@ fn surface_next_interactive_activation_cost_leg(
     }
 
     if let Some(sacrifice) = super::casting::find_non_self_sacrifice_cost(cost) {
-        let count = match &sacrifice.requirement {
-            SacrificeRequirement::Count { count } => *count,
+        match &sacrifice.requirement {
+            SacrificeRequirement::ObjectCount {
+                bounds: CostObjectCount::Exactly { .. },
+            }
+            | SacrificeRequirement::Variable => {}
             SacrificeRequirement::All => {
                 let set = super::casting::find_determined_sacrifice_set(
                     state,
@@ -9667,7 +9668,9 @@ fn surface_next_interactive_activation_cost_leg(
             granting_object,
             &sacrifice.target,
         );
-        let (min_count, max_count) = super::casting::sacrifice_cost_bounds(count, eligible.len());
+        let (min_count, max_count) =
+            sacrifice_cost_bounds(&sacrifice.requirement, eligible.len(), None)
+                .expect("exact and variable sacrifices have selection bounds");
         if eligible.len() < min_count {
             return Err(EngineError::ActionNotAllowed(
                 "Not enough eligible permanents to sacrifice".into(),
@@ -10439,8 +10442,8 @@ fn extract_waterbend_activation_cost(
     ))
 }
 
-/// CR 118.3 + CR 601.2h + CR 602.2b: A recognized non-self Count
-/// sacrifice after X mana can continue with concrete Count sacrifices and Tap.
+/// CR 118.3 + CR 601.2h + CR 602.2b: A non-self sacrifice after X mana
+/// can continue with exact-count sacrifices and Tap.
 /// Existing sacrifice and remaining-cost payers own payment of those leaves;
 /// other residuals retain their existing routing.
 fn validate_x_mana_sacrifice_residual(
@@ -10453,17 +10456,14 @@ fn validate_x_mana_sacrifice_residual(
     let mut unsupported_sibling = false;
     if recognized_count {
         // CR 118.3 + CR 601.2h + CR 602.2b: Validate the entire unpaid
-        // suffix before selection. This continuation supports finite Count
+        // suffix before selection. This continuation supports exact-count
         // sacrifices and Tap; it does not itself pay either cost.
         cost.for_each_cost_node(&mut |node| match node {
             AbilityCost::Composite { .. } | AbilityCost::Tap => {}
             AbilityCost::Sacrifice(sacrifice)
                 if !matches!(sacrifice.target, TargetFilter::SelfRef) =>
             {
-                if !matches!(
-                    sacrifice.requirement.fixed_count(),
-                    Some(count) if count != u32::MAX
-                ) {
+                if sacrifice.requirement.fixed_count().is_none() {
                     unsupported_sacrifice = true;
                 }
             }
@@ -12641,6 +12641,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
             }
             AdditionalCost::Optional {
                 cost: repeatable_cost,
+                printed_additional_cost_ordinal,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Repeatable,
             } => {
                 let mut pending = pending_cast_keeping(
@@ -12662,6 +12663,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
                     required_cost_from_additional(deferred_required.clone());
                 pending.additional_cost_flow = Some(AdditionalCost::Optional {
                     cost: repeatable_cost.clone(),
+                    printed_additional_cost_ordinal: *printed_additional_cost_ordinal,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Repeatable,
                 });
                 return continue_cost_declarations(
@@ -12676,6 +12678,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
             AdditionalCost::Optional {
                 cost: opt_cost,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
+                ..
             } => {
                 let mut pending = pending_cast_keeping(
                     object_id,
@@ -14306,10 +14309,14 @@ fn pay_additional_cost_with_source(
         AbilityCost::Sacrifice(cost) => {
             let target = &cost.target;
             match &cost.requirement {
-                SacrificeRequirement::Count { .. } => {}
-                SacrificeRequirement::ObjectCount { .. }
-                    if pending.activation_ability_index.is_none()
-                        && !matches!(target, TargetFilter::SelfRef) => {}
+                SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::Exactly { .. },
+                }
+                | SacrificeRequirement::Variable => {}
+                SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::AtLeast { .. },
+                } if pending.activation_ability_index.is_none()
+                    && !matches!(target, TargetFilter::SelfRef) => {}
                 SacrificeRequirement::ObjectCount { .. }
                 | SacrificeRequirement::Aggregate { .. } => {
                     return Err(EngineError::ActionNotAllowed(
@@ -14380,8 +14387,8 @@ fn pay_additional_cost_with_source(
                 let eligible =
                     unreserved_spell_sacrifice_candidates(state, player, &pending, target);
                 // CR 601.2b + CR 601.2h: a minimum number of sacrifices is
-                // a payment choice. Only the legacy count can carry announced X.
-                let (min_count, max_count) = selected_spell_sacrifice_bounds(
+                // a payment choice. The variable requirement can carry announced X.
+                let (min_count, max_count) = sacrifice_cost_bounds(
                     &cost.requirement,
                     eligible.len(),
                     pending.ability.chosen_x,
@@ -15217,7 +15224,7 @@ fn additional_cost_x_max(
             Some(max.try_into().unwrap_or(u32::MAX))
         }
         AbilityCost::Sacrifice(cost) => match cost.requirement {
-            SacrificeRequirement::Count { count: u32::MAX } => {
+            SacrificeRequirement::Variable => {
                 // CR 601.2b: X in an additional sacrifice cost is announced before later target choices.
                 Some(
                     super::casting::find_eligible_sacrifice_targets(
@@ -15232,8 +15239,7 @@ fn additional_cost_x_max(
                     .unwrap_or(u32::MAX),
                 )
             }
-            SacrificeRequirement::Count { .. }
-            | SacrificeRequirement::ObjectCount { .. }
+            SacrificeRequirement::ObjectCount { .. }
             | SacrificeRequirement::Aggregate { .. }
             | SacrificeRequirement::All => None,
         },
@@ -15583,7 +15589,7 @@ pub(super) fn printed_linked_additional_cost_instance(
 ) -> Option<AdditionalCostInstance> {
     let additional = state.objects.get(&object_id)?.additional_cost.as_ref()?;
     let AdditionalCost::Optional {
-        cost: AbilityCost::Sacrifice(cost),
+        printed_additional_cost_ordinal: Some(ordinal),
         ..
     } = additional
     else {
@@ -15591,7 +15597,7 @@ pub(super) fn printed_linked_additional_cost_instance(
     };
     Some(AdditionalCostInstance::new_with_ordinal(
         AdditionalCostOrigin::Printed,
-        cost.printed_additional_cost_ordinal?,
+        *ordinal,
         additional.clone(),
     ))
 }
@@ -15683,6 +15689,7 @@ pub(super) fn effective_casualty_additional_cost_instances(
                         ])),
                         1,
                     )),
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 },
             )
@@ -15714,6 +15721,7 @@ pub(super) fn effective_conspire_additional_cost(
                 requirement: crate::types::ability::TapCreaturesRequirement::count(2),
                 filter: crate::database::synthesis::conspire_tap_filter(),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         })
 }
@@ -15764,6 +15772,7 @@ pub(super) fn effective_teamwork_additional_cost_instances(
                             ),
                         filter: crate::database::synthesis::teamwork_tap_filter(),
                     },
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 },
             )
@@ -15835,6 +15844,7 @@ pub(super) fn effective_offspring_additional_cost_instances(
                 u32::try_from(ordinal).unwrap_or(u32::MAX),
                 AdditionalCost::Optional {
                     cost: AbilityCost::Mana { cost },
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 },
             )
@@ -15860,6 +15870,7 @@ pub(super) fn effective_squad_additional_cost_instances(
                 u32::try_from(ordinal).unwrap_or(u32::MAX),
                 AdditionalCost::Optional {
                     cost: AbilityCost::Mana { cost },
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Repeatable,
                 },
             )
@@ -15977,6 +15988,7 @@ pub(super) fn effective_offering_additional_cost(
     let quality = effective_offering_quality(state, player, object_id)?;
     Some(AdditionalCost::Optional {
         cost: offering_sacrifice_cost(&quality),
+        printed_additional_cost_ordinal: None,
         repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
     })
 }
@@ -25284,9 +25296,9 @@ mod tests {
                 selection: Default::default(),
             },
             // Krav, the Unredeemed: "Sacrifice X creatures" carries X, not {X}.
-            AbilityCost::Sacrifice(SacrificeCost::count(
+            AbilityCost::Sacrifice(SacrificeCost::new(
                 TargetFilter::Typed(TypedFilter::creature()),
-                u32::MAX,
+                SacrificeRequirement::Variable,
             )),
             AbilityCost::TapCreatures {
                 requirement: TapCreaturesRequirement::ResolutionX,
@@ -28045,6 +28057,7 @@ mod tests {
             WaitingFor::OptionalCostChoice { cost, .. } => match cost {
                 AdditionalCost::Optional {
                     cost: AbilityCost::Sacrifice(cost),
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 } => {
                     assert_eq!(cost.requirement, SacrificeRequirement::count(1));
@@ -28166,6 +28179,7 @@ mod tests {
                             requirement,
                             filter,
                         },
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 } => {
                     assert_eq!(
@@ -30146,11 +30160,11 @@ mod tests {
             )]);
 
         let mut pending = make_pending(source);
-        pending.activation_cost = Some(AbilityCost::Sacrifice(SacrificeCost::count(
+        pending.activation_cost = Some(AbilityCost::Sacrifice(SacrificeCost::new(
             TypedFilter::creature()
                 .with_type(TypeFilter::Subtype("Squirrel".into()))
                 .into(),
-            u32::MAX,
+            SacrificeRequirement::Variable,
         )));
         pending.ability = Box::new(ResolvedAbility::new(
             Effect::Draw {
@@ -35016,6 +35030,7 @@ many tokens that are copies of it.)";
                     cost,
                     AdditionalCost::Optional {
                         cost: AbilityCost::Mana { .. },
+                        printed_additional_cost_ordinal: None,
                         repeatability:
                             crate::types::ability::AdditionalCostRepeatability::Repeatable,
                     }
@@ -35098,6 +35113,7 @@ many tokens that are copies of it.)";
                 cost,
                 AdditionalCost::Optional {
                     cost: AbilityCost::Mana { .. },
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 }
             )),
@@ -35273,6 +35289,7 @@ its replicate cost was paid.)\nDraw a card.";
                         cost,
                         AdditionalCost::Optional {
                             cost: AbilityCost::Mana { .. },
+                            printed_additional_cost_ordinal: None,
                             repeatability:
                                 crate::types::ability::AdditionalCostRepeatability::Repeatable,
                         }
@@ -35338,6 +35355,7 @@ its replicate cost was paid.)\nDraw a card.";
                         cost,
                         AdditionalCost::Optional {
                             cost: AbilityCost::Mana { .. },
+                            printed_additional_cost_ordinal: None,
                             repeatability:
                                 crate::types::ability::AdditionalCostRepeatability::Repeatable,
                         }
@@ -35963,6 +35981,7 @@ its replicate cost was paid.)\nDraw a card.";
                         cost,
                         AdditionalCost::Optional {
                             cost: AbilityCost::Sacrifice(c),
+                            printed_additional_cost_ordinal: None,
                             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                         } if c.requirement == SacrificeRequirement::count(1)
                     ),
@@ -37093,7 +37112,10 @@ its replicate cost was paid.)\nDraw a card.";
             ),
             (
                 "sentinel sacrifice",
-                AbilityCost::Sacrifice(SacrificeCost::count(creature.clone(), u32::MAX)),
+                AbilityCost::Sacrifice(SacrificeCost::new(
+                    creature.clone(),
+                    SacrificeRequirement::Variable,
+                )),
             ),
             (
                 "aggregate sacrifice",
@@ -37499,10 +37521,10 @@ its replicate cost was paid.)\nDraw a card.";
     #[test]
     fn non_x_residual_sacrifice_bounds_and_derived_x_remain_unchanged() {
         for residual in [ActivationResidual::None, ActivationResidual::ManaLeg] {
-            for (count, expected_bounds, selected, expected_x) in [
-                (0, (0, 0), false, Some(0)),
-                (1, (1, 1), true, None),
-                (u32::MAX, (0, 1), true, Some(1)),
+            for (requirement, expected_bounds, selected, expected_x) in [
+                (SacrificeRequirement::count(0), (0, 0), false, Some(0)),
+                (SacrificeRequirement::count(1), (1, 1), true, None),
+                (SacrificeRequirement::Variable, (0, 1), true, Some(1)),
             ] {
                 let mut state = GameState::new_two_player(42);
                 let source = create_object(
@@ -37535,11 +37557,11 @@ its replicate cost was paid.)\nDraw a card.";
                     source,
                     PlayerId(0),
                 );
-                let cost = AbilityCost::Sacrifice(SacrificeCost::count(
+                let cost = AbilityCost::Sacrifice(SacrificeCost::new(
                     TypedFilter::creature()
                         .controller(ControllerRef::You)
                         .into(),
-                    count,
+                    requirement,
                 ));
                 let resolved = announced_ability(&state, source, resolved);
                 let waiting = push_activated_ability_to_stack(

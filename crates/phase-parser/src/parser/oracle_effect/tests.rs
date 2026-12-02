@@ -113670,7 +113670,9 @@ fn savage_order_grant_binds_the_found_dinosaur() {
     };
     assert!(matches!(
         sacrifice.requirement,
-        SacrificeRequirement::Count { count: 1 }
+        SacrificeRequirement::ObjectCount {
+            bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+        }
     ));
     let TargetFilter::Typed(filter) = &sacrifice.target else {
         panic!("a typed sacrifice filter: {:?}", sacrifice.target);

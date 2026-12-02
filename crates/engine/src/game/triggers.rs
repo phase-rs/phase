@@ -52043,6 +52043,7 @@ pub mod tests {
                     TargetFilter::Typed(TypedFilter::creature()),
                     1,
                 )),
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             });
             obj.keywords.push(Keyword::Casualty(2));

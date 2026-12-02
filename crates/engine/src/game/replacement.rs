@@ -2025,7 +2025,7 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
         AbilityCost::PayLife { .. } => "Pay life".to_string(),
         // CR 614.12a: Karoo self-ETB cost lands.
         AbilityCost::Sacrifice(cost) => match &cost.requirement {
-            crate::types::ability::SacrificeRequirement::Count { count } => {
+            crate::types::ability::SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count } } => {
                 if *count == 1 {
                     "Sacrifice a permanent".to_string()
                 } else {
@@ -2039,7 +2039,8 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
             } => {
                 format!("Sacrifice creatures with total power {value} ({comparator:?} constraint)")
             }
-            crate::types::ability::SacrificeRequirement::ObjectCount { .. } => {
+            crate::types::ability::SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::AtLeast { .. } }
+            | crate::types::ability::SacrificeRequirement::Variable => {
                 "Unsupported sacrifice cost".to_string()
             }
             crate::types::ability::SacrificeRequirement::All => {

@@ -37431,22 +37431,23 @@ pub(crate) fn expand_per_counter(base: &AbilityCost, n: u32) -> AbilityCost {
         },
         AbilityCost::Sacrifice(cost) => {
             let requirement = match &cost.requirement {
-                SacrificeRequirement::Count { count } => {
-                    SacrificeRequirement::count(count.saturating_mul(n))
-                }
-                SacrificeRequirement::ObjectCount { .. } => {
+                SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count },
+                } => SacrificeRequirement::count(count.saturating_mul(n)),
+                SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::AtLeast { .. },
+                } => {
                     return AbilityCost::Unimplemented {
                         description: "Ranged sacrifice in a repeated effect cost".into(),
                     };
                 }
-                req @ (SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All) => {
-                    req.clone()
-                }
+                req @ (SacrificeRequirement::Variable
+                | SacrificeRequirement::Aggregate { .. }
+                | SacrificeRequirement::All) => req.clone(),
             };
             AbilityCost::Sacrifice(SacrificeCost {
                 target: cost.target.clone(),
                 requirement,
-                printed_additional_cost_ordinal: cost.printed_additional_cost_ordinal,
             })
         }
         AbilityCost::OneOf { costs } => AbilityCost::Composite {
@@ -63027,7 +63028,9 @@ mod tests {
         let sacrifice_cost = |filter: TargetFilter| {
             AbilityCost::Sacrifice(SacrificeCost::new(
                 filter,
-                SacrificeRequirement::Count { count: 1 },
+                SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 },
+                },
             ))
         };
         let effect_row = |build: fn(TargetFilter) -> Effect| {
@@ -63932,7 +63935,9 @@ mod tests {
         let sacrifice = |filter: TargetFilter| {
             AbilityCost::Sacrifice(SacrificeCost::new(
                 filter,
-                SacrificeRequirement::Count { count: 1 },
+                SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 },
+                },
             ))
         };
         let effect_row = |build: Box<dyn Fn(TargetFilter) -> Effect>| {

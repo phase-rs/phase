@@ -26,9 +26,9 @@ use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, AdditionalCostOrigin,
     AdditionalCostPaymentMeasure, AdditionalCostPaymentSource, BlightCount, CastingRestriction,
-    Comparator, CopyRetargetPermission, CountScope, Effect, ParsedCondition, QuantityExpr,
-    QuantityRef, SacrificeCost, SacrificeRequirement, SpellCastingOption, TargetFilter,
-    TriggerCondition, TriggerDefinition,
+    Comparator, CopyRetargetPermission, CostObjectCount, CountScope, Effect, ParsedCondition,
+    QuantityExpr, QuantityRef, SacrificeCost, SacrificeRequirement, SpellCastingOption,
+    TargetFilter, TriggerCondition, TriggerDefinition,
 };
 use crate::types::mana::ManaColor;
 
@@ -105,9 +105,14 @@ pub(super) fn split_additional_cost_when_you_do<'a>(
 pub(super) fn parse_additional_cost_copy_trigger(
     tail: &str,
     cost: &SacrificeCost,
+    ordinal: u32,
 ) -> Option<TriggerDefinition> {
-    let ordinal = cost.printed_additional_cost_ordinal?;
-    if !matches!(cost.requirement, SacrificeRequirement::ObjectCount { .. }) {
+    if !matches!(
+        cost.requirement,
+        SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::AtLeast { .. }
+        }
+    ) {
         return None;
     }
     let ((), operand) = nom_on_lower(tail, &tail.to_ascii_lowercase(), |input| {
@@ -255,6 +260,7 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
         {
             return Some(AdditionalCost::Optional {
                 cost,
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             });
         }
@@ -338,6 +344,7 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
         return Some(if optional {
             AdditionalCost::Optional {
                 cost: unreadable,
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             }
         } else {
@@ -1770,6 +1777,7 @@ Trample";
                     cost: AbilityCost::Blight {
                         count: BlightCount::Fixed(count),
                     },
+                    printed_additional_cost_ordinal: None,
                     repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
                 }),
                 "blight {count}"
@@ -1793,6 +1801,7 @@ Trample";
                         action: BeholdCostAction::ChooseOrReveal,
                         ..
                     },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             }) => {
                 assert!(filter
@@ -2254,6 +2263,7 @@ Trample";
         match result {
             Some(AdditionalCost::Optional {
                 cost: AbilityCost::Sacrifice(ref sac),
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             }) if sac.requirement.fixed_count() == Some(1) => {}
             other => panic!("Expected Optional(Sacrifice), got {:?}", other),
@@ -2270,8 +2280,9 @@ Trample";
         match result {
             Some(AdditionalCost::Optional {
                 cost: AbilityCost::Sacrifice(ref sac),
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
-            }) if sac.requirement.fixed_count() == Some(u32::MAX) => {}
+            }) if sac.requirement == SacrificeRequirement::Variable => {}
             other => panic!("Expected Optional(Sacrifice any number), got {:?}", other),
         }
     }
@@ -3713,6 +3724,7 @@ Trample";
         match parse_additional_cost_line(lower, raw) {
             Some(AdditionalCost::Optional {
                 cost: AbilityCost::Unimplemented { description },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             }) => {
                 assert_eq!(
@@ -3840,7 +3852,6 @@ Trample";
 mod ranged_additional_cost_tests {
     use super::*;
     use crate::parser::oracle::parse_oracle_text;
-    use crate::types::ability::{CostObjectCount, SacrificeRequirement};
     use crate::types::oracle_diagnostic::OracleDiagnostic;
 
     #[test]
@@ -3894,10 +3905,8 @@ mod ranged_additional_cost_tests {
             assert!(matches!(
                 parsed.additional_cost,
                 Some(AdditionalCost::Optional {
-                    cost: AbilityCost::Sacrifice(SacrificeCost {
-                        printed_additional_cost_ordinal: Some(0),
-                        ..
-                    }),
+                    cost: AbilityCost::Sacrifice(_),
+                    printed_additional_cost_ordinal: None,
                     ..
                 })
             ));
@@ -3907,6 +3916,54 @@ mod ranged_additional_cost_tests {
                 OracleDiagnostic::SwallowedClause { detector, description, .. }
                     if detector == "AdditionalCostFollowUp" && description == tail
             )));
+        }
+    }
+
+    #[test]
+    fn spell_ranged_sacrifice_links_only_a_bound_follow_up() {
+        // Plumb the Forbidden supplies the positive. The synthetic tail keeps the
+        // same operand and quantity to isolate rejection of an unsupported action.
+        let cost =
+            "As an additional cost to cast this spell, you may sacrifice one or more creatures.";
+        let printed = "When you do, copy this spell for each creature sacrificed this way.";
+        let unsupported = "When you do, draw a card for each creature sacrificed this way.";
+        for (tail, expected_ordinal) in [(printed, Some(0)), (unsupported, None)] {
+            let raw = format!("{cost} {tail}\nYou draw a card and lose 1 life.");
+            let parsed = parse_oracle_text(
+                &raw,
+                "Plumb the Forbidden",
+                &[],
+                &["Instant".to_string()],
+                &[],
+            );
+            let Some(AdditionalCost::Optional {
+                cost: AbilityCost::Sacrifice(_),
+                printed_additional_cost_ordinal,
+                ..
+            }) = &parsed.additional_cost
+            else {
+                panic!("expected the optional sacrifice declaration");
+            };
+            assert_eq!(*printed_additional_cost_ordinal, expected_ordinal);
+            let declaration = serde_json::to_value(&parsed.additional_cost).unwrap();
+            assert_eq!(
+                declaration["data"]
+                    .get("printed_additional_cost_ordinal")
+                    .and_then(serde_json::Value::as_u64),
+                expected_ordinal.map(u64::from),
+            );
+            assert_eq!(
+                parsed.triggers.len(),
+                usize::from(expected_ordinal.is_some())
+            );
+            assert_eq!(
+                parsed.parse_warnings.iter().any(|warning| matches!(
+                    warning,
+                    OracleDiagnostic::SwallowedClause { detector, description, .. }
+                        if detector == "AdditionalCostFollowUp" && description == tail
+                )),
+                expected_ordinal.is_none(),
+            );
         }
     }
 

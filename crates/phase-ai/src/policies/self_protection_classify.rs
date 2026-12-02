@@ -1529,7 +1529,6 @@ mod tests {
         ability.cost = Some(AbilityCost::Sacrifice(SacrificeCost {
             target: TargetFilter::Typed(TypedFilter::new(engine::types::ability::TypeFilter::Land)),
             requirement: SacrificeRequirement::count(1),
-            printed_additional_cost_ordinal: None,
         }));
         assert!(is_land_sacrifice_self_protection_activation(&ability));
     }
@@ -1616,7 +1615,6 @@ mod tests {
         safekeeper.cost = Some(AbilityCost::Sacrifice(SacrificeCost {
             target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
             requirement: SacrificeRequirement::count(1),
-            printed_additional_cost_ordinal: None,
         }));
 
         let spell_id = ObjectId(99);
@@ -1676,7 +1674,6 @@ mod tests {
             ability.cost = Some(AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
                 requirement: SacrificeRequirement::count(1),
-                printed_additional_cost_ordinal: None,
             }));
             ability
         };
@@ -1738,7 +1735,6 @@ mod tests {
             ability.cost = Some(AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
                 requirement: SacrificeRequirement::count(1),
-                printed_additional_cost_ordinal: None,
             }));
             ability
         };

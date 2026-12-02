@@ -158,7 +158,6 @@ mod tests {
         ability.cost = Some(AbilityCost::Sacrifice(SacrificeCost {
             target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
             requirement: SacrificeRequirement::count(1),
-            printed_additional_cost_ordinal: None,
         }));
         ability
     }
@@ -315,7 +314,6 @@ mod tests {
         ability.cost = Some(AbilityCost::Sacrifice(SacrificeCost {
             target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
             requirement: SacrificeRequirement::count(1),
-            printed_additional_cost_ordinal: None,
         }));
         Arc::make_mut(&mut state.objects.get_mut(&id).unwrap().abilities).push(ability);
 

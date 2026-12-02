@@ -7167,15 +7167,14 @@ fn parse_normalized_oracle_ir(
                 let trigger = match &mut result.additional_cost {
                     Some(AdditionalCost::Optional {
                         cost: AbilityCost::Sacrifice(cost),
+                        printed_additional_cost_ordinal,
                         ..
-                    }) if matches!(
-                        cost.requirement,
-                        crate::types::ability::SacrificeRequirement::ObjectCount { .. }
-                    ) =>
-                    {
+                    }) => {
                         // A spell face currently exports one printed additional-cost slot.
-                        cost.printed_additional_cost_ordinal = Some(0);
-                        parse_additional_cost_copy_trigger(tail, cost)
+                        let ordinal = 0;
+                        parse_additional_cost_copy_trigger(tail, cost, ordinal).inspect(|_| {
+                            *printed_additional_cost_ordinal = Some(ordinal);
+                        })
                     }
                     Some(AdditionalCost::Optional { .. })
                     | Some(AdditionalCost::Kicker { .. })

@@ -545,6 +545,7 @@ pub(crate) fn begin_optional_additional_cost_attempt(
                             Some(AdditionalCost::Optional {
                                 cost,
                                 repeatability: flow_repeatability,
+                                ..
                             }) if flow_repeatability == repeatability && cost == materialized_cost
                         )
                     };
@@ -686,6 +687,7 @@ mod tests {
             selected_optional_life_branch(
                 &AdditionalCost::Optional {
                     cost: life.clone(),
+                    printed_additional_cost_ordinal: None,
                     repeatability: AdditionalCostRepeatability::Once,
                 },
                 0,
@@ -698,6 +700,7 @@ mod tests {
         assert!(selected_optional_life_branch(
             &AdditionalCost::Optional {
                 cost: life.clone(),
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             },
             1,
@@ -735,6 +738,7 @@ mod tests {
         };
         let additional_cost = AdditionalCost::Optional {
             cost: life_cost.clone(),
+            printed_additional_cost_ordinal: None,
             repeatability: AdditionalCostRepeatability::Once,
         };
         let ability = ResolvedAbility::new(
