@@ -2219,7 +2219,6 @@ face = [
   { key = "tawnos's tinkering", class = "condition_wrong", clauses = ["If it isn't a creature, it becomes a 0/0 creature in addition to its other types."] },
   { key = "tawnos, urza's apprentice", class = "target_wrong", clauses = ["{U}{R}, {T}: Copy target activated or triggered ability you control from an artifact source."] },
   { key = "team spirit", class = "target_wrong", clauses = ["Creatures target player's team controls get +1/+1 until end of turn."] },
-  { key = "tears of rage", class = "wrong_count", clauses = ["Sacrifice those creatures at the beginning of the next end step."] },
   { key = "tectonic edge", class = "condition_wrong", clauses = ["Activate only if an opponent controls four or more lands."] },
   { key = "tectonic giant", class = "dropped_qualifier", clauses = ["Whenever this creature attacks or becomes the target of a spell an opponent controls, choose one —", "Choose one of them."] },
   { key = "tecutlan, the searing rift", class = "dropped_qualifier", clauses = ["Whenever you cast a permanent spell using mana produced by Tecutlan, discover X, where X is that spell's mana value."] },

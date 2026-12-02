@@ -6755,6 +6755,28 @@ pub enum DelayedTriggerCondition {
     },
 }
 
+impl DelayedTriggerCondition {
+    /// CR 603.7c: Only phase-delayed triggers lose their event subject between
+    /// creation and firing. Event-based delayed triggers, including one-shot
+    /// `WhenNextEvent`, must resolve `TriggeringSource` from the event that
+    /// actually fires them.
+    pub fn uses_creation_time_provenance(&self) -> bool {
+        match self {
+            Self::AtNextPhase { .. }
+            | Self::AtNextPhaseForPlayer { .. }
+            | Self::AtBeginningOfAddedPhase { .. }
+            | Self::AtBeginningOfGrantedTurn { .. } => true,
+            Self::WhenLeavesPlay { .. }
+            | Self::WhenDies { .. }
+            | Self::WhenLeavesPlayFiltered { .. }
+            | Self::WhenEntersBattlefield { .. }
+            | Self::WhenDiesOrExiled { .. }
+            | Self::WhenNextEvent { .. }
+            | Self::WheneverEvent { .. } => false,
+        }
+    }
+}
+
 /// Specifies variable-count targeting for "any number of" effects.
 /// CR 601.2c: Player chooses targets during resolution.
 /// CR 115.1d: "Any number" means zero or more.
@@ -33303,8 +33325,7 @@ impl Effect {
         self.refresh_delayed_creation_demand_after(contextual_set, None);
     }
 
-    /// A delayed body's first instruction can count the cards a preceding mill
-    /// put in the graveyard, independently of the future event's subject.
+    /// Recompute creation-time demand using the immediately preceding producer.
     pub fn refresh_delayed_creation_demand_after(
         &mut self,
         contextual_set: Option<TrackedSetId>,
@@ -33349,7 +33370,28 @@ impl Effect {
                     expr.any_ref(&mut |qty| qty.mill_graveyard_count().is_some());
             });
         }
-        counts_creating_mill
+        // CR 400.7j + CR 603.7c: a timed return of the creating event's object
+        // follows the exile arrival produced by the preceding instruction.
+        let returns_exiled_event_subject = condition.uses_creation_time_provenance()
+            && matches!(
+                preceding,
+                Some(Self::ChangeZone {
+                    destination: Zone::Exile,
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                })
+            )
+            && matches!(
+                body.effect.as_ref(),
+                Self::ChangeZone {
+                    origin: None | Some(Zone::Exile),
+                    destination: Zone::Battlefield,
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                }
+            );
+        returns_exiled_event_subject
+            || counts_creating_mill
             || subject.is_some_and(|filter| filter.delayed_set_operand(contextual))
             || body.delayed_body_reads_creating_set(contextual)
     }

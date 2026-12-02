@@ -613,7 +613,7 @@ pub fn resolve(
     //
     // Scoped to the ParentTarget arm: the event-subject arm computes its own
     // pins inline against the same operative test (see below).
-    let creation_time_provenance = condition_uses_creation_time_provenance(&condition);
+    let creation_time_provenance = condition.uses_creation_time_provenance();
     // CR 603.7a + CR 603.10a: the battlefield departure a phase-delayed ability was created under,
     // if any — single authority for the "that many" freeze partition and the lookback stamp below.
     let creation_departure_event: Option<GameEvent> = creation_time_provenance
@@ -1473,26 +1473,6 @@ fn concretize_event_subject_leaves(filter: &mut TargetFilter) {
             *other = TargetFilter::ParentTarget;
         }
         _ => {}
-    }
-}
-
-/// CR 603.7c: Only phase-delayed triggers lose their event subject between
-/// creation and firing. Event-based delayed triggers, including one-shot
-/// `WhenNextEvent`, must resolve `TriggeringSource` from the event that
-/// actually fires them.
-fn condition_uses_creation_time_provenance(condition: &DelayedTriggerCondition) -> bool {
-    match condition {
-        DelayedTriggerCondition::AtNextPhase { .. }
-        | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
-        | DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
-        | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. } => true,
-        DelayedTriggerCondition::WhenLeavesPlay { .. }
-        | DelayedTriggerCondition::WhenDies { .. }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
-        | DelayedTriggerCondition::WhenEntersBattlefield { .. }
-        | DelayedTriggerCondition::WhenDiesOrExiled { .. }
-        | DelayedTriggerCondition::WhenNextEvent { .. }
-        | DelayedTriggerCondition::WheneverEvent { .. } => false,
     }
 }
 
@@ -3313,23 +3293,20 @@ mod tests {
     #[test]
     fn only_phase_delayed_conditions_use_creation_time_provenance() {
         let trigger = || Box::new(TriggerDefinition::new(TriggerMode::Taps));
-        assert!(condition_uses_creation_time_provenance(
-            &DelayedTriggerCondition::AtNextPhase { phase: Phase::End }
-        ));
-        assert!(condition_uses_creation_time_provenance(
-            &DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::End,
-                player: PlayerId(0),
-                gate: Default::default(),
-                binding: Default::default(),
-            }
-        ));
-        assert!(condition_uses_creation_time_provenance(
-            &DelayedTriggerCondition::AtBeginningOfAddedPhase {
-                phase: Phase::BeginCombat,
-                entry: Some(ExtraPhaseId(1)),
-            }
-        ));
+        assert!(DelayedTriggerCondition::AtNextPhase { phase: Phase::End }
+            .uses_creation_time_provenance());
+        assert!(DelayedTriggerCondition::AtNextPhaseForPlayer {
+            phase: Phase::End,
+            player: PlayerId(0),
+            gate: Default::default(),
+            binding: Default::default(),
+        }
+        .uses_creation_time_provenance());
+        assert!(DelayedTriggerCondition::AtBeginningOfAddedPhase {
+            phase: Phase::BeginCombat,
+            entry: Some(ExtraPhaseId(1)),
+        }
+        .uses_creation_time_provenance());
         for condition in [
             DelayedTriggerCondition::WhenLeavesPlay {
                 object_id: ObjectId(1),
@@ -3356,7 +3333,7 @@ mod tests {
                 expiry: Default::default(),
             },
         ] {
-            assert!(!condition_uses_creation_time_provenance(&condition));
+            assert!(!condition.uses_creation_time_provenance());
         }
     }
 
