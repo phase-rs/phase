@@ -851,9 +851,14 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     // state is internal: no player has priority while the spell is still
     // resolving (CR 117.2e).
     super::engine_payment_choices::handle_optional_effect_choice(state, false, events)?;
-    if departure_triggers == DepartureTriggers::CollectedByDeparture {
+    if departure_triggers == DepartureTriggers::CollectedByDeparture
+        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+    {
         super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
     }
+    // CR 603.2 + CR 603.3: when the walk pauses on the next seat's choice, its
+    // observers wait for the next time a player would receive priority.
+    super::triggers::park_observer_triggers_if_paused(state, events, event_start);
     Ok(DepartureSettlement::Settled)
 }
 
@@ -903,11 +908,14 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
         events,
     )?;
     if departure_triggers == DepartureTriggers::CollectedByDeparture
-        && matches!(&outcome, ResolutionChoiceOutcome::WaitingFor(_))
+        && matches!(
+            &outcome,
+            ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority { .. })
+        )
     {
         super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
     }
-    adopt_departure_choice_outcome(state, events, outcome);
+    adopt_departure_choice_outcome(state, events, outcome, event_start);
     Ok(DepartureSettlement::Settled)
 }
 
