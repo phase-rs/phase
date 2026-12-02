@@ -54,9 +54,9 @@ use super::ability_utils::{
     assign_selected_slots_in_chain, auto_select_targets_for_ability,
     begin_target_selection_for_ability, build_target_slots, build_target_slots_labelled,
     build_target_slots_with_distribution_cap, declared_targets_in_chain,
-    has_departed_target_announcer, park_announcing_prefix, prompt_actor_for_selection,
-    random_select_targets_for_ability, replay_announcing_prefix, target_constraints_from_modal,
-    AnnouncingTargetAnswer, RebuiltDepartureTargetSelection,
+    has_departed_target_announcer, park_announcing_receipt, prompt_actor_for_selection,
+    random_select_targets_for_ability, reelect_departed_announcers, replay_announcing_receipt,
+    target_constraints_from_modal, KeyedAnnouncingTargetReceipt, RebuiltDepartureTargetSelection,
 };
 use super::effects::life::StagedLifeGainOutcome;
 use super::life_costs::{LifeGainCostRecipients, PayLifeCostResult};
@@ -4036,7 +4036,7 @@ pub(super) fn continue_deferred_target_selection(
     state: &mut GameState,
     player: PlayerId,
     mut pending: PendingCast,
-    mut resume_target_prefix: Option<Box<[AnnouncingTargetAnswer]>>,
+    mut resume_target_prefix: Option<Box<KeyedAnnouncingTargetReceipt>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     // Defense in depth: nest-propagate SpellContext before building slots so
@@ -4053,8 +4053,112 @@ pub(super) fn continue_deferred_target_selection(
     let candidates = super::players::choosable_opponents(state, player);
     let mut singleton_restamped = false;
     let (target_slots, mode_labels, fresh_progress) = loop {
+        let mut replayed_answers = false;
+        let (slots, selection, checked_specs) =
+            if let Some(receipt) = resume_target_prefix.as_deref() {
+                if receipt.answered_count() == 0 {
+                    let slots = build_target_slots_with_distribution_cap(
+                        state,
+                        &pending.ability,
+                        pending.distribute.as_ref(),
+                    )?;
+                    let selection = begin_target_selection_for_ability(
+                        state,
+                        &pending.ability,
+                        &slots,
+                        &pending.target_constraints,
+                    )?;
+                    (slots, selection, None)
+                } else {
+                    replayed_answers = true;
+                    match replay_announcing_receipt(
+                        state,
+                        &pending.ability,
+                        pending.distribute.as_ref(),
+                        &pending.target_constraints,
+                        receipt,
+                    )? {
+                        Some(RebuiltDepartureTargetSelection::Empty) => {
+                            break (Vec::new(), Vec::new(), None)
+                        }
+                        Some(RebuiltDepartureTargetSelection::Walk {
+                            slots,
+                            selection,
+                            checked_specs,
+                        }) => (slots, selection, checked_specs),
+                        None => {
+                            return Err(EngineError::ActionNotAllowed(
+                                "Could not rebind parked target declarations".into(),
+                            ))
+                        }
+                    }
+                }
+            } else {
+                if candidates.len() >= 2 {
+                    if let Some(choice) = next_announcing_opponent_choice(&pending.ability) {
+                        return Ok(WaitingFor::ChooseAnnouncingOpponent {
+                            player,
+                            candidates,
+                            choice_index: choice.index,
+                            choice_count: choice.count,
+                            target_type: choice.target_type,
+                            pending_cast: Box::new(pending),
+                            resume_target_prefix: None,
+                        });
+                    }
+                }
+                let (slots, labels) = build_deferred_target_slots(state, &pending)?;
+                break (slots, labels, None);
+            };
+
+        // CR 800.4g: replay first, so a departing chooser's completed
+        // declaration isn't put back up for election (and a lost answer is).
+        let departed_owed = has_departed_target_announcer(state, &slots, &selection);
+        let replacement = match candidates.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        let restamped = !candidates.is_empty()
+            && (departed_owed
+                || (replacement.is_some()
+                    && next_announcing_opponent_choice(&pending.ability).is_some()))
+            && reelect_departed_announcers(
+                state,
+                &mut pending.ability,
+                pending.distribute.as_ref(),
+                &slots,
+                checked_specs.as_deref(),
+                &selection,
+                replacement,
+            )?;
+        if departed_owed && !restamped {
+            return Err(EngineError::ActionNotAllowed(
+                "No eligible replacement for an owed target announcement".into(),
+            ));
+        }
+        if restamped && replacement.is_some() {
+            if singleton_restamped {
+                return Err(EngineError::ActionNotAllowed(
+                    "Could not refresh an owed target announcement".into(),
+                ));
+            }
+            singleton_restamped = true;
+            resume_target_prefix = Some(
+                checked_specs.map_or_else(KeyedAnnouncingTargetReceipt::empty_recovery, |specs| {
+                    park_announcing_receipt(specs, selection.selected_slots, selection.repair)
+                }),
+            );
+            continue;
+        }
         if candidates.len() >= 2 {
             if let Some(choice) = next_announcing_opponent_choice(&pending.ability) {
+                let receipt = checked_specs.map_or_else(
+                    KeyedAnnouncingTargetReceipt::empty_recovery,
+                    |specs| {
+                        park_announcing_receipt(specs, selection.selected_slots, selection.repair)
+                    },
+                );
+                pending.deferred_target_selection = true;
                 return Ok(WaitingFor::ChooseAnnouncingOpponent {
                     player,
                     candidates,
@@ -4062,89 +4166,12 @@ pub(super) fn continue_deferred_target_selection(
                     choice_count: choice.count,
                     target_type: choice.target_type,
                     pending_cast: Box::new(pending),
-                    resume_target_prefix,
+                    resume_target_prefix: Some(receipt),
                 });
             }
         }
-
-        let Some(prefix) = resume_target_prefix.as_deref() else {
-            let (slots, labels) = build_deferred_target_slots(state, &pending)?;
-            break (slots, labels, None);
-        };
-        // Some(empty) is a fresh walk with the departure-recovery liveness check.
-        let replay = if prefix.is_empty() {
-            None
-        } else {
-            replay_announcing_prefix(
-                state,
-                &pending.ability,
-                pending.distribute.as_ref(),
-                &pending.target_constraints,
-                prefix,
-            )?
-        };
-        let (slots, replayed) = match replay {
-            Some(RebuiltDepartureTargetSelection::Empty) => break (Vec::new(), Vec::new(), None),
-            Some(RebuiltDepartureTargetSelection::Walk {
-                slots,
-                selection,
-                checked_specs,
-            }) => (slots, Some((selection, checked_specs))),
-            None => (
-                build_target_slots_with_distribution_cap(
-                    state,
-                    &pending.ability,
-                    pending.distribute.as_ref(),
-                )?,
-                None,
-            ),
-        };
-        // Before running fresh selection, only build its progress early if
-        // needed to distinguish auto-skipped slots from choices still owed.
-        let fresh_progress = if replayed.is_none() && has_departed_target_announcer(state, &slots) {
-            Some(begin_target_selection_for_ability(
-                state,
-                &pending.ability,
-                &slots,
-                &pending.target_constraints,
-            )?)
-        } else {
-            None
-        };
-        let cursor = replayed
-            .as_ref()
-            .map(|(selection, _)| selection)
-            .or(fresh_progress.as_ref())
-            .map_or(0, |selection| selection.current_slot);
-
-        // CR 800.4g: a published nominee can have left before the vote, or
-        // an earlier vote can have gone stale. Reopen only choices still owed.
-        if has_departed_target_announcer(state, &slots[cursor..]) {
-            if singleton_restamped
-                || candidates.is_empty()
-                || !super::effects::copy_choice::reelect_departed_announcers(
-                    state,
-                    &mut pending.ability,
-                    cursor,
-                )?
-            {
-                return Err(EngineError::ActionNotAllowed(
-                    "No eligible replacement for an owed target announcement".into(),
-                ));
-            }
-            singleton_restamped = candidates.len() == 1;
-            resume_target_prefix = Some(match replayed {
-                Some((selection, Some(specs))) => {
-                    park_announcing_prefix(specs, selection.selected_slots)
-                }
-                // Keep recovery active even when there are no proven answers to park.
-                _ => Box::default(),
-            });
-            pending.deferred_target_selection = true;
-            continue;
-        }
-
-        if let Some((selection, _)) = replayed {
+        if replayed_answers {
+            let cursor = selection.current_slot;
             pending.deferred_target_selection = false;
             if cursor == slots.len() {
                 // The election's inline PendingCast owns the announcement,
@@ -4167,7 +4194,7 @@ pub(super) fn continue_deferred_target_selection(
             });
         }
         let labels = recovered_target_mode_labels(state, &pending, &slots)?;
-        break (slots, labels, fresh_progress);
+        break (slots, labels, Some(selection));
     };
     pending.deferred_target_selection = false;
     if target_slots.is_empty() {

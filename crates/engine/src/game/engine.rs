@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::players;
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -2728,6 +2729,7 @@ pub(crate) fn finalize_persisted_restore(
 fn restore_engine_derived_retarget_prompts(
     state: &mut GameState,
 ) -> Result<(), PersistedRestoreError> {
+    restore_ordinary_target_repair(state)?;
     effects::copy_choice::restore_copy_target_walk(state)?;
     if let WaitingFor::RetargetChoice {
         player,
@@ -2776,6 +2778,121 @@ fn restore_engine_derived_retarget_prompts(
             )
             .map_err(|error| PersistedRestoreError::PrioritySettlementFailed(error.to_string()))?;
         }
+    }
+    Ok(())
+}
+
+fn restore_ordinary_target_repair(state: &mut GameState) -> Result<(), PersistedRestoreError> {
+    let invalid = || {
+        PersistedRestoreError::RehydrationFailed(
+            "ordinary target repair no longer matches its announcement".into(),
+        )
+    };
+    match &state.waiting_for {
+        WaitingFor::ChooseAnnouncingOpponent {
+            resume_target_prefix: Some(receipt),
+            ..
+        } => {
+            if !receipt.is_structurally_valid() {
+                return Err(invalid());
+            }
+        }
+        WaitingFor::TargetSelection {
+            pending_cast,
+            selection,
+            ..
+        } if selection.repair.is_some() => {
+            let controller = pending_cast.ability.controller;
+            let object = pending_cast.object_id;
+            let live_proposal = if pending_cast.activation_ability_index.is_some() {
+                pending_cast.ability.source_id == object && state.objects.contains_key(&object)
+            } else {
+                state.stack.iter().any(|entry| {
+                    entry.id == object
+                        && entry.source_id == object
+                        && entry.controller == controller
+                        && matches!(
+                            entry.kind,
+                            StackEntryKind::Spell { card_id, ability: None, .. }
+                                if card_id == pending_cast.card_id
+                        )
+                })
+            };
+            if !live_proposal || !players::is_alive(state, controller) {
+                return Err(invalid());
+            }
+            let (slots, progress) = ability_utils::restore_active_target_repair(
+                state,
+                &pending_cast.ability,
+                pending_cast.distribute.as_ref(),
+                &pending_cast.target_constraints,
+                selection,
+            )
+            .ok_or_else(invalid)?;
+            let actor = ability_utils::prompt_actor_for_selection(
+                &slots,
+                progress.current_slot,
+                controller,
+            );
+            if ability_utils::has_departed_target_announcer(state, &slots, &progress) {
+                return Err(invalid());
+            }
+            if let WaitingFor::TargetSelection {
+                player,
+                target_slots,
+                selection,
+                ..
+            } = &mut state.waiting_for
+            {
+                *player = actor;
+                *target_slots = slots;
+                *selection = progress;
+            }
+        }
+        WaitingFor::TriggerTargetSelection { selection, .. } if selection.repair.is_some() => {
+            let (slots, progress) = with_departure_trigger_target_context(state, |state| {
+                let id = live_trigger_target_entry(state)?;
+                let trigger = state.pending_trigger.as_ref()?;
+                let entry = state.stack.back()?;
+                let WaitingFor::TriggerTargetSelection {
+                    player,
+                    target_constraints,
+                    selection,
+                    ..
+                } = &state.waiting_for
+                else {
+                    return None;
+                };
+                if entry.id != id
+                    || entry.controller != *player
+                    || trigger.ability.controller != *player
+                    || entry.source_id != trigger.ability.source_id
+                    || !matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                    || !players::is_alive(state, *player)
+                {
+                    return None;
+                }
+                ability_utils::restore_active_target_repair(
+                    state,
+                    &trigger.ability,
+                    None,
+                    target_constraints,
+                    selection,
+                )
+            })
+            .flatten()
+            .ok_or_else(invalid)?;
+            if let WaitingFor::TriggerTargetSelection {
+                target_slots,
+                selection,
+                ..
+            } = &mut state.waiting_for
+            {
+                *target_slots = slots;
+                *selection = progress;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -19909,7 +20026,7 @@ pub(super) fn capture_pending_trigger_target_answers(
     let WaitingFor::TriggerTargetSelection { selection, .. } = &state.waiting_for else {
         return None;
     };
-    if selection.selected_slots.is_empty() {
+    if !ability_utils::target_selection_has_answers(selection) {
         return None;
     }
     let entry_id = live_trigger_target_entry(state)?;
@@ -19986,7 +20103,7 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
                 )
         })
         .map(|capture| &capture.answers);
-    if !selection.selected_slots.is_empty() && answers.is_none() {
+    if ability_utils::target_selection_has_answers(selection) && answers.is_none() {
         return true;
     }
 

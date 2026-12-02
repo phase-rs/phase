@@ -2810,6 +2810,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: creatures,
+                repair: None,
             },
             source_id: Some(brightmare),
             description: None,

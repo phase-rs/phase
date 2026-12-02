@@ -10286,6 +10286,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: vec![TargetRef::Object(opp_creature)],
+                repair: None,
             },
             source_id: None,
             description: None,
@@ -11291,6 +11292,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets,
+                repair: None,
             },
         };
         state
@@ -14131,6 +14133,7 @@ mod tests {
                     TargetRef::Player(PlayerId(0)),
                     TargetRef::Player(PlayerId(1)),
                 ],
+                repair: None,
             },
             source_id: None,
             description: None,

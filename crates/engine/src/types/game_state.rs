@@ -16019,6 +16019,9 @@ pub struct TargetSelectionProgress {
     pub selected_slots: Vec<Option<TargetRef>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub current_legal_targets: Vec<TargetRef>,
+    /// Completed declarations beyond the live cursor of a repaired announcement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<Box<[crate::game::ability_utils::HeldTargetAnswer]>>,
 }
 
 /// Lattice tracking which battlefield objects need layer (continuous-effect)
@@ -26048,9 +26051,10 @@ pub enum WaitingFor {
         target_type: Option<crate::types::card_type::CoreType>,
         pending_cast: Box<PendingCast>,
         /// Checked declarations already answered before a departure reopened the election.
-        /// `Some([])` still requires the departure-recovery chooser check; `None` is an ordinary election.
+        /// An empty recovery receipt still requires checking which choices are owed.
+        /// `None` is an ordinary election.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        resume_target_prefix: Option<Box<[crate::game::ability_utils::AnnouncingTargetAnswer]>>,
+        resume_target_prefix: Option<Box<crate::game::ability_utils::KeyedAnnouncingTargetReceipt>>,
     },
     /// CR 701.30c: After a clash, each player puts their revealed card on top or
     /// bottom of their library. Choices are made in APNAP order. `remaining` holds
@@ -50310,6 +50314,7 @@ mod option_point_tests {
                     current_slot: 0,
                     selected_slots: Vec::new(),
                     current_legal_targets: legal,
+                    repair: None,
                 },
                 source_id: None,
                 description: None,

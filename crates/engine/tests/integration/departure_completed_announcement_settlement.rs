@@ -35,8 +35,9 @@ use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastOfferKind, CastPaymentMode, PendingCast, PersistedGameState, PersistedRestoreFinalization,
-    StackEntry, StackEntryKind, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    CastOfferKind, CastPaymentMode, GameState, PendingCast, PersistedGameState,
+    PersistedRestoreError, PersistedRestoreFinalization, StackEntry, StackEntryKind,
+    TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
@@ -1028,14 +1029,26 @@ impl<const EXTRA_LANDS: usize> OfferingAnnouncement<EXTRA_LANDS> {
         [land_announcer, creature_announcer]: [PlayerId; 2],
         picks: [ObjectId; 4],
     ) {
+        let mut commits = 0;
         for (slot, (actor, target)) in [P0, land_announcer, P0, creature_announcer]
             .into_iter()
             .zip(picks)
             .enumerate()
             .skip(start)
         {
-            self.choose(slot, actor, target);
+            self.assert_target_prompt(slot, actor, target);
+            let result = self
+                .runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+                .expect("answer Offering's live target declaration");
+            commits += result.events.iter().filter(|event| matches!(
+                event, GameEvent::SpellCast { object_id, controller: P0, cast_mana_spent: Some(5), .. }
+                    if *object_id == self.spell
+            )).count();
         }
+        assert_eq!(commits, 1, "Offering commits once and P0 pays five mana");
 
         let stack = &self.runner.state().stack;
         assert_eq!(stack.len(), 1, "exactly one completed Offering");
@@ -2601,16 +2614,20 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
 
 /// Round-trip the authoritative state through the persisted save pipeline.
 fn save_and_restore(runner: &GameRunner) -> GameRunner {
-    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+    GameRunner::from_state(
+        restore_announcement_snapshot(runner.state().clone())
+            .expect("the mid-announcement state finalizes"),
+    )
+}
+
+fn restore_announcement_snapshot(state: GameState) -> Result<GameState, PersistedRestoreError> {
+    let json = serde_json::to_string(&PersistedGameState::capture(state))
         .expect("the mid-announcement state serializes");
     let persisted: PersistedGameState =
         serde_json::from_str(&json).expect("the mid-announcement state deserializes");
-    let restored = persisted
-        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-        .expect("the mid-announcement state prepares for restore")
+    persisted
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
         .finalize_after_rehydration(|_| Ok(()))
-        .expect("the mid-announcement state finalizes");
-    GameRunner::from_state(restored)
 }
 
 /// R2 (departure-completed spell, non-active caster): P2 casts A Good Day to
@@ -4904,7 +4921,9 @@ impl R31Trace {
         assert_eq!(*target_type, Some(target));
         assert_eq!(pending_cast.object_id, spell);
         assert_eq!(pending_cast.ability.controller, P0);
-        resume_target_prefix.as_deref().map(<[_]>::len)
+        resume_target_prefix
+            .as_deref()
+            .map(|receipt| receipt.answered_count())
     }
 
     fn elect(&mut self, opponent: PlayerId) {
@@ -5077,13 +5096,13 @@ fn r31_targets(
     (lands, bears)
 }
 
-struct R31Cascade {
+struct R31Cascade<const N: usize = 2> {
     trace: R31Trace,
     wurm: ObjectId,
     hit: ObjectId,
     sentinel: ObjectId,
     trigger: ObjectId,
-    lands: [ObjectId; 2],
+    lands: [ObjectId; N],
     bears: [ObjectId; 2],
     offer_event: usize,
 }
@@ -5095,6 +5114,17 @@ impl R31Cascade {
         second_land_owner: PlayerId,
         bear_owners: [PlayerId; 2],
     ) -> Self {
+        Self::open_with_land_owners(seats, active, [P2, second_land_owner], bear_owners)
+    }
+}
+
+impl<const N: usize> R31Cascade<N> {
+    fn open_with_land_owners(
+        seats: &[PlayerId],
+        active: PlayerId,
+        land_owners: [PlayerId; N],
+        bear_owners: [PlayerId; 2],
+    ) -> Self {
         let db = shared_card_db().expect("printed cascade and Offering fixtures");
         let mut scenario = OfferingAnnouncement::scenario(u8::try_from(seats.len()).unwrap());
         for name in ["Forest", "Forest", "Forest", "Plains", "Plains", "Plains"] {
@@ -5103,7 +5133,10 @@ impl R31Cascade {
         if active != P0 {
             scenario.add_real_card(P0, "Vedalken Orrery", Zone::Battlefield, db);
         }
-        let (lands, bears) = r31_targets(&mut scenario, db, second_land_owner, bear_owners);
+        let lands = land_owners
+            .map(|owner| scenario.add_real_card(owner, "Evolving Wilds", Zone::Battlefield, db));
+        let bears =
+            bear_owners.map(|owner| scenario.add_real_card(owner, VICTIM, Zone::Battlefield, db));
         let wurm = scenario.add_real_card(P0, "Enlisted Wurm", Zone::Hand, db);
         let hit = scenario.add_real_card(P0, "Volcanic Offering", Zone::Library, db);
         let sentinel = scenario.add_real_card(P0, "Forest", Zone::Library, db);
@@ -5562,4 +5595,745 @@ fn r31_ripple_pause() {
             .count(),
         1
     );
+}
+
+fn r33_offering_with_lands_answered(
+    scenario: GameScenario,
+    creature_announcer: PlayerId,
+) -> OfferingAnnouncement {
+    let mut cast = OfferingAnnouncement::at_initial_election(scenario, P1, [P3, P4], [P3, P4]);
+    let [_, land_p4] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    let opponents = &[P1, P2, P3, P4];
+    cast.elect(opponents, 1, CoreType::Land, P1);
+    cast.elect(opponents, 2, CoreType::Creature, creature_announcer);
+    cast.choose(0, P0, cast.first_land);
+    cast.choose(1, P1, land_p4);
+    let (slots, selection) = cast.assert_target_prompt(2, P0, bear_p3);
+    assert_eq!(
+        selection.selected_slots,
+        [cast.first_land, land_p4].map(|id| Some(TargetRef::Object(id)))
+    );
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Object(bear_p4)));
+    assert_eq!(slots[3].chooser, Some(creature_announcer));
+    r30_assert_owned_reversal(&cast);
+    cast
+}
+
+fn r33_assert_offering_nominees<const N: usize>(
+    cast: &OfferingAnnouncement<N>,
+    expected: [Option<PlayerId>; 2],
+) {
+    let pending = cast.runner.state().waiting_for.pending_cast_ref().unwrap();
+    let mut next = Some(pending.ability.as_ref());
+    let mut nominees = Vec::new();
+    while let Some(ability) = next {
+        if matches!(
+            ability.target_chooser,
+            Some(engine::types::ability::TargetFilter::Opponent)
+        ) {
+            nominees.push(ability.context.announcing_opponent);
+        }
+        next = ability.sub_ability.as_deref();
+    }
+    assert_eq!(nominees, expected);
+}
+
+fn r33_concede_with_live_land_repair() -> OfferingAnnouncement {
+    let mut cast = r33_offering_with_lands_answered(OfferingAnnouncement::scenario(5), P2);
+    let [land_p3, land_p4] = cast.lands;
+    let events = cast.concede(P1);
+    cast.assert_no_announcement_events(&events);
+    let (slots, selection) = cast.assert_target_prompt(0, P0, land_p3);
+    assert_live_choices(selection, &cast.lands.map(TargetRef::Object));
+    assert_eq!(slots[3].chooser, Some(P2));
+    let [held] = selection
+        .repair
+        .as_deref()
+        .expect("the completed land declaration is held")
+    else {
+        panic!("only the second land is held");
+    };
+    assert_eq!(held.position, 1);
+    assert_eq!(held.target, Some(TargetRef::Object(land_p4)));
+    let battlefield = &cast.runner.state().battlefield;
+    assert!(!battlefield.contains(&cast.first_land));
+    assert!(cast
+        .lands
+        .into_iter()
+        .chain(cast.bears)
+        .all(|id| battlefield.contains(&id)));
+    r30_assert_owned_reversal(&cast);
+    cast
+}
+
+#[test]
+fn r33_offering_repairs_first_land_without_replacing_completed_announcer() {
+    let mut cast = r33_concede_with_live_land_repair();
+    let [land_p3, land_p4] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    let mut invalid = cast.runner.state().clone();
+    let WaitingFor::TargetSelection { selection, .. } = &mut invalid.waiting_for else {
+        unreachable!("the public actions reached a live target repair");
+    };
+    selection.repair.as_mut().unwrap()[0].position = selection.current_slot;
+    assert!(matches!(
+        restore_announcement_snapshot(invalid),
+        Err(PersistedRestoreError::RehydrationFailed(_))
+    ));
+
+    let mut snapshot = cast.runner.state().clone();
+    let WaitingFor::TargetSelection { selection, .. } = &mut snapshot.waiting_for else {
+        unreachable!("the public actions reached a live target repair");
+    };
+    selection.current_legal_targets.clear();
+    cast.runner = GameRunner::from_state(
+        restore_announcement_snapshot(snapshot).expect("restore re-derives the live offer"),
+    );
+    cast.choose(0, P0, land_p3);
+    cast.assert_target_prefix(P0, bear_p3, &[land_p3, land_p4]);
+    cast.finish(2, [P1, P2], [land_p3, land_p4, bear_p3, bear_p4]);
+}
+
+#[test]
+fn r33_offering_rebuilds_a_live_cursor_zero_repair_on_second_departure() {
+    for leaver in [P3, P4] {
+        let mut cast = r33_concede_with_live_land_repair();
+        let [land_p3, land_p4] = cast.lands;
+        let [bear_p3, bear_p4] = cast.bears;
+        let events = cast.concede(leaver);
+        cast.assert_no_announcement_events(&events);
+        let battlefield = &cast.runner.state().battlefield;
+        if leaver == P3 {
+            assert!(!battlefield.contains(&land_p3) && !battlefield.contains(&bear_p3));
+            assert!(battlefield.contains(&land_p4) && battlefield.contains(&bear_p4));
+            let (_, selection) = cast.assert_target_prompt(0, P0, land_p4);
+            assert_live_choices(selection, &[TargetRef::Object(land_p4)]);
+            cast.choose(0, P0, land_p4);
+            cast.assert_target_prefix(P0, bear_p4, &[land_p4, land_p4]);
+            cast.finish(2, [P1, P2], [land_p4, land_p4, bear_p4, bear_p4]);
+        } else {
+            assert!(!battlefield.contains(&land_p4) && !battlefield.contains(&bear_p4));
+            assert!(battlefield.contains(&land_p3) && battlefield.contains(&bear_p3));
+            cast.assert_election(&[P2, P3], 1, CoreType::Land);
+            r33_assert_offering_nominees(&cast, [None, Some(P2)]);
+            cast.elect(&[P2, P3], 1, CoreType::Land, P3);
+            cast.finish(0, [P3, P2], [land_p3, land_p3, bear_p3, bear_p3]);
+        }
+    }
+}
+
+#[test]
+fn r33_offering_parks_completed_land_across_needed_creature_ballot() {
+    for lose_held_land in [false, true] {
+        let mut cast = r33_offering_with_lands_answered(OfferingAnnouncement::scenario(5), P1);
+        let [land_p3, land_p4] = cast.lands;
+        let [bear_p3, bear_p4] = cast.bears;
+        let events = cast.concede(P1);
+        cast.assert_no_announcement_events(&events);
+        cast.assert_election(&[P2, P3, P4], 2, CoreType::Creature);
+        r33_assert_offering_nominees(&cast, [Some(P1), None]);
+        let WaitingFor::ChooseAnnouncingOpponent {
+            resume_target_prefix: Some(receipt),
+            ..
+        } = &cast.runner.state().waiting_for
+        else {
+            panic!("expected the parked land receipt")
+        };
+        assert_eq!(receipt.answered_count(), 1);
+        if lose_held_land {
+            let events = cast.concede(P4);
+            cast.assert_no_announcement_events(&events);
+            cast.assert_election(&[P2, P3], 2, CoreType::Creature);
+            assert!(!cast.runner.state().battlefield.contains(&land_p4));
+            cast.elect(&[P2, P3], 2, CoreType::Creature, P2);
+            cast.assert_election(&[P2, P3], 1, CoreType::Land);
+            r33_assert_offering_nominees(&cast, [None, Some(P2)]);
+            cast.elect(&[P2, P3], 1, CoreType::Land, P3);
+            cast.finish(0, [P3, P2], [land_p3, land_p3, bear_p3, bear_p3]);
+        } else {
+            cast.runner = save_and_restore(&cast.runner);
+            cast.elect(&[P2, P3, P4], 2, CoreType::Creature, P2);
+            cast.choose(0, P0, land_p3);
+            cast.assert_target_prefix(P0, bear_p3, &[land_p3, land_p4]);
+            cast.finish(2, [P1, P2], [land_p3, land_p4, bear_p3, bear_p4]);
+        }
+    }
+}
+
+fn r33_singleton_offering(annex: bool) -> (OfferingAnnouncement<1>, ObjectId) {
+    let db = shared_card_db().expect("printed Annex and Offering fixtures");
+    let mut scenario = OfferingAnnouncement::scenario(3);
+    let land_p2 = scenario.add_real_card(P2, "Evolving Wilds", Zone::Battlefield, db);
+    // Add both Auras while their host is the only land on the battlefield.
+    if annex {
+        scenario.add_real_card(P0, "Annex", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Annex", Zone::Battlefield, db);
+    }
+    let mut cast = OfferingAnnouncement::at_initial_election(scenario, P1, [P2], [P2, P2]);
+    assert_eq!(cast.runner.state().objects[&land_p2].owner, P2);
+    assert_eq!(
+        cast.runner.state().objects[&land_p2].controller,
+        if annex { P1 } else { P2 }
+    );
+    cast.elect(&[P1, P2], 1, CoreType::Land, P1);
+    cast.elect(&[P1, P2], 2, CoreType::Creature, P2);
+    cast.choose(0, P0, cast.first_land);
+    cast.choose(1, P1, land_p2);
+    cast.assert_target_prefix(P0, cast.bears[0], &[cast.first_land, land_p2]);
+    r33_assert_offering_nominees(&cast, [Some(P1), Some(P2)]);
+    (cast, land_p2)
+}
+
+#[test]
+fn r33_offering_keeps_the_sole_opponents_land_answer_without_restamping() {
+    let (mut cast, second_land) = r33_singleton_offering(false);
+    let [third_land] = cast.lands;
+    let [bear_a, bear_b] = cast.bears;
+    let events = cast.concede(P1);
+    cast.assert_no_announcement_events(&events);
+    cast.assert_target_prompt(0, P0, third_land);
+    r33_assert_offering_nominees(&cast, [Some(P1), Some(P2)]);
+    cast.choose(0, P0, third_land);
+    cast.assert_target_prefix(P0, bear_a, &[third_land, second_land]);
+    cast.finish(2, [P1, P2], [third_land, second_land, bear_a, bear_b]);
+}
+
+#[test]
+fn r33_offering_restamps_an_owed_land_to_the_sole_opponent() {
+    let (mut cast, second_land) = r33_singleton_offering(true);
+    let [third_land] = cast.lands;
+    let [bear_a, bear_b] = cast.bears;
+    let events = cast.concede(P1);
+    cast.assert_no_announcement_events(&events);
+    let land = &cast.runner.state().objects[&second_land];
+    assert_eq!((land.zone, land.controller), (Zone::Battlefield, P0));
+    let (_, selection) = cast.assert_target_prompt(0, P0, third_land);
+    assert_live_choices(selection, &[TargetRef::Object(third_land)]);
+    r33_assert_offering_nominees(&cast, [Some(P2), Some(P2)]);
+    cast.choose(0, P0, third_land);
+    cast.assert_target_prefix(P2, third_land, &[third_land]);
+    cast.finish(1, [P2, P2], [third_land, third_land, bear_a, bear_b]);
+    assert_eq!(
+        cast.runner.state().objects[&second_land].zone,
+        Zone::Battlefield
+    );
+}
+
+#[test]
+fn r33_offering_drops_a_surviving_bear_that_returns_to_the_caster() {
+    let db = shared_card_db().expect("printed Control Magic fixture");
+    let mut scenario = OfferingAnnouncement::scenario(5);
+    let returned = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Control Magic", Zone::Battlefield, db);
+    let mut cast = r33_offering_with_lands_answered(scenario, P2);
+    let [land_p3, land_p4] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    let bear = &cast.runner.state().objects[&returned];
+    assert_eq!((bear.owner, bear.controller), (P0, P1));
+    cast.choose(2, P0, returned);
+    cast.assert_target_prefix(P2, bear_p4, &[cast.first_land, land_p4, returned]);
+    let events = cast.concede(P1);
+    cast.assert_no_announcement_events(&events);
+    let bear = &cast.runner.state().objects[&returned];
+    assert_eq!((bear.zone, bear.controller), (Zone::Battlefield, P0));
+    cast.choose(0, P0, land_p3);
+    let (_, selection) = cast.assert_target_prompt(2, P0, bear_p3);
+    assert_eq!(
+        selection.selected_slots,
+        [land_p3, land_p4].map(|id| Some(TargetRef::Object(id)))
+    );
+    assert_live_choices(selection, &cast.bears.map(TargetRef::Object));
+    cast.finish(2, [P1, P2], [land_p3, land_p4, bear_p3, bear_p4]);
+    let bear = &cast.runner.state().objects[&returned];
+    assert_eq!((bear.zone, bear.damage_marked), (Zone::Battlefield, 0));
+}
+
+#[test]
+fn r33_repeated_fiery_confluence_mode_retains_its_second_artifact() {
+    let db = shared_card_db().expect("printed Fiery Confluence fixtures");
+    let mut scenario = OfferingAnnouncement::scenario(5);
+    let mountains = [0; 4].map(|_| scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db));
+    let [a1, a2, a3, a4] = [P1, P2, P3, P4]
+        .map(|owner| scenario.add_real_card(owner, "Sol Ring", Zone::Battlefield, db));
+    let unselected = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Fiery Confluence", Zone::Hand, db);
+    let mut trace = R31Trace::new(scenario);
+    let life: Vec<_> = trace
+        .runner
+        .state()
+        .players
+        .iter()
+        .map(|player| player.life)
+        .collect();
+    trace.cast(spell);
+    assert!(matches!(
+        &trace.runner.state().waiting_for,
+        WaitingFor::ModeChoice { player: P0, .. }
+    ));
+    trace.act(GameAction::SelectModes {
+        indices: vec![2, 2, 2],
+    });
+    for (index, artifact) in [a1, a4].into_iter().enumerate() {
+        let (slots, selection) = announcing_targets(&trace.runner, spell, None);
+        assert_eq!((slots.len(), selection.current_slot), (3, index));
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(artifact)));
+        trace.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(artifact)),
+        });
+    }
+    let (_, selection) = announcing_targets(&trace.runner, spell, None);
+    assert_eq!(selection.current_slot, 2);
+    assert_eq!(
+        selection.selected_slots,
+        [a1, a4].map(|id| Some(TargetRef::Object(id)))
+    );
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Object(a3)));
+    trace.assert_unannounced(spell);
+    assert!(mountains
+        .iter()
+        .all(|id| !trace.runner.state().objects[id].tapped));
+    trace.concede(P1);
+    assert!(!trace.runner.state().battlefield.contains(&a1));
+    trace.assert_unannounced(spell);
+    let (_, selection) = announcing_targets(&trace.runner, spell, None);
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Object(a2)));
+    trace.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(a2)),
+    });
+    let (_, selection) = announcing_targets(&trace.runner, spell, None);
+    assert_eq!(selection.current_slot, 2);
+    assert_eq!(
+        selection.selected_slots,
+        [a2, a4].map(|id| Some(TargetRef::Object(id)))
+    );
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Object(a3)));
+    trace.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(a3)),
+    });
+    trace.assert_cast(spell, 4, 4);
+    trace.assert_drained(&[spell], P0);
+    let entry = trace.runner.state().stack.back().unwrap();
+    assert_eq!(
+        declared_targets_in_chain(entry.ability().unwrap()),
+        [a2, a4, a3].map(TargetRef::Object)
+    );
+    trace.pass(&[P0, P2, P3, P4]);
+    trace.assert_drained(&[], P0);
+    assert!(!trace.events.iter().any(|event| matches!(
+        event, GameEvent::DamageDealt { source_id, .. } if *source_id == spell
+    )));
+    for artifact in [a2, a4, a3] {
+        trace.assert_zone_move(artifact, Zone::Battlefield, Zone::Graveyard);
+    }
+    for survivor in [unselected, bear] {
+        assert!(trace.runner.state().battlefield.contains(&survivor));
+    }
+    for player in [P0, P2, P3, P4] {
+        assert_eq!(
+            trace.runner.state().players[player.0 as usize].life,
+            life[player.0 as usize]
+        );
+    }
+}
+
+fn r33_activate(trace: &mut R31Trace, source_id: ObjectId) {
+    trace.act(GameAction::ActivateAbility {
+        source_id,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    });
+}
+
+fn r33_assert_one_sacrificial_activation(
+    trace: &R31Trace,
+    source: ObjectId,
+    targets: &[TargetRef],
+) {
+    let stack = &trace.runner.state().stack;
+    assert_eq!(stack.len(), 1);
+    let entry = stack.back().unwrap();
+    assert_eq!((entry.source_id, entry.controller), (source, P0));
+    assert!(matches!(
+        entry.kind,
+        StackEntryKind::ActivatedAbility { .. }
+    ));
+    assert_eq!(declared_targets_in_chain(entry.ability().unwrap()), targets);
+    assert_eq!(trace.events.iter().filter(|event| matches!(
+        event, GameEvent::AbilityActivated { source_id, player_id: P0, .. } if *source_id == source
+    )).count(), 1);
+    assert_eq!(trace.events.iter().filter(|event| matches!(
+        event, GameEvent::PermanentSacrificed { object_id, player_id: P0, .. } if *object_id == source
+    )).count(), 1);
+    trace.assert_drained(&[entry.id], P0);
+}
+
+#[test]
+fn r33_boom_box_consumes_its_held_creature_decline_after_departure() {
+    let db = shared_card_db().expect("printed Boom Box fixtures");
+    for pick_artifact in [true, false] {
+        let mut scenario = three_player_game();
+        let mountains =
+            [0; 6].map(|_| scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db));
+        let boom = scenario.add_real_card(P0, "Boom Box", Zone::Battlefield, db);
+        let [a1, a2] =
+            [P1, P2].map(|owner| scenario.add_real_card(owner, "Sol Ring", Zone::Battlefield, db));
+        let bear = scenario.add_real_card(P2, VICTIM, Zone::Battlefield, db);
+        let land = scenario.add_real_card(P2, "Evolving Wilds", Zone::Battlefield, db);
+        let mut trace = R31Trace::new(scenario);
+        r33_activate(&mut trace, boom);
+        let (slots, selection) = announcing_targets(&trace.runner, boom, Some(0));
+        assert_eq!((slots.len(), selection.current_slot), (3, 0));
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(a1)));
+        trace.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(a1)),
+        });
+        let (slots, selection) = announcing_targets(&trace.runner, boom, Some(0));
+        assert_eq!(selection.current_slot, 1);
+        assert!(slots[1].optional);
+        assert_live_choices(selection, &[TargetRef::Object(bear)]);
+        trace.act(GameAction::ChooseTarget { target: None });
+        let (_, selection) = announcing_targets(&trace.runner, boom, Some(0));
+        assert_eq!(selection.current_slot, 2);
+        assert_eq!(
+            selection.selected_slots,
+            [Some(TargetRef::Object(a1)), None]
+        );
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(land)));
+        assert!(trace.runner.state().stack.is_empty());
+        assert!(!trace.runner.state().objects[&boom].tapped);
+        assert!(mountains
+            .iter()
+            .all(|id| !trace.runner.state().objects[id].tapped));
+
+        trace.concede(P1);
+        let battlefield = &trace.runner.state().battlefield;
+        assert!(!battlefield.contains(&a1));
+        assert!([a2, bear, land, boom]
+            .iter()
+            .all(|id| battlefield.contains(id)));
+        let (slots, selection) = announcing_targets(&trace.runner, boom, Some(0));
+        assert_eq!(selection.current_slot, 0);
+        assert!(
+            slots[0].optional
+                && selection
+                    .current_legal_targets
+                    .contains(&TargetRef::Object(a2))
+        );
+        assert!(slots[1].legal_targets.contains(&TargetRef::Object(bear)));
+        let artifact = pick_artifact.then_some(TargetRef::Object(a2));
+        trace.act(GameAction::ChooseTarget {
+            target: artifact.clone(),
+        });
+        let (_, selection) = announcing_targets(&trace.runner, boom, Some(0));
+        assert_eq!(
+            selection.current_slot, 2,
+            "do not re-ask the explicit creature decline"
+        );
+        assert_eq!(selection.selected_slots, [artifact.clone(), None]);
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(land)));
+        trace.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(land)),
+        });
+        let targets: Vec<_> = artifact
+            .into_iter()
+            .chain([TargetRef::Object(land)])
+            .collect();
+        r33_assert_one_sacrificial_activation(&trace, boom, &targets);
+        assert!(mountains
+            .iter()
+            .all(|id| trace.runner.state().objects[id].tapped));
+        trace.pass(&[P0, P2]);
+        trace.assert_drained(&[], P0);
+        trace.assert_zone_move(land, Zone::Battlefield, Zone::Graveyard);
+        assert_eq!(
+            trace.runner.state().objects[&a2].zone,
+            if pick_artifact {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            }
+        );
+        assert!(trace.runner.state().battlefield.contains(&bear));
+    }
+}
+
+#[test]
+fn r33_mogg_mob_reasks_a_later_slot_in_the_same_declaration() {
+    let db = shared_card_db().expect("printed Mogg Mob fixture");
+    let mut scenario = four_player_game();
+    let mob = scenario.add_real_card(P0, "Mogg Mob", Zone::Battlefield, db);
+    let mut trace = R31Trace::new(scenario);
+    let life_p2 = trace.runner.state().players[2].life;
+    let life_p3 = trace.runner.state().players[3].life;
+    r33_activate(&mut trace, mob);
+    for (slot, player) in [P1, P3].into_iter().enumerate() {
+        let (slots, selection) = announcing_targets(&trace.runner, mob, Some(0));
+        assert_eq!((slots.len(), selection.current_slot), (3, slot));
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Player(player)));
+        trace.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(player)),
+        });
+    }
+    let (_, selection) = announcing_targets(&trace.runner, mob, Some(0));
+    assert_eq!(selection.current_slot, 2);
+    assert_eq!(
+        selection.selected_slots,
+        [P1, P3].map(|player| Some(TargetRef::Player(player)))
+    );
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Player(P2)));
+    assert!(trace.runner.state().battlefield.contains(&mob));
+    assert!(trace.runner.state().stack.is_empty());
+    trace.concede(P1);
+    let (_, selection) = announcing_targets(&trace.runner, mob, Some(0));
+    assert_eq!(selection.current_slot, 0);
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Player(P3)));
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Player(P2)));
+    trace.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P2)),
+    });
+    let (slots, selection) = announcing_targets(&trace.runner, mob, Some(0));
+    assert_eq!(
+        selection.current_slot, 1,
+        "the reopened declaration cannot hold its later slot"
+    );
+    assert_eq!(selection.selected_slots, [Some(TargetRef::Player(P2))]);
+    assert!(
+        slots[1].optional
+            && selection
+                .current_legal_targets
+                .contains(&TargetRef::Player(P3))
+    );
+    trace.act(GameAction::ChooseTarget { target: None });
+    assert!(matches!(
+        &trace.runner.state().waiting_for,
+        WaitingFor::DistributeAmong { player: P0, total: 3, targets, .. }
+            if targets.as_slice() == [TargetRef::Player(P2)]
+    ));
+    trace.act(GameAction::DistributeAmong {
+        distribution: vec![(TargetRef::Player(P2), 3)],
+    });
+    r33_assert_one_sacrificial_activation(&trace, mob, &[TargetRef::Player(P2)]);
+    trace.pass(&[P0, P2, P3]);
+    trace.assert_drained(&[], P0);
+    assert_eq!(trace.runner.state().players[2].life, life_p2 - 3);
+    assert_eq!(trace.runner.state().players[3].life, life_p3);
+}
+
+fn r33_lich_target_prompt<'a>(
+    trace: &'a R31Trace,
+    source: ObjectId,
+    entry: ObjectId,
+    prefix: &[PlayerId],
+) -> &'a TargetSelectionProgress {
+    let state = trace.runner.state();
+    assert_eq!(state.pending_trigger_entry, Some(entry));
+    assert_eq!(trace.trigger_on_top(source), entry);
+    let WaitingFor::TriggerTargetSelection {
+        player: P0,
+        target_slots,
+        selection,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("expected Lich target declaration: {:?}", state.waiting_for)
+    };
+    assert_eq!(target_slots.len(), 3);
+    assert_eq!(selection.current_slot, prefix.len());
+    assert_eq!(selection.selected_slots.len(), prefix.len());
+    assert!(selection
+        .selected_slots
+        .iter()
+        .zip(prefix)
+        .all(|(selected, &id)| selected.as_ref() == Some(&TargetRef::Player(id))));
+    selection
+}
+
+#[test]
+fn r33_lich_repairs_one_declaration_without_overwriting_a_different_player_target() {
+    let db = shared_card_db().expect("printed Vindictive Lich fixtures");
+    let mut scenario = OfferingAnnouncement::scenario(5);
+    let lich = scenario.add_real_card(P0, "Vindictive Lich", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P2, VICTIM, Zone::Battlefield, db);
+    let discards = [0; 2].map(|_| scenario.add_real_card(P3, "Mountain", Zone::Hand, db));
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mut trace = R31Trace::new(scenario);
+    let life_p4 = trace.runner.state().players[4].life;
+    trace.cast(bolt);
+    trace.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(lich)),
+    });
+    trace.pass(&[P0, P1, P2, P3, P4]);
+    if let WaitingFor::OrderTriggers { triggers, .. } = &trace.runner.state().waiting_for {
+        let order = (0..triggers.len()).collect();
+        trace.act(GameAction::OrderTriggers { order });
+    }
+    assert!(matches!(
+        &trace.runner.state().waiting_for,
+        WaitingFor::AbilityModeChoice { player: P0, .. }
+            | WaitingFor::ModeChoice { player: P0, .. }
+    ));
+    trace.act(GameAction::SelectModes {
+        indices: vec![0, 1, 2],
+    });
+    let entry = trace.trigger_on_top(lich);
+    let first_picks = [P1, P3];
+    for (slot, pick) in first_picks.into_iter().enumerate() {
+        let selection = r33_lich_target_prompt(&trace, lich, entry, &first_picks[..slot]);
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Player(pick)));
+        trace.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(pick)),
+        });
+    }
+    let selection = r33_lich_target_prompt(&trace, lich, entry, &[P1, P3]);
+    assert!(selection
+        .current_legal_targets
+        .contains(&TargetRef::Player(P4)));
+    trace.concede(P1);
+    let selection = r33_lich_target_prompt(&trace, lich, entry, &[]);
+    assert_live_choices(selection, &[TargetRef::Player(P2), TargetRef::Player(P4)]);
+    let before = serde_json::to_value(trace.runner.state()).unwrap();
+    assert!(trace
+        .runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P3))
+        })
+        .is_err());
+    assert_eq!(serde_json::to_value(trace.runner.state()).unwrap(), before);
+    trace.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P2)),
+    });
+    let selection = r33_lich_target_prompt(&trace, lich, entry, &[P2, P3]);
+    assert_live_choices(selection, &[TargetRef::Player(P4)]);
+    trace.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P4)),
+    });
+    trace.assert_drained(&[entry], P0);
+    let ability = trace
+        .runner
+        .state()
+        .stack
+        .back()
+        .and_then(StackEntry::ability)
+        .unwrap();
+    assert_eq!(
+        declared_targets_in_chain(ability),
+        [P2, P3, P4].map(TargetRef::Player)
+    );
+    trace.pass(&[P0, P2, P3, P4]);
+    trace.assert_drained(&[], P0);
+    trace.assert_zone_move(bear, Zone::Battlefield, Zone::Graveyard);
+    for card in discards {
+        trace.assert_zone_move(card, Zone::Hand, Zone::Graveyard);
+    }
+    assert_eq!(trace.runner.state().players[4].life, life_p4 - 5);
+}
+
+#[test]
+fn r33_cascade_offering_repairs_completed_land_during_resolution() {
+    let mut cast = R31Cascade::open_with_land_owners(&R31_FIVE_SEATS, P0, [P1, P3, P4], [P3, P4]);
+    let [land_p1, land_p3, land_p4] = cast.lands;
+    let [bear_p3, bear_p4] = cast.bears;
+    cast.trace.elect(P1);
+    assert_eq!(
+        cast.trace
+            .assert_election(cast.hit, &[P1, P2, P3, P4], 2, CoreType::Creature),
+        None
+    );
+    cast.trace.elect(P2);
+    let first_picks = [land_p1, land_p4];
+    for (slot, (actor, target)) in [P0, P1].into_iter().zip(first_picks).enumerate() {
+        let (_, selection) = cast
+            .trace
+            .target_prompt(cast.hit, actor, &first_picks[..slot]);
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(target)));
+        cast.trace.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        });
+    }
+    let (slots, selection) = cast.trace.target_prompt(cast.hit, P0, &first_picks);
+    assert_live_choices(selection, &cast.bears.map(TargetRef::Object));
+    assert_eq!(slots[3].chooser, Some(P2));
+    cast.trace
+        .assert_proposal(cast.hit, cast.wurm, cast.trigger, Zone::Exile);
+    cast.trace.concede(P1);
+    cast.trace
+        .assert_proposal(cast.hit, cast.wurm, cast.trigger, Zone::Exile);
+    cast.trace.assert_unannounced(cast.hit);
+    assert!(!cast.trace.runner.state().battlefield.contains(&land_p1));
+    let (_, selection) = cast.trace.target_prompt(cast.hit, P0, &[]);
+    assert_live_choices(
+        selection,
+        &[TargetRef::Object(land_p3), TargetRef::Object(land_p4)],
+    );
+    cast.trace.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(land_p3)),
+    });
+    let picks = [land_p3, land_p4, bear_p3, bear_p4];
+    for (offset, (actor, bear)) in [P0, P2].into_iter().zip(cast.bears).enumerate() {
+        let prefix = &picks[..offset + 2];
+        cast.trace
+            .assert_proposal(cast.hit, cast.wurm, cast.trigger, Zone::Exile);
+        let (_, selection) = cast.trace.target_prompt(cast.hit, actor, prefix);
+        assert!(selection
+            .current_legal_targets
+            .contains(&TargetRef::Object(bear)));
+        assert!(!cast.trace.events[cast.offer_event + 1..]
+            .iter()
+            .any(|event| matches!(event, GameEvent::PriorityPassed { .. })));
+        cast.trace.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bear)),
+        });
+    }
+    let entry = cast.trace.runner.state().stack.back().unwrap();
+    assert_eq!(entry.id, cast.hit);
+    assert_eq!(
+        declared_targets_in_chain(entry.ability().unwrap()),
+        picks.map(TargetRef::Object)
+    );
+    cast.trace.assert_cast(cast.hit, 5, 0);
+    cast.trace.assert_drained(&[cast.wurm, cast.hit], P0);
+    let survivors = &[P0, P2, P3, P4];
+    cast.trace.pass(survivors);
+    for object in [cast.hit, land_p3, land_p4, bear_p3, bear_p4] {
+        let origin = if object == cast.hit {
+            Zone::Stack
+        } else {
+            Zone::Battlefield
+        };
+        cast.trace.assert_zone_move(object, origin, Zone::Graveyard);
+    }
+    cast.trace.assert_drained(&[cast.wurm], P0);
+    cast.resolve_wurm(survivors);
 }

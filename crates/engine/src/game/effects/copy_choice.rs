@@ -368,6 +368,18 @@ pub(crate) fn unambiguous_announcer_replacement(
     }
 }
 
+/// CR 800.4g: only a declaration without an answer still owes a choice.
+pub(in crate::game) fn target_answer_is_owed(
+    selection: &TargetSelectionProgress,
+    position: usize,
+) -> bool {
+    position >= selection.current_slot
+        && selection.repair.as_deref().is_none_or(|held| {
+            held.binary_search_by_key(&position, |answer| answer.position)
+                .is_err()
+        })
+}
+
 /// CR 800.4g + CR 601.2c + CR 115.1: re-elect the announcer of every
 /// "of an opponent's choice" target group that still owns an undecided slot and
 /// whose recorded announcer has left the game (or was never recorded). The

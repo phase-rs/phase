@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "ChooseAnnouncingOpponent carries the validated target prefix through a replacement announcer election"
+  "reason": "Preserve completed target declarations during departure repair in ChooseAnnouncingOpponent.resume_target_prefix, TargetSelectionProgress.repair, and CopyRetarget.announcement_repair"
 }

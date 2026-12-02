@@ -281,6 +281,7 @@ fn assist_cancellation_rejects_committed_activation_held_by_waiting_for() {
             current_slot: 0,
             selected_slots: vec![],
             current_legal_targets: vec![],
+            repair: None,
         },
     };
 

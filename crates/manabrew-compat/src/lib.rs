@@ -5974,6 +5974,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: legal,
+                repair: None,
             },
         };
         // The intent rides the engine's interaction projection, which only

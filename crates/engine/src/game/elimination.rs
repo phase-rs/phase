@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::game::engine::EngineError;
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetRef};
+use crate::types::ability::{Effect, EventOutcomes, TargetRef};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
@@ -2032,39 +2032,28 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
     recipient.map(|_| next_player)
 }
 
-/// CR 800.4g + CR 601.2c + CR 115.1: record the replacement for a departed
-/// announcing opponent before replay when exactly one choosable opponent
-/// survives. Pass `0` decided slots because replay may reject the old prefix
-/// and reopen it. When replay retains a decided slot, it is not re-asked.
-/// With multiple candidates, an ordinary cast can reopen the election after
-/// replay proves that its target walk can continue.
-fn reelect_unambiguous_announcer(state: &mut GameState, pending_cast: &mut PendingCast) {
-    if super::effects::copy_choice::unambiguous_announcer_replacement(
-        state,
-        pending_cast.ability.controller,
-    )
-    .is_none()
-    {
-        return;
-    }
-    if let Err(error) = super::effects::copy_choice::reelect_departed_announcers(
-        state,
-        &mut pending_cast.ability,
-        0,
-    ) {
-        tracing::debug!(
-            %error,
-            "a departed announcing opponent could not be re-elected for the rebuilt cast prompt"
-        );
-    }
-}
-
-/// CR 800.4g: carry an unambiguous re-election even when the old slots and cursor
-/// must stay. The slot choosers cannot be re-derived without a rebuilt walk.
-fn keep_prompt_with_reelected_ability(state: &mut GameState, ability: Box<ResolvedAbility>) {
-    if let WaitingFor::TargetSelection { pending_cast, .. } = &mut state.waiting_for {
-        pending_cast.ability = ability;
-    }
+/// CR 601.2c: only the controller's unpaid spell proposal may reopen elections.
+pub(super) fn owns_unpaid_cast_proposal(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    player == pending.ability.controller
+        && players::is_alive(state, player)
+        && pending.activation_ability_index.is_none()
+        && pending.alternative_cost_election != SpellAlternativeCostElection::Legacy
+        && state.spell_cast_reversal.as_ref().is_some_and(|reversal| {
+            reversal.object_id == pending.object_id
+                && reversal.player == player
+                && !reversal.cost_mutations
+                && !reversal.library_undo_forbidden
+        })
+        && state.stack.iter().any(|entry| {
+            entry.id == pending.object_id
+                && entry.source_id == pending.object_id
+                && entry.controller == player
+                && matches!(entry.kind, StackEntryKind::Spell { ability: None, .. })
+        })
 }
 
 struct PendingCastDepartureAnswers {
@@ -2113,25 +2102,7 @@ fn reconcile_cast_announcing_election_after_departure(
         return DepartureResume::Settled;
     };
     let player = *player;
-    let Some(reversal) = &state.spell_cast_reversal else {
-        return DepartureResume::Settled;
-    };
-    // CR 733.1 + CR 800.4a: reverse only unpaid proposals here. Replaying a
-    // paid cost's inverse before rebasing it could undo the departure.
-    if player != pending_cast.ability.controller
-        || !players::is_alive(state, player)
-        || pending_cast.activation_ability_index.is_some()
-        || pending_cast.alternative_cost_election == SpellAlternativeCostElection::Legacy
-        || reversal.object_id != pending_cast.object_id
-        || reversal.player != player
-        || reversal.cost_mutations
-        || reversal.library_undo_forbidden
-        || !state.stack.iter().any(|entry| {
-            entry.id == pending_cast.object_id
-                && entry.controller == player
-                && matches!(entry.kind, StackEntryKind::Spell { ability: None, .. })
-        })
-    {
+    if !owns_unpaid_cast_proposal(state, player, pending_cast) {
         return DepartureResume::Settled;
     }
     let resolution_owned = super::casting::announcement_resolution_live(state, &state.waiting_for);
@@ -2188,22 +2159,43 @@ fn reconcile_cast_announcing_election_after_departure(
             [] => return DepartureResume::Settled,
             &[only] => {
                 let mut pending = pending_cast.as_ref().clone();
-                // CR 800.4g: Stamp unassigned groups; recovery checks any
-                // earlier nominations only on the unanswered suffix.
-                while super::casting_costs::assign_next_announcing_opponent(
+                // Resolve the open vote first. Recovery replays its receipt
+                // before deciding what any other group still owes.
+                if !super::casting_costs::assign_next_announcing_opponent(
                     &mut pending.ability,
                     only,
-                ) {}
-                let prefix = Some(resume_target_prefix.clone().unwrap_or_default());
+                ) {
+                    return DepartureResume::Settled;
+                }
+                let receipt = resume_target_prefix
+                    .clone()
+                    .unwrap_or_else(ability_utils::KeyedAnnouncingTargetReceipt::empty_recovery);
+                let keyed = receipt.answered_count() != 0;
                 let events_from = events.len();
                 match try_departure_announcement_tail(state, events, |state, events| {
                     super::casting_costs::continue_deferred_target_selection(
-                        state, player, pending, prefix, events,
+                        state,
+                        player,
+                        pending,
+                        Some(receipt),
+                        events,
                     )
                 }) {
                     Ok(resume) => return finish_tail(state, events, events_from, resume),
                     Err(error) => {
                         tracing::debug!(%error, "cast announcing election could not resume after a departure");
+                        if keyed {
+                            // Feasibility was checked independently. Unproved
+                            // replay is not a reason to discard this proposal.
+                            if let WaitingFor::ChooseAnnouncingOpponent {
+                                candidates: offered,
+                                ..
+                            } = &mut state.waiting_for
+                            {
+                                *offered = candidates;
+                            }
+                            return DepartureResume::Settled;
+                        }
                     }
                 }
             }
@@ -2217,9 +2209,9 @@ fn reconcile_cast_announcing_election_after_departure(
                     unreachable!("the announcing election was only inspected");
                 };
                 *ballot_candidates = candidates;
-                // Some(empty) enables owed-announcer repair without inventing
-                // any target answers when the open ballot was the initial one.
-                resume_target_prefix.get_or_insert_with(Box::default);
+                resume_target_prefix.get_or_insert_with(
+                    ability_utils::KeyedAnnouncingTargetReceipt::empty_recovery,
+                );
                 return DepartureResume::Settled;
             }
         }
@@ -2261,10 +2253,8 @@ fn reconcile_cast_announcing_election_after_departure(
 /// their provenance can be proved; otherwise keep the live prompt. Route the
 /// next announcement to the rebuilt cursor's chooser (CR 601.2c + CR 115.1).
 /// Per-slot labels stay put when the slot shape is unchanged. CR 800.4g:
-/// record a singleton replacement before replay. If an unfinished spell walk
-/// still owes a target from a departed announcer and there are multiple
-/// candidates, reopen the controller's election before publishing the walk.
-/// Validated answers remain parked with the election until it can resume.
+/// prove which groups still owe choices before restamping a sole nominee or
+/// opening a ballot. Park validated answers through any required election.
 ///
 /// Preconditions: `waiting_for` is `TargetSelection` and the pending cast's
 /// controller is alive — `abandon_pending_casts` already removed a departing
@@ -2337,10 +2327,6 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             })
         })
     } else {
-        // CR 800.4g: a singleton replacement is known before replay. With
-        // multiple candidates, let replay prove an unfinished walk before
-        // reopening the controller's election.
-        reelect_unambiguous_announcer(state, &mut pending_cast);
         let WaitingFor::TargetSelection { selection, .. } = &state.waiting_for else {
             return DepartureResume::Settled;
         };
@@ -2353,7 +2339,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             answers,
         )
     };
-    let (target_slots, selection, checked_specs) = match rebuilt {
+    let (mut target_slots, mut selection, checked_specs) = match rebuilt {
         Ok(Some(RebuiltDepartureTargetSelection::Walk {
             slots,
             selection,
@@ -2362,30 +2348,21 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         Ok(Some(RebuiltDepartureTargetSelection::Empty)) => {
             return complete_rebuilt_cast_target_selection(state, &pending_cast, &[], events);
         }
-        Ok(None) => {
-            keep_prompt_with_reelected_ability(state, pending_cast.ability);
-            return DepartureResume::Settled;
-        }
+        Ok(None) => return DepartureResume::Settled,
         Err(error) => {
             match ability_utils::build_target_slots_for_announcement(state, &pending_cast.ability) {
                 // CR 107.3a + CR 601.2b: X is announced before targets, so the
-                // prompt survives until the controller chooses it. Its slot set
-                // cannot be re-derived before that, so the re-election is carried
-                // on the prompt's cast and the pre-departure slots stay.
+                // prompt survives until the controller chooses it.
                 Ok(super::ability_utils::TargetSlotBuildOutcome::RequiresChosenX) => {
-                    keep_prompt_with_reelected_ability(state, pending_cast.ability);
                     tracing::debug!(
                         %error,
                         "cast target prompt awaits a chosen X after a departure"
                     );
                 }
                 // CR 115.6 + CR 601.2c: a rebuilt set that still holds a slot (an
-                // optional declaration that lost its targets beside a required
-                // one) is answerable, so the live prompt stays. It has no legal
-                // assignment to install, so the slots stay pre-departure; the
-                // re-election is carried on the prompt's cast.
+                // optional declaration beside a required one) has no legal
+                // assignment to install, so the slots stay pre-departure.
                 Ok(super::ability_utils::TargetSlotBuildOutcome::Slots(_)) => {
-                    keep_prompt_with_reelected_ability(state, pending_cast.ability);
                     tracing::debug!(
                         %error,
                         "cast target prompt could not be rebuilt after a departure"
@@ -2411,6 +2388,108 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     // optional slots that lost every legal target. A walk already past its last
     // slot has nothing to offer — `ChooseTarget` would answer "No target slot is
     // currently active" — so complete it instead of installing a dead prompt.
+    let controller = pending_cast.ability.controller;
+    let owed_candidates =
+        ability_utils::has_departed_target_announcer(state, &target_slots, &selection)
+            .then(|| players::choosable_opponents(state, controller))
+            .filter(|candidates| {
+                if pending_cast.activation_ability_index.is_some() {
+                    // An activation can restamp a sole nominee, but has no ballot.
+                    candidates.len() == 1
+                } else {
+                    owns_unpaid_cast_proposal(state, controller, &pending_cast)
+                }
+            });
+    if let Some(candidates) = owed_candidates {
+        let replacement = match candidates.as_slice() {
+            [only] => Some(*only),
+            [] => return DepartureResume::Settled,
+            _ => None,
+        };
+        match ability_utils::reelect_departed_announcers(
+            state,
+            &mut pending_cast.ability,
+            pending_cast.distribute.as_ref(),
+            &target_slots,
+            checked_specs.as_deref(),
+            &selection,
+            replacement,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return DepartureResume::Settled,
+            Err(error) => {
+                tracing::debug!(%error, "could not prove an owed target announcement");
+                return DepartureResume::Settled;
+            }
+        }
+        let receipt = checked_specs.map_or_else(
+            ability_utils::KeyedAnnouncingTargetReceipt::empty_recovery,
+            |specs| {
+                ability_utils::park_announcing_receipt(
+                    specs,
+                    selection.selected_slots,
+                    selection.repair,
+                )
+            },
+        );
+        if replacement.is_none() {
+            let Some(choice) =
+                super::casting_costs::next_announcing_opponent_choice(&pending_cast.ability)
+            else {
+                return DepartureResume::Settled;
+            };
+            pending_cast.deferred_target_selection = true;
+            state.waiting_for = WaitingFor::ChooseAnnouncingOpponent {
+                player: controller,
+                candidates,
+                choice_index: choice.index,
+                choice_count: choice.count,
+                target_type: choice.target_type,
+                pending_cast,
+                resume_target_prefix: Some(receipt),
+            };
+            return DepartureResume::Settled;
+        }
+
+        // CR 800.4g: re-derive offers/actors under the sole replacement before
+        // publishing the prompt or completing its announcement.
+        let restamped = if receipt.answered_count() == 0 {
+            ability_utils::rebuild_target_selection_progress(
+                state,
+                &pending_cast.ability,
+                pending_cast.distribute.as_ref(),
+                &pending_cast.target_constraints,
+                &Default::default(),
+                None,
+            )
+        } else {
+            ability_utils::replay_announcing_receipt(
+                state,
+                &pending_cast.ability,
+                pending_cast.distribute.as_ref(),
+                &pending_cast.target_constraints,
+                &receipt,
+            )
+        };
+        match restamped {
+            Ok(Some(RebuiltDepartureTargetSelection::Walk {
+                slots,
+                selection: progress,
+                ..
+            })) => {
+                target_slots = slots;
+                selection = progress;
+            }
+            Ok(Some(RebuiltDepartureTargetSelection::Empty)) => {
+                return complete_rebuilt_cast_target_selection(state, &pending_cast, &[], events);
+            }
+            Ok(None) => return DepartureResume::Settled,
+            Err(error) => {
+                tracing::debug!(%error, "could not rebuild the restamped target announcement");
+                return DepartureResume::Settled;
+            }
+        }
+    }
     if selection.current_slot >= target_slots.len() {
         return complete_rebuilt_cast_target_selection(
             state,
@@ -2418,41 +2497,6 @@ fn rebuild_cast_target_selection_prompt_after_departure(
             &selection.selected_slots,
             events,
         );
-    }
-    // CR 800.4g: the spell's controller chooses the replacement when an
-    // opponent still owes an announcement. Check the entire unanswered suffix:
-    // a living chooser at the cursor can precede a departed one.
-    let controller = pending_cast.ability.controller;
-    if pending_cast.activation_ability_index.is_none()
-        && ability_utils::has_departed_target_announcer(
-            state,
-            &target_slots[selection.current_slot..],
-        )
-        && players::choosable_opponents(state, controller).len() >= 2
-        // Fully answered groups and living nominations stand.
-        && super::effects::copy_choice::reelect_departed_announcers(
-            state,
-            &mut pending_cast.ability,
-            selection.current_slot,
-        )
-        .is_ok()
-        && super::casting_costs::next_announcing_opponent_choice(&pending_cast.ability).is_some()
-    {
-        pending_cast.deferred_target_selection = true;
-        let target_prefix = checked_specs.map_or_else(Box::default, |specs| {
-            ability_utils::park_announcing_prefix(specs, selection.selected_slots)
-        });
-        // The candidate and unassigned-group guards guarantee the election
-        // return, before this routine can build slots or enter payment.
-        state.waiting_for = super::casting_costs::continue_deferred_target_selection(
-            state,
-            controller,
-            *pending_cast,
-            Some(target_prefix),
-            events,
-        )
-        .expect("a cast with multiple candidates and an unassigned group reopens the election");
-        return DepartureResume::Settled;
     }
     // CR 601.2c + CR 115.1: the rebuilt cursor, not the pre-departure prompt's
     // actor, owns the next announcement.
