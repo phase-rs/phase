@@ -1006,6 +1006,7 @@ fn plumb_payment_count_survives_replacement_pause_and_restore() {
                 "consult cursor",
                 "delivery queue",
                 "missing approved delivery",
+                "null approved delivery",
                 "rewound consult cursor",
             ] {
                 let mut malformed = saved.clone();
@@ -1025,6 +1026,11 @@ fn plumb_payment_count_survives_replacement_pause_and_restore() {
                         let deliveries = batch["deliveries"].as_array_mut().unwrap();
                         assert_eq!(deliveries.len(), 1);
                         deliveries.push(deliveries[0].clone());
+                    }
+                    "null approved delivery" => {
+                        let delivery = &mut batch["deliveries"][0];
+                        assert!(delivery.is_object());
+                        *delivery = serde_json::Value::Null;
                     }
                     "missing approved delivery" | "rewound consult cursor" => {
                         let deliveries = batch["deliveries"].as_array_mut().unwrap();

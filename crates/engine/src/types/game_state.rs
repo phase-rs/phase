@@ -22239,6 +22239,11 @@ impl GameState {
         }
         for (&chosen_id, outcome) in remaining.iter().zip(&batch.deliveries) {
             let Some(delivery) = outcome else {
+                // The outer Sacrifice event has no registered replacements.
+                // An inner move that was prevented has an explicit InnerPrevented outcome.
+                if crate::game::targeting::is_phased_in_battlefield_permanent(self, chosen_id) {
+                    return Err("missing approved outcome for a consulted sacrifice".into());
+                }
                 continue;
             };
             let object_id = match &delivery.sacrifice {

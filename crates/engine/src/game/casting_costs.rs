@@ -6524,7 +6524,10 @@ fn continue_deferred_spell_sacrifice_batch(
             if batch.delivery_resume_at_depth.take().is_some() {
                 next_consult = payment.end;
             }
-            for (offset, &id) in chosen[next_consult..payment.end].iter().enumerate() {
+            let remaining = chosen.get(next_consult..payment.end).ok_or_else(|| {
+                EngineError::InvalidAction("sacrifice consult range is outside the payment".into())
+            })?;
+            for (offset, &id) in remaining.iter().enumerate() {
                 let index = next_consult + offset;
                 match sacrifice::consult_sacrifice(state, id, player, events) {
                     SacrificeConsult::Ready(delivery) => {
