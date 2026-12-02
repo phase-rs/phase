@@ -602,15 +602,21 @@ fn archnemesis_that_left_the_battlefield_attaches_nothing() {
     let mut zone_events = Vec::new();
     move_to_zone(runner.state_mut(), curse, Zone::Graveyard, &mut zone_events);
 
-    let events = if pass_until_attach_prompt(&mut runner, curse) {
-        answer_and_drain(&mut runner, curse, true).0
-    } else {
-        Vec::new()
-    };
+    // CR 113.7a: the trigger still resolves after its source left, so the
+    // "you may" is still offered; accepting reaches the Attach instruction.
+    assert!(
+        pass_until_attach_prompt(&mut runner, curse),
+        "the trigger resolves and still offers the optional attach"
+    );
+    let (events, _) = answer_and_drain(&mut runner, curse, true);
 
     assert!(
-        runner.state().stack.is_empty(),
-        "the trigger finished resolving"
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved { kind: EffectKind::Attach, source_id, subject: None }
+                if *source_id == curse
+        )),
+        "the Attach instruction resolved, moving nothing; events: {events:?}"
     );
     assert!(
         !events
