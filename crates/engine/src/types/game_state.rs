@@ -22162,6 +22162,77 @@ impl GameState {
         Ok(())
     }
 
+    fn validate_restored_spell_sacrifice_batch(&self) -> Result<(), String> {
+        use crate::types::proposed_event::ProposedEvent;
+
+        let Some(PendingCostMoveResume::SacrificeForCost {
+            pending,
+            chosen,
+            paused_at_index,
+            completion:
+                PendingSacrificeCostCompletion::FinalizeSpell {
+                    batch: Some(batch), ..
+                },
+            ..
+        }) = &self.pending_cost_move_resume
+        else {
+            return Ok(());
+        };
+        if pending.is_none() {
+            return Err("paused payment has no pending cast".into());
+        }
+        let mut end = 0;
+        for payment in &batch.payments {
+            if payment.start != end || payment.is_empty() || payment.end > chosen.len() {
+                return Err("payment ranges do not partition the chosen sacrifices".into());
+            }
+            end = payment.end;
+        }
+        if end != chosen.len() {
+            return Err("payment ranges do not cover the chosen sacrifices".into());
+        }
+        // The batch is persisted only while paused. A completed batch is
+        // consumed synchronously by spell finalization.
+        let payment = batch
+            .payments
+            .get(batch.payment_index)
+            .ok_or("paused batch has no current payment")?;
+        let consulted_end = if let Some(depth) = batch.delivery_resume_at_depth {
+            // Delivery pauses use the end of chosen as their cursor sentinel.
+            if *paused_at_index != chosen.len() || depth > self.resolution_stack.len() {
+                return Err("invalid sacrifice delivery pause cursor".into());
+            }
+            payment.end
+        } else {
+            if !payment.contains(paused_at_index) {
+                return Err("sacrifice consult cursor is outside the current payment".into());
+            }
+            *paused_at_index
+        };
+        let mut consulted = chosen[payment.start..consulted_end].iter().copied();
+        for delivery in &batch.deliveries {
+            let object_id = match &delivery.sacrifice {
+                PendingSacrificeMove::Sacrifice {
+                    object_id,
+                    zone_event:
+                        ProposedEvent::ZoneChange {
+                            object_id: moved, ..
+                        },
+                    ..
+                } if object_id == moved => *object_id,
+                PendingSacrificeMove::InnerPrevented { object_id, .. }
+                | PendingSacrificeMove::DirectMove {
+                    zone_event: ProposedEvent::ZoneChange { object_id, .. },
+                } => *object_id,
+                _ => return Err("invalid approved sacrifice move".into()),
+            };
+            if !consulted.any(|chosen_id| chosen_id == object_id) {
+                return Err("queued sacrifice is outside the consulted payment order".into());
+            }
+        }
+        Ok(())
+    }
+
     /// CR 614.12a + CR 616.1: an accepted entry `MayCost` retained behind a
     /// leg's replacement choice
     /// ([`PendingCostMoveResume::ReplacementMayCostInnerChoice`]) is restored
@@ -22964,6 +23035,8 @@ pub enum PersistedRestoreError {
     UnsupportedStackObject(&'static str),
     #[error("persisted payment transaction is invalid: {0}")]
     InvalidPaymentTransaction(String),
+    #[error("persisted spell sacrifice batch is invalid: {0}")]
+    InvalidSpellSacrificeBatch(String),
     #[error("persisted restore finalization policy mismatch: {0}")]
     FinalizationPolicyMismatch(&'static str),
     #[error("persisted state runtime rehydration failed: {0}")]
@@ -23384,6 +23457,19 @@ impl PersistedGameState {
         finalization: PersistedRestoreFinalization,
     ) -> Result<PreparedPersistedGameState, PersistedRestoreError> {
         let mut state = self.into_game_state_unchecked();
+        state
+            .validate_restored_spell_sacrifice_batch()
+            .map_err(PersistedRestoreError::InvalidSpellSacrificeBatch)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            checkpoint
+                .state
+                .validate_restored_spell_sacrifice_batch()
+                .map_err(PersistedRestoreError::InvalidSpellSacrificeBatch)?;
+        }
         state
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;

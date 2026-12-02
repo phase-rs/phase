@@ -1,3 +1,4 @@
+use engine::ai_support::legal_actions_full;
 use engine::game::engine::EngineError;
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -9,7 +10,8 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, PayCostKind, PersistedGameState, StackEntryKind, WaitingFor,
+    CastPaymentMode, PayCostKind, PersistedGameState, PersistedRestoreError,
+    PersistedRestoreFinalization, PreparedPersistedGameState, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -375,6 +377,8 @@ If a card or token would be put into a graveyard from anywhere, exile it instead
 const LEYLINE_OF_THE_VOID: &str =
     "If this card is in your opening hand, you may begin the game with it on the battlefield.
 If a card would be put into an opponent's graveyard from anywhere, exile it instead.";
+const A_LITTLE_CHAT: &str = "Casualty 1 (As you cast this spell, you may sacrifice a creature with power 1 or greater. When you do, copy this spell.)
+Look at the top two cards of your library. Put one of them into your hand and the other on the bottom of your library.";
 
 fn plumb_with_mana(scenario: &mut GameScenario) -> ObjectId {
     scenario.at_phase(Phase::PreCombatMain);
@@ -864,6 +868,109 @@ fn plumb_rechecks_replacements_between_casualty_and_printed_sacrifice() {
     assert_cast(&runner, spell);
 }
 
+fn prepare_import(
+    saved: serde_json::Value,
+) -> Result<PreparedPersistedGameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(saved)
+        .expect("save decodes before checked restore")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+}
+
+/// CR 702.153b + CR 614.4: The first Casualty payment removes Rest in Peace
+/// before the second Casualty consults replacements for Zur.
+#[test]
+fn legacy_unkeyed_casualty_payments_consult_and_deliver_separately() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let islands = [
+        scenario.add_basic_land(P0, ManaColor::Blue),
+        scenario.add_basic_land(P0, ManaColor::Blue),
+    ];
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "A Little Chat", true, A_LITTLE_CHAT)
+        .from_oracle_text_with_keywords(&["Casualty"], A_LITTLE_CHAT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        })
+        .id();
+    let (zur, rest) = add_zur_and_rest_in_peace(&mut scenario);
+    let silverquill = scenario
+        .add_creature_from_oracle(P0, "Silverquill, the Disputant", 4, 4, SILVERQUILL)
+        .id();
+    let mut runner = scenario.build();
+    animate_rest_in_peace(&mut runner, zur, rest);
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("declare A Little Chat");
+
+    for (eligible, selected) in [
+        (vec![zur, rest, silverquill], rest),
+        (vec![zur, silverquill], zur),
+    ] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice {
+                origin: AdditionalCostOrigin::Casualty,
+                ..
+            }
+        ));
+        elect_optional_cost(&mut runner);
+        pay_sacrifice(&mut runner, &eligible, 1, 1, &[selected]);
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    for id in [rest, zur] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+    }
+
+    let mut saved =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let entries = saved["state"]["pending_cast"]["deferred_sacrificed_permanents"]
+        .as_array_mut()
+        .expect("the pending cast retains deferred selections");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["filter"], entries[1]["filter"]);
+    assert_ne!(entries[0]["instance"], entries[1]["instance"]);
+    for (entry, id) in entries.iter_mut().zip([rest, zur]) {
+        assert_eq!(entry["object_id"], serde_json::to_value(id).unwrap());
+        // The v0.139.0 Selected variant contains exactly these fields.
+        *entry = serde_json::json!({
+            "type": "Selected",
+            "object_id": entry["object_id"],
+            "filter": entry["filter"],
+        });
+    }
+    let restored = prepare_import(saved)
+        .unwrap()
+        .finalize_after_rehydration(|_| Ok(()))
+        .unwrap();
+    let mut runner = GameRunner::from_state(restored);
+    for island in islands {
+        let (_, _, grouped) = legal_actions_full(runner.state());
+        let tap = grouped[&island]
+            .iter()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("the restored mana prompt offers the untapped Island");
+        runner.act(tap.clone()).expect("tap Island");
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("commit payment");
+    order_triggers(&mut runner, 2);
+    assert_cast_with_triggers(&runner, spell, 2);
+    assert_eq!(runner.state().objects[&rest].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&zur].zone, Zone::Graveyard);
+}
+
 #[test]
 fn plumb_payment_count_survives_replacement_pause_and_restore() {
     let mut scenario = GameScenario::new();
@@ -892,9 +999,44 @@ fn plumb_payment_count_survives_replacement_pause_and_restore() {
         if index == 1 {
             let saved =
                 serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
-            let restored = serde_json::from_value::<PersistedGameState>(saved)
+            for corruption in [
+                "range",
+                "payment index",
+                "completed payment index",
+                "consult cursor",
+                "delivery queue",
+            ] {
+                let mut malformed = saved.clone();
+                let resume =
+                    &mut malformed["state"]["pending_cost_move_resume"]["SacrificeForCost"];
+                let count = resume["chosen"].as_array().unwrap().len();
+                let batch = &mut resume["completion"]["batch"];
+                match corruption {
+                    "range" => batch["payments"][0]["end"] = (count + 1).into(),
+                    "payment index" | "completed payment index" => {
+                        let payments = batch["payments"].as_array().unwrap().len();
+                        let index = payments + usize::from(corruption == "payment index");
+                        batch["payment_index"] = index.into();
+                    }
+                    "consult cursor" => resume["paused_at_index"] = count.into(),
+                    "delivery queue" => {
+                        let deliveries = batch["deliveries"].as_array_mut().unwrap();
+                        assert_eq!(deliveries.len(), 1);
+                        deliveries.push(deliveries[0].clone());
+                    }
+                    _ => unreachable!(),
+                }
+                assert!(
+                    matches!(
+                        prepare_import(malformed),
+                        Err(PersistedRestoreError::InvalidSpellSacrificeBatch(_))
+                    ),
+                    "checked import accepted an invalid {corruption}"
+                );
+            }
+            let restored = prepare_import(saved)
                 .unwrap()
-                .into_game_state()
+                .finalize_after_rehydration(|_| Ok(()))
                 .unwrap();
             runner = GameRunner::from_state(restored);
         }

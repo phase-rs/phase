@@ -6382,21 +6382,21 @@ fn pay_deferred_spell_sacrifices_at_commit(
         match entry {
             DeferredSpellSacrifice::Selected {
                 object_id,
-                filter,
                 instance,
                 payment_start,
+                ..
             } => {
-                // Older announcements may have neither key. Their adjacent
-                // unkeyed selections can only be distinguished by filter.
-                let legacy_filter =
-                    (instance.is_none() && payment_start.is_none()).then_some(filter);
-                let payment = (instance, payment_start, legacy_filter);
-                if previous_selection == Some(payment) {
+                // CR 702.153b: identical filters can name separate payments.
+                // Legacy selections have no boundary key and were delivered
+                // one at a time. Preserve that order on restore.
+                let payment = (instance.is_some() || payment_start.is_some())
+                    .then_some((instance, payment_start));
+                if payment.is_some() && previous_selection == payment {
                     payments.last_mut().unwrap().push(*object_id);
                 } else {
                     payments.push(vec![*object_id]);
                 }
-                previous_selection = Some(payment);
+                previous_selection = payment;
             }
             DeferredSpellSacrifice::All { filter } => {
                 let mut set = super::casting::find_determined_sacrifice_set(
