@@ -333,11 +333,12 @@ Reflect.set(globalThis, "initializeSettlementGuest", async (seat = 1, deckSize =
     if (event.type === "terminalUnavailable") terminalAttempt.resolve();
   });
   Reflect.set(globalThis, "settlementGuest", {
-    enableReconnect: () => {
+    enableReconnect: (maxDials = 1) => {
       // Only the transport is replaced. The production guest owns its one-second
       // backoff, dial, token-bearing handshake and replacement authentication.
+      let dials = 0;
       Reflect.set(peer, "connect", () => {
-        requirePremise(replacement === null, "exactly one automatic redial is needed");
+        requirePremise(++dials <= maxDials, `at most ${maxDials} automatic redials are needed`);
         const connection = new BinaryConnection();
         connection.open = false;
         replacement = connection;
@@ -352,6 +353,16 @@ Reflect.set(globalThis, "initializeSettlementGuest", async (seat = 1, deckSize =
       await reconnectFinished.promise;
       return { status: reconnectStatus, error: reconnectError };
     },
+    closeReplacementChannel: () => {
+      requirePremise(replacement, "an automatic redial exists before its transport closes");
+      replacement.simulateClose();
+    },
+    reconnectReport: async () => ({
+      status: reconnectStatus, error: reconnectError,
+      life: (await guest.getState()).players[seat].life,
+      terminated: Reflect.get(guest, "terminated") === true,
+      reconnectAttempts: [...reconnectAttempts],
+    }),
     startReplacementPreference: (stops: PhaseStop[]) => {
       requirePremise(reconnectStatus === "resumed", "the replacement is authenticated before submission");
       replacementSubmission = guest.submitAction({ type: "SetPhaseStops", data: { stops } }, seat).then((result) => {
@@ -950,7 +961,155 @@ async function runPendingActionReconnectProof(
   }
 }
 
-async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | "pending-action-reconnect" | HostExitPoint | GuestPreferencePoint) {
+/** Close a token-bearing redial while the production decoder is inflating it.
+ * The real viewer projection owns the delivery FIFO until BOTH redials arrive. */
+async function runClosedReconnectDecodeProof(
+  host: P2PHostAdapter,
+  wasm: WasmAdapter,
+  connect: (connection: TransportConnection) => void,
+  oracleText: string,
+) {
+  const before = await host.getState();
+  requirePremise(before.players[1].life === 20 && before.stack.length === 1
+    && before.waiting_for.type === "Priority" && before.waiting_for.data.player === 1,
+    "the guest at 20 life owns the final pass on Lightning Bolt");
+  const delivery = host as unknown as {
+    guestSessions: Map<number, PeerSession>;
+    disconnectedSeats: Map<number, unknown>;
+    pendingReconnectSessions: Map<number, PeerSession>;
+    deliveryQueue: Promise<void>;
+  };
+  const originalProjection = wasm.getViewerTransitionSnapshot.bind(wasm);
+  const NativeInflater = globalThis.DecompressionStream;
+  const projectionEntered = gate();
+  const releaseProjection = gate();
+  const decodeEntered = gate();
+  const releaseDecode = gate();
+  const healthyReceived = gate();
+  const redials: BinaryConnection[] = [];
+  let projectionPending = false;
+  let decodePending = false;
+  let queueDrained = false;
+  const firstInbound: { bytes: Uint8Array | null; delivery: Promise<void> } = {
+    bytes: null, delivery: Promise.resolve(),
+  };
+  let passEvents: GameEvent[] = [];
+  wasm.getViewerTransitionSnapshot = async (...args) => {
+    const snapshot = await originalProjection(...args);
+    if (args[0] === 1 && args[1].some((event) => event.type === "DamageDealt") && passEvents.length === 0) {
+      passEvents = args[1];
+      projectionPending = true;
+      projectionEntered.resolve();
+      await releaseProjection.promise;
+      projectionPending = false;
+    }
+    return snapshot;
+  };
+  Reflect.set(globalThis, "acceptSettlementReconnect", () => {
+    const connection = new BinaryConnection();
+    redials.push(connection);
+    const first = redials.length === 1;
+    requirePremise(redials.length <= 2 && projectionPending && !queueDrained,
+      "both automatic redials arrive while the real viewer projection holds delivery");
+    if (first) {
+      // Restore at construction so only the HOST's real inbound decoder is
+      // gated; fake outbound inspection and subsequent decodes remain native.
+      Reflect.set(globalThis, "DecompressionStream", class {
+        readonly writable: WritableStream<BufferSource>;
+        readonly readable: ReadableStream<Uint8Array>;
+        constructor(format: CompressionFormat) {
+          Reflect.set(globalThis, "DecompressionStream", NativeInflater);
+          const inflater = new NativeInflater(format);
+          this.writable = inflater.writable;
+          this.readable = inflater.readable.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+            async transform(chunk, controller) {
+              decodePending = true;
+              decodeEntered.resolve();
+              await releaseDecode.promise;
+              controller.enqueue(chunk);
+            },
+            flush() { decodePending = false; },
+          }));
+        }
+      });
+    }
+    Reflect.set(globalThis, "receiveSettlementBytes", (bytes: number[]) => {
+      const payload = new Uint8Array(bytes);
+      if (first && firstInbound.bytes === null) {
+        requirePremise(payload[0] === 1, "the standard token/session-key/authority reconnect uses real gzip");
+        firstInbound.bytes = payload;
+      }
+      const received = connection.simulateData(payload);
+      if (first) firstInbound.delivery = received;
+      else void received.then(healthyReceived.resolve);
+      return received;
+    });
+    connect(connection as unknown as TransportConnection);
+  });
+  try {
+    await callGuest("enableReconnect", [2]);
+    await callGuest("startPass");
+    await projectionEntered.promise;
+    void delivery.deliveryQueue.then(() => { queueDrained = true; });
+    const finished = await host.getState();
+    requirePremise(finished.players[1].life === 17 && finished.stack.length === 0
+      && finished.waiting_for.type !== "GameOver", "the actual Bolt pass resolved nonlethally");
+    channel.simulateClose();
+    await callGuest("closeChannel");
+    const graceOpenedWithDeliveryPending = delivery.disconnectedSeats.has(1) && projectionPending;
+    await decodeEntered.promise;
+    const firstDecodePendingAtClose = decodePending && firstInbound.bytes !== null;
+    redials[0].simulateClose();
+    await callGuest("closeReplacementChannel");
+    const firstClosedDuringDecode = !redials[0].open && decodePending;
+    releaseDecode.resolve();
+    // Dispatch the accepted reconnect before the healthy redial. On the old
+    // code this creates a stale reservation that the second channel hits.
+    await firstInbound.delivery;
+    const firstBytes = firstInbound.bytes;
+    requirePremise(firstBytes !== null, "first redial bytes reached the production decoder");
+    const frame = await decodeWireMessage(firstBytes);
+    const credentialsStamped = frame.type === "reconnect" && !!frame.playerToken
+      && !!frame.sessionKey && frame.authority?.sessionKey === frame.sessionKey;
+    requirePremise(credentialsStamped, "the production guest stamped its actual reconnect credentials");
+    const closedReservationAfterDecode = delivery.pendingReconnectSessions.has(1);
+    await healthyReceived.promise;
+    const queueHeldThroughHealthyRedial = projectionPending && !queueDrained;
+    const healthyReservedBeforeDrain = !closedReservationAfterDecode && delivery.pendingReconnectSessions.has(1);
+    const beforeDrain = await callGuest<{
+      status: string; error: string; life: number; terminated: boolean; reconnectAttempts: number[];
+    }>("reconnectReport");
+    releaseProjection.resolve();
+    await delivery.deliveryQueue;
+    const reconnect = await callGuest<{ status: string; error: string }>("waitReconnect");
+    const stops: PhaseStop[] = finished.phase_stops?.[1]?.length ? [] : [{ phase: "End", scope: "AllTurns" }];
+    if (reconnect.status === "resumed") {
+      await until(() => delivery.guestSessions.has(1) && !delivery.pendingReconnectSessions.has(1));
+      await callGuest("startReplacementPreference", [stops]);
+      await callGuest("waitReplacementSubmission");
+    }
+    return {
+      oracleText,
+      before: { life: before.players[1].life, stack: before.stack.length, waiting: before.waiting_for },
+      finished: { life: finished.players[1].life, stack: finished.stack.length, waiting: finished.waiting_for },
+      passEvents, graceOpenedWithDeliveryPending, firstDecodePendingAtClose, firstClosedDuringDecode,
+      firstEnvelope: firstBytes[0], credentialsStamped, closedReservationAfterDecode,
+      queueHeldThroughHealthyRedial, healthyReservedBeforeDrain, beforeDrain, reconnect,
+      redials: redials.length,
+      finalGuest: await callGuest("reconnectReport"),
+      finalSubmission: reconnect.status === "resumed" ? await callGuest("replacementReport") : null,
+      requestedStops: stops, finalPhaseStops: await callGuest("phaseStops"),
+    };
+  } finally {
+    releaseDecode.resolve();
+    releaseProjection.resolve();
+    Reflect.set(globalThis, "DecompressionStream", NativeInflater);
+    wasm.getViewerTransitionSnapshot = originalProjection;
+    Reflect.deleteProperty(globalThis, "acceptSettlementReconnect");
+  }
+}
+
+async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-count" | "after-pass" | "queued-after-pass" | "pending-action-reconnect" | "closed-reconnect-decode" | HostExitPoint | GuestPreferencePoint) {
   const hostChannel = channel;
   const guest = {
     submitAction: (action: GameAction, actor: number) => callGuest<SubmitResult>("submitAction", [action, actor]),
@@ -1001,7 +1160,7 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     const target = guestPreference ? 0 : 1;
     const castingAdapter = guestPreference ? guest : host;
     await host.submitAction({ type: "Debug", data: { type: "SetPhase", data: { phase: "PreCombatMain", active_player: caster } } }, 0);
-    await host.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: target, life: point === "pending-action-reconnect" ? 20 : 3 } } }, 0);
+    await host.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: target, life: point === "pending-action-reconnect" || point === "closed-reconnect-decode" ? 20 : 3 } } }, 0);
     await host.submitAction({ type: "Debug", data: { type: "CreateCard", data: {
       card_name: "Lightning Bolt", owner: caster, zone: "Hand", run_etb: false,
       nonlegendary: false, creation_kind: "Card", count: 1,
@@ -1036,6 +1195,9 @@ async function runP2PSettlementProof(point: "viewer" | "closing-read" | "zero-co
     await host.submitAction({ type: "PassPriority" }, 0);
     if (point === "pending-action-reconnect") {
       return await runPendingActionReconnectProof(host, wasm, connect, face.oracle_text);
+    }
+    if (point === "closed-reconnect-decode") {
+      return await runClosedReconnectDecodeProof(host, wasm, connect, face.oracle_text);
     }
     const before = await host.getState();
     requirePremise(before.waiting_for.type === "Priority" && before.waiting_for.data.player === 1, "guest has the final pass");

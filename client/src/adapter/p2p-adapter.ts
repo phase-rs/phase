@@ -2915,7 +2915,7 @@ export class P2PHostAdapter implements EngineAdapter {
       },
     });
 
-    const unsub = session.onMessage((msg) => {
+    const unsub = session.onMessage(async (msg) => {
       if (identified) return;
       identified = true;
       unsub();
@@ -2957,6 +2957,21 @@ export class P2PHostAdapter implements EngineAdapter {
         return;
       }
 
+      // Both first-contact paths wait for the published host authority. Bytes
+      // accepted before transport close may finish decoding after its callback:
+      // never admit that closed channel or recreate its cleared reservation.
+      try {
+        await this.pregameReady;
+      } catch {
+        session.close("Host initialization failed");
+        return;
+      }
+      if (this.closedPregameSessions.has(session)) return;
+      if (!this.ownsAuthority()) {
+        this.rejectSuperseded(session);
+        return;
+      }
+
       if (msg.type === "reconnect") {
         traceAdapter("Host", "first-message", { type: msg.type });
         if (msg.authority !== undefined && !isP2PAuthorityStamp(msg.authority)) {
@@ -2968,7 +2983,7 @@ export class P2PHostAdapter implements EngineAdapter {
           session.close("Malformed P2P authority");
           return;
         }
-        void this.handleReconnect(session, msg.playerToken, msg.sessionKey, msg.authority);
+        this.handleReconnect(session, msg.playerToken, msg.sessionKey, msg.authority);
       } else if (msg.type === "guest_deck") {
         traceAdapter("Host", "first-message", { type: msg.type });
         void this.handleNewGuest(
@@ -5596,28 +5611,12 @@ export class P2PHostAdapter implements EngineAdapter {
     if (restored) this.saveSession();
   }
 
-  private async handleReconnect(
+  private handleReconnect(
     session: PeerSession,
     playerToken: string,
     sessionKey?: P2PSessionKey,
     authority?: P2PAuthorityStamp,
-  ): Promise<void> {
-    // A resumed host may not publish its state until initialization has
-    // persisted the post-resume authority. `pregameReady` resolves only after
-    // that barrier; on a failed resume it rejects and the lease is released,
-    // so the subsequent authority check closes this unpublishable channel.
-    try {
-      await this.pregameReady;
-    } catch {
-      // `abortUnpublishedResume` has already fenced this host. This channel
-      // was never admitted, so close it without publishing a resume failure.
-      session.close("Host initialization failed");
-      return;
-    }
-    if (!this.ownsAuthority()) {
-      this.rejectSuperseded(session);
-      return;
-    }
+  ): void {
     if (
       (sessionKey !== undefined && sessionKey !== this.sessionKey)
       || (authority !== undefined && authority.sessionKey !== this.sessionKey)

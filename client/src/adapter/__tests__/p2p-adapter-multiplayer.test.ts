@@ -2968,7 +2968,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const send = vi.spyOn(reconnect, "send");
     emitConnection(reconnect as unknown as DataConnection);
     reconnect.fireOpen();
-    await reconnect.simulateData({
+    // Full dispatch waits for readiness; release persistence before awaiting it.
+    const receivedReconnect = reconnect.simulateData({
       type: "reconnect",
       playerToken: "guest-token",
       wireProtocolVersion: WIRE_PROTOCOL_VERSION,
@@ -2979,9 +2980,12 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     persisted.resolve();
     await initialize;
+    await receivedReconnect;
     await flushPromises();
 
-    expect(await reconnect.getSentMessages()).toContainEqual(expect.objectContaining({ type: "reconnect_ack" }));
+    await vi.waitFor(async () => {
+      expect(await reconnect.getSentMessages()).toContainEqual(expect.objectContaining({ type: "reconnect_ack" }));
+    });
     expect(persistenceMocks.saveResumableGameStrict.mock.invocationCallOrder[0])
       .toBeLessThan(send.mock.invocationCallOrder[0]!);
     adapter.dispose();
@@ -3221,7 +3225,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const send = vi.spyOn(reconnect, "send");
     emitConnection(reconnect as unknown as DataConnection);
     reconnect.fireOpen();
-    await reconnect.simulateData({
+    // Full dispatch waits for readiness; release the terminal commit first.
+    const receivedReconnect = reconnect.simulateData({
       type: "reconnect",
       playerToken: "guest-token",
       wireProtocolVersion: WIRE_PROTOCOL_VERSION,
@@ -3231,17 +3236,18 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     committed.resolve(true);
     await initialize;
+    await receivedReconnect;
     await flushPromises();
 
+    await vi.waitFor(async () => {
+      expect((await reconnect.getSentMessages()).map((message) => (message as { type: string }).type))
+        .toEqual(["reconnect_ack", "terminal_result"]);
+    });
     expect(persistenceMocks.clearGame).toHaveBeenCalledWith("resume-game");
     expect(terminalMocks.commitP2PTerminalResult.mock.invocationCallOrder[0])
       .toBeLessThan(persistenceMocks.clearGame.mock.invocationCallOrder[0]!);
     expect(persistenceMocks.clearGame.mock.invocationCallOrder[0])
       .toBeLessThan(send.mock.invocationCallOrder[0]!);
-    await vi.waitFor(async () => {
-      expect((await reconnect.getSentMessages()).map((message) => (message as { type: string }).type))
-        .toEqual(["reconnect_ack", "terminal_result"]);
-    });
     adapter.dispose();
   });
 

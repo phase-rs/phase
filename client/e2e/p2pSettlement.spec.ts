@@ -14,7 +14,7 @@ const cardDatabase = {
     name: "Mountain",
     mana_cost: { type: "NoCost" },
     card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Mountain"] },
-    oracle_text: "{T}: Add {R}.",
+    oracle_text: "({T}: Add {R}.)",
     abilities: [],
   },
   "lightning bolt": {
@@ -670,6 +670,100 @@ test("transport loss admits automatic reconnect while the old guest action drain
     expect(report.finalReplacement.life).toBe(17);
     expect(report.finalReplacement.terminated).toBe(false);
     expect(report.finalReplacement.reconnectAttempts).toEqual([1]);
+    expect(report.finalPhaseStops).toEqual(report.requestedStops);
+  } finally {
+    await guestContext.close();
+  }
+});
+
+test("a redial closed during reconnect decode cannot reserve the healthy redial's seat", async ({ page, browser }) => {
+  const guestContext = await browser.newContext({ serviceWorkers: "block" });
+  const guestPage = await guestContext.newPage();
+  type DecodeReconnectReport = {
+    oracleText: string;
+    before: { life: number; stack: number; waiting: unknown };
+    finished: { life: number; stack: number; waiting: { type: string } };
+    passEvents: Array<{ type: string; data?: unknown }>;
+    graceOpenedWithDeliveryPending: boolean;
+    firstDecodePendingAtClose: boolean;
+    firstClosedDuringDecode: boolean;
+    firstEnvelope: number;
+    credentialsStamped: boolean;
+    closedReservationAfterDecode: boolean;
+    queueHeldThroughHealthyRedial: boolean;
+    healthyReservedBeforeDrain: boolean;
+    beforeDrain: { status: string; error: string; life: number; terminated: boolean; reconnectAttempts: number[] };
+    reconnect: { status: string; error: string };
+    redials: number;
+    finalGuest: { status: string; error: string; life: number; terminated: boolean; reconnectAttempts: number[] };
+    finalSubmission: null | { outcome: { status: string; error: string }; life: number };
+    requestedStops: unknown;
+    finalPhaseStops: unknown;
+  };
+  try {
+    for (const endpoint of [page, guestPage]) {
+      await endpoint.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+    }
+    await page.exposeFunction("relaySettlementBytes", (bytes: number[]) => guestPage.evaluate(async (payload) => {
+      const receive = Reflect.get(globalThis, "receiveSettlementBytes") as (bytes: number[]) => Promise<void>;
+      await receive(payload);
+    }, bytes));
+    await guestPage.exposeFunction("relaySettlementBytes", (bytes: number[]) => page.evaluate(async (payload) => {
+      const receive = Reflect.get(globalThis, "receiveSettlementBytes") as (bytes: number[]) => Promise<void>;
+      await receive(payload);
+    }, bytes));
+    await page.exposeFunction("callSettlementGuest", (method: string, args: unknown[]) => guestPage.evaluate(async ({ method, args }) => {
+      const api = Reflect.get(globalThis, "settlementGuest") as Record<string, (...args: unknown[]) => unknown>;
+      return api[method](...args);
+    }, { method, args }));
+    await guestPage.exposeFunction("openSettlementReplacement", () => page.evaluate(() => {
+      const accept = Reflect.get(globalThis, "acceptSettlementReconnect") as () => void;
+      accept();
+    }));
+    await page.goto("http://127.0.0.1:4174/p2p-settlement-proof.html");
+    await guestPage.goto(page.url());
+    await page.waitForFunction(() => typeof Reflect.get(globalThis, "runP2PSettlementProof") === "function");
+    await guestPage.waitForFunction(() => typeof Reflect.get(globalThis, "initializeSettlementGuest") === "function");
+    const proof = page.evaluate(async () => {
+      const run = Reflect.get(globalThis, "runP2PSettlementProof") as (point: string) => Promise<DecodeReconnectReport>;
+      return run("closed-reconnect-decode");
+    });
+    void proof.catch(() => {});
+    await Promise.race([proof, page.waitForFunction(() => Reflect.get(globalThis, "settlementHostReady") === true)]);
+    await guestPage.evaluate(async () => {
+      const initialize = Reflect.get(globalThis, "initializeSettlementGuest") as () => Promise<void>;
+      await initialize();
+    });
+    const report = await proof;
+    expect(report.oracleText).toBe(BOLT_TEXT);
+    expect(report.before).toEqual({ life: 20, stack: 1, waiting: { type: "Priority", data: { player: 1 } } });
+    expect(report.finished.life).toBe(17);
+    expect(report.finished.stack).toBe(0);
+    expect(report.finished.waiting.type).not.toBe("GameOver");
+    expect(report.passEvents.filter((event) => event.type === "DamageDealt")).toEqual([
+      expect.objectContaining({ data: expect.objectContaining({ target: { Player: 1 }, amount: 3 }) }),
+    ]);
+    expect(report.passEvents.filter((event) => event.type === "GameOver")).toEqual([]);
+    // Positive timing/credential premises: an ordinary failed dial, uncompressed
+    // synthetic handshake, or early delivery drain cannot satisfy this witness.
+    expect(report.graceOpenedWithDeliveryPending).toBe(true);
+    expect(report.firstEnvelope).toBe(1);
+    expect(report.credentialsStamped).toBe(true);
+    expect(report.firstDecodePendingAtClose).toBe(true);
+    expect(report.firstClosedDuringDecode).toBe(true);
+    expect(report.redials).toBe(2);
+    expect(report.queueHeldThroughHealthyRedial).toBe(true);
+    expect(report.reconnect, "the healthy guest must not be terminated by 'Reconnect already in progress'").toEqual({ status: "resumed", error: "" });
+    expect(report.closedReservationAfterDecode).toBe(false);
+    expect(report.healthyReservedBeforeDrain).toBe(true);
+    expect(report.beforeDrain).toEqual({
+      status: "pending", error: "", life: 20, terminated: false, reconnectAttempts: [1, 1],
+    });
+    expect(report.finalGuest).toEqual({
+      status: "resumed", error: "", life: 17, terminated: false, reconnectAttempts: [1, 1],
+    });
+    expect(report.finalSubmission?.outcome.status, report.finalSubmission?.outcome.error).toBe("resolved");
+    expect(report.finalSubmission?.life).toBe(17);
     expect(report.finalPhaseStops).toEqual(report.requestedStops);
   } finally {
     await guestContext.close();
