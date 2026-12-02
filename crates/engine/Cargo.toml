@@ -153,7 +153,7 @@ tempfile = "3"
 insta = { version = "1", features = ["json"] }
 assert_matches = "1.5"
 pretty_assertions = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["full", "visit"] }
 
 # The engine integration suite is a fixed set of test targets. `tests/integration/main.rs` is
 # the auto-discovered `integration` target (autotests stays on); these are the other shard

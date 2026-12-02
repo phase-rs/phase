@@ -283,6 +283,36 @@ const END_BLAZE_EPIPHANY_WATCH: &str = concat!(
 );
 
 #[test]
+fn pure_intentions_does_not_capture_a_set_for_a_future_discard() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario);
+    let spell = scenario.add_spell_to_hand_from_oracle(P0, "Pure Intentions", true, concat!(
+        "Whenever a spell or ability an opponent controls causes you to discard cards this turn, return those cards from your graveyard to your hand.\n",
+        "When a spell or ability an opponent controls causes you to discard this card, return this card from your graveyard to your hand at the beginning of the next end step."
+    )).id();
+    let mut runner = scenario.build();
+    runner.cast(spell).commit();
+    let announced = runner.state().stack.last().unwrap().ability().unwrap();
+    let Effect::CreateDelayedTrigger {
+        condition: DelayedTriggerCondition::WheneverEvent { trigger, .. },
+        effect,
+        uses_tracked_set,
+    } = &announced.effect
+    else {
+        panic!("expected the future discard watcher")
+    };
+    assert!(matches!(trigger.mode, TriggerMode::Unknown(_)));
+    assert!(matches!(effect.effect.as_ref(), Effect::ChangeZone {
+        origin: Some(Zone::Graveyard), destination: Zone::Hand, target: TargetFilter::And { filters }, ..
+    } if filters.iter().any(|filter| matches!(filter, TargetFilter::TrackedSet { id } if id.0 == 0))));
+    assert!(!uses_tracked_set);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(runner.state().delayed_triggers.len(), 1);
+}
+
+#[test]
 fn waltz_of_rage_plays_the_card_exiled_by_each_firing() {
     use engine::types::ability::{CastingPermission, Duration, PlayerScope};
     use engine::types::identifiers::TrackedSetId;
@@ -357,9 +387,8 @@ fn waltz_of_rage_plays_the_card_exiled_by_each_firing() {
             assert_eq!(runner.state().objects[&second_land].zone, Zone::Library);
             continue;
         }
-        let [trigger] = runner.state().stack.as_slice() else {
-            panic!("each friendly death puts one trigger on the stack")
-        };
+        assert_eq!(runner.state().stack.len(), 1, "one friendly death trigger");
+        let trigger = &runner.state().stack[0];
         assert_eq!(trigger.source_id, spell);
         let firing = trigger.id;
         runner

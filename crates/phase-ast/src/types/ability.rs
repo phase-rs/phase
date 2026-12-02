@@ -33317,6 +33317,13 @@ impl Effect {
     ) -> bool {
         let contextual = contextual_set == Some(TrackedSetId(0));
         let subject = match condition {
+            // CR 603.7a: an unrecognized future event cannot identify its objects
+            // at creation. Its body's unbound set alone supplies no antecedent.
+            DelayedTriggerCondition::WheneverEvent { trigger, .. }
+                if matches!(trigger.mode, TriggerMode::Unknown(_)) && !contextual =>
+            {
+                return false;
+            }
             DelayedTriggerCondition::WhenDies { filter }
             | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
             | DelayedTriggerCondition::WhenEntersBattlefield { filter }
