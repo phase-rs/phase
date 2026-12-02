@@ -2593,7 +2593,9 @@ fn checked_restore_refuses_merge_authority_in_a_recovery_checkpoint() {
         unreachable!()
     };
     *merged_departure = Some(ObjectIncarnationRef::of(source, 0));
-    pending.delivery_boundary = Some(Box::new(boundary));
+    pending.delivery_boundary = Some(Box::new(
+        engine::types::game_state::ReplacementBoundary::Event(boundary),
+    ));
     let refusal = checked_round_trip(&state);
     assert!(
         matches!(

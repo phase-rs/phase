@@ -1990,7 +1990,7 @@ fn settled_entry_batch_is_due(state: &mut GameState, result: &ActionResult) -> b
 /// synchronized first.
 fn owed_spell_final_part_is_due(state: &mut GameState, result: &ActionResult) -> bool {
     let owes_spell_final_part = matches!(result.waiting_for, WaitingFor::Priority { .. })
-        && super::stack::resolving_spell_owes_final_part(state);
+        && super::stack::resolving_spell_owes_completion(state);
     if owes_spell_final_part {
         sync_waiting_for(state, &result.waiting_for);
     }
@@ -2626,7 +2626,7 @@ fn recover_ownerless_post_replacement_completion_at_priority_boundary(
         || state.resolving_stack_entry.is_none()
         // CR 608.2n: a carrier still owing its spell's final part is live work
         // for the ordinary drain, not a stale rest.
-        || super::stack::resolving_spell_owes_final_part(state)
+        || super::stack::resolving_spell_owes_completion(state)
         // CR 608.2n: an instant or sorcery still on the stack has not made its
         // move to the graveyard; settling its carrier would strand it in the
         // stack zone, so the shape is not a stale rest.
@@ -2658,7 +2658,7 @@ fn is_orphaned_devour_completion_at_priority_boundary(state: &GameState) -> bool
             .is_some_and(crate::types::game_state::PostReplacementDrainStack::is_empty)
         // CR 608.2n: a carrier still owing its spell's final part is live work
         // for the final part's authority, not a terminal rest.
-        && !super::stack::resolving_spell_owes_final_part(state)
+        && !super::stack::resolving_spell_owes_completion(state)
         // CR 608.2n: an instant or sorcery still on the stack has not made its
         // move to the graveyard; settling its carrier would strand it in the
         // stack zone, so the frame is not a terminal rest.
@@ -2685,7 +2685,7 @@ fn is_orphaned_spell_resolution_at_priority_boundary(state: &GameState) -> bool 
         )
         // CR 608.2n: a carrier still owing its spell's final part is live work
         // for the final part's authority, not a terminal rest.
-        && !super::stack::resolving_spell_owes_final_part(state)
+        && !super::stack::resolving_spell_owes_completion(state)
         // CR 608.2n: an instant or sorcery still on the stack has not made its
         // move to the graveyard; settling its carrier would strand it in the
         // stack zone, so the frame is not a terminal rest.
@@ -9506,6 +9506,13 @@ pub(super) fn finish_trigger_construction_at_priority_boundary(
     state.waiting_for = triggers::finish_trigger_construction_action(state, events, produced);
     if construction_held_completed_payment_frame {
         resume_pending_continuation_if_priority(state, events)?;
+        if matches!(
+            state.resolving_stack_outcome,
+            Some(crate::types::game_state::StackReportDebt::Instructions { .. })
+        ) {
+            run_spell_final_part_if_due(state, events);
+            settle_resolving_stack_entry_after_continuation_resume(state);
+        }
     }
     Ok(state.waiting_for.clone())
 }
@@ -9693,19 +9700,18 @@ pub(super) fn settle_resolving_stack_entry_after_continuation_resume(state: &mut
 /// stack object. Unlike the priority-boundary wrapper above, this is called at
 /// the exact completion point when the prompt has already replaced Priority.
 pub(super) fn settle_resolving_stack_entry_before_trigger_selection(state: &mut GameState) {
-    // CR 608.2n: a carrier that owes its spell's final part is refused here
-    // (`resolving_stack_entry_can_settle`); `run_spell_final_part_if_due` runs it.
+    // CR 608.2n: only the event-owning completion authority can discharge
+    // unpublished instructions or terminal delivery before retirement.
     if !resolving_stack_entry_can_settle(state) {
         return;
     }
     settle_finished_resolving_stack_entry(state);
 }
 
-/// CR 608.2n: an instant or sorcery whose final part is still owed is still
-/// resolving; its carrier may settle only after `run_spell_final_part_if_due`,
-/// which owns the event stream, has run that part.
+/// CR 608.2n: unpublished completion must be drained by the event-owning
+/// authority before its carrier can retire.
 fn resolving_stack_entry_can_settle(state: &GameState) -> bool {
-    resolution_instructions_are_done(state) && !super::stack::resolving_spell_owes_final_part(state)
+    resolution_instructions_are_done(state) && !super::stack::resolving_spell_owes_completion(state)
 }
 
 /// CR 608.2c + CR 608.2m: An object that has left the stack keeps resolving
@@ -9720,7 +9726,7 @@ fn resolving_stack_entry_can_settle(state: &GameState) -> bool {
 /// exists to clear it. Carrier/firing parity is a separate question, answered
 /// by `resolving_carrier_parity_is_coherent` and reported on the settle path
 /// rather than gating it.
-pub(super) fn resolution_instructions_are_done(state: &GameState) -> bool {
+pub(crate) fn resolution_instructions_are_done(state: &GameState) -> bool {
     state.resolving_stack_entry.is_some()
         && state.active_ability_continuation().is_none()
         && state.active_spell_resolution().is_none()
@@ -9849,31 +9855,42 @@ pub(super) fn completed_resolution_grants_priority(state: &GameState) -> bool {
     matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.priority_passes.is_empty()
 }
 
-/// CR 608.2c + CR 608.2n: the single authority that completes an instant or
-/// sorcery whose instructions paused. It acts only at a priority boundary,
-/// only while the carrier owes its final part, and only once every
-/// instruction has been followed.
-///
-/// It runs the hooks, destination, move and report
-/// (`stack::finish_deferred_spell_resolution`), then retires the carrier. A
-/// final part that parks a question of its own (CR 616.1, CR 702.99a) clears
-/// the marker, and the carrier then settles through the ordinary wrapper.
+/// CR 608.2c + CR 608.2n: drain completed Instructions or run a deferred spell
+/// final part at Priority. SpellDelivery requires its exact delivered move;
+/// a Priority wait alone never discharges it.
 ///
 /// CR 603.2 + CR 603.3 + CR 603.3b: the final part's events trigger now and
 /// wait in `deferred_triggers` for the resolution's batch. They are claimed
 /// for the ordinary collector, so a scan of the same buffer does not collect
 /// them twice; CR 603.7 delayed collectors still see them.
 ///
-/// Returns whether a final part ran.
+/// Returns whether completion ran and its post-resolution pipeline is due.
 pub(super) fn run_spell_final_part_if_due(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     if !matches!(state.waiting_for, WaitingFor::Priority { .. })
-        || !super::stack::resolving_spell_owes_final_part(state)
+        || !super::stack::resolving_spell_owes_completion(state)
         || !resolution_instructions_are_done(state)
     {
         return false;
+    }
+    if let Some(debt) = state.resolving_stack_outcome {
+        let crate::types::game_state::StackReportDebt::Instructions { entry: id } = debt else {
+            return false;
+        };
+        let entry = state
+            .resolving_stack_entry
+            .as_ref()
+            .expect("checked carrier");
+        assert_eq!(entry.id, id, "terminal instructions belong to this entry");
+        super::stack::publish_successful_resolution(entry, events);
+        state.resolving_stack_outcome = None;
+        if triggers::ability_resolution_has_put_an_ability_on_the_stack(state) {
+            return false;
+        }
+        settle_resolving_stack_entry_after_continuation_resume(state);
+        return true;
     }
     let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     let owed = state.resolving_spell_final_part;
@@ -10192,6 +10209,20 @@ pub fn take_transition_deferred_probe_for_test() -> bool {
     transition_deferred_probe::take()
 }
 
+#[cfg(test)]
+mod completion_pipeline_probe {
+    use std::cell::Cell;
+    std::thread_local! {
+        static REACHED: Cell<bool> = const { Cell::new(false) };
+    }
+    pub(super) fn record() {
+        REACHED.with(|value| value.set(true));
+    }
+    pub(super) fn take() -> bool {
+        REACHED.with(|value| value.replace(false))
+    }
+}
+
 fn pass_priority_once_with_pipeline(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -10234,7 +10265,7 @@ fn pass_priority_once_with_pipeline_for(
 
     let stack_was_empty = state.stack.is_empty();
     let phase_before_pass = state.phase;
-    let final_part_owed_before_pass = super::stack::resolving_spell_owes_final_part(state);
+    let final_part_owed_before_pass = super::stack::resolving_spell_owes_completion(state);
     let priority_outcome = priority::handle_priority_pass_with_limit(
         current_seat,
         state,
@@ -10295,9 +10326,11 @@ fn pass_priority_once_with_pipeline_for(
     // pass, the resolution is over, so its batch goes on the stack above any
     // spell still below it before another object begins resolving.
     let final_part_ran_in_pass =
-        final_part_owed_before_pass && !super::stack::resolving_spell_owes_final_part(state);
+        final_part_owed_before_pass && !super::stack::resolving_spell_owes_completion(state);
     let pass_wf = state.waiting_for.clone();
     let pipeline = if final_part_ran_in_pass {
+        #[cfg(test)]
+        completion_pipeline_probe::record();
         engine_priority::run_post_action_pipeline_after_spell_final_part(
             state,
             events,
@@ -11388,39 +11421,36 @@ pub(crate) fn resume_auto_pass_after_resolve_all(
     // than be reported as a successful (or unchanged) outcome.
     let prior_window = state.ingress_life_window.take();
     state.ingress_life_window = Some(crate::types::game_state::IngressLifeWindow::default());
-    let outcome = (|| -> Result<(), EngineError> {
-        let mut result = ActionResult::applied(Vec::new(), state.waiting_for.clone());
-        // CR 704.3: mirror the ordinary action-boundary reconciliation on both
-        // sides of the internal auto-pass drive. The resume seam bypasses
-        // `finish_action_boundary`, so without this a loss created by its final
-        // resolution could remain at Priority instead of becoming GameOver.
-        reconcile_terminal_result_completing_resolution(
-            state,
-            &mut result,
-            reconcile_terminal_result,
-        )?;
-        // CR 732.2a: a drive that did not advance re-runs only the terminal half.
-        let reconcile: fn(&mut GameState, &mut ActionResult) =
-            if run_auto_pass_loop(state, &mut result)? {
-                reconcile_terminal_result
-            } else {
-                reconcile_terminal_sba
-            };
-        reconcile_terminal_result_completing_resolution(state, &mut result, reconcile)?;
+    let outcome =
+        (|| -> Result<(), EngineError> {
+            let mut result = ActionResult::applied(Vec::new(), state.waiting_for.clone());
+            // CR 704.3: mirror the ordinary action-boundary reconciliation on both
+            // sides of the internal auto-pass drive. The resume seam bypasses
+            // `finish_action_boundary`, so without this a loss created by its final
+            // resolution could remain at Priority instead of becoming GameOver.
+            reconcile_terminal_result_completing_resolution(
+                state,
+                &mut result,
+                reconcile_terminal_result,
+            )?;
+            // CR 732.2a: a drive that did not advance re-runs only the terminal half.
+            let reconcile: fn(&mut GameState, &mut ActionResult) =
+                if run_auto_pass_loop(state, &mut result)? {
+                    reconcile_terminal_result
+                } else {
+                    reconcile_terminal_sba
+                };
+            reconcile_terminal_result_completing_resolution(state, &mut result, reconcile)?;
 
-        let log_entries = super::log::resolve_log_entries(&result.events, &before, state);
-        batch.items_resolved = batch.items_resolved.saturating_add(
-            result
-                .events
-                .iter()
-                .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-                .count() as u32,
-        );
-        batch.events.extend(result.events);
-        batch.log_entries.extend(log_entries);
-        batch.waiting_for = state.waiting_for.clone();
-        Ok(())
-    })();
+            let log_entries = super::log::resolve_log_entries(&result.events, &before, state);
+            batch.items_resolved = batch.items_resolved.saturating_add(
+                super::engine_resolve_batch::stack_resolved_count(&result.events),
+            );
+            batch.events.extend(result.events);
+            batch.log_entries.extend(log_entries);
+            batch.waiting_for = state.waiting_for.clone();
+            Ok(())
+        })();
     let window = state.ingress_life_window.take();
     state.ingress_life_window = prior_window;
     let life_failure = window.and_then(|window| window.failed_player);
@@ -16528,7 +16558,7 @@ fn apply_non_priority_pass_action(
             // whole ordered batch, so it is where the construction finisher runs
             // — covering the multi-group re-prompt, both early returns after
             // `pending_trigger_order.take()`, and the terminal resume.
-            let produced = triggers::handle_order_triggers(state, order)?;
+            let produced = triggers::handle_order_triggers(state, order, &mut events)?;
             triggers::finish_trigger_construction_action(state, &mut events, produced)
         }
         // CR 707.9: Player chose a permanent to copy for "enter as a copy of" replacement.
@@ -19127,6 +19157,7 @@ pub(super) fn clear_pending_trigger_optional(state: &mut GameState) {
 /// SBAs, exile returns, delayed triggers, and layer evaluation still run.
 pub(super) fn begin_pending_trigger_target_selection(
     state: &mut GameState,
+    events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
     let Some(trigger) = state.pending_trigger.as_ref() else {
         return Ok(None);
@@ -19324,27 +19355,23 @@ pub(super) fn begin_pending_trigger_target_selection(
         &trigger_events,
         subject_match_count,
     );
-    // CR 603.3d: "If a choice is required when the triggered ability goes on the
-    // stack but no legal choices can be made for it ... the ability is simply
-    // removed from the stack." `build_target_slots` returns `Err` ONLY to report
-    // exactly that — every error site in `collect_target_slots` is a
-    // `No legal targets available` `ActionNotAllowed`. A targeted trigger's
-    // targets can be legal at "push first" dispatch yet become illegal here at
-    // "choose second" when an effect earlier in the SAME simultaneous cascade
-    // removed the only legal target (e.g. the artifact a Schema Thief token would
-    // copy was destroyed by a damage trigger that resolved first). Map that to
-    // the no-prompt drop path below — never propagate it and abort the in-flight
-    // action, which would leave the game unable to pass priority (a soft-lock
-    // freeze). Errors from `begin_target_selection_for_ability` are genuine
-    // selection-invariant violations and MUST still propagate (via `?` below).
-    let selection_result = match build_target_slots(state, &ability) {
-        Ok(target_slots) if !target_slots.is_empty() => {
-            begin_target_selection_for_ability(state, &ability, &target_slots, &target_constraints)
-                .map(|selection| Some((target_slots, selection)))
+    // CR 603.3d: distinguish proven target absence from X/engine errors.
+    let selection_result = match super::ability_utils::build_trigger_target_slots(state, &ability) {
+        Ok(Some(slots)) if !slots.is_empty() => {
+            begin_target_selection_for_ability(state, &ability, &slots, &target_constraints)
+                .map(|selection| Some((slots, selection)))
         }
-        // Empty target slots (no targeting), or CR 603.3d no-legal-target: no
-        // prompt is needed/possible — fall through to the removal branch.
-        Ok(_) | Err(_) => Ok(None),
+        Ok(None) => {
+            if let Some(object_id) = state.pending_trigger_entry {
+                events.push(GameEvent::StackResolved {
+                    object_id,
+                    outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
+                });
+            }
+            Ok(None)
+        }
+        Ok(Some(_)) => Ok(None),
+        Err(error) => Err(error),
     };
     super::triggers::restore_trigger_event_context(state, context_snapshot);
     let Some((target_slots, selection)) = selection_result? else {
@@ -27478,7 +27505,7 @@ mod resolving_carrier_settle_tests {
             events
                 .iter()
                 .filter(|event| matches!(event,
-                    GameEvent::StackResolved { object_id } if *object_id == hymn))
+                    GameEvent::StackResolved { object_id, .. } if *object_id == hymn))
                 .count(),
             1
         );
@@ -27639,7 +27666,7 @@ mod resolving_carrier_settle_tests {
             events
                 .iter()
                 .filter(|event| matches!(event,
-                    GameEvent::StackResolved { object_id } if *object_id == hymn))
+                    GameEvent::StackResolved { object_id, .. } if *object_id == hymn))
                 .count(),
             1
         );
@@ -27769,7 +27796,7 @@ mod resolving_carrier_settle_tests {
             events
                 .iter()
                 .filter(|event| matches!(event,
-                    GameEvent::StackResolved { object_id } if *object_id == consider))
+                    GameEvent::StackResolved { object_id, .. } if *object_id == consider))
                 .count(),
             1
         );

@@ -522,6 +522,22 @@ describe("WebSocketAdapter", () => {
     });
   });
 
+  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", undefined] as const)(
+    "forwards StackResolved outcome %s from a populated update", async (outcome) => {
+      const events = [{
+        type: "StackResolved",
+        data: { object_id: 17, ...(outcome === undefined ? {} : { outcome }) },
+      }];
+      const pending = adapter.submitAction({ type: "PassPriority" }, 0);
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        data: { state: createMockState(), events, log_entries: [], legal_actions: [] },
+      }));
+      const result = await pending;
+      expect(result.events).toEqual(events);
+    },
+  );
+
   it("rejects a correlated action failure and a mana-preview failure as recoverable request failures", async () => {
     const action = adapter.submitAction({ type: "PassPriority" }, 0);
     ws.dispatchSynthetic(

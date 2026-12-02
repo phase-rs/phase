@@ -2006,7 +2006,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // private object identities, trigger source contexts, and resolved ability
     // payloads; the separately projected `WaitingFor` prompt is the complete
     // viewer-facing interaction surface.
-    filtered.resolution_stack = Default::default();
+    *filtered.resolution_stack = Default::default();
+    filtered.resolving_stack_outcome = None;
     filtered.return_result_frames.clear();
     filtered.active_return_result_occurrence = None;
     filtered.next_return_result_occurrence_id = 1;
@@ -2135,6 +2136,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.pending_replacement = None;
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
+        pending.redact_terminal_spell_report();
     }
     if let Some(post) = &mut filtered.pending_damage_post_loss {
         post.damage_delivery_owner = None;

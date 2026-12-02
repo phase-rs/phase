@@ -11497,6 +11497,20 @@ pub struct OwedSpellFinalPart {
     pub spell: ObjectId,
 }
 
+/// CR 608.2n: unfinished instructions or the exact terminal move owns the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum StackReportDebt {
+    Instructions {
+        entry: ObjectId,
+    },
+    SpellDelivery {
+        spell: ObjectIncarnationRef,
+        destination: Zone,
+        outcome: crate::types::events::StackResolutionOutcome,
+    },
+}
+
 /// CR 603.3b + CR 608.2g: terminal settlement that must wait until the
 /// resolution-cast spell has completed its announcement. `source_id` proves
 /// the terminal batch belongs to the still-stashed resolving Ripple ability;
@@ -20157,6 +20171,65 @@ pub(crate) fn validate_trigger_firing_coherence(state: &GameState) -> Result<(),
 /// spell (CR 608.3: its resolution is not the instant/sorcery path) is rejected
 /// rather than published.
 pub(crate) fn validate_owed_spell_final_part_coherence(state: &GameState) -> Result<(), String> {
+    validate_final_part_at_boundary(state, None)
+}
+
+fn validate_final_part_at_boundary(
+    state: &GameState,
+    casting_parent: Option<ObjectId>,
+) -> Result<(), String> {
+    if let Some(outcome) = state
+        .pending_replacement
+        .as_ref()
+        .and_then(PendingReplacement::terminal_spell_report)
+    {
+        if !matches!(state.resolving_stack_outcome, Some(StackReportDebt::SpellDelivery { outcome: owed, .. }) if owed == outcome)
+        {
+            return Err("final spell move has no matching report obligation".into());
+        }
+    }
+    if let Some(debt) = state.resolving_stack_outcome {
+        use crate::types::events::StackResolutionOutcome;
+        let entry = state
+            .resolving_stack_entry
+            .as_ref()
+            .ok_or("stack report has no carrier")?;
+        if state.resolving_spell_final_part.is_some() {
+            return Err("final instructions and a terminal report cannot both be owed".into());
+        }
+        match debt {
+            StackReportDebt::Instructions { entry: id }
+                if entry.id == id
+                    && (casting_parent == Some(id)
+                        || !crate::game::engine::resolution_instructions_are_done(state)) => {}
+            StackReportDebt::SpellDelivery {
+                spell,
+                destination,
+                outcome,
+            } if entry.id == spell.object_id
+                && state.resolving_stack_object == Some(spell)
+                && state.objects.get(&spell.object_id).is_some_and(|obj| {
+                    obj.zone == Zone::Stack && obj.incarnation == spell.incarnation
+                })
+                && matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
+                && matches!(entry.kind, StackEntryKind::Spell { .. })
+                && state
+                    .pending_replacement
+                    .as_ref()
+                    .and_then(PendingReplacement::terminal_spell_report)
+                    == Some(outcome)
+                && matches!(
+                    outcome,
+                    StackResolutionOutcome::Resolved | StackResolutionOutcome::AllTargetsIllegal
+                )
+                && state.pending_replacement.as_ref().is_some_and(|pending| {
+                    matches!(pending.delivery_boundary_event(),
+                            ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+                                if *object_id == spell.object_id && *to == destination)
+                }) => {}
+            _ => return Err("stack report does not match its suspended operation".into()),
+        }
+    }
     let Some(owed) = state.resolving_spell_final_part else {
         return Ok(());
     };
@@ -33106,6 +33179,9 @@ declare_game_state! {
     /// `resolving_stack_entry` like `resolving_trigger_firing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resolving_spell_final_part: Option<OwedSpellFinalPart>,
+    /// CR 608.2n: unpublished completion owned by this exact resolution carrier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resolving_stack_outcome: Option<StackReportDebt>,
     /// CR 400.7 + CR 608.2h: the exact object — storage id and incarnation —
     /// the resolution carrier (`resolving_stack_entry`) resolves, pinned by
     /// `stack::begin_resolving_stack_entry` while it is still on the stack and
@@ -34180,7 +34256,10 @@ pub(crate) mod replacement_library_placement_wire_tests {
                 // Isolate the proposed event from the pinned delivery copy.
                 parked.pin_delivery_boundary();
                 let event = if in_boundary {
-                    parked.delivery_boundary.as_deref_mut().unwrap()
+                    match parked.delivery_boundary.as_deref_mut().unwrap() {
+                        ReplacementBoundary::Event(event)
+                        | ReplacementBoundary::FinalSpellMove { event, .. } => event,
+                    }
                 } else {
                     &mut parked.proposed
                 };
@@ -36085,8 +36164,27 @@ impl GameStateDecode {
     }
 
     pub(crate) fn decode(
+        value: serde_json::Value,
+        mode: GameStateDecodeMode,
+    ) -> Result<GameState, String> {
+        Self::decode_at_boundary(value, mode, None, None)
+    }
+
+    /// CR 608.2g + CR 733.1: only the owning cast inverse admits the gap
+    /// inside resolution before PendingCast is installed.
+    pub(crate) fn decode_cast_inverse(
+        mut value: serde_json::Value,
+        parent: Option<ObjectId>,
+    ) -> Result<GameState, String> {
+        let report = super::resolution::take_legacy_stack_report(&mut value)?;
+        Self::decode_at_boundary(value, GameStateDecodeMode::DirectCurrentRaw, parent, report)
+    }
+
+    fn decode_at_boundary(
         mut value: serde_json::Value,
         mode: GameStateDecodeMode,
+        casting_parent: Option<ObjectId>,
+        legacy_report: Option<super::events::StackResolutionOutcome>,
     ) -> Result<GameState, String> {
         // Like the CR 732.2a bound check below, hosted on both entry points.
         let state_handles = collect_serialized_state_handles(&value);
@@ -36113,6 +36211,7 @@ impl GameStateDecode {
         migrate_legacy_replacement_library_placement(&mut value, &[])?;
         migrate_legacy_shortcut_repetition_bound(&mut value)?;
         let mut state = Self::materialize_prepared(value)?;
+        super::resolution::restore_legacy_stack_report(&mut state, legacy_report)?;
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
@@ -36127,7 +36226,7 @@ impl GameStateDecode {
         // (`decode_persisted_resolution_state`), which is what a saved game restores
         // through and where installing a projection as authority is the actual defect.
         validate_trigger_firing_coherence(&state)?;
-        validate_owed_spell_final_part_coherence(&state)?;
+        validate_final_part_at_boundary(&state, casting_parent)?;
         if state.viewer_projection.is_none() {
             validate_return_result_occurrence_coherence(&state)?;
         }
@@ -37580,6 +37679,16 @@ pub struct PendingSimultaneousTokenClause {
 /// `migrate_legacy_replacement_library_placement` imports it from the raw JSON
 /// into `proposed` before typed decoding, and this struct ignores the key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReplacementBoundary {
+    FinalSpellMove {
+        event: ProposedEvent,
+        terminal_spell_report: crate::types::events::StackResolutionOutcome,
+    },
+    Event(ProposedEvent),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingReplacement {
     /// The instruction whose damage is still being delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37678,7 +37787,7 @@ pub struct PendingReplacement {
     /// boundary. Read and written only through the `PendingReplacement`
     /// boundary methods below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery_boundary: Option<Box<ProposedEvent>>,
+    pub delivery_boundary: Option<Box<ReplacementBoundary>>,
     /// Whether an engine-unrepresentable player-counter or energy settlement on
     /// resume (including one a resumed life event's substitute or continuation
     /// reaches; a life change saturates instead) rejects the
@@ -37835,7 +37944,51 @@ impl PendingReplacement {
     /// settlement, and CR 800.4a abandonment — so none of them compares the
     /// mutable `proposed` directly.
     pub fn delivery_boundary_event(&self) -> &ProposedEvent {
-        self.delivery_boundary.as_deref().unwrap_or(&self.proposed)
+        match self.delivery_boundary.as_deref() {
+            Some(
+                ReplacementBoundary::Event(event)
+                | ReplacementBoundary::FinalSpellMove { event, .. },
+            ) => event,
+            None => &self.proposed,
+        }
+    }
+
+    pub(crate) fn terminal_spell_report(
+        &self,
+    ) -> Option<crate::types::events::StackResolutionOutcome> {
+        match self.delivery_boundary.as_deref()? {
+            ReplacementBoundary::FinalSpellMove {
+                terminal_spell_report,
+                ..
+            } => Some(*terminal_spell_report),
+            ReplacementBoundary::Event(_) => None,
+        }
+    }
+
+    pub(crate) fn bind_terminal_spell_report(
+        &mut self,
+        outcome: crate::types::events::StackResolutionOutcome,
+    ) {
+        if self.terminal_spell_report() == Some(outcome) {
+            return;
+        }
+        let event = match self.delivery_boundary.take().map(|pin| *pin) {
+            Some(
+                ReplacementBoundary::Event(event)
+                | ReplacementBoundary::FinalSpellMove { event, .. },
+            ) => event,
+            None => self.proposed.clone(),
+        };
+        self.delivery_boundary = Some(Box::new(ReplacementBoundary::FinalSpellMove {
+            event,
+            terminal_spell_report: outcome,
+        }));
+    }
+
+    pub(crate) fn redact_terminal_spell_report(&mut self) {
+        if self.terminal_spell_report().is_some() {
+            self.delivery_boundary = None;
+        }
     }
 
     /// CR 730.3c: the mutable proposal or its pinned boundary can name a
@@ -37864,7 +38017,8 @@ impl PendingReplacement {
     /// 614.12a pre-entry choice, CR 616.1b entry-controller choice).
     pub fn pin_delivery_boundary(&mut self) {
         if self.delivery_boundary.is_none() {
-            self.delivery_boundary = Some(Box::new(self.proposed.clone()));
+            self.delivery_boundary =
+                Some(Box::new(ReplacementBoundary::Event(self.proposed.clone())));
         }
     }
 
@@ -37886,7 +38040,8 @@ impl PendingReplacement {
             && (same_event || destroy_move)
             && self.proposed != *predecessor
         {
-            self.delivery_boundary = Some(Box::new(predecessor.clone()));
+            self.delivery_boundary =
+                Some(Box::new(ReplacementBoundary::Event(predecessor.clone())));
         }
     }
 }
@@ -42897,6 +43052,7 @@ impl GameState {
             resolving_stack_entry: None,
             resolving_trigger_firing: None,
             resolving_spell_final_part: None,
+            resolving_stack_outcome: None,
             resolving_stack_object: None,
             pending_resolution_completion: None,
             resolution_source_relatch: None,
@@ -47035,6 +47191,7 @@ impl GameState {
             turn_up_paid_cost_source: _,
             resolving_trigger_firing: _,
             resolving_spell_final_part: _,
+            resolving_stack_outcome: _,
             resolving_stack_object: _,
             pending_resolution_completion: _,
             lki_copiable_values: _,
@@ -48720,6 +48877,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         resolving_stack_entry: _,
         resolving_trigger_firing: _,
         resolving_spell_final_part: _,
+        resolving_stack_outcome: _,
         // `resolving_stack_object` (CR 400.7 resolution-object pin): EXCLUDED, like the
         // carrier `resolving_stack_entry` it is derived from — a pure function of that
         // carrier and its object's incarnation at install, cleared with it. Comparing an
@@ -49361,6 +49519,7 @@ impl PartialEq for GameState {
             && self.spell_cast_reversal == other.spell_cast_reversal
             && self.pending_resolution_completion == other.pending_resolution_completion
             && self.resolving_spell_final_part == other.resolving_spell_final_part
+            && self.resolving_stack_outcome == other.resolving_stack_outcome
             && self.resolution_coin_flip == other.resolution_coin_flip
             && self.pending_player_scope_sacrifice_choice
                 == other.pending_player_scope_sacrifice_choice
@@ -58024,7 +58183,7 @@ mod tests {
             .active_ability_continuation()
             .expect("fixture parks a trigger continuation")
             .clone();
-        state.resolution_stack = Box::default();
+        *state.resolution_stack = Default::default();
         let mut v1 = serde_json::to_value(state).expect("v1 fixture serializes");
         v1["resolution_state_version"] = serde_json::Value::from(1);
         v1["pending_continuation"] =
@@ -58318,7 +58477,7 @@ mod tests {
                 .clone(),
             &state,
         );
-        state.resolution_stack = Box::default();
+        *state.resolution_stack = Default::default();
         let mut v1 = serde_json::to_value(state).expect("v1 fixture serializes");
         v1["resolution_state_version"] = serde_json::Value::from(1);
         v1["pending_continuation"] =
@@ -58360,7 +58519,7 @@ mod tests {
         state.zone_changes_this_turn.push_back(record);
         state.current_trigger_event = Some(event.clone());
         state.current_trigger_events = vec![event];
-        state.resolution_stack = Box::default();
+        *state.resolution_stack = Default::default();
         let continuation = PendingContinuation::new(
             state
                 .pending_trigger
@@ -58841,7 +59000,7 @@ mod tests {
             .active_ability_continuation()
             .expect("fixture parks the trigger continuation")
             .clone();
-        state.resolution_stack = Box::default();
+        *state.resolution_stack = Default::default();
         let mut wire = serde_json::to_value(state).expect("v1 fixture serializes");
         wire["resolution_state_version"] = serde_json::Value::from(1);
         wire["pending_continuation"] =
@@ -75704,6 +75863,64 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         let back: WaitingFor = serde_json::from_str(&json).expect("round trip");
         assert_eq!(back, resolution);
+    }
+    #[test]
+    fn cast_inverse_report_validation_is_parent_bound_without_weakening_current_ingress() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+        s.add_real_card(P0, "Serra Angel", Zone::Battlefield, &db);
+        let clone = s.add_real_card(P0, "Clone", Zone::Hand, &db);
+        s.with_mana_pool(
+            P0,
+            (0..4)
+                .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut r = s.build();
+        r.cast(clone).commit();
+        r.act(GameAction::PassPriority).unwrap();
+        r.act(GameAction::PassPriority).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        let raw = serde_json::to_value(r.state()).unwrap();
+        let current = GameStateDecode::decode(raw, GameStateDecodeMode::DirectCurrentRaw).unwrap();
+        assert_eq!(
+            current.resolving_stack_outcome,
+            Some(StackReportDebt::Instructions { entry: clone })
+        );
+        let mut gap = current;
+        *gap.resolution_stack = Default::default();
+        gap.pending_replacement = None;
+        gap.waiting_for = WaitingFor::Priority { player: P0 };
+        assert!(crate::game::engine::resolution_instructions_are_done(&gap));
+        let raw = serde_json::to_value(&gap).unwrap();
+        assert!(
+            GameStateDecode::decode(raw.clone(), GameStateDecodeMode::DirectCurrentRaw).is_err()
+        );
+        assert!(GameStateDecode::decode_cast_inverse(raw.clone(), None).is_err());
+        assert!(
+            GameStateDecode::decode_cast_inverse(raw.clone(), Some(ObjectId(u64::MAX))).is_err()
+        );
+        let decoded = GameStateDecode::decode_cast_inverse(raw.clone(), Some(clone)).unwrap();
+        assert_eq!(decoded.resolving_stack_outcome, gap.resolving_stack_outcome);
+        let mut legacy = raw;
+        legacy["resolving_stack_outcome"] = serde_json::json!("Resolved");
+        assert!(
+            GameStateDecode::decode(legacy.clone(), GameStateDecodeMode::DirectCurrentRaw).is_err()
+        );
+        let decoded = GameStateDecode::decode_cast_inverse(legacy.clone(), Some(clone)).unwrap();
+        assert_eq!(decoded.resolving_stack_outcome, gap.resolving_stack_outcome);
+        legacy["resolving_stack_outcome"] = serde_json::json!("AllTargetsIllegal");
+        assert!(GameStateDecode::decode_cast_inverse(legacy, Some(clone)).is_err());
     }
 }
 

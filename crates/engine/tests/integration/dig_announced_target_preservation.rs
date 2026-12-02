@@ -775,7 +775,7 @@ fn peer_preserves_object_and_independent_splice_targets_and_rechecks_departed_ob
             assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
             assert_eq!(runner.state().objects[&looked].zone, Zone::Library);
             assert!(events.iter().any(
-                |e| matches!(e, GameEvent::StackResolved { object_id } if *object_id == host)
+                |e| matches!(e, GameEvent::StackResolved { object_id, .. } if *object_id == host)
             ));
         } else {
             assert!(matches!(

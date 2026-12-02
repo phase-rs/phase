@@ -1,0 +1,1656 @@
+//! Terminal stack receipts through printed-card production paths.
+//! CR 608.2b distinguishes failed targeting from completed instructions;
+//! CR 608.2n + CR 608.2p put publication after completion, not at a prompt.
+
+use engine::game::scenario::{CastCommit, GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::{
+    AlternativeCastDecision, GameAction, ResolveAllConsentDecision, ResolveAllScope,
+};
+use engine::types::events::{GameEvent, StackResolutionOutcome};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, GameState, PersistedGameState, WaitingFor,
+};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::resolution::ResolutionStateWire;
+use engine::types::zones::Zone;
+use StackResolutionOutcome::{AllTargetsIllegal, NoLegalTarget, Resolved};
+
+fn db() -> &'static engine::database::card_db::CardDatabase {
+    crate::support::shared_card_db().expect("committed printed-card fixture")
+}
+
+fn mana(n: usize, ty: ManaType) -> Vec<ManaUnit> {
+    (0..n)
+        .map(|_| ManaUnit::new(ty, ObjectId(0), false, vec![]))
+        .collect()
+}
+
+fn reports(events: &[GameEvent], entry: ObjectId) -> Vec<StackResolutionOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == entry => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn exit_then_report(
+    events: &[GameEvent],
+    spell: ObjectId,
+    zone: Zone,
+    outcome: StackResolutionOutcome,
+) {
+    let exit = events
+        .iter()
+        .position(|event| {
+            matches!(event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to, .. }
+            if *object_id == spell && *to == zone)
+        })
+        .expect("delivered stack exit");
+    assert!(reports(&events[..exit], spell).is_empty());
+    assert_eq!(reports(&events[exit + 1..], spell), [outcome]);
+}
+
+fn restore(value: serde_json::Value) -> Result<GameState, String> {
+    serde_json::from_value::<PersistedGameState>(value)
+        .map_err(|e| e.to_string())?
+        .into_game_state()
+        .map_err(|e| e.to_string())
+}
+
+fn restore_checkpoint(value: serde_json::Value, state_revision: u64) -> GameState {
+    let mut state = restore(value).unwrap();
+    // The engine deliberately does not persist this runtime publication counter.
+    // Reattach the PRE-answer revision, not the completed result's revision, so
+    // full-state equality still detects different increments during replay.
+    state.state_revision = state_revision;
+    state
+}
+
+fn checked_state(state: &GameState) -> GameState {
+    restore_checkpoint(
+        serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap(),
+        state.state_revision,
+    )
+}
+
+fn respond(commit: &mut CastCommit<'_>, spell: ObjectId, target: ObjectId) {
+    if matches!(
+        commit.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ) {
+        commit.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        commit.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    commit.cast(spell).target_object(target).commit();
+    commit.act(GameAction::PassPriority).unwrap();
+    let result = commit.act(GameAction::PassPriority).unwrap();
+    assert_eq!(reports(&result.events, spell), [Resolved]);
+}
+
+#[test]
+fn spell_fizzle_reports_all_targets_illegal() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let bounce = s.add_real_card(P1, "Unsummon", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(1, ManaType::Red));
+    s.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    let mut cast = r.cast(bolt).target_object(bear).commit();
+    respond(&mut cast, bounce, bear);
+    assert_eq!(cast.state().objects[&bear].zone, Zone::Hand);
+    let done = cast.resolve();
+    assert_eq!(done.state().players[1].life, 20);
+    assert_eq!(done.zone_of(bolt), Zone::Graveyard);
+    exit_then_report(done.events(), bolt, Zone::Graveyard, AllTargetsIllegal);
+    assert!(matches!(
+        done.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn successful_and_fizzled_bolts_report_after_their_replaced_exit() {
+    for fizzle in [false, true] {
+        for index in 0..2 {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            for _ in 0..2 {
+                s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+            }
+            let bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+            let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+            let blink = s.add_real_card(P1, "Ephemerate", Zone::Hand, db());
+            s.with_mana_pool(P0, mana(1, ManaType::Red));
+            s.with_mana_pool(P1, mana(1, ManaType::White));
+            let mut r = s.build();
+            let mut cast = if fizzle {
+                r.cast(bolt).target_object(bear).commit()
+            } else {
+                r.cast(bolt).target_player(P1).commit()
+            };
+            if fizzle {
+                respond(&mut cast, blink, bear);
+            }
+            cast.act(GameAction::PassPriority).unwrap();
+            let prompt = cast.act(GameAction::PassPriority).unwrap();
+            assert!(matches!(
+                prompt.waiting_for,
+                WaitingFor::ReplacementChoice {
+                    player: P0,
+                    candidate_count: 2,
+                    ..
+                }
+            ));
+            assert_eq!(cast.state().objects[&bolt].zone, Zone::Stack);
+            assert_eq!(cast.state().players[1].life, if fizzle { 20 } else { 17 });
+            assert!(reports(&prompt.events, bolt).is_empty());
+            let checkpoint_revision = cast.state().state_revision;
+            let archive =
+                serde_json::to_value(PersistedGameState::capture(cast.state().clone())).unwrap();
+            let debt = &archive["state"]["resolving_stack_outcome"]["SpellDelivery"];
+            assert_eq!(debt["spell"]["object_id"], serde_json::json!(bolt));
+            let expected = if fizzle { AllTargetsIllegal } else { Resolved };
+            assert_eq!(debt["outcome"], serde_json::to_value(expected).unwrap());
+            for viewer in [Some(P0), Some(P1), None] {
+                let wire = serde_json::to_value(
+                    engine::game::derived_views::ClientGameStateRef::wrap(cast.state(), viewer),
+                )
+                .unwrap();
+                assert!(wire["state"].get("resolving_stack_outcome").is_none());
+                assert!(!wire.to_string().contains("\"terminal_spell_report\""));
+            }
+            for (field, bad) in [
+                ("/spell/incarnation", serde_json::json!(u64::MAX)),
+                ("/destination", serde_json::json!("Hand")),
+                (
+                    "/outcome",
+                    serde_json::to_value(if fizzle { Resolved } else { AllTargetsIllegal })
+                        .unwrap(),
+                ),
+            ] {
+                let mut corrupt = archive.clone();
+                *corrupt
+                    .pointer_mut(&format!(
+                        "/state/resolving_stack_outcome/SpellDelivery{field}"
+                    ))
+                    .unwrap() = bad;
+                assert!(restore(corrupt).is_err(), "{field}");
+            }
+            let mut corrupt = archive.clone();
+            corrupt["state"]["resolving_spell_final_part"] = serde_json::json!({"spell": bolt});
+            assert!(restore(corrupt).is_err());
+            let mut corrupt = archive.clone();
+            corrupt["state"]["waiting_for"] =
+                serde_json::to_value(WaitingFor::Priority { player: P0 }).unwrap();
+            assert!(restore(corrupt).is_err());
+            let before_reject = cast.state().clone();
+            assert!(cast
+                .act(GameAction::ChooseReplacement { index: 99 })
+                .is_err());
+            assert_eq!(cast.state(), &before_reject);
+            let answer = cast.act(GameAction::ChooseReplacement { index }).unwrap();
+            exit_then_report(&answer.events, bolt, Zone::Exile, expected);
+            assert!(matches!(answer.waiting_for, WaitingFor::Priority { .. }));
+            let completed = cast.state().clone();
+            *cast.state_mut() = restore_checkpoint(archive, checkpoint_revision);
+            let replay = cast.act(GameAction::ChooseReplacement { index }).unwrap();
+            assert_eq!(replay.events, answer.events);
+            assert_eq!(replay.waiting_for, answer.waiting_for);
+            assert_eq!(cast.state(), &completed);
+            assert!(reports(&cast.act(GameAction::PassPriority).unwrap().events, bolt).is_empty());
+        }
+    }
+}
+
+#[test]
+fn fatal_push_instruction_condition_is_not_target_failure() {
+    for (target_name, destroyed) in [("Serra Angel", false), ("Grizzly Bears", true)] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let target = s.add_real_card(P1, target_name, Zone::Battlefield, db());
+        let spell = s.add_real_card(P0, "Fatal Push", Zone::Hand, db());
+        s.with_mana_pool(P0, mana(1, ManaType::Black));
+        let mut r = s.build();
+        let done = r.cast(spell).target_object(target).resolve();
+        assert_eq!(
+            done.zone_of(target),
+            if destroyed {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            }
+        );
+        exit_then_report(done.events(), spell, Zone::Graveyard, Resolved);
+        assert!(matches!(
+            done.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ));
+    }
+}
+
+#[test]
+fn cipher_accept_and_decline_report_with_the_move_not_the_offer() {
+    for encode in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let host = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let spell = s.add_real_card(P0, "Last Thoughts", Zone::Hand, db());
+        let drawn = s.add_real_card(P0, "Island", Zone::Library, db());
+        s.with_mana_pool(P0, mana(4, ManaType::Blue));
+        let mut r = s.build();
+        r.cast(spell).commit();
+        r.act(GameAction::PassPriority).unwrap();
+        let offer = r.act(GameAction::PassPriority).unwrap();
+        assert!(
+            matches!(offer.waiting_for, WaitingFor::CipherEncodeChoice { card_id, .. } if card_id == spell)
+        );
+        assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+        assert!(reports(&offer.events, spell).is_empty());
+        *r.state_mut() = checked_state(r.state());
+        let answer = r
+            .act(GameAction::CipherEncode {
+                creature: encode.then_some(host),
+            })
+            .unwrap();
+        exit_then_report(
+            &answer.events,
+            spell,
+            if encode { Zone::Exile } else { Zone::Graveyard },
+            Resolved,
+        );
+        assert_eq!(
+            engine::game::cipher::encoded_cards_on_creature(r.state(), host).contains(&spell),
+            encode
+        );
+        assert!(matches!(answer.waiting_for, WaitingFor::Priority { .. }));
+        assert!(reports(&r.act(GameAction::PassPriority).unwrap().events, spell).is_empty());
+    }
+}
+
+#[test]
+fn looters_activation_reports_after_the_discard() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, db());
+    let drawn = s.add_real_card(P0, "Island", Zone::Library, db());
+    let discard = s.add_real_card(P0, "Plains", Zone::Hand, db());
+    let mut r = s.build();
+    r.act(GameAction::ActivateAbility {
+        source_id: looter,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    let entry = r.state().stack.back().unwrap().id;
+    assert_ne!(entry, looter);
+    r.act(GameAction::PassPriority).unwrap();
+    let prompt = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        prompt.waiting_for,
+        WaitingFor::DiscardChoice { .. }
+    ));
+    assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+    assert!(reports(&prompt.events, entry).is_empty());
+    let checkpoint_revision = r.state().state_revision;
+    let archive = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    assert_eq!(
+        archive["state"]["resolving_stack_outcome"]["Instructions"]["entry"],
+        serde_json::json!(entry)
+    );
+    let answer = r
+        .act(GameAction::SelectCards {
+            cards: vec![discard],
+        })
+        .unwrap();
+    assert_eq!(r.state().objects[&discard].zone, Zone::Graveyard);
+    assert_eq!(reports(&answer.events, entry), [Resolved]);
+    assert!(matches!(answer.waiting_for, WaitingFor::Priority { .. }));
+    let completed = r.state().clone();
+    *r.state_mut() = restore_checkpoint(archive, checkpoint_revision);
+    let replay = r
+        .act(GameAction::SelectCards {
+            cards: vec![discard],
+        })
+        .unwrap();
+    assert_eq!(replay.events, answer.events);
+    assert_eq!(r.state(), &completed);
+}
+
+fn vandal(s: &mut GameScenario) -> ObjectId {
+    s.add_creature_to_hand_from_oracle(
+        P0,
+        "Manic Vandal",
+        2,
+        2,
+        "When this creature enters, destroy target artifact.",
+    )
+    .with_subtypes(vec!["Human", "Warrior"])
+    .with_mana_cost(ManaCost::Cost {
+        shards: vec![ManaCostShard::Red],
+        generic: 2,
+    })
+    .id()
+}
+
+#[test]
+fn vandal_with_no_artifact_has_one_placement_identity_but_no_resolving_trigger() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let source = vandal(&mut s);
+    s.with_mana_pool(P0, mana(3, ManaType::Red));
+    let mut r = s.build();
+    r.cast(source).commit();
+    use engine::game::engine_resolve_batch::{
+        resolve_all_fast_forward, ResolveAllCallbackDecision,
+    };
+    let result = resolve_all_fast_forward(r.state_mut(), P0, 0, |_, _| {
+        ResolveAllCallbackDecision::Action(GameAction::PassPriority)
+    })
+    .unwrap();
+    assert_eq!(result.items_resolved, 1);
+    assert_eq!(r.state().objects[&source].zone, Zone::Battlefield);
+    let removed: Vec<_> = result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved {
+                object_id,
+                outcome: NoLegalTarget,
+            } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removed.len(), 1);
+    assert_ne!(removed[0], source);
+    assert_eq!(reports(&result.events, source), [Resolved]);
+    assert!(!result
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::AbilityTriggered { .. })));
+    assert!(!result.events.iter().any(
+        |event| matches!(event, GameEvent::StackPushed { object_id } if *object_id == removed[0])
+    ));
+    assert!(r.state().stack.is_empty() && r.state().pending_trigger.is_none());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    assert!(reports(&r.act(GameAction::PassPriority).unwrap().events, removed[0]).is_empty());
+}
+
+#[test]
+fn noctis_with_no_equipment_reports_one_removal_without_push_or_cursor() {
+    // Noctis, Heir Apparent: "Whenever a creature you control enters during
+    // combat, you may attach target Equipment you control to target creature
+    // you control."
+    // Ephemerate: "Exile target creature you control, then return it to the
+    // battlefield under its owner's control."
+    // Both cards use the committed full Oracle/ability fixtures, not overrides.
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::BeginCombat);
+    let noctis = s.add_real_card(P0, "Noctis, Heir Apparent", Zone::Battlefield, db());
+    let blink = s.add_real_card(P0, "Ephemerate", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(1, ManaType::White));
+    let mut r = s.build();
+    r.cast(blink).target_object(noctis).commit();
+    let mut events = r.act(GameAction::PassPriority).unwrap().events;
+    let finished = r.act(GameAction::PassPriority).unwrap();
+    events.extend(finished.events);
+
+    // Reach guard: the real spell returned Noctis during combat, generating
+    // the event for its printed trigger through the production pipeline.
+    assert_eq!(r.state().phase, Phase::BeginCombat);
+    assert_eq!(r.state().objects[&noctis].zone, Zone::Battlefield);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged {
+            object_id,
+            from: Some(Zone::Exile),
+            to: Zone::Battlefield,
+            ..
+        } if *object_id == noctis
+    )));
+    assert_eq!(reports(&events, blink), [Resolved]);
+    let removed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved {
+                object_id,
+                outcome: NoLegalTarget,
+            } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    // CR 603.3d: "you may attach" does not make the printed targets optional.
+    // Reverting the typed attachment absence makes this count zero, not one.
+    assert_eq!(removed.len(), 1);
+    assert_ne!(removed[0], noctis);
+    assert_ne!(removed[0], blink);
+    assert_eq!(reports(&events, removed[0]), [NoLegalTarget]);
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, GameEvent::StackPushed { .. })));
+    assert!(r.state().stack.is_empty());
+    assert!(r.state().pending_trigger.is_none());
+    assert!(r.state().pending_trigger_entry.is_none());
+    assert!(r.state().pending_trigger_event_batch.is_empty());
+    assert!(r.state().pending_trigger_order.is_none());
+    assert!(r.state().deferred_triggers.is_empty());
+    let saved = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    assert!(saved["state"]["pending_trigger_firing"].is_null());
+    assert!(matches!(finished.waiting_for, WaitingFor::Priority { .. }));
+    assert!(reports(&r.act(GameAction::PassPriority).unwrap().events, removed[0]).is_empty());
+}
+
+#[test]
+fn placed_vandal_trigger_fizzles_only_after_its_artifact_leaves() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let source = vandal(&mut s);
+    let target = s.add_real_card(P1, "Ornithopter", Zone::Battlefield, db());
+    let bounce = s.add_real_card(P1, "Unsummon", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(3, ManaType::Red));
+    s.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    let mut cast = r.cast(source).commit();
+    cast.act(GameAction::PassPriority).unwrap();
+    let entered = cast.act(GameAction::PassPriority).unwrap();
+    assert_eq!(reports(&entered.events, source), [Resolved]);
+    let trigger = cast.state().stack.back().unwrap();
+    assert_eq!(trigger.source_id, source);
+    let entry = trigger.id;
+    respond(&mut cast, bounce, target);
+    let done = cast.resolve();
+    assert_eq!(done.zone_of(target), Zone::Hand);
+    assert_eq!(reports(done.events(), entry), [AllTargetsIllegal]);
+}
+
+#[test]
+fn mutate_is_reported_only_after_the_merge() {
+    use engine::game::merge::MergeSide;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let host = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let spell = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(3, ManaType::Green));
+    let mut r = s.build();
+    let prompt = r
+        .cast(spell)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(host)
+        .resolve();
+    assert!(
+        matches!(prompt.final_waiting_for(), WaitingFor::MutateMergeChoice { merging_id, target_id, .. }
+        if *merging_id == spell && *target_id == host)
+    );
+    assert!(reports(prompt.events(), spell).is_empty());
+    let checkpoint_revision = r.state().state_revision;
+    let saved = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    for (side, expected) in [
+        (MergeSide::Top, [spell, host]),
+        (MergeSide::Bottom, [host, spell]),
+    ] {
+        *r.state_mut() = restore_checkpoint(saved.clone(), checkpoint_revision);
+        let done = r.act(GameAction::ChooseMutateMergeSide { side }).unwrap();
+        assert_eq!(r.state().objects[&host].merged_components, expected);
+        let merge = done.events.iter().position(|event| matches!(event, GameEvent::Mutated { merging_id, .. } if *merging_id == spell)).unwrap();
+        assert!(reports(&done.events[..merge], spell).is_empty());
+        assert_eq!(reports(&done.events[merge + 1..], spell), [Resolved]);
+        assert!(matches!(done.waiting_for, WaitingFor::Priority { .. }));
+        assert!(r.act(GameAction::ChooseMutateMergeSide { side }).is_err());
+    }
+}
+
+#[test]
+fn clone_is_reported_only_after_its_last_entry_choice() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let host = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    s.add_real_card(P0, "Serra Angel", Zone::Battlefield, db());
+    let spell = s.add_real_card(P0, "Clone", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(4, ManaType::Blue));
+    let mut r = s.build();
+    r.cast(spell).commit();
+    r.act(GameAction::PassPriority).unwrap();
+    let prompt = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        prompt.waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    assert!(reports(&prompt.events, spell).is_empty());
+    let checkpoint_revision = r.state().state_revision;
+    let archive = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    assert_eq!(archive["state"]["resolution_state_version"], 18);
+    assert_eq!(
+        archive["state"]["resolving_stack_outcome"]["Instructions"]["entry"],
+        serde_json::json!(spell)
+    );
+    let mut corrupt = archive.clone();
+    corrupt["state"]["resolving_stack_outcome"] =
+        serde_json::json!({"Instructions": {"entry": u64::MAX}});
+    assert!(restore(corrupt).is_err());
+    // Synthetic scalar compatibility case; never attributed to the v17 writer.
+    let mut scalar = archive.clone();
+    scalar["state"]["resolution_state_version"] = 17.into();
+    scalar["state"]["resolving_stack_outcome"] = "AllTargetsIllegal".into();
+    assert!(restore(scalar.clone()).is_err());
+    scalar["state"]["resolving_stack_outcome"] = "Resolved".into();
+    assert!(restore(scalar).is_ok());
+    *r.state_mut() = restore_checkpoint(archive, checkpoint_revision);
+    let copy = r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    assert!(
+        matches!(copy.waiting_for, WaitingFor::CopyTargetChoice { ref valid_targets, .. } if valid_targets.contains(&host))
+    );
+    assert!(reports(&copy.events, spell).is_empty());
+    let entered = r
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(host)),
+        })
+        .unwrap();
+    assert_eq!(r.state().objects[&spell].name, "Grizzly Bears");
+    assert_eq!(r.state().objects[&spell].zone, Zone::Battlefield);
+    assert_eq!(reports(&entered.events, spell), [Resolved]);
+    assert!(matches!(entered.waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
+fn authentic_v17_prefixes_are_not_reported_again() {
+    use engine::game::merge::MergeSide;
+    let archive: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/terminal_stack_v17.json")).unwrap();
+    for name in ["gemrazer", "bolt_final_move", "cipher", "station"] {
+        let case = &archive[name];
+        assert_eq!(case["original_wire_version"], 17);
+        assert_eq!(case["state"]["resolution_state_version"], 17);
+        let entry: engine::types::game_state::StackEntry =
+            serde_json::from_value(case["entry"].clone()).unwrap();
+        let prefix: Vec<GameEvent> = serde_json::from_value(case["prefix"].clone()).unwrap();
+        assert_eq!(reports(&prefix, entry.id), [Resolved]);
+        for choice in 0..2 {
+            let mut state = serde_json::from_value::<ResolutionStateWire>(case["state"].clone())
+                .unwrap()
+                .into_game_state();
+            let action = match (&state.waiting_for, name) {
+                (WaitingFor::MutateMergeChoice { merging_id, .. }, "gemrazer") => {
+                    assert_eq!(*merging_id, entry.id);
+                    GameAction::ChooseMutateMergeSide {
+                        side: if choice == 0 {
+                            MergeSide::Top
+                        } else {
+                            MergeSide::Bottom
+                        },
+                    }
+                }
+                (
+                    WaitingFor::CipherEncodeChoice {
+                        card_id, creatures, ..
+                    },
+                    "cipher",
+                ) => {
+                    assert_eq!(*card_id, entry.id);
+                    assert!(!creatures.is_empty());
+                    GameAction::CipherEncode {
+                        creature: (choice == 0).then_some(creatures[0]),
+                    }
+                }
+                (
+                    WaitingFor::ReplacementChoice {
+                        candidate_count: 2, ..
+                    },
+                    "bolt_final_move" | "station",
+                ) => GameAction::ChooseReplacement { index: choice },
+                (wait, _) => panic!("{name}: {wait:?}"),
+            };
+            let answer = engine::game::engine::apply(&mut state, P0, action).unwrap();
+            assert!(reports(&answer.events, entry.id).is_empty(), "{name}");
+            assert!(matches!(answer.waiting_for, WaitingFor::Priority { .. }));
+            match name {
+                "gemrazer" => assert!(answer.events.iter().any(|event| matches!(event, GameEvent::Mutated { merging_id, .. } if *merging_id == entry.id))),
+                "bolt_final_move" => assert_eq!(state.objects[&entry.id].zone, Zone::Exile),
+                "cipher" => assert_eq!(state.objects[&entry.id].zone, if choice == 0 { Zone::Exile } else { Zone::Graveyard }),
+                "station" => assert!(answer.events.iter().any(|event| matches!(event, GameEvent::Stationed { .. }))),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn station_reports_only_after_the_counter_replacement() {
+    use engine::types::counter::CounterType;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let ship = s.add_real_card(P0, "The Seriema", Zone::Battlefield, db());
+    let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    s.add_real_card(P0, "Doubling Season", Zone::Battlefield, db());
+    s.add_real_card(P0, "Pir, Imaginative Rascal", Zone::Battlefield, db());
+    let mut r = s.build();
+    r.act(GameAction::ActivateStation {
+        spacecraft_id: ship,
+        creature_id: None,
+    })
+    .unwrap();
+    r.act(GameAction::ActivateStation {
+        spacecraft_id: ship,
+        creature_id: Some(bear),
+    })
+    .unwrap();
+    let entry = r.state().stack.back().unwrap().id;
+    r.act(GameAction::PassPriority).unwrap();
+    let prompt = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        prompt.waiting_for,
+        WaitingFor::ReplacementChoice {
+            candidate_count: 2,
+            ..
+        }
+    ));
+    assert!(reports(&prompt.events, entry).is_empty());
+    assert!(!prompt
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::Stationed { .. })));
+    let saved = r.state().clone();
+    let mut totals = [0; 2];
+    for (index, total) in totals.iter_mut().enumerate() {
+        *r.state_mut() = checked_state(&saved);
+        let done = r.act(GameAction::ChooseReplacement { index }).unwrap();
+        *total = r.state().objects[&ship].counters[&CounterType::Generic("charge".into())];
+        let stationed = done.events.iter().position(|event| matches!(event, GameEvent::Stationed { spacecraft_id, creature_id, .. } if *spacecraft_id == ship && *creature_id == bear)).unwrap();
+        assert!(reports(&done.events[..stationed], entry).is_empty());
+        assert_eq!(reports(&done.events[stationed + 1..], entry), [Resolved]);
+        assert_eq!(r.state().objects[&bear].power, Some(2));
+    }
+    totals.sort_unstable();
+    assert_eq!(totals, [5, 6]);
+}
+
+#[test]
+fn wrangle_checks_power_at_resolution_start_not_after_its_own_control_change() {
+    use engine::game::keywords::has_keyword;
+    use engine::types::keywords::Keyword;
+    for grow_first in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let angel = s.add_real_card(P1, "Serra Angel", Zone::Battlefield, db());
+        s.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db());
+        let wrangle = s.add_spell_to_hand_from_oracle(P0, "Wrangle", false,
+            "Gain control of target creature with power 4 or less until end of turn. Untap that creature. It gains haste until end of turn.")
+            .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::Red], generic: 1 }).id();
+        let growth = s.add_real_card(P1, "Giant Growth", Zone::Hand, db());
+        s.with_mana_pool(P0, mana(2, ManaType::Red));
+        s.with_mana_pool(P1, mana(1, ManaType::Green));
+        let mut r = s.build();
+        r.state_mut().objects.get_mut(&angel).unwrap().tapped = true;
+        assert!(r.state().objects[&wrangle]
+            .abilities
+            .iter()
+            .all(engine::game::ability_utils::ability_definition_supported));
+        assert_eq!(r.state().objects[&angel].power, Some(4));
+        let mut cast = r.cast(wrangle).target_object(angel).commit();
+        if grow_first {
+            respond(&mut cast, growth, angel);
+        }
+        let before = &cast.state().objects[&angel];
+        assert_eq!(before.controller, P1);
+        assert!(before.tapped);
+        assert_eq!(before.power, Some(if grow_first { 7 } else { 4 }));
+        let done = cast.resolve();
+        let after = &done.state().objects[&angel];
+        assert_eq!(after.controller, if grow_first { P1 } else { P0 });
+        assert_eq!(after.power, Some(if grow_first { 7 } else { 5 }));
+        assert_eq!(after.tapped, grow_first);
+        assert_eq!(has_keyword(after, &Keyword::Haste), !grow_first);
+        exit_then_report(
+            done.events(),
+            wrangle,
+            Zone::Graveyard,
+            if grow_first {
+                AllTargetsIllegal
+            } else {
+                Resolved
+            },
+        );
+    }
+}
+
+#[test]
+fn mana_activation_has_no_stack_report_but_looter_reports_once() {
+    use engine::types::game_state::{ManaChoice, PayCostKind};
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let altar = s.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db());
+    let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, db());
+    let discard = s.add_real_card(P0, "Plains", Zone::Hand, db());
+    s.add_real_card(P0, "Island", Zone::Library, db());
+    let mut r = s.build();
+    let mana_before = r.state().players[0].mana_pool.total();
+    let activated = r
+        .act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(
+        matches!(&activated.waiting_for, WaitingFor::PayCost { kind: PayCostKind::Sacrifice, choices, .. } if choices.contains(&bear))
+    );
+    let sacrificed = r
+        .act(GameAction::SelectCards { cards: vec![bear] })
+        .unwrap();
+    assert!(matches!(
+        sacrificed.waiting_for,
+        WaitingFor::ChooseManaColor { .. }
+    ));
+    let paid = r
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Black),
+            count: 1,
+        })
+        .unwrap();
+    assert_eq!(r.state().objects[&bear].zone, Zone::Graveyard);
+    assert!(matches!(paid.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(r.state().players[0].mana_pool.total(), mana_before + 1);
+    let events: Vec<_> = activated
+        .events
+        .iter()
+        .chain(&sacrificed.events)
+        .chain(&paid.events)
+        .collect();
+    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::ManaAdded { mana_type: ManaType::Black, source_id, .. } if *source_id == altar)).count(), 1);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        GameEvent::StackResolved { .. } | GameEvent::StackPushed { .. }
+    )));
+    assert!(r.state().stack.is_empty());
+    assert!(
+        serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap()["state"]
+            .get("resolving_stack_outcome")
+            .is_none()
+    );
+    r.act(GameAction::ActivateAbility {
+        source_id: looter,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    let entry = r.state().stack.back().unwrap().id;
+    r.act(GameAction::PassPriority).unwrap();
+    let prompt = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        prompt.waiting_for,
+        WaitingFor::DiscardChoice { .. }
+    ));
+    assert!(reports(&prompt.events, entry).is_empty());
+    let answer = r
+        .act(GameAction::SelectCards {
+            cards: vec![discard],
+        })
+        .unwrap();
+    assert_eq!(reports(&answer.events, entry), [Resolved]);
+    assert!(reports(&answer.events, altar).is_empty());
+}
+
+#[test]
+fn copied_permanent_reports_after_its_redirected_entry() {
+    for moonlights in 0..=2 {
+        for index in 0..moonlights.max(1) {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let moons: Vec<_> = (0..moonlights)
+                .map(|_| s.add_real_card(P0, "Hallowed Moonlight", Zone::Hand, db()))
+                .collect();
+            let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+            let major = s.add_real_card(P0, "Double Major", Zone::Hand, db());
+            s.with_library_top(P0, &["Island", "Forest", "Plains"]);
+            let mut pool = mana(2, ManaType::White);
+            pool.extend(mana(4, ManaType::Green));
+            pool.extend(mana(2, ManaType::Blue));
+            s.with_mana_pool(P0, pool);
+            let mut r = s.build();
+            for moon in moons {
+                let done = r.cast(moon).resolve();
+                assert_eq!(reports(done.events(), moon), [Resolved]);
+                assert_eq!(done.hand_drawn(P0), 1);
+            }
+            r.cast(bears).commit();
+            r.cast(major).target_object(bears).commit();
+            r.act(GameAction::PassPriority).unwrap();
+            let copied = r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(reports(&copied.events, major), [Resolved]);
+            let copy = r.state().stack.back().unwrap().id;
+            assert_ne!(copy, bears);
+            assert_eq!(r.state().stack.front().unwrap().id, bears);
+            r.act(GameAction::PassPriority).unwrap();
+            let result = r.act(GameAction::PassPriority).unwrap();
+            let events = if moonlights == 2 {
+                assert!(matches!(
+                    result.waiting_for,
+                    WaitingFor::ReplacementChoice {
+                        candidate_count: 2,
+                        ..
+                    }
+                ));
+                assert_eq!(r.state().objects[&copy].zone, Zone::Stack);
+                assert!(reports(&result.events, copy).is_empty());
+                *r.state_mut() = checked_state(r.state());
+                r.act(GameAction::ChooseReplacement { index })
+                    .unwrap()
+                    .events
+            } else {
+                result.events
+            };
+            assert_eq!(reports(&events, copy), [Resolved]);
+            if moonlights > 0 {
+                exit_then_report(&events, copy, Zone::Exile, Resolved);
+                assert!(!events.iter().any(|event| matches!(event,
+                    GameEvent::ZoneChanged { object_id, to: Zone::Battlefield | Zone::Graveyard, .. } if *object_id == copy)));
+            } else {
+                assert!(r.state().objects[&copy].is_token);
+                assert_eq!(r.state().objects[&copy].zone, Zone::Battlefield);
+            }
+            assert_eq!(r.state().stack.back().unwrap().id, bears);
+            r.act(GameAction::PassPriority).unwrap();
+            let original = r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
+            assert_eq!(reports(&original.events, bears), [Resolved]);
+        }
+    }
+}
+
+#[test]
+fn repeated_payment_parent_reports_after_reflexive_construction() {
+    for (payments, mode) in [(0, 1), (1, 1), (1, 2)] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let frillback = s.add_real_card(P0, "Tranquil Frillback", Zone::Hand, db());
+        let buried = s.add_real_card(P1, "Island", Zone::Graveyard, db());
+        s.with_mana_pool(P0, mana(4, ManaType::Green));
+        let mut r = s.build();
+        r.cast(frillback).commit();
+        r.act(GameAction::PassPriority).unwrap();
+        r.act(GameAction::PassPriority).unwrap();
+        let parent = r.state().stack.back().expect("payment trigger").id;
+        r.act(GameAction::PassPriority).unwrap();
+        let offer = r.act(GameAction::PassPriority).unwrap();
+        assert!(matches!(
+            offer.waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ));
+        assert!(reports(&offer.events, parent).is_empty());
+        if payments == 1 {
+            let paid = r
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .unwrap();
+            assert!(matches!(
+                paid.waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            ));
+            assert!(reports(&paid.events, parent).is_empty());
+        }
+        let declined = r
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .unwrap();
+        if payments == 0 {
+            assert_eq!(reports(&declined.events, parent), [Resolved]);
+            assert!(r.state().stack.is_empty());
+            continue;
+        }
+        assert!(matches!(
+            declined.waiting_for,
+            WaitingFor::AbilityModeChoice { .. }
+        ));
+        assert!(reports(&declined.events, parent).is_empty());
+        assert_eq!(r.state().resolving_stack_entry.as_ref().unwrap().id, parent);
+        let modes = r
+            .act(GameAction::SelectModes {
+                indices: vec![mode],
+            })
+            .unwrap();
+        if mode == 2 {
+            assert_eq!(reports(&modes.events, parent), [Resolved]);
+            assert!(r.state().resolving_stack_entry.is_none());
+            assert!(r.state().active_repeated_optional_payment_frame().is_none());
+            let reflexive = r.state().stack.back().unwrap().id;
+            assert_ne!(reflexive, parent);
+            assert_eq!(r.state().players[0].life, 20);
+            r.act(GameAction::PassPriority).unwrap();
+            let done = r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(r.state().players[0].life, 24);
+            assert_eq!(reports(&done.events, reflexive), [Resolved]);
+            assert_eq!(r.state().objects[&buried].zone, Zone::Graveyard);
+            continue;
+        }
+        assert!(matches!(
+            modes.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ));
+        assert!(reports(&modes.events, parent).is_empty());
+        let constructed = r
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            })
+            .unwrap();
+        assert_eq!(reports(&constructed.events, parent), [Resolved]);
+        assert!(r.state().resolving_stack_entry.is_none());
+        assert!(r.state().active_repeated_optional_payment_frame().is_none());
+        let reflexive = r.state().stack.back().unwrap().id;
+        assert_ne!(reflexive, parent);
+        assert_eq!(r.state().objects[&buried].zone, Zone::Graveyard);
+        r.act(GameAction::PassPriority).unwrap();
+        let done = r.act(GameAction::PassPriority).unwrap();
+        assert_eq!(r.state().objects[&buried].zone, Zone::Exile);
+        assert_eq!(reports(&done.events, reflexive), [Resolved]);
+    }
+}
+
+#[test]
+fn countering_a_spell_is_not_its_resolution() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let counter = s.add_real_card(P1, "Counterspell", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(1, ManaType::Red));
+    s.with_mana_pool(P1, mana(2, ManaType::Blue));
+    let mut r = s.build();
+    let mut cast = r.cast(bolt).target_player(P1).commit();
+    cast.act(GameAction::PassPriority).unwrap();
+    let mut response = cast.cast(counter).target_object(bolt).commit();
+    response.act(GameAction::PassPriority).unwrap();
+    let done = response.act(GameAction::PassPriority).unwrap();
+    assert!(done.events.iter().any(|event| matches!(event,
+        GameEvent::SpellCountered { object_id, countered_by, countered_by_controller: P1 }
+            if *object_id == bolt && *countered_by == counter)));
+    assert!(reports(&done.events, bolt).is_empty());
+    assert_eq!(reports(&done.events, counter), [Resolved]);
+    assert_eq!(response.state().players[1].life, 20);
+}
+
+#[test]
+fn cancel_resolution_free_cast_preserves_its_parent_report() {
+    for (triggered_parent, independent_concession) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let mut s = if independent_concession {
+            GameScenario::new_n_player(3, 42)
+        } else {
+            GameScenario::new()
+        };
+        s.at_phase(Phase::PreCombatMain);
+        s.add_real_card(P0, "Thalia, Guardian of Thraben", Zone::Battlefield, db());
+        let altar = s.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db());
+        let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let target = s.add_real_card(P1, "Serra Angel", Zone::Battlefield, db());
+        let island = s.add_real_card(P0, "Island", Zone::Hand, db());
+        let child = s.add_real_card(
+            if triggered_parent { P1 } else { P0 },
+            "Bitter Triumph",
+            if triggered_parent {
+                Zone::Graveyard
+            } else {
+                Zone::Hand
+            },
+            db(),
+        );
+        let parent_spell = s.add_real_card(
+            P0,
+            if triggered_parent {
+                "Diluvian Primordial"
+            } else {
+                "Invoke Calamity"
+            },
+            Zone::Hand,
+            db(),
+        );
+        s.with_mana_pool(
+            P0,
+            mana(
+                if triggered_parent { 7 } else { 6 },
+                if triggered_parent {
+                    ManaType::Blue
+                } else {
+                    ManaType::Red
+                },
+            ),
+        );
+        let mut r = s.build();
+        r.cast(parent_spell).commit();
+        let mut parent = parent_spell;
+        for _ in 0..16 {
+            match &r.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    if triggered_parent {
+                        if let Some(entry) = r.state().stack.back().filter(|entry| {
+                            entry.source_id == parent_spell && entry.id != parent_spell
+                        }) {
+                            parent = entry.id;
+                        }
+                    }
+                    r.act(GameAction::PassPriority).unwrap();
+                }
+                WaitingFor::TriggerTargetSelection { .. } => {
+                    r.act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(child)),
+                    })
+                    .unwrap();
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    r.act(GameAction::DecideOptionalEffect { accept: true })
+                        .unwrap();
+                }
+                WaitingFor::CastOffer { .. } => break,
+                wait => panic!("unexpected parent prompt: {wait:?}"),
+            }
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::CastOffer { .. }
+        ));
+        r.act(GameAction::FreeCastWindowChoice {
+            selection: Some(child),
+        })
+        .unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ));
+        r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+        assert!(matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
+        r.act(GameAction::SelectCards {
+            cards: vec![island],
+        })
+        .unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment { .. }
+        ));
+        assert_eq!(r.state().objects[&island].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&altar].zone, Zone::Battlefield);
+        assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
+        let raw = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+        assert_eq!(raw["state"]["spell_cast_reversal"]["cost_mutations"], true);
+        assert_eq!(
+            r.state().pending_cast.as_ref().unwrap().cost,
+            ManaCost::generic(1)
+        );
+        if independent_concession {
+            let bystander = engine::types::player::PlayerId(2);
+            let conceded = engine::game::engine::apply(
+                r.state_mut(),
+                bystander,
+                GameAction::Concede {
+                    player_id: bystander,
+                },
+            )
+            .unwrap();
+            assert!(!engine::game::players::is_alive(r.state(), bystander));
+            assert!(matches!(
+                conceded.waiting_for,
+                WaitingFor::ManaPayment { .. }
+            ));
+            assert!(reports(&conceded.events, parent).is_empty());
+            assert_eq!(
+                r.state().pending_cast.as_ref().unwrap().cost,
+                ManaCost::generic(1)
+            );
+        }
+        let mut replay = GameRunner::from_state(checked_state(r.state()));
+        let canceled = r.act(GameAction::CancelCast).unwrap();
+        assert_eq!(r.state().objects[&island].zone, Zone::Hand);
+        assert_eq!(
+            r.state().objects[&child].zone,
+            if triggered_parent {
+                Zone::Graveyard
+            } else {
+                Zone::Hand
+            }
+        );
+        assert!(reports(&canceled.events, parent).is_empty());
+        assert!(reports(&canceled.events, child).is_empty());
+        assert!(matches!(canceled.waiting_for, WaitingFor::CastOffer { .. }));
+        let replayed = replay.act(GameAction::CancelCast).unwrap();
+        assert_eq!(replayed.events, canceled.events);
+        assert_eq!(replayed.waiting_for, canceled.waiting_for);
+        assert_eq!(replay.state(), r.state());
+        let done = r
+            .act(GameAction::FreeCastWindowChoice { selection: None })
+            .unwrap();
+        assert_eq!(reports(&done.events, parent), [Resolved]);
+        assert_eq!(r.state().objects[&target].zone, Zone::Battlefield);
+        if !triggered_parent {
+            assert_eq!(r.state().objects[&parent_spell].zone, Zone::Exile);
+        }
+    }
+}
+
+#[test]
+fn partial_and_zero_target_resolutions_remain_successful() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let first = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let second = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let forked = s.add_real_card(P0, "Forked Bolt", Zone::Hand, db());
+    let bounce = s.add_real_card(P1, "Unsummon", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(1, ManaType::Red));
+    s.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    let mut cast = r
+        .cast(forked)
+        .target_objects(&[first, second])
+        .distribute_among(&[
+            (TargetRef::Object(first), 1),
+            (TargetRef::Object(second), 1),
+        ])
+        .commit();
+    respond(&mut cast, bounce, first);
+    let done = cast.resolve();
+    assert_eq!(done.zone_of(first), Zone::Hand);
+    assert_eq!(done.state().objects[&second].damage_marked, 1);
+    exit_then_report(done.events(), forked, Zone::Graveyard, Resolved);
+    for choose_target in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+        let lost = s.add_real_card(P0, "Lost in the Spirit World", Zone::Hand, db());
+        s.with_mana_pool(P0, mana(3, ManaType::Blue));
+        let mut r = s.build();
+        let done = if choose_target {
+            r.cast(lost).target_object(bear).resolve()
+        } else {
+            r.cast(lost).resolve()
+        };
+        assert_eq!(
+            done.zone_of(bear),
+            if choose_target {
+                Zone::Hand
+            } else {
+                Zone::Battlefield
+            }
+        );
+        assert!(done
+            .state()
+            .objects
+            .values()
+            .any(|object| object.name == "Spirit" && object.zone == Zone::Battlefield));
+        exit_then_report(done.events(), lost, Zone::Graveyard, Resolved);
+    }
+}
+
+#[test]
+fn activated_target_failure_and_flashback_departure_keep_their_own_identity() {
+    for remove_target in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let sorcerer = s.add_real_card(P0, "Prodigal Sorcerer", Zone::Battlefield, db());
+        let bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+        let bounce = s.add_real_card(P1, "Unsummon", Zone::Hand, db());
+        s.with_mana_pool(P1, mana(1, ManaType::Blue));
+        let mut r = s.build();
+        r.act(GameAction::ActivateAbility {
+            source_id: sorcerer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bear)),
+        })
+        .unwrap();
+        let entry = r.state().stack.back().unwrap().id;
+        assert_ne!(entry, sorcerer);
+        if remove_target {
+            r.act(GameAction::PassPriority).unwrap();
+            r.cast(bounce).target_object(bear).commit();
+            r.act(GameAction::PassPriority).unwrap();
+            let bounced = r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(reports(&bounced.events, bounce), [Resolved]);
+            assert!(reports(&bounced.events, entry).is_empty());
+            assert_eq!(r.state().stack.back().unwrap().id, entry);
+        }
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            events.extend(r.act(GameAction::PassPriority).unwrap().events);
+        }
+        assert_eq!(
+            reports(&events, entry),
+            [if remove_target {
+                AllTargetsIllegal
+            } else {
+                Resolved
+            }]
+        );
+        assert!(reports(&events, sorcerer).is_empty());
+        if remove_target {
+            assert_eq!(r.state().objects[&bear].zone, Zone::Hand);
+        } else {
+            assert_eq!(r.state().objects[&bear].damage_marked, 1);
+        }
+    }
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let firebolt = s.add_real_card(P0, "Firebolt", Zone::Graveyard, db());
+    let bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let bounce = s.add_real_card(P1, "Unsummon", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(5, ManaType::Red));
+    s.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    let mut cast = r
+        .cast(firebolt)
+        .casting_variant(CastingVariant::Flashback)
+        .target_object(bear)
+        .commit();
+    respond(&mut cast, bounce, bear);
+    let done = cast.resolve();
+    exit_then_report(done.events(), firebolt, Zone::Exile, AllTargetsIllegal);
+}
+
+#[test]
+fn mutate_blink_and_bestow_bounce_use_their_creature_fallbacks() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let host = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let spell = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let blink = s.add_real_card(P0, "Ephemerate", Zone::Hand, db());
+    let mut pool = mana(3, ManaType::Green);
+    pool.extend(mana(1, ManaType::White));
+    s.with_mana_pool(P0, pool);
+    let mut r = s.build();
+    let mut cast = r
+        .cast(spell)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(host)
+        .commit();
+    let original = cast.state().objects[&host].incarnation;
+    cast.cast(blink).target_object(host).commit();
+    let done = cast.resolve();
+    assert_ne!(done.state().objects[&host].incarnation, original);
+    assert_eq!(done.zone_of(host), Zone::Battlefield);
+    assert_eq!(done.zone_of(spell), Zone::Battlefield);
+    assert!(done.state().objects[&host].merged_components.is_empty());
+    assert!(!done
+        .events()
+        .iter()
+        .any(|event| matches!(event, GameEvent::Mutated { .. })));
+    assert_eq!(reports(done.events(), spell), [Resolved]);
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let host = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let herald = s.add_real_card(P0, "Herald of Torment", Zone::Hand, db());
+    let bounce = s.add_real_card(P1, "Unsummon", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(5, ManaType::Black));
+    s.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    let mut cast = r
+        .cast(herald)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Bestow)
+        .target_object(host)
+        .commit();
+    respond(&mut cast, bounce, host);
+    let done = cast.resolve();
+    let permanent = &done.state().objects[&herald];
+    assert_eq!(permanent.zone, Zone::Battlefield);
+    assert!(permanent
+        .card_types
+        .core_types
+        .contains(&engine::types::card_type::CoreType::Creature));
+    assert!(!permanent
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype == "Aura"));
+    assert!(permanent.attached_to.is_none() && permanent.bestow_form.is_none());
+    assert_eq!(reports(done.events(), herald), [Resolved]);
+}
+
+#[test]
+fn destroyed_and_damage_marked_replacement_sources_are_consulted_at_the_final_move() {
+    for destroy_source in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let source = s.add_real_card(
+            P1,
+            if destroy_source {
+                "Rest in Peace"
+            } else {
+                "Dryad Militant"
+            },
+            Zone::Battlefield,
+            db(),
+        );
+        let spell = s.add_real_card(
+            P0,
+            if destroy_source {
+                "Disenchant"
+            } else {
+                "Lightning Bolt"
+            },
+            Zone::Hand,
+            db(),
+        );
+        s.with_mana_pool(
+            P0,
+            mana(
+                2,
+                if destroy_source {
+                    ManaType::White
+                } else {
+                    ManaType::Red
+                },
+            ),
+        );
+        let mut r = s.build();
+        let done = r.cast(spell).target_object(source).resolve();
+        exit_then_report(
+            done.events(),
+            spell,
+            if destroy_source {
+                Zone::Graveyard
+            } else {
+                Zone::Exile
+            },
+            Resolved,
+        );
+        let source_exit = done.events().iter().position(|event| matches!(event,
+            GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), .. } if *object_id == source)).unwrap();
+        let spell_exit = done.events().iter().position(|event| matches!(event,
+            GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), .. } if *object_id == spell)).unwrap();
+        assert_eq!(source_exit < spell_exit, destroy_source);
+        assert_eq!(
+            done.zone_of(source),
+            if destroy_source {
+                Zone::Exile
+            } else {
+                Zone::Graveyard
+            }
+        );
+    }
+}
+
+#[test]
+fn public_resolve_all_holds_an_instruction_debt_above_the_lower_entry() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let lower = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, db());
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, db());
+    let crawler = s.add_real_card(P0, "Psychosis Crawler", Zone::Battlefield, db());
+    let discard = s.add_real_card(P0, "Plains", Zone::Hand, db());
+    s.add_real_card(P0, "Forest", Zone::Hand, db());
+    let drawn = s.add_real_card(P0, "Island", Zone::Library, db());
+    let lower_draw = s.add_real_card(P0, "Forest", Zone::Library, db());
+    s.with_mana_pool(P0, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    r.cast(lower).commit();
+    r.act(GameAction::ActivateAbility {
+        source_id: looter,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    let entry = r.state().stack.back().unwrap().id;
+    r.act(GameAction::BeginResolveAll {
+        max_resolutions: 7,
+        scope: ResolveAllScope::Shared,
+    })
+    .unwrap();
+    let WaitingFor::ResolveAllConsent {
+        epoch,
+        representative,
+        ..
+    } = r.state().waiting_for
+    else {
+        panic!("public consent required");
+    };
+    assert_eq!(representative, P1);
+    let offered = r
+        .act(GameAction::RespondResolveAllConsent {
+            epoch,
+            decision: ResolveAllConsentDecision::Grant,
+        })
+        .unwrap();
+    assert!(matches!(
+        offered.waiting_for,
+        WaitingFor::DiscardChoice { .. }
+    ));
+    assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&lower_draw].zone, Zone::Library);
+    assert!(reports(&offered.events, entry).is_empty());
+    assert!(reports(&offered.events, lower).is_empty());
+    assert!(
+        serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap()["state"]
+            ["resolving_stack_outcome"]
+            .to_string()
+            .contains("Instructions")
+    );
+    let mut replay = GameRunner::from_state(checked_state(r.state()));
+    let done = r
+        .act(GameAction::SelectCards {
+            cards: vec![discard],
+        })
+        .unwrap();
+    let replayed = replay
+        .act(GameAction::SelectCards {
+            cards: vec![discard],
+        })
+        .unwrap();
+    assert_eq!(done.events, replayed.events);
+    assert_eq!(r.state(), replay.state());
+    assert_eq!(reports(&done.events, entry), [Resolved]);
+    assert!(reports(&done.events, lower).is_empty());
+    assert_eq!(r.state().objects[&lower_draw].zone, Zone::Library);
+    assert_eq!(r.state().stack.front().unwrap().id, lower);
+    let trigger = r.state().stack.back().unwrap();
+    assert_eq!(trigger.source_id, crawler);
+    assert_ne!(trigger.id, entry);
+    r.act(GameAction::PassPriority).unwrap();
+    r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(r.state().players[1].life, 19);
+    assert_eq!(r.state().objects[&lower_draw].zone, Zone::Library);
+    r.act(GameAction::PassPriority).unwrap();
+    let lower_done = r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(reports(&lower_done.events, lower), [Resolved]);
+    assert_eq!(r.state().objects[&lower_draw].zone, Zone::Hand);
+}
+
+#[test]
+fn resolution_free_cast_rider_reports_the_child_only_after_replaced_delivery() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let lower = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, db());
+    let parent = s.add_real_card(P0, "Invoke Calamity", Zone::Hand, db());
+    let child = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let target = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    s.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db());
+    s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+    s.with_library_top(P0, &["Island", "Forest"]);
+    let mut pool = mana(6, ManaType::Red);
+    pool.extend(mana(1, ManaType::Blue));
+    s.with_mana_pool(P0, pool);
+    let mut r = s.build();
+    r.cast(lower).commit();
+    r.cast(parent).commit();
+    r.act(GameAction::PassPriority).unwrap();
+    let offer = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(offer.waiting_for, WaitingFor::CastOffer { .. }));
+    assert!(reports(&offer.events, parent).is_empty());
+    r.act(GameAction::FreeCastWindowChoice {
+        selection: Some(child),
+    })
+    .unwrap();
+    let mut events = r
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .unwrap()
+        .events;
+    if matches!(r.state().waiting_for, WaitingFor::CastOffer { .. }) {
+        events.extend(
+            r.act(GameAction::FreeCastWindowChoice { selection: None })
+                .unwrap()
+                .events,
+        );
+    }
+    assert_eq!(reports(&events, parent), [Resolved]);
+    assert_eq!(r.state().objects[&parent].zone, Zone::Exile);
+    assert!(reports(&events, child).is_empty());
+    r.act(GameAction::PassPriority).unwrap();
+    let parked = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        parked.waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    assert_eq!(r.state().objects[&target].damage_marked, 3);
+    assert!(reports(&parked.events, child).is_empty());
+    assert!(reports(&parked.events, lower).is_empty());
+    let mut replay = GameRunner::from_state(checked_state(r.state()));
+    assert_eq!(
+        r.state(),
+        replay.state(),
+        "checked restore preserves the parked cast's authority"
+    );
+    let delivered = r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    let replayed = replay
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    assert_eq!(delivered.events, replayed.events);
+    assert_eq!(r.state(), replay.state());
+    exit_then_report(&delivered.events, child, Zone::Exile, Resolved);
+    assert!(reports(&delivered.events, parent).is_empty());
+    assert!(reports(&delivered.events, lower).is_empty());
+    assert_eq!(r.state().stack.front().unwrap().id, lower);
+}
+
+#[test]
+fn copied_aura_attaches_to_the_copy_controllers_sole_legal_host() {
+    use engine::game::game_object::AttachTarget;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let original_host = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let copy_host = s.add_real_card(P1, "Serra Angel", Zone::Battlefield, db());
+    let aura = s.add_spell_to_hand(P0, "Spirit Loop", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"],
+            "Enchant creature you control\nWhenever enchanted creature deals damage, you gain that much life.\nWhen this Aura is put into a graveyard from the battlefield, return it to its owner's hand.")
+        .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::White], generic: 1 }).id();
+    let copy = s.add_real_card(P1, "Copy Enchantment", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(2, ManaType::White));
+    s.with_mana_pool(P1, mana(3, ManaType::Blue));
+    let mut r = s.build();
+    let setup = r.cast(aura).target_object(original_host).resolve();
+    assert_eq!(
+        setup.state().objects[&aura].attached_to,
+        Some(AttachTarget::Object(original_host))
+    );
+    assert_eq!(reports(setup.events(), aura), [Resolved]);
+    // Setup the other player's main phase; all spell/entry choices remain public.
+    r.state_mut().active_player = P1;
+    r.state_mut().priority_player = P1;
+    r.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    r.cast(copy).commit();
+    r.act(GameAction::PassPriority).unwrap();
+    let offer = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        offer.waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    assert!(reports(&offer.events, copy).is_empty());
+    let source = r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    assert!(
+        matches!(source.waiting_for, WaitingFor::CopyTargetChoice { ref valid_targets, .. } if valid_targets.contains(&aura))
+    );
+    assert!(reports(&source.events, copy).is_empty());
+    let done = r
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(aura)),
+        })
+        .unwrap();
+    assert_eq!(r.state().objects[&copy].zone, Zone::Battlefield);
+    assert_eq!(
+        r.state().objects[&copy].attached_to,
+        Some(AttachTarget::Object(copy_host))
+    );
+    assert_eq!(
+        r.state().objects[&aura].attached_to,
+        Some(AttachTarget::Object(original_host))
+    );
+    assert_eq!(reports(&done.events, copy), [Resolved]);
+}
+
+#[test]
+fn public_resolve_all_cannot_count_or_publish_a_parked_terminal_delivery() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let lower = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, db());
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let target = s.add_real_card(P1, "Serra Angel", Zone::Battlefield, db());
+    s.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db());
+    s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+    s.with_library_top(P0, &["Island", "Forest"]);
+    let mut pool = mana(1, ManaType::Blue);
+    pool.extend(mana(1, ManaType::Red));
+    s.with_mana_pool(P0, pool);
+    let mut r = s.build();
+    r.cast(lower).commit();
+    r.cast(bolt).target_object(target).commit();
+    r.act(GameAction::BeginResolveAll {
+        max_resolutions: 2,
+        scope: ResolveAllScope::Shared,
+    })
+    .unwrap();
+    let WaitingFor::ResolveAllConsent { epoch, .. } = r.state().waiting_for else {
+        panic!("public consent required");
+    };
+    let offered = r
+        .act(GameAction::RespondResolveAllConsent {
+            epoch,
+            decision: ResolveAllConsentDecision::Grant,
+        })
+        .unwrap();
+    assert!(matches!(
+        offered.waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    assert_eq!(r.state().objects[&target].damage_marked, 3);
+    assert_eq!(r.state().objects[&bolt].zone, Zone::Stack);
+    assert_eq!(r.state().stack.back().unwrap().id, lower);
+    assert!(
+        reports(&offered.events, bolt).is_empty() && reports(&offered.events, lower).is_empty()
+    );
+    assert!(
+        serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap()["state"]
+            ["resolving_stack_outcome"]
+            .to_string()
+            .contains("SpellDelivery")
+    );
+    let done = r.act(GameAction::ChooseReplacement { index: 1 }).unwrap();
+    exit_then_report(&done.events, bolt, Zone::Exile, Resolved);
+    assert!(reports(&done.events, lower).is_empty());
+    assert_eq!(r.state().stack.back().unwrap().id, lower);
+}

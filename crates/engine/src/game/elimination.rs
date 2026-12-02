@@ -1241,9 +1241,8 @@ pub(crate) fn eliminate_players(
         // instructions to answer, the carrier stays; once those instructions are
         // done, the departed-spell path reports it resolved exactly once. (A spell
         // that reverted to a surviving owner stays on the stack, and its final part
-        // puts it into that owner's graveyard.) A spell whose final part already
-        // ran and parked was reported resolved at that moment; its carrier is
-        // retired with its departed controller.
+        // puts it into that owner's graveyard.) A parked terminal move has not
+        // reported yet; retiring its departed controller cancels that debt.
         if let Some((spell, controller)) = paused_spell {
             if leaving_set.contains(&controller)
                 && matches!(

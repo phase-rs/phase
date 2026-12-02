@@ -1316,7 +1316,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![card_seg(state, *source_id), text("'s ability triggered")]
         }
 
-        GameEvent::StackResolved { object_id } => {
+        GameEvent::StackResolved { object_id, .. } => {
             vec![card_seg(state, *object_id), text(" resolves")]
         }
 

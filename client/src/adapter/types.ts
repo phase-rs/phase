@@ -4049,6 +4049,12 @@ export type LossReason =
   | "EffectStatedLoss"
   | "OpponentWon";
 
+export type StackResolutionOutcome =
+  | "Resolved"
+  | "AllTargetsIllegal"
+  | "InterveningIfFalse"
+  | "NoLegalTarget";
+
 export type GameEvent =
   | { type: "GameStarted" }
   | {
@@ -4097,7 +4103,7 @@ export type GameEvent =
         causes: GameEvent[];
       };
     }
-  | { type: "StackResolved"; data: { object_id: ObjectId } }
+  | { type: "StackResolved"; data: { object_id: ObjectId; outcome?: StackResolutionOutcome } }
   // CR 714.2: a Saga's chapter ability finished resolving. Bookkeeping the
   // engine publishes for meta-triggers (Narci, Fable Singer); non-visual, since
   // the chapter ability's own effects already animate.

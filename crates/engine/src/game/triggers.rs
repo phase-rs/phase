@@ -10531,7 +10531,7 @@ fn ring_level_four_ability(source_id: ObjectId, controller: PlayerId) -> Resolve
 /// Process events and place triggered abilities on the stack in APNAP order.
 /// CR 603.3b: Process triggered abilities waiting to be put on the stack.
 pub fn process_triggers(state: &mut GameState, events: &[GameEvent]) {
-    process_triggers_observing(state, events, None);
+    process_triggers_observing(state, events, None, &mut Vec::new());
 }
 
 /// [`process_triggers`] with the action's battlefield departures discovered
@@ -10541,22 +10541,20 @@ pub(crate) fn process_triggers_observing(
     state: &mut GameState,
     events: &[GameEvent],
     action_departures: Option<ActionDepartures>,
+    events_out: &mut Vec<GameEvent>,
 ) {
-    // CR 603.3 + CR 603.3b + CR 608.2n: while an instant or sorcery owes its final
-    // part, what triggers waits in the queue for the resolution's batch instead
-    // of being put on the stack now.
+    // CR 603.3b + CR 608.2n: unfinished completion holds the resolution's batch.
     // CR 603.3 + CR 117.2e: likewise while a choose-all-then-act unless poll holds
     // its resolution open (Rottenmouth Viper): no player receives priority until it
     // is delivered.
-    if super::stack::resolving_spell_owes_final_part(state)
+    if super::stack::resolution_holds_trigger_placement(state)
         || super::effects::simultaneous_unless::holds_resolution(state)
     {
         collect_triggers_into_deferred_observing(state, events, action_departures);
         return;
     }
     let pending = collect_pending_triggers_observing(state, events, action_departures);
-    let mut events_out = Vec::new();
-    process_collected_triggers_with_delayed_phase_events(state, pending, &[], &mut events_out);
+    process_collected_triggers_with_delayed_phase_events(state, pending, &[], events_out);
 }
 
 /// CR 700.13 + CR 601.2c + CR 603.3b: Target-lock events (`BecomesTarget`,
@@ -10615,7 +10613,7 @@ fn ability_resolution_is_placing_its_first_ability(state: &GameState) -> bool {
 /// CR 603.3b + CR 603.12: an ability's resolution is under way and has put at
 /// least one ability on the stack, so what is queued may include contexts it
 /// joined to a placement process (a legacy save cannot say which).
-fn ability_resolution_has_put_an_ability_on_the_stack(state: &GameState) -> bool {
+pub(super) fn ability_resolution_has_put_an_ability_on_the_stack(state: &GameState) -> bool {
     abilities_put_on_the_stack_by_resolution(state) >= 1
 }
 
@@ -10774,24 +10772,26 @@ fn collect_dispatch_side_effects_into_deferred(state: &mut GameState, events: &[
 /// they reach the stack once the active `pending_trigger` is resolved by
 /// its dispatcher. Without this, every queued trigger after the first
 /// input-requiring one would be silently dropped (issue #416).
-fn dispatch_collected_triggers(state: &mut GameState, pending: Vec<PendingTriggerContext>) {
-    let mut events_out = Vec::new();
+fn dispatch_collected_triggers(
+    state: &mut GameState,
+    pending: Vec<PendingTriggerContext>,
+    events_out: &mut Vec<GameEvent>,
+) {
     let mut iter = pending.into_iter();
     while let Some(trigger_context) = iter.next() {
         let events_before = events_out.len();
-        if dispatch_pending_trigger_context_with_origin(state, trigger_context, &mut events_out)
-            .paused()
+        if dispatch_pending_trigger_context_with_origin(state, trigger_context, events_out).paused()
         {
-            collect_target_lock_side_effects(state, &events_out, events_before);
+            collect_target_lock_side_effects(state, events_out, events_before);
             // Active trigger paused on player input. Stash the remaining
             // contexts to be drained by `drain_deferred_trigger_queue` after
             // the active trigger is finalized.
             state.deferred_triggers.extend(iter);
             return;
         }
-        collect_target_lock_side_effects(state, &events_out, events_before);
+        collect_target_lock_side_effects(state, events_out, events_before);
     }
-    let _ = drain_deferred_triggers_after_trigger_construction(state, &mut events_out);
+    let _ = drain_deferred_triggers_after_trigger_construction(state, events_out);
 }
 
 /// Clear the transient `mana_spent_to_cast` boolean on all objects after
@@ -12053,6 +12053,7 @@ pub(crate) fn is_valid_permutation(order: &[usize], len: usize) -> bool {
 pub(crate) fn handle_order_triggers(
     state: &mut GameState,
     order: Vec<usize>,
+    events: &mut Vec<GameEvent>,
 ) -> Result<crate::types::game_state::WaitingFor, super::engine::EngineError> {
     use crate::types::game_state::WaitingFor;
 
@@ -12144,7 +12145,9 @@ pub(crate) fn handle_order_triggers(
         .into_iter()
         .flat_map(|g| g.triggers)
         .collect();
-    dispatch_collected_triggers(state, pending);
+    drain_on_action_buffer(state, events, |state, events| {
+        dispatch_collected_triggers(state, pending, events);
+    });
 
     // After dispatch, `state.pending_trigger` and/or `state.waiting_for` may
     // have been set by `dispatch_pending_trigger_context` (target-selection,
@@ -12156,7 +12159,7 @@ pub(crate) fn handle_order_triggers(
             WaitingFor::DistributeAmong { .. } | WaitingFor::TriggerTargetSelection { .. }
         )
     {
-        if let Some(wf) = super::engine::begin_pending_trigger_target_selection(state)? {
+        if let Some(wf) = super::engine::begin_pending_trigger_target_selection(state, events)? {
             return Ok(wf);
         }
     }
@@ -14690,6 +14693,13 @@ fn emit_ability_triggered(
     });
 }
 
+/// CR 603.3d: live placement and required-target removal share one identity allocator.
+fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
+    let id = ObjectId(state.next_object_id);
+    state.next_object_id += 1;
+    id
+}
+
 /// The one constructor of a non-copy triggered stack entry on the live stack
 /// (CR 603.3). It emits the occurrence's `AbilityTriggered { Some(entry) }`
 /// right after the push (CR 603.2); copies use `push_copy_to_stack` and never
@@ -14742,8 +14752,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     );
     seed_event_referent_pins(state, &mut ability, trigger_event.as_ref(), 0);
 
-    let entry_id = ObjectId(state.next_object_id);
-    state.next_object_id += 1;
+    let entry_id = allocate_trigger_entry(state);
     if trigger_events.len() > 1 {
         state
             .stack_trigger_event_batches
@@ -15177,23 +15186,12 @@ enum PreparedTriggerTargets {
 }
 
 fn prepare_trigger_targets(state: &GameState, trigger: &PendingTrigger) -> PreparedTriggerTargets {
-    let mut target_slots = match super::ability_utils::build_target_slots(state, &trigger.ability) {
-        Ok(target_slots) => target_slots,
-        Err(_) => {
-            return if matches!(
-                super::ability_utils::simple_legal_target_assignment_exists_for_ability(
-                    state,
-                    &trigger.ability,
-                    &trigger.target_constraints,
-                ),
-                Some(false)
-            ) {
-                PreparedTriggerTargets::NoLegalRequiredTarget
-            } else {
-                PreparedTriggerTargets::NeedsFallbackPush
-            };
-        }
-    };
+    let mut target_slots =
+        match super::ability_utils::build_trigger_target_slots(state, &trigger.ability) {
+            Ok(Some(target_slots)) => target_slots,
+            Ok(None) => return PreparedTriggerTargets::NoLegalRequiredTarget,
+            Err(_) => return PreparedTriggerTargets::NeedsFallbackPush,
+        };
     // CR 603.3d: putting a triggered ability on the stack follows the spell
     // process of CR 601.2c–d for choosing targets and dividing an effect, so a
     // triggered divided effect ("deals N damage divided as you choose among any
@@ -15940,8 +15938,8 @@ fn dispatch_pending_trigger_context_core(
         }
         PreparedTriggerTargets::NoLegalRequiredTarget => {
             restore_trigger_event_context(state, context_snapshot);
-            // CR 603.2 + CR 603.3d: no legal choice for a required target, so
-            // the ability is removed during placement; it triggered, so it emits.
+            // CR 603.3d: allocate removal identity without an actionable push.
+            // Occurrence publication still requires real causes and an observer.
             emit_ability_triggered(
                 state,
                 events_out,
@@ -15951,6 +15949,11 @@ fn dispatch_pending_trigger_context_core(
                 firing,
                 causes,
             );
+            let removed = allocate_trigger_entry(state);
+            events_out.push(GameEvent::StackResolved {
+                object_id: removed,
+                outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
+            });
             TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
         }
         PreparedTriggerTargets::NeedsFallbackPush => {
@@ -16789,7 +16792,7 @@ pub(super) fn can_drain_deferred_triggers(
     // stack before that part runs, so the whole batch is placed together afterwards.
     // Not part of `resolution_completion_can_settle`: that predicate feeds
     // `engine::resolution_instructions_are_done`, which gates the final part itself.
-    if super::stack::resolving_spell_owes_final_part(state) {
+    if super::stack::resolution_holds_trigger_placement(state) {
         return false;
     }
     // CR 405.5 + CR 608.1: a spell waiting below has not begun to resolve, so it
@@ -17161,7 +17164,7 @@ fn dispatch_deferred_triggers_in_order(
             ) {
                 return Some(state.waiting_for.clone());
             }
-            return super::engine::begin_pending_trigger_target_selection(state)
+            return super::engine::begin_pending_trigger_target_selection(state, events_out)
                 .ok()
                 .flatten();
         }
@@ -30342,9 +30345,13 @@ pub mod tests {
                 declaration_records: Vec::new(),
             };
             process_triggers(&mut state, &[singleton_event]);
-            let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-                .expect("target selection setup must succeed")
-                .expect("Tolsimir trigger must request its target");
+            let mut selection_events = Vec::new();
+            let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+                &mut state,
+                &mut selection_events,
+            )
+            .expect("target selection setup must succeed")
+            .expect("Tolsimir trigger must request its target");
             let WaitingFor::TriggerTargetSelection { target_slots, .. } = &waiting else {
                 panic!("expected trigger target selection, got {waiting:?}");
             };
@@ -34138,9 +34145,13 @@ pub mod tests {
             )],
         );
 
-        let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("target selection should build")
-            .expect("trigger should require target selection");
+        let mut selection_events = Vec::new();
+        let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("target selection should build")
+        .expect("trigger should require target selection");
         let WaitingFor::TriggerTargetSelection { target_slots, .. } = &waiting else {
             panic!("expected trigger target selection, got {waiting:?}");
         };
@@ -34329,12 +34340,14 @@ pub mod tests {
             provenance: None,
         };
 
+        let mut dispatch_events = Vec::new();
         dispatch_collected_triggers(
             runner.state_mut(),
             vec![
                 PendingTriggerContext::single(desert_pending),
                 PendingTriggerContext::single(draw_pending),
             ],
+            &mut dispatch_events,
         );
 
         assert_eq!(
@@ -40061,9 +40074,13 @@ pub mod tests {
                 Vec::new(),
             )],
         );
-        let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin target selection")
-            .expect("any-number trigger must prompt when targets exist");
+        let mut selection_events = Vec::new();
+        let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("begin target selection")
+        .expect("any-number trigger must prompt when targets exist");
         state.waiting_for = waiting_for;
 
         let result = crate::game::engine::apply(
@@ -40138,9 +40155,13 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin trigger target selection")
-            .expect("target selection required");
+        let mut selection_events = Vec::new();
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("begin trigger target selection")
+        .expect("target selection required");
         state.waiting_for = wf;
 
         let result = crate::game::engine::apply(
@@ -40278,9 +40299,13 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin trigger target selection")
-            .expect("target selection required");
+        let mut selection_events = Vec::new();
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("begin trigger target selection")
+        .expect("target selection required");
         state.waiting_for = wf;
 
         // Slot order is effect-first then sub_ability: [dmg0, dmg1, tap].
@@ -40684,9 +40709,13 @@ pub mod tests {
             }],
         );
 
-        let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("target selection should build")
-            .expect("trigger should require target selection");
+        let mut selection_events = Vec::new();
+        let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("target selection should build")
+        .expect("trigger should require target selection");
         let WaitingFor::TriggerTargetSelection { target_slots, .. } = waiting else {
             panic!("expected trigger target selection, got {waiting:?}");
         };
@@ -40879,9 +40908,13 @@ pub mod tests {
         process_triggers(&mut state, &events);
 
         // Advance pending trigger → TriggerTargetSelection.
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin selection")
-            .expect("selection needed");
+        let mut selection_events = Vec::new();
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("begin selection")
+        .expect("selection needed");
         state.waiting_for = wf;
 
         // Three ChooseTarget actions, one per slot.
@@ -66686,6 +66719,121 @@ pub mod tests {
             ),
             "reach-guard: Player remains compatible with itself"
         );
+    }
+    #[test]
+    fn placement_removal_survives_observing_dispatch_output() {
+        use crate::game::scenario::{GameScenario, P0};
+        let mut s = GameScenario::new();
+        let vandal = s
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Manic Vandal",
+                2,
+                2,
+                "When this creature enters, destroy target artifact.",
+            )
+            .id();
+        let mut state = s.build().state().clone();
+        let mut input = Vec::new();
+        move_to_zone(&mut state, vandal, Zone::Battlefield, &mut input);
+        assert!(input.iter().any(|event| matches!(event,
+            GameEvent::ZoneChanged { object_id, from: Some(Zone::Hand), to: Zone::Battlefield, .. } if *object_id == vandal)));
+        let mut output = Vec::new();
+        process_triggers_observing(&mut state, &input, None, &mut output);
+        let removed: Vec<_> = output
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::StackResolved {
+                    object_id,
+                    outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
+                } => Some(*object_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed.len(), 1);
+        assert_ne!(removed[0], vandal);
+        assert!(state.stack.is_empty() && state.pending_trigger.is_none());
+        assert!(!output.iter().any(|event| matches!(
+            event,
+            GameEvent::AbilityTriggered { .. } | GameEvent::StackPushed { .. }
+        )));
+    }
+
+    #[test]
+    fn ordered_placement_removal_reaches_the_answer_buffer() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let kavu = s
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Flametongue Kavu",
+                4,
+                2,
+                "When this creature enters, it deals 4 damage to target creature.",
+            )
+            .id();
+        let vandal = s
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Manic Vandal",
+                2,
+                2,
+                "When this creature enters, destroy target artifact.",
+            )
+            .id();
+        let angel = s.add_creature(P1, "Serra Angel", 4, 4).id();
+        let mut r = s.build();
+        let mut input = Vec::new();
+        for entrant in [kavu, vandal] {
+            move_to_zone(r.state_mut(), entrant, Zone::Battlefield, &mut input);
+        }
+        let mut output = Vec::new();
+        process_triggers_observing(r.state_mut(), &input, None, &mut output);
+        let WaitingFor::OrderTriggers { triggers, .. } = &r.state().waiting_for else {
+            panic!(
+                "both real ETBs must reach ordering: {:?}",
+                r.state().waiting_for
+            );
+        };
+        assert_eq!(triggers.len(), 2);
+        assert!(!output
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { .. })));
+        let answer = r
+            .act(GameAction::OrderTriggers { order: vec![1, 0] })
+            .unwrap();
+        let removed: Vec<_> = answer
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::StackResolved {
+                    object_id,
+                    outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
+                } => Some(*object_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed.len(), 1);
+        assert_ne!(removed[0], vandal);
+        assert!(matches!(
+            answer.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ));
+        assert_eq!(r.state().stack.back().unwrap().source_id, kavu);
+        let entry = r.state().stack.back().unwrap().id;
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(angel)),
+        })
+        .unwrap();
+        r.act(GameAction::PassPriority).unwrap();
+        let done = r.act(GameAction::PassPriority).unwrap();
+        assert!(done.events.iter().any(|event| matches!(event,
+            GameEvent::DamageDealt { source_id, target: TargetRef::Object(id), amount: 4, .. } if *source_id == kavu && *id == angel)));
+        assert_eq!(done.events.iter().filter(|event| matches!(event,
+            GameEvent::StackResolved { object_id, outcome: crate::types::events::StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
+        assert!(!done.events.iter().any(|event| matches!(event,
+            GameEvent::StackResolved { object_id, .. } if *object_id == removed[0])));
     }
 }
 

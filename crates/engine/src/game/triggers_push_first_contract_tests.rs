@@ -139,9 +139,13 @@ fn push_first_target_trigger_appears_on_stack_during_prompt() {
     // Drive the engine pipeline forward — `begin_pending_trigger_target_selection`
     // translates the pending state into `WaitingFor::TriggerTargetSelection`,
     // matching what the action dispatcher does in production.
-    let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-        .expect("begin target selection")
-        .expect("target prompt required (two legal targets)");
+    let mut selection_events = Vec::new();
+    let wf = crate::game::engine::begin_pending_trigger_target_selection(
+        &mut state,
+        &mut selection_events,
+    )
+    .expect("begin target selection")
+    .expect("target prompt required (two legal targets)");
     state.waiting_for = wf;
     assert!(matches!(
         state.waiting_for,
@@ -223,30 +227,40 @@ fn push_first_resolver_refuses_in_construction_entry() {
 /// target-requiring trigger with zero legal targets is dropped without
 /// pushing to the stack or leaving a cursor.
 #[test]
-fn push_first_no_legal_targets_drops_trigger_silently() {
-    let mut state = setup();
-    state.active_player = PlayerId(0);
-    state.priority_player = PlayerId(0);
-
-    // Opponent controls NO creatures; the trigger requires a target
-    // opponent creature.
-    let source = make_source_with_trigger(&mut state);
-    let stack_before = state.stack.len();
-    process_triggers(
-        &mut state,
-        &[zone_changed_event(source, Zone::Hand, Zone::Battlefield)],
-    );
-
-    assert_eq!(
-        state.stack.len(),
-        stack_before,
-        "no-legal-target trigger must not be pushed to the stack",
-    );
-    assert!(
-        state.pending_trigger_entry.is_none(),
-        "no-legal-target trigger must not leave a cursor",
-    );
-    assert!(state.pending_trigger.is_none());
+fn push_first_no_legal_targets_reports_removal_without_an_actionable_push() {
+    let mut scenario = crate::game::scenario::GameScenario::new();
+    let source = scenario
+        .add_creature_to_hand_from_oracle(
+            PlayerId(0),
+            "Manic Vandal",
+            2,
+            2,
+            "When this creature enters, destroy target artifact.",
+        )
+        .id();
+    let mut state = scenario.build().state().clone();
+    let mut input = Vec::new();
+    crate::game::zones::move_to_zone(&mut state, source, Zone::Battlefield, &mut input);
+    let mut output = Vec::new();
+    super::process_triggers_observing(&mut state, &input, None, &mut output);
+    let removed: Vec<_> = output
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved {
+                object_id,
+                outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
+            } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removed.len(), 1);
+    assert_ne!(removed[0], source);
+    assert!(state.stack.is_empty());
+    assert!(state.pending_trigger_entry.is_none() && state.pending_trigger.is_none());
+    assert!(!output.iter().any(|event| matches!(
+        event,
+        GameEvent::StackPushed { .. } | GameEvent::AbilityTriggered { .. }
+    )));
 }
 
 /// Test #10 (reflexive WhenYouDo trigger): the push-first contract holds
@@ -714,9 +728,13 @@ fn ceased_in_construction_trigger_recovers_without_panic_on_completion() {
     let entry_id = state
         .pending_trigger_entry
         .expect("push-first: trigger entry is in construction on the stack");
-    let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-        .expect("begin target selection")
-        .expect("target prompt required (two legal targets)");
+    let mut selection_events = Vec::new();
+    let wf = crate::game::engine::begin_pending_trigger_target_selection(
+        &mut state,
+        &mut selection_events,
+    )
+    .expect("begin target selection")
+    .expect("target prompt required (two legal targets)");
     state.waiting_for = wf;
 
     // Manual surgery: drop ONLY the entry from the stack, modelling an unexpected

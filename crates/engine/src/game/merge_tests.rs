@@ -1512,8 +1512,7 @@ mod cast_pipeline {
         id
     }
 
-    /// Build a mutate spell stack entry targeting `target`, mirroring the real
-    /// cast (the spell object is on the stack, not the battlefield list).
+    /// Lower-level primitive fixture, not printed-card casting coverage.
     fn push_mutate_spell(
         state: &mut GameState,
         spell: ObjectId,
@@ -1528,21 +1527,20 @@ mod cast_pipeline {
             obj.mutate_form = Some(crate::game::game_object::MutateFormState);
         }
         state.players[0].hand.retain(|&id| id != spell);
+        let mut ability = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Object(target)],
+            spell,
+            controller,
+        );
+        ability.announce_target_pins(state);
         state.stack.push_back(StackEntry {
             id: spell,
             source_id: spell,
             controller,
             kind: StackEntryKind::Spell {
                 card_id: CardId(card_id),
-                ability: Some(Box::new(ResolvedAbility::new(
-                    Effect::Unimplemented {
-                        name: "Mutate creature".to_string(),
-                        description: None,
-                    },
-                    vec![TargetRef::Object(target)],
-                    spell,
-                    controller,
-                ))),
+                ability: Some(Box::new(ability)),
                 casting_variant: CastingVariant::Mutate,
                 actual_mana_spent: 0,
             },

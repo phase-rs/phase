@@ -1677,6 +1677,12 @@ pub fn handle_mutate_merge_choice(
         .expect("active mutate-merge frame was checked before consuming it");
 
     merge_object_onto(state, pending.merging_id, pending.target_id, side, events);
+    if pending.report == crate::types::resolution::MergeReport::Owed {
+        events.push(GameEvent::StackResolved {
+            object_id: pending.merging_id,
+            outcome: crate::types::events::StackResolutionOutcome::Resolved,
+        });
+    }
 
     // CR 702.140c: resolution is complete; hand priority back to the active
     // player so SBAs/triggers from the `Mutated` event can be processed.

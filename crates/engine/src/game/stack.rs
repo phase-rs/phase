@@ -8,7 +8,8 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, StackResolutionOutcome};
+use crate::types::game_state::StackReportDebt;
 use crate::types::game_state::{
     AutoMayChoice, CastOfferKind, CastingVariant, CyclingOccurrence, DepartedStackSpell, ExileLink,
     ExileLinkKind, GameState, MayTriggerAutoChoiceKey, OwedSpellFinalPart,
@@ -34,7 +35,7 @@ use super::ability_utils::{
 };
 use super::effects;
 use super::targeting;
-use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
+use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult, ZoneMoveTerminalResult};
 
 /// A second carrier cannot begin while one is installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -57,6 +58,7 @@ pub(super) fn begin_resolving_stack_entry(
     if state.resolving_stack_entry.is_some()
         || state.resolving_trigger_firing.is_some()
         || state.resolving_spell_final_part.is_some()
+        || state.resolving_stack_outcome.is_some()
     {
         return Err(ResolutionCarrierError::AlreadyResolving);
     }
@@ -93,6 +95,7 @@ pub(super) fn finish_resolving_stack_entry(
     // CR 608.2n: an owed final part belongs to this carrier and ends with it.
     state.resolving_spell_final_part = None;
     // CR 608.2n: the resolution's object pin ends with its carrier.
+    state.resolving_stack_outcome = None;
     state.resolving_stack_object = None;
     // CR 608.2c: the resolving stack entry owns every nested instruction-result
     // occurrence, including ones parked across replacement choices.
@@ -1218,7 +1221,7 @@ fn deliver_resolved_spell_off_stack(
     spell_controller: PlayerId,
     dest: Zone,
     events: &mut Vec<GameEvent>,
-) -> ZoneMoveResult {
+) -> ZoneMoveTerminalResult {
     let stack_exile_link_source = stack_exile_linked_source(state, spell_id);
     // CR 603.7a + CR 702.170c: snapshot the exile-instead
     // consequence rider BEFORE the move — every zone exit clears the
@@ -1229,8 +1232,11 @@ fn deliver_resolved_spell_off_stack(
         .get(&spell_id)
         .and_then(|o| o.exile_from_stack_rider.clone());
     let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
-    let result = zone_pipeline::move_object(state, req, events);
-    if matches!(result, ZoneMoveResult::Done) {
+    let result = zone_pipeline::move_object_with_terminal(state, req, &[], events);
+    if matches!(
+        result,
+        ZoneMoveTerminalResult::Completed(crate::types::game_state::ZoneMoveCompletion::Moved)
+    ) {
         // CR 607.2b + CR 406.6: a spell exiled by Rod of
         // Absorption's per-object linked-source rider is "exiled
         // with" the trigger source that stamped it. Now that the
@@ -1377,11 +1383,12 @@ fn has_no_legal_required_stack_targets(state: &GameState, ability: &ResolvedAbil
         return false;
     }
 
-    match build_target_slots(state, ability) {
-        Ok(slots) => slots
+    match super::ability_utils::build_trigger_target_slots(state, ability) {
+        Ok(None) => true,
+        Ok(Some(slots)) => slots
             .iter()
             .any(|slot| !slot.optional && slot.legal_targets.is_empty()),
-        Err(_) => true,
+        Err(_) => false,
     }
 }
 
@@ -2313,6 +2320,72 @@ pub(super) fn resolving_spell_owes_final_part(state: &GameState) -> bool {
     owed_final_part(state).is_some()
 }
 
+pub(super) fn resolving_spell_owes_completion(state: &GameState) -> bool {
+    state.resolving_stack_outcome.is_some() || resolving_spell_owes_final_part(state)
+}
+
+/// CR 603.3b: a constructing batch must not be held by its own parent.
+pub(super) fn resolution_holds_trigger_placement(state: &GameState) -> bool {
+    resolving_spell_owes_completion(state)
+        && !super::triggers::ability_resolution_has_put_an_ability_on_the_stack(state)
+}
+
+/// CR 608.2n: only this delivery slice can discharge the exact move.
+pub(super) fn publish_delivered_stack_report(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    start: usize,
+) {
+    let Some(StackReportDebt::SpellDelivery { spell, .. }) = state.resolving_stack_outcome else {
+        return;
+    };
+    if zone_pipeline::zone_move_completion_from_delivery(spell, &events[start..])
+        == crate::types::game_state::ZoneMoveCompletion::Moved
+    {
+        complete_parked_spell_delivery(state, spell, events);
+    }
+}
+
+pub(super) fn complete_parked_spell_delivery(
+    state: &mut GameState,
+    member: ObjectIncarnationRef,
+    events: &mut Vec<GameEvent>,
+) {
+    if let Some(StackReportDebt::SpellDelivery { spell, outcome, .. }) =
+        state.resolving_stack_outcome
+    {
+        if spell == member {
+            state.resolving_stack_outcome = None;
+            events.push(GameEvent::StackResolved {
+                object_id: spell.object_id,
+                outcome,
+            });
+        }
+    }
+}
+
+pub(super) fn owe_spell_delivery(
+    state: &mut GameState,
+    destination: Zone,
+    outcome: StackResolutionOutcome,
+) {
+    let spell = state
+        .resolving_stack_object
+        .expect("a final move belongs to a stack incarnation");
+    if let Some(pending) = state.pending_replacement.as_mut().filter(|pending| matches!(
+        pending.delivery_boundary_event(),
+        crate::types::proposed_event::ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+            if *object_id == spell.object_id && *to == destination))
+    {
+        pending.bind_terminal_spell_report(outcome);
+    }
+    state.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
+        spell,
+        destination,
+        outcome,
+    });
+}
+
 /// CR 608.2n: the instant or sorcery whose deferred final part is still owed
 /// (see [`resolving_spell_owes_final_part`]) and that is still on the stack.
 /// It was popped from `state.stack` as it began resolving, but it is still an
@@ -2358,10 +2431,7 @@ pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option
 /// resolution, including one whose card was cast again, is finished by
 /// `finish_deferred_resolution_of_departed_spell`.
 ///
-/// This is also where the resolution is reported (`GameEvent::StackResolved`):
-/// at the pause the spell was still on the stack, still resolving. As on the
-/// inline path, the report accompanies the final part whether the move
-/// completes or parks a question of its own.
+/// The report follows terminal delivery, never an offer or ordering prompt.
 pub(super) fn finish_deferred_spell_resolution(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -2397,13 +2467,14 @@ pub(super) fn finish_deferred_spell_resolution(
     });
     let resolved = GameEvent::StackResolved {
         object_id: entry.id,
+        outcome: StackResolutionOutcome::Resolved,
     };
     let Some(arming) =
         arm_on_resolution_hooks(state, &entry, ability.as_ref(), live_controller, events)
     else {
         // CR 702.99a: the cipher encode offer owns the resolution's next
         // answer; its choice handler moves the card.
-        events.push(resolved);
+        state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: entry.id });
         clear_deferred_final_part(state);
         return DeferredFinalPart::Parked;
     };
@@ -2411,16 +2482,19 @@ pub(super) fn finish_deferred_spell_resolution(
         resolved_spell_destination(state, entry.id, ability.as_ref(), casting_variant, arming);
     // `spell_awaiting_final_part` admits only a spell still on the stack, so
     // the inline path's stack-residency guard holds here by construction.
+    let start = events.len();
     match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
-        ZoneMoveResult::Done => {
+        ZoneMoveTerminalResult::Completed(_) => {
             finish_spell_stack_exit(state, entry.id, casting_variant, events);
             events.push(resolved);
             DeferredFinalPart::Completed
         }
         // CR 616.1: a replacement-ordering choice parked the move; the
         // replacement-choice resume path delivers it.
-        ZoneMoveResult::NeedsChoice(_) | ZoneMoveResult::NeedsAuraAttachmentChoice => {
-            events.push(resolved);
+        ZoneMoveTerminalResult::NeedsChoice(_)
+        | ZoneMoveTerminalResult::NeedsAuraAttachmentChoice => {
+            owe_spell_delivery(state, dest, StackResolutionOutcome::Resolved);
+            publish_delivered_stack_report(state, events, start);
             clear_deferred_final_part(state);
             DeferredFinalPart::Parked
         }
@@ -2483,6 +2557,7 @@ fn finish_deferred_resolution_of_departed_spell(
     }
     events.push(GameEvent::StackResolved {
         object_id: spell_id,
+        outcome: StackResolutionOutcome::Resolved,
     });
     DeferredFinalPart::Completed
 }
@@ -2522,14 +2597,12 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // CR 603.3d: A stale construction cursor on a malformed trigger
             // with no legal required targets cannot keep a triggered ability
             // suspended forever.
-            if let Some(firing) = state.pending_trigger_firing.take() {
-                assert_eq!(
-                    state.stack_trigger_firings.get(&pending_id).copied(),
-                    Some(firing),
-                    "stale pending trigger must transfer its firing to the live stack entry"
-                );
-            }
-            super::triggers::release_pending_trigger_construction(state);
+            super::engine::drop_mid_construction_pending_trigger(state);
+            events.push(GameEvent::StackResolved {
+                object_id: pending_id,
+                outcome: StackResolutionOutcome::NoLegalTarget,
+            });
+            return 1;
         }
     }
 
@@ -2553,6 +2626,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     if state.resolving_stack_entry.is_some()
         || state.resolving_trigger_firing.is_some()
         || state.resolving_spell_final_part.is_some()
+        || state.resolving_stack_outcome.is_some()
     {
         tracing::error!(
             "resolve_top refused: a resolution carrier is still installed; the stack top was not popped"
@@ -2599,9 +2673,13 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // Returning early keeps the keyword-action branch out of the targeting /
     // fizzle / permanent-spell pipeline below.
     if let StackEntryKind::KeywordAction { action } = entry.kind {
-        resolve_keyword_action(state, entry.controller, action, events);
+        let Some(outcome) = resolve_keyword_action(state, entry.controller, action, events) else {
+            state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: entry.id });
+            return 1;
+        };
         events.push(GameEvent::StackResolved {
             object_id: entry.id,
+            outcome,
         });
         finish_resolving_stack_entry(
             state,
@@ -2612,7 +2690,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     }
 
     // CR 603.4: the intervening-if recheck lives inside `bind_resolution_scope`; a `false`
-    // return means the condition failed and this entry resolves with no effect. The
+    // return means the condition failed and this ability does not resolve (CR 608.2a).
     // SETTLEMENT stays HERE, at the caller, and must never move into the helper:
     // `analysis/resource.rs` calls `bind_resolution_scope` on CLONED PROBE BOARDS (five
     // sites), where running terminal delayed-trigger disposition would mutate lifecycle
@@ -2620,6 +2698,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     if !bind_resolution_scope(state, &entry, trigger_event_batch) {
         events.push(GameEvent::StackResolved {
             object_id: entry.id,
+            outcome: StackResolutionOutcome::InterveningIfFalse,
         });
         finish_resolving_stack_entry(
             state,
@@ -2628,12 +2707,6 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         state.resolution_source_relatch = None;
         return 1;
     }
-
-    // CR 714.2: Snapshot the Saga-chapter identity while the Saga is still
-    // reachable — the chapter ability's own effect may remove it. Only the
-    // success path below publishes it; a fizzle (CR 608.2b) or a failed
-    // intervening-if (CR 603.4) leaves the stack without resolving.
-    let saga_chapter = resolving_saga_chapter(&entry);
 
     // Extract the resolved ability from the stack entry. `KeywordAction` is
     // handled by the early return above and never reaches this match.
@@ -2737,13 +2810,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
         .as_ref()
         .is_some_and(|ability| has_missing_required_stack_targets(state, ability))
     {
-        // CR 603.3d: If a triggered ability needs a stack-time target choice and
-        // no legal choice was made, remove it from the stack.
-        // CR 608.2b: A resolving spell or ability with no legal targets does not
-        // resolve.
-        events.push(GameEvent::StackResolved {
-            object_id: entry.id,
-        });
+        // An unannounced malformed entry has no placement witness; do not fabricate a report.
         state.current_trigger_event = None;
         state.current_trigger_events.clear();
         state.current_trigger_match_count = None;
@@ -2815,39 +2882,25 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     //     `merge::handle_mutate_merge_choice` performs the merge.
     let mut mutate_reverted_at_resolution = false;
     if casting_variant == CastingVariant::Mutate {
-        let mutate_target = spell_targets.iter().find_map(|t| match t {
-            crate::types::ability::TargetRef::Object(id) => Some(*id),
-            _ => None,
-        });
-        // CR 608.2b + CR 702.140b: re-check the captured target is STILL legal at
-        // resolution — not merely present. A target that stopped being a creature,
-        // became Human, or changed owner is now illegal and the spell reverts to a
-        // plain creature spell. Re-evaluate against the SAME predicate the
-        // cast-offer / target-attachment path used (`casting::mutate_target_filter`)
-        // via the shared targeting/filter machinery so the two cannot drift.
-        //
-        // CR 702.140a: mutate "targets a non-Human creature WITH THE SAME OWNER AS
-        // THIS SPELL". `casting::mutate_target_filter()`'s property is
-        // `FilterProp::Owned { controller: ControllerRef::You }` — an OWNER-axis test
-        // whose "you" this context resolves. The CR-correct authority is therefore
-        // `state.objects[&entry.id].owner`, which is NEITHER `entry.controller` NOR
-        // the live controller; `entry.controller` is the closer approximation
-        // because owner == caster in every cast that is not Gonti-class. Do NOT
-        // route this to `live_controller` — that would be wrong in a new direction.
-        // KNOWN LIMITATION (CR 702.140a): seam is `mutate_target_filter`'s
-        // `FilterProp::Owned` and this context's controller argument; closing it
-        // means giving the recheck the spell's owner.
-        let legal_target = mutate_target.filter(|&id| {
-            if !state.battlefield.contains(&id) {
-                return false;
-            }
-            let filter = super::casting::mutate_target_filter();
-            let ctx = super::filter::FilterContext::from_source_with_controller(
-                entry.id,
-                entry.controller,
-            );
-            super::filter::matches_target_filter(state, id, &filter, &ctx)
-        });
+        let mutate_target = ability
+            .as_ref()
+            .and_then(|ability| ability.target_pin_at(0));
+        // CR 400.7 + CR 702.140a: the announced incarnation and spell owner,
+        // not the caster, govern mutate's target; protection uses the controller.
+        let legal_target = mutate_target
+            .filter(|&pin| {
+                state.objects.get(&entry.id).is_some_and(|spell| {
+                    targeting::pinned_battlefield_target_is_legal(
+                        state,
+                        pin,
+                        &super::casting::mutate_target_filter(spell.owner),
+                        live_controller,
+                        entry.id,
+                        super::keywords::ProtectionSourceRef::Live(spell),
+                    )
+                })
+            })
+            .map(|pin| pin.object_id);
         match legal_target {
             Some(target_id) => {
                 // CR 702.140c: pause for the top/bottom choice. The merging spell
@@ -2864,15 +2917,13 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     merging_id: entry.id,
                     target_id,
                     controller: live_controller,
+                    report: crate::types::resolution::MergeReport::Owed,
                 });
                 state.waiting_for = crate::types::game_state::WaitingFor::MutateMergeChoice {
                     player: live_controller,
                     merging_id: entry.id,
                     target_id,
                 };
-                events.push(GameEvent::StackResolved {
-                    object_id: entry.id,
-                });
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
@@ -2952,8 +3003,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 IllegalTargetsDisposition::StillResolves => false,
             };
             if fizzle_applies && targeting::check_fizzle(&original_targets, &legal_targets) {
-                // CR 608.2b: Fizzle — all targets illegal, spell is countered on resolution.
-                if is_spell {
+                // CR 608.2b: no legal targets means no resolution.
+                let delivery_start = events.len();
+                let move_pending = if is_spell {
                     // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
                     // Aftermath, and Harmonize exile when leaving the stack
                     // for any reason, including fizzle. This is a STATIC
@@ -2977,31 +3029,35 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                             casting_variant,
                         );
                     }
-                    // CR 608.2n + CR 614.6: route the stack → graveyard/exile
-                    // move through the pipeline so self-scoped `Moved` redirects
-                    // (the Invoke Calamity rider) and board-wide RIP/Leyline
-                    // redirects fire. On a CR 616.1 ordering pause (rider + RIP
-                    // = two simultaneous graveyard→exile candidates) the prompt
-                    // AND the move are parked by `move_object`; the spell has
-                    // left the stack either way, so fall through to the shared
-                    // fizzle epilogue below (StackResolved + trigger-context /
-                    // die-result clears) exactly as the delivered path does, and
-                    // let the replacement-choice resume path deliver the parked
-                    // move. A bare early return here leaked stale
-                    // cross-resolution context and never emitted StackResolved
-                    // (review fix).
+                    // CR 608.2b + CR 616.1: report after the terminal move.
                     let req = ZoneMoveRequest::spell_resolution_default(entry.id, dest);
-                    let _ = zone_pipeline::move_object(state, req, events);
-                }
-                events.push(GameEvent::StackResolved {
-                    object_id: entry.id,
-                });
+                    !matches!(
+                        zone_pipeline::move_object_with_terminal(state, req, &[], events),
+                        ZoneMoveTerminalResult::Completed(_)
+                    )
+                } else {
+                    false
+                };
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
                 // CR 706.2 + CR 706.4: clear the carried die-roll result at the
                 // same cross-resolution boundary as the batched subject count.
                 state.die_result_this_resolution = None;
+                if move_pending {
+                    let dest = if casting_variant.replaces_stack_to_graveyard_with_exile() {
+                        Zone::Exile
+                    } else {
+                        Zone::Graveyard
+                    };
+                    owe_spell_delivery(state, dest, StackResolutionOutcome::AllTargetsIllegal);
+                    publish_delivered_stack_report(state, events, delivery_start);
+                    return 1;
+                }
+                events.push(GameEvent::StackResolved {
+                    object_id: entry.id,
+                    outcome: StackResolutionOutcome::AllTargetsIllegal,
+                });
                 finish_resolving_stack_entry(
                     state,
                     super::lifecycle::DelayedTerminalDisposition::AllTargetsIllegal,
@@ -3068,9 +3124,8 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             // CR 702.99a: the cipher encode offer owns the resolution's next
             // answer; the card is held off the stack until it completes.
             None => {
-                events.push(GameEvent::StackResolved {
-                    object_id: entry.id,
-                });
+                state.resolving_stack_outcome =
+                    Some(StackReportDebt::Instructions { entry: entry.id });
                 state.current_trigger_event = None;
                 state.current_trigger_events.clear();
                 state.current_trigger_match_count = None;
@@ -3431,9 +3486,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                                         ),
                                         entry_child_stack_start,
                                     );
-                                    events.push(GameEvent::StackResolved {
-                                        object_id: entry.id,
-                                    });
+                                    state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: entry.id });
                                     state.current_trigger_event = None;
                                     state.current_trigger_events.clear();
                                     state.current_trigger_match_count = None;
@@ -3560,6 +3613,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                         | ZoneMoveResult::NeedsAuraAttachmentChoice => {
                             events.push(GameEvent::StackResolved {
                                 object_id: entry.id,
+                                outcome: StackResolutionOutcome::Resolved,
                             });
                             state.current_trigger_event = None;
                             state.current_trigger_events.clear();
@@ -3602,11 +3656,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     ));
                     state.waiting_for =
                         super::replacement::replacement_choice_waiting_for(player, state);
-                    // Emit StackResolved now — the spell has left the stack even though
-                    // the replacement choice is pending.
-                    events.push(GameEvent::StackResolved {
-                        object_id: entry.id,
-                    });
+                    // CR 608.2n: the CR 614.12a entry replacement choice leaves the resolution unfinished.
+                    state.resolving_stack_outcome =
+                        Some(StackReportDebt::Instructions { entry: entry.id });
                     state.current_trigger_event = None;
                     state.current_trigger_events.clear();
                     state.current_trigger_match_count = None;
@@ -3630,6 +3682,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 // CR 608.2n + CR 614.6: route the spell's stack → graveyard/exile
                 // default move through the pipeline — see
                 // `deliver_resolved_spell_off_stack`.
+                let start = events.len();
                 match deliver_resolved_spell_off_stack(
                     state,
                     entry.id,
@@ -3637,8 +3690,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     dest,
                     events,
                 ) {
-                    ZoneMoveResult::Done => {}
-                    ZoneMoveResult::NeedsChoice(_) | ZoneMoveResult::NeedsAuraAttachmentChoice => {
+                    ZoneMoveTerminalResult::Completed(_) => {}
+                    ZoneMoveTerminalResult::NeedsChoice(_)
+                    | ZoneMoveTerminalResult::NeedsAuraAttachmentChoice => {
                         // NOTE: the `exile_rider` snapshot is intentionally
                         // dropped on this bail — a parked move here can only be
                         // a Graveyard-destination replacement-ordering prompt
@@ -3647,9 +3701,8 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                         // consequence rider can currently park. If a stack→Exile
                         // replacement choice is ever added, the rider must be
                         // carried through the pending-resolution resume path.
-                        events.push(GameEvent::StackResolved {
-                            object_id: entry.id,
-                        });
+                        owe_spell_delivery(state, dest, StackResolutionOutcome::Resolved);
+                        publish_delivered_stack_report(state, events, start);
                         state.current_trigger_event = None;
                         state.current_trigger_events.clear();
                         state.current_trigger_match_count = None;
@@ -4058,25 +4111,14 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // cross-resolution boundary as the batched subject count.
     state.die_result_this_resolution = None;
 
-    events.push(GameEvent::StackResolved {
-        object_id: entry.id,
-    });
-    // CR 608.2p: "Once all possible steps described in 608.2c–n are completed,
-    // any abilities that trigger when that spell or ability resolves trigger."
-    // This is the only exit from `resolve_top` on which a triggered ability
-    // actually RESOLVED — the fizzle, no-legal-target and failed-intervening-if
-    // paths returned earlier, each pushing their own `StackResolved`. Publishing
-    // the chapter-resolution event only here is what keeps "whenever the final
-    // chapter ability of a Saga you control resolves" (Narci, Fable Singer) from
-    // firing on a chapter ability that never did.
-    if let Some(chapter) = saga_chapter {
-        events.push(GameEvent::SagaChapterAbilityResolved {
-            saga: Box::new(chapter.saga),
-            controller: chapter.controller,
-            chapter: chapter.chapter,
-            final_chapter: chapter.final_chapter,
-        });
+    if state.resolving_stack_outcome.is_some() {
+        return 1;
     }
+    if !super::engine::resolution_instructions_are_done(state) {
+        state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: entry.id });
+        return 1;
+    }
+    publish_successful_resolution(&entry, events);
     // The popped object remains the resolving carrier through every typed
     // resolution frame, including a direct optional-choice frame. In particular,
     // a self-moving trigger needs that carrier to establish its CR 400.7j
@@ -4094,6 +4136,23 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     1
 }
 
+/// CR 608.2p: observers consult live state after completion, using the
+/// completing entry's retained chapter context.
+pub(super) fn publish_successful_resolution(entry: &StackEntry, events: &mut Vec<GameEvent>) {
+    events.push(GameEvent::StackResolved {
+        object_id: entry.id,
+        outcome: StackResolutionOutcome::Resolved,
+    });
+    if let Some(chapter) = resolving_saga_chapter(entry) {
+        events.push(GameEvent::SagaChapterAbilityResolved {
+            saga: Box::new(chapter.saga),
+            controller: chapter.controller,
+            chapter: chapter.chapter,
+            final_chapter: chapter.final_chapter,
+        });
+    }
+}
+
 /// CR 113.3b + CR 113.7a: Resolve an activated keyword ability from the stack.
 ///
 /// The cost has already been paid at announcement. Resolution applies the
@@ -4107,7 +4166,7 @@ fn resolve_keyword_action(
     controller: PlayerId,
     action: KeywordAction,
     events: &mut Vec<GameEvent>,
-) {
+) -> Option<StackResolutionOutcome> {
     match action {
         // CR 608.2b + CR 702.6a + CR 400.7: equip's one target is the creature chosen
         // at activation, rechecked as "target creature you control". One that left the
@@ -4136,7 +4195,7 @@ fn resolve_keyword_action(
                 equipment.object_id,
                 source,
             ) {
-                return;
+                return Some(StackResolutionOutcome::AllTargetsIllegal);
             }
             // CR 113.7a + CR 400.7 + CR 702.26b: the ability resolves independently.
             // Only the original, phased-in Equipment can move.
@@ -4249,7 +4308,7 @@ fn resolve_keyword_action(
                             counters_added,
                         }],
                     );
-                    return;
+                    return None;
                 }
             }
             events.push(GameEvent::Stationed {
@@ -4263,6 +4322,11 @@ fn resolve_keyword_action(
                 subject: None,
             });
         }
+    }
+    if resolution_is_paused(state) {
+        None
+    } else {
+        Some(StackResolutionOutcome::Resolved)
     }
 }
 
@@ -7331,7 +7395,7 @@ mod tests {
         assert_eq!(state.objects[&source].zone, Zone::Graveyard);
         assert!(events.iter().any(|event| matches!(
             event,
-            GameEvent::StackResolved { object_id } if *object_id == source
+            GameEvent::StackResolved { object_id, .. } if *object_id == source
         )));
     }
 
@@ -7387,7 +7451,7 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .filter(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == source_id))
+                .filter(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == source_id))
                 .count(),
             1
         );
@@ -7632,7 +7696,7 @@ mod tests {
         assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
         assert!(state.players[0].graveyard.contains(&spell));
         assert!(events.iter().any(
-            |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == spell)
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == spell)
         ));
         assert!(
             state.resolving_stack_entry.is_none(),
@@ -7782,7 +7846,7 @@ mod tests {
                     .iter()
                     .filter(|event| matches!(
                         event,
-                        GameEvent::StackResolved { object_id } if *object_id == spell
+                        GameEvent::StackResolved { object_id, .. } if *object_id == spell
                     ))
                     .count(),
                 1
@@ -7836,7 +7900,7 @@ mod tests {
                 .iter()
                 .filter(|event| matches!(
                     event,
-                    GameEvent::StackResolved { object_id } if *object_id == spell
+                    GameEvent::StackResolved { object_id, .. } if *object_id == spell
                 ))
                 .count(),
             1
@@ -8105,7 +8169,7 @@ mod tests {
         assert!(state.stack.is_empty());
         assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
         assert!(events.iter().any(
-            |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == spell)
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == spell)
         ));
     }
 
@@ -8466,7 +8530,7 @@ mod tests {
         ));
         assert!(events
             .iter()
-            .any(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == entry_id)));
+            .any(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == entry_id)));
     }
 
     #[test]
@@ -17786,7 +17850,9 @@ mod tests {
         let resolved_once = |events: &[GameEvent], id: ObjectId| {
             events
                 .iter()
-                .filter(|e| matches!(e, GameEvent::StackResolved { object_id } if *object_id == id))
+                .filter(
+                    |e| matches!(e, GameEvent::StackResolved { object_id, .. } if *object_id == id),
+                )
                 .count()
         };
 
@@ -18010,12 +18076,15 @@ mod tests {
     fn the_shared_resolution_scope_binder_reaches_every_baseline_binding_shape() {
         let event_a = GameEvent::StackResolved {
             object_id: ObjectId(9001),
+            outcome: StackResolutionOutcome::Resolved,
         };
         let event_b = GameEvent::StackResolved {
             object_id: ObjectId(9002),
+            outcome: StackResolutionOutcome::Resolved,
         };
         let sentinel = GameEvent::StackResolved {
             object_id: ObjectId(9999),
+            outcome: StackResolutionOutcome::Resolved,
         };
 
         // Every row starts from a distinguishable sentinel scope, so a row that
@@ -18522,6 +18591,96 @@ mod tests {
             exile_moves, 1,
             "flashback must be exiled exactly once — RIP must not double-apply on a stack→exile move"
         );
+    }
+    #[test]
+    fn stale_kavu_construction_removes_only_its_proven_targetless_entry() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::{ManaType, ManaUnit};
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        // CR 117.1a + CR 702.8a: Kavu is cast above the lower instant.
+        let leyline = s.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, &db);
+        let lower = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, &db);
+        let kavu = s.add_real_card(P0, "Flametongue Kavu", Zone::Hand, &db);
+        let angel = s.add_real_card(P1, "Serra Angel", Zone::Battlefield, &db);
+        let mut pool: Vec<_> = (0..4)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect();
+        pool.push(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+        s.with_mana_pool(P0, pool);
+        let mut r = s.build();
+        r.cast(lower).commit();
+        r.cast(kavu).commit();
+        r.act(crate::types::actions::GameAction::PassPriority)
+            .unwrap();
+        let placed = r
+            .act(crate::types::actions::GameAction::PassPriority)
+            .unwrap();
+        assert!(matches!(
+            placed.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ));
+        let entry = r.state().pending_trigger_entry.unwrap();
+        assert_eq!(r.state().stack.back().unwrap().id, entry);
+        assert_eq!(
+            r.state().pending_trigger_firing,
+            r.state().stack_trigger_firings.get(&entry).copied()
+        );
+        let mut departures = Vec::new();
+        for object in [angel, kavu, leyline] {
+            move_to_zone(r.state_mut(), object, Zone::Graveyard, &mut departures);
+        }
+        assert!(r.state().battlefield.is_empty());
+        assert!(top_pending_trigger_has_no_legal_required_targets(
+            r.state_mut(),
+            entry
+        ));
+        let mut events = Vec::new();
+        assert_eq!(resolve_top(r.state_mut(), &mut events), 1);
+        assert_eq!(
+            events,
+            [GameEvent::StackResolved {
+                object_id: entry,
+                outcome: StackResolutionOutcome::NoLegalTarget
+            }]
+        );
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack.back().unwrap().id, lower);
+        assert!(
+            r.state().pending_trigger_entry.is_none() && r.state().pending_trigger_firing.is_none()
+        );
+        assert!(r.state().pending_trigger_event_batch.is_empty());
+        assert!(!r.state().stack_trigger_firings.contains_key(&entry));
+    }
+
+    #[test]
+    fn unresolved_target_quantity_is_not_proof_of_absence() {
+        use crate::types::ability::{MultiTargetSpec, QuantityRef};
+        let state = setup();
+        let mut ability = ResolvedAbility::new(
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                damage_source: None,
+                excess: None,
+            },
+            vec![],
+            ObjectId(1),
+            PlayerId(0),
+        );
+        ability.multi_target = Some(MultiTargetSpec::exact(QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        }));
+        assert!(super::super::ability_utils::build_trigger_target_slots(&state, &ability).is_err());
+        assert!(!has_no_legal_required_stack_targets(&state, &ability));
+        ability.chosen_x = Some(0);
+        assert!(!has_no_legal_required_stack_targets(&state, &ability));
+        ability.chosen_x = Some(1);
+        assert!(has_no_legal_required_stack_targets(&state, &ability));
     }
 }
 

@@ -1024,6 +1024,24 @@ fn finish_abandoned_replacement(
     boundary: &ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 608.2n: cancellation does not deliver a terminal spell move.
+    if let Some(crate::types::game_state::StackReportDebt::SpellDelivery {
+        spell,
+        destination,
+        ..
+    }) = state.resolving_stack_outcome
+    {
+        if matches!(boundary, ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+            if *object_id == spell.object_id && *to == destination)
+            && !spell.is_current(state)
+        {
+            super::stack::finish_resolving_stack_entry(
+                state,
+                super::lifecycle::DelayedTerminalDisposition::Eliminated,
+            );
+            state.resolution_source_relatch = None;
+        }
+    }
     // This is cancellation, not replacement prevention: no paid-cost completion,
     // occurrence, or Prevented staged terminal is fabricated for the lost member.
     // CR 800.4j + CR 500.8: a continuing game's BeginPhase menu is obsolete,
@@ -2088,6 +2106,10 @@ fn handle_replacement_choice_inner(
                 inherited_arrangements: Vec::new(),
             })
     });
+    let parked_spell_report = state
+        .pending_replacement
+        .as_ref()
+        .and_then(PendingReplacement::terminal_spell_report);
     // CR 101.4 + CR 616.1: a staged member's consultation result is retained by
     // the same owner that parked it — never delivered here. The shared helper
     // matches the exact parked boundary, so a changed proposal or incarnation
@@ -2357,6 +2379,24 @@ fn handle_replacement_choice_inner(
                                 state,
                                 paused.member,
                                 &events[delivery_start..],
+                            );
+                        }
+                    }
+                    if let Some(paused) = &parked_zone_change_delivery {
+                        if matches!(
+                            delivery,
+                            crate::game::zone_pipeline::ZoneDeliveryResult::Done
+                        ) {
+                            super::stack::complete_parked_spell_delivery(
+                                state,
+                                paused.member,
+                                events,
+                            );
+                        } else {
+                            super::stack::publish_delivered_stack_report(
+                                state,
+                                events,
+                                delivery_start,
                             );
                         }
                     }
@@ -3255,6 +3295,9 @@ fn handle_replacement_choice_inner(
                 // current proposal has become a ZoneChange.
                 if let Some(boundary) = parked_delivery_boundary {
                     pending.inherit_delivery_boundary(boundary);
+                    if let Some(outcome) = parked_spell_report {
+                        pending.bind_terminal_spell_report(outcome);
+                    }
                 }
             }
             // CR 616.1 + CR 101.4: a choice handed to a later player waits
@@ -3311,6 +3354,9 @@ fn handle_replacement_choice_inner(
             Ok(state.waiting_for.clone())
         }
         super::replacement::ReplacementResult::Prevented => {
+            if let Some(paused) = &parked_zone_change_delivery {
+                super::stack::complete_parked_spell_delivery(state, paused.member, events);
+            }
             if let Some(entry_ref) = parked_outside_game_entry {
                 super::zone_pipeline::prevent_outside_game_card_entry(state, entry_ref, events);
             }
@@ -6169,7 +6215,8 @@ pub(super) fn replay_deferred_entry_events(
     if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
         return Ok(Some(state.waiting_for.clone()));
     }
-    if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)? {
+    if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state, events)?
+    {
         return Ok(Some(waiting_for));
     }
     Ok(None)

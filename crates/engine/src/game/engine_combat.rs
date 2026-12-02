@@ -383,7 +383,7 @@ pub(super) fn finish_declare_attackers(
     if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
         return Ok(state.waiting_for.clone());
     }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state)? {
+    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
         return Ok(waiting_for);
     }
 
@@ -956,7 +956,7 @@ pub(super) fn handle_empty_attackers(
     if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
         return Ok(state.waiting_for.clone());
     }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state)? {
+    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
         return Ok(waiting_for);
     }
 
@@ -1003,7 +1003,7 @@ pub(super) fn next_blocker_or_finish_declaration(
     if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
         return Ok(state.waiting_for.clone());
     }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state)? {
+    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, _events)? {
         return Ok(waiting_for);
     }
 

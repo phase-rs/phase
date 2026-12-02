@@ -10032,7 +10032,8 @@ pub(super) fn handle_resolution_choice(
             }
             let events_before_venture = events.len();
             effects::venture::handle_choose_dungeon(state, player, dungeon, events);
-            if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)?
+            if let Some(waiting_for) =
+                super::engine::begin_pending_trigger_target_selection(state, events)?
             {
                 state.waiting_for = waiting_for.clone();
             }
@@ -10071,7 +10072,8 @@ pub(super) fn handle_resolution_choice(
             }
             let events_before_venture = events.len();
             effects::venture::handle_choose_room(state, player, dungeon, room_index, events);
-            if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)?
+            if let Some(waiting_for) =
+                super::engine::begin_pending_trigger_target_selection(state, events)?
             {
                 state.waiting_for = waiting_for.clone();
             }

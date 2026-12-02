@@ -187,8 +187,30 @@ fn waiting_summary(waiting_for: &WaitingFor) -> String {
 fn stack_resolved_count(events: &[GameEvent]) -> u32 {
     events
         .iter()
-        .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
+        .filter(|event| {
+            matches!(event, GameEvent::StackResolved { outcome, .. }
+            if *outcome != engine::types::events::StackResolutionOutcome::NoLegalTarget)
+        })
         .count() as u32
+}
+
+#[test]
+fn completed_attempt_count_excludes_placement_removals() {
+    use engine::types::events::StackResolutionOutcome::*;
+    let events: Vec<_> = [
+        Resolved,
+        AllTargetsIllegal,
+        InterveningIfFalse,
+        NoLegalTarget,
+    ]
+    .into_iter()
+    .map(|outcome| GameEvent::StackResolved {
+        object_id: engine::types::identifiers::ObjectId(1),
+        outcome,
+    })
+    .collect();
+    assert_eq!(stack_resolved_count(&events), 3);
+    assert_eq!(stack_resolved_count(&events[3..]), 0);
 }
 
 fn print_stack_summary(state: &GameState) {

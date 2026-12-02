@@ -1074,6 +1074,20 @@ pub enum LossReason {
     OpponentWon,
 }
 
+/// Public terminal classification; each producer owns its rule-specific reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StackResolutionOutcome {
+    /// CR 608.2n + CR 608.2p: instructions and removal have completed.
+    #[default]
+    Resolved,
+    /// CR 608.2b: all announced targets were illegal at resolution start.
+    AllTargetsIllegal,
+    /// CR 603.4: the intervening-if recheck removed the ability without resolving.
+    InterveningIfFalse,
+    /// CR 603.3d: a required legal target was unavailable during placement.
+    NoLegalTarget,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GameEvent {
@@ -1497,6 +1511,9 @@ pub enum GameEvent {
     },
     StackResolved {
         object_id: ObjectId,
+        /// Legacy absence decodes lossily as Resolved, not as evidence of success.
+        #[serde(default)]
+        outcome: StackResolutionOutcome,
     },
     Discarded {
         player_id: PlayerId,
@@ -2479,6 +2496,34 @@ mod tests {
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "TurnStarted");
         assert_eq!(json["data"]["turn_number"], 1);
+    }
+
+    #[test]
+    fn stack_resolution_outcome_codec() {
+        for outcome in [
+            StackResolutionOutcome::Resolved,
+            StackResolutionOutcome::AllTargetsIllegal,
+            StackResolutionOutcome::InterveningIfFalse,
+            StackResolutionOutcome::NoLegalTarget,
+        ] {
+            let event = GameEvent::StackResolved {
+                object_id: ObjectId(7),
+                outcome,
+            };
+            let value = serde_json::to_value(&event).unwrap();
+            assert_eq!(serde_json::from_value::<GameEvent>(value).unwrap(), event);
+        }
+        let legacy = serde_json::json!({"type": "StackResolved", "data": {"object_id": 7}});
+        assert_eq!(
+            serde_json::from_value::<GameEvent>(legacy.clone()).unwrap(),
+            GameEvent::StackResolved {
+                object_id: ObjectId(7),
+                outcome: StackResolutionOutcome::Resolved
+            }
+        );
+        let mut unknown = legacy;
+        unknown["data"]["outcome"] = serde_json::json!("Countered");
+        assert!(serde_json::from_value::<GameEvent>(unknown).is_err());
     }
 
     #[test]

@@ -582,7 +582,7 @@ fn szadek_mill_reaches_two_independent_printed_watchers() {
         .events
         .iter()
         .filter_map(|event| {
-            if let GameEvent::StackResolved { object_id } = event {
+            if let GameEvent::StackResolved { object_id, .. } = event {
                 trace.triggers.get(object_id).map(|(source, _)| *source)
             } else {
                 None

@@ -152,13 +152,7 @@ impl RestoredStackAutomationResume {
             RestoredStackAutomationResult::Noop(_) => (RestoredStackAutomationOutcome::Noop, 0),
             RestoredStackAutomationResult::Progressed(action_result) => (
                 RestoredStackAutomationOutcome::Progressed,
-                action_result
-                    .events
-                    .iter()
-                    .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-                    .count()
-                    .try_into()
-                    .unwrap_or(u32::MAX),
+                stack_resolved_count(&action_result.events),
             ),
             RestoredStackAutomationResult::ZeroResolutionRepair(_) => {
                 (RestoredStackAutomationOutcome::ZeroResolutionRepair, 0)
@@ -1110,10 +1104,13 @@ where
     PriorityCycleFastForward::Seeded
 }
 
-fn stack_resolved_count(events: &[GameEvent]) -> u32 {
+pub(super) fn stack_resolved_count(events: &[GameEvent]) -> u32 {
     events
         .iter()
-        .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
+        .filter(|event| {
+            matches!(event, GameEvent::StackResolved { outcome, .. }
+            if *outcome != crate::types::events::StackResolutionOutcome::NoLegalTarget)
+        })
         .count() as u32
 }
 
@@ -1392,12 +1389,33 @@ mod tests {
                 matches!(
                     event,
                     GameEvent::StackResolved {
-                        object_id: ObjectId(1)
+                        object_id: ObjectId(1),
+                        ..
                     }
                 )
             }),
             "net-flat resolution must count StackResolved even when stack depth remains unchanged"
         );
+    }
+
+    #[test]
+    fn completed_attempt_count_excludes_placement_removals() {
+        use crate::types::events::StackResolutionOutcome::*;
+        let events: Vec<_> = [
+            Resolved,
+            AllTargetsIllegal,
+            InterveningIfFalse,
+            NoLegalTarget,
+            NoLegalTarget,
+        ]
+        .into_iter()
+        .map(|outcome| GameEvent::StackResolved {
+            object_id: ObjectId(1),
+            outcome,
+        })
+        .collect();
+        assert_eq!(stack_resolved_count(&events), 3);
+        assert_eq!(stack_resolved_count(&events[3..]), 0);
     }
 
     #[test]
