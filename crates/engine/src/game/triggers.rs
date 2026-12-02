@@ -51679,6 +51679,7 @@ pub mod tests {
                     origin: AdditionalCostOrigin::Replicate,
                     origin_ordinal: 0,
                     count: 1,
+                    objects_paid: 0,
                     grant_source: None,
                 },
             );
@@ -52062,6 +52063,7 @@ pub mod tests {
                     TargetFilter::Typed(TypedFilter::creature()),
                     1,
                 )),
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             });
             obj.keywords.push(Keyword::Casualty(2));
