@@ -683,7 +683,7 @@ mod tests {
     use crate::types::ability::ControlWindow;
     use crate::types::actions::{GameAction, MulliganChoice};
     use crate::types::card::CardFace;
-    use crate::types::card_type::{CardType, CoreType, Supertype};
+    use crate::types::card_type::{CardType, CoreType};
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
         ActivePlayerControl, CompanionDeclaration, PersistedGameState, ScheduledTurnControl,
