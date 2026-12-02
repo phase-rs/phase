@@ -120,58 +120,62 @@ fn portal_trigger_on_stack(runner: &GameRunner, portal: ObjectId) -> bool {
         .any(|entry| entry.source_id == portal)
 }
 
-/// Four exiled creature cards meet the threshold: the upkeep trigger fires.
+/// Threshold regression with its own positive control (CR 603.4): four
+/// linked creature cards put the upkeep trigger on the stack, while three
+/// creatures plus a linked land keep it off. Both legs run in ONE test so a
+/// missing trigger fails the positive control instead of passing the
+/// negative case vacuously. The negative absence is checked after EVERY
+/// priority pass: an unconditional trigger would appear transiently and then
+/// resolve away, so a single end-state check would pass vacuously on the
+/// old unparsed-condition shape.
 #[test]
-fn portal_fires_with_four_exiled_creature_cards() {
-    let (mut runner, portal, stocked) = setup(4, 1);
-    exile_all(&mut runner, portal, &stocked[..4]);
-    advance_to_p0_next_upkeep(&mut runner);
-    // Pass priority so the upkeep trigger (if any) goes on the stack.
-    for _ in 0..4 {
-        if portal_trigger_on_stack(&runner, portal) {
-            break;
+fn portal_threshold_counts_only_linked_creature_cards() {
+    // Positive control: four exiled creature cards meet the threshold.
+    {
+        let (mut runner, portal, stocked) = setup(4, 1);
+        exile_all(&mut runner, portal, &stocked[..4]);
+        advance_to_p0_next_upkeep(&mut runner);
+        // Pass priority so the upkeep trigger (if any) goes on the stack.
+        for _ in 0..4 {
+            if portal_trigger_on_stack(&runner, portal) {
+                break;
+            }
+            if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            } else {
+                break;
+            }
         }
-        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            runner.act(GameAction::PassPriority).expect("pass priority");
-        } else {
-            break;
-        }
-    }
-    assert!(
-        portal_trigger_on_stack(&runner, portal),
-        "four exiled creature cards must fire the upkeep trigger"
-    );
-}
-
-/// Three exiled creatures plus one exiled land do NOT meet the threshold:
-/// only creature cards count, so the trigger stays home. The absence is
-/// checked after EVERY priority pass: an unconditional trigger would appear
-/// transiently and then resolve away, so a single end-state check would pass
-/// vacuously on the old unparsed-condition shape.
-#[test]
-fn portal_silent_with_three_creatures_and_a_land() {
-    let (mut runner, portal, stocked) = setup(3, 1);
-    exile_all(&mut runner, portal, &stocked);
-    advance_to_p0_next_upkeep(&mut runner);
-    for _ in 0..6 {
         assert!(
-            !portal_trigger_on_stack(&runner, portal),
-            "the trigger must never fire with only three exiled creatures"
+            portal_trigger_on_stack(&runner, portal),
+            "four exiled creature cards must fire the upkeep trigger"
         );
-        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            break;
-        }
-        runner.act(GameAction::PassPriority).expect("pass priority");
     }
-    assert!(
-        runner.state().stack.is_empty(),
-        "three creatures plus a land must not fire the trigger"
-    );
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "reach-guard: the upkeep priority window must actually run, got {:?}",
-        runner.state().waiting_for
-    );
+    // Negative case: three creatures plus a linked land do NOT meet it.
+    {
+        let (mut runner, portal, stocked) = setup(3, 1);
+        exile_all(&mut runner, portal, &stocked);
+        advance_to_p0_next_upkeep(&mut runner);
+        for _ in 0..6 {
+            assert!(
+                !portal_trigger_on_stack(&runner, portal),
+                "the trigger must never fire with only three exiled creatures"
+            );
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        assert!(
+            runner.state().stack.is_empty(),
+            "three creatures plus a land must not fire the trigger"
+        );
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "reach-guard: the upkeep priority window must actually run, got {:?}",
+            runner.state().waiting_for
+        );
+    }
 }
 
 /// Reset the game RNG to a fixed seed so upcoming flips and random picks are
