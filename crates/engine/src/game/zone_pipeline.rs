@@ -8019,7 +8019,8 @@ enum DeliveryAttachView {
     /// ([`entry_attach_view`]).
     Unchecked,
     /// The host check ran and hands over the view it judged the host on;
-    /// `None` when there was nothing to project onto. Never re-projected.
+    /// `None` when delivery has no attach to judge (no Aura-host question, or
+    /// the host is left to a choice). Never re-projected.
     HostChecked(Option<Box<GameObject>>),
 }
 
