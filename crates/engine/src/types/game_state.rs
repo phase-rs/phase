@@ -22306,7 +22306,8 @@ impl GameState {
     }
 
     /// CR 405.2 + CR 107.3a + CR 800.1: When restoring a legacy persisted state
-    /// (v0.137.0 or earlier) that carries a live `resolving_stack_entry`
+    /// (written by a release that predates the field, v0.138.0 included) that
+    /// carries a live `resolving_stack_entry`
     /// without `resolving_stack_metadata`, recover the metadata where the
     /// persisted record uniquely establishes it, or refuse when stack order or
     /// paid facts cannot be proved.
