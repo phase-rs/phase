@@ -5754,6 +5754,23 @@ fn r33_offering_parks_completed_land_across_needed_creature_ballot() {
             cast.elect(&[P2, P3], 1, CoreType::Land, P3);
             cast.finish(0, [P3, P2], [land_p3, land_p3, bear_p3, bear_p3]);
         } else {
+            let mut invalid = cast.runner.state().clone();
+            let WaitingFor::ChooseAnnouncingOpponent {
+                resume_target_prefix: Some(receipt),
+                ..
+            } = &mut invalid.waiting_for
+            else {
+                unreachable!("the public actions parked a land answer");
+            };
+            let mut wire = serde_json::to_value(&*receipt).unwrap();
+            let out_of_bounds = wire["specs"].as_array().unwrap().len();
+            wire["answers"][0]["position"] = serde_json::json!(out_of_bounds);
+            *receipt = serde_json::from_value(wire).expect("malformed positions still decode");
+            assert!(matches!(
+                restore_announcement_snapshot(invalid),
+                Err(PersistedRestoreError::RehydrationFailed(_))
+            ));
+
             cast.runner = save_and_restore(&cast.runner);
             cast.elect(&[P2, P3, P4], 2, CoreType::Creature, P2);
             cast.choose(0, P0, land_p3);
@@ -6028,6 +6045,17 @@ fn r33_boom_box_consumes_its_held_creature_decline_after_departure() {
         assert!([a2, bear, land, boom]
             .iter()
             .all(|id| battlefield.contains(id)));
+        if pick_artifact {
+            let mut snapshot = trace.runner.state().clone();
+            let WaitingFor::TargetSelection { selection, .. } = &mut snapshot.waiting_for else {
+                panic!("expected the live Boom Box repair");
+            };
+            assert!(selection.repair.is_some(), "the creature decline is parked");
+            selection.current_legal_targets.clear();
+            trace.runner = GameRunner::from_state(
+                restore_announcement_snapshot(snapshot).expect("restore the activation offer"),
+            );
+        }
         let (slots, selection) = announcing_targets(&trace.runner, boom, Some(0));
         assert_eq!(selection.current_slot, 0);
         assert!(
@@ -6219,6 +6247,17 @@ fn r33_lich_repairs_one_declaration_without_overwriting_a_different_player_targe
         .current_legal_targets
         .contains(&TargetRef::Player(P4)));
     trace.concede(P1);
+    let selection = r33_lich_target_prompt(&trace, lich, entry, &[]);
+    assert_live_choices(selection, &[TargetRef::Player(P2), TargetRef::Player(P4)]);
+    let mut snapshot = trace.runner.state().clone();
+    let WaitingFor::TriggerTargetSelection { selection, .. } = &mut snapshot.waiting_for else {
+        unreachable!("the same Lich trigger is still choosing targets");
+    };
+    assert!(selection.repair.is_some(), "P3's discard target is parked");
+    selection.current_legal_targets.clear();
+    trace.runner = GameRunner::from_state(
+        restore_announcement_snapshot(snapshot).expect("restore the trigger's constrained offer"),
+    );
     let selection = r33_lich_target_prompt(&trace, lich, entry, &[]);
     assert_live_choices(selection, &[TargetRef::Player(P2), TargetRef::Player(P4)]);
     let before = serde_json::to_value(trace.runner.state()).unwrap();

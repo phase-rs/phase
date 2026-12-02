@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::game::engine::EngineError;
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::{Effect, EventOutcomes, TargetRef};
+use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
@@ -2039,6 +2039,8 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
 }
 
 /// CR 601.2c: only the controller's unpaid spell proposal may reopen elections.
+/// CR 733.1 + CR 800.4a: reverse only an unpaid proposal; departure retires
+/// the leaving player's stack objects instead.
 pub(super) fn owns_unpaid_cast_proposal(
     state: &GameState,
     player: PlayerId,
@@ -2251,6 +2253,40 @@ fn reconcile_cast_announcing_election_after_departure(
     }
 }
 
+/// CR 800.4g: when there is no rebuilt walk to publish, keep the existing
+/// prompt but replace a departed nominee if there is only one eligible
+/// opponent. Without a checked walk, any recorded answer prevents restamping.
+fn keep_prompt_with_reelected_ability(
+    state: &mut GameState,
+    mut ability: ResolvedAbility,
+) -> DepartureResume {
+    let WaitingFor::TargetSelection { selection, .. } = &state.waiting_for else {
+        return DepartureResume::Settled;
+    };
+    if ability_utils::target_selection_has_answers(selection) {
+        return DepartureResume::Settled;
+    }
+    let Some(replacement) =
+        super::effects::copy_choice::unambiguous_announcer_replacement(state, ability.controller)
+    else {
+        return DepartureResume::Settled;
+    };
+    ability_utils::walk_announced_nodes_mut(&mut ability, &mut |link| {
+        if matches!(link.target_chooser, Some(TargetFilter::Opponent))
+            && link
+                .context
+                .announcing_opponent
+                .is_some_and(|announcer| !players::is_alive(state, announcer))
+        {
+            link.context.announcing_opponent = Some(replacement);
+        }
+    });
+    if let WaitingFor::TargetSelection { pending_cast, .. } = &mut state.waiting_for {
+        pending_cast.ability = Box::new(ability);
+    }
+    DepartureResume::Settled
+}
+
 /// CR 601.2c + CR 800.4a: Rebuild a live spell/ability target prompt after a
 /// departure changed which targets are legal. A departing player's control
 /// effects end and the objects it owns leave the game, so a cast still
@@ -2354,7 +2390,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
         Ok(Some(RebuiltDepartureTargetSelection::Empty)) => {
             return complete_rebuilt_cast_target_selection(state, &pending_cast, &[], events);
         }
-        Ok(None) => return DepartureResume::Settled,
+        Ok(None) => return keep_prompt_with_reelected_ability(state, *pending_cast.ability),
         Err(error) => {
             match ability_utils::build_target_slots_for_announcement(state, &pending_cast.ability) {
                 // CR 107.3a + CR 601.2b: X is announced before targets, so the
@@ -2387,7 +2423,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                     return cancel_after_failed_rebuild(state, &pending_cast, events);
                 }
             }
-            return DepartureResume::Settled;
+            return keep_prompt_with_reelected_ability(state, *pending_cast.ability);
         }
     };
     // CR 115.6 + CR 603.3d: `build_target_selection_progress_*` auto-skips
