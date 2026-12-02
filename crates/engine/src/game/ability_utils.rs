@@ -33691,6 +33691,10 @@ mod tests {
         ));
     }
 
+    /// CR 601.2c + CR 800.4a: synthetic fixture (fictional "Bear" names); no printed card
+    /// has a three-target declaration this board can grow by two, the nearest printed
+    /// shape being Donatello's Science Lesson ("up to two target creatures"), which the
+    /// departure_completed_announcement_settlement rows exercise.
     #[test]
     fn rebuild_checked_progress_reopens_a_declaration_that_gains_two_tail_slots() {
         let mut state = GameState::new_two_player(601);
@@ -33732,6 +33736,8 @@ mod tests {
             .contains(&TargetRef::Object(first)));
     }
 
+    /// CR 601.2c + CR 800.4a: synthetic fixture (fictional "Bear" names); the printed
+    /// nearest shape is Donatello's Science Lesson, exercised by the integration rows.
     #[test]
     fn rebuild_checked_progress_refuses_a_changed_spec_at_the_same_address() {
         let state = GameState::new_two_player(601);

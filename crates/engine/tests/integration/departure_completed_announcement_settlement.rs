@@ -4651,7 +4651,7 @@ fn finish_regrown_donatello_announcement(
     assert_priority(runner, P0);
 }
 
-/// CR 115.3 + CR 800.4a + CR 601.2c: P1's Imprisoned in the Moon Auras make
+/// CR 800.4a + CR 601.2c: P1's Imprisoned in the Moon Auras make
 /// P2's two Grizzly Bears noncreature lands, so only P1's creature is legal.
 /// P0 chooses it, then P1's departure makes the Bears creatures again.
 /// The creature declaration reopens and P0 can finish the original cast.
