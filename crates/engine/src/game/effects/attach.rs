@@ -2240,6 +2240,17 @@ pub(crate) fn attach_to_with_authority_and_events(
             }
         }
         AttachmentAuthority::Projected(projection) => {
+            // CR 702.5a + CR 701.3b: the complete host gate `Stored` runs
+            // (protection/prohibition, the Enchant filter, and the battlefield
+            // default), judged on the projected attachment.
+            if !crate::game::sba::is_valid_attachment_target_for_attacher(
+                state,
+                attachment_id,
+                projection,
+                target_id,
+            ) {
+                return false;
+            }
             // CR 702.5c: the host must match every enchant instance.
             let ctx =
                 FilterContext::from_source_with_controller(attachment_id, projection.controller);

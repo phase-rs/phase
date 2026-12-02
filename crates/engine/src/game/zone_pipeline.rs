@@ -9776,6 +9776,78 @@ mod entering_aura_attachment_tests {
         )));
     }
 
+    /// CR 702.5a + CR 701.3b: the projected delivery attach keeps the
+    /// battlefield default of the stored gate. A delivery that reaches
+    /// `deliver_replaced_batch_member` without the host consult (the
+    /// replacement-choice resume) and carries a host that is no longer on the
+    /// battlefield leaves the "Enchant creature" Aura (Pacifism's enchant)
+    /// unattached, with no `GameEvent::Attached`, exactly as the `Stored` arm does.
+    ///
+    /// Revert-failing assertion: `attached_to == None`. Without the complete
+    /// gate on the `Projected` arm, the graveyard creature card matches
+    /// "creature" and the Aura is attached to it.
+    #[test]
+    fn projected_delivery_attach_refuses_an_off_battlefield_host() {
+        let mut state = GameState::new_two_player(1);
+        let host = create_object(
+            &mut state,
+            CardId(90_101),
+            P0,
+            "Graveyard Creature".to_string(),
+            Zone::Graveyard,
+        );
+        {
+            let obj = state.objects.get_mut(&host).expect("host");
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        let id = card_aura(&mut state, P1, Zone::Graveyard);
+        let mut event =
+            ProposedEvent::zone_change(id, Zone::Graveyard, Zone::Battlefield, Some(id));
+        if let ProposedEvent::ZoneChange {
+            attach_to,
+            controller_override,
+            ..
+        } = &mut event
+        {
+            *attach_to = Some(AttachTarget::Object(host));
+            *controller_override = Some(P0);
+        }
+        assert!(
+            entry_attach_view(&state, &event).is_some(),
+            "reach-guard: the delivery attach is judged on the Projected arm"
+        );
+
+        let mut events = Vec::new();
+        let _ = deliver_replaced_batch_member(
+            &mut state,
+            event,
+            Some(id),
+            None,
+            None,
+            false,
+            PostReplacementDrainOwner::DeliveryTail,
+            PausedEntryAttackSeat::DeliverySeat,
+            None,
+            None,
+            &mut events,
+        );
+
+        assert_eq!(
+            state.objects[&id].zone,
+            Zone::Battlefield,
+            "reach-guard: the entry was delivered, so the attach block ran"
+        );
+        assert_eq!(
+            state.objects[&id].attached_to, None,
+            "CR 702.5a: a host off the battlefield is not a legal host"
+        );
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            GameEvent::Attached { attachment_id, .. } if *attachment_id == id
+        )));
+    }
+
     /// A Serra's Emissary-shaped permanent: its controller has CR 702.16c
     /// protection from the card type it chose as it entered (CR 205.2).
     fn chosen_card_type_protection(
