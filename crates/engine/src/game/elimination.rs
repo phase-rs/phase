@@ -74,12 +74,13 @@ fn reconcile_fanout_announcement_after_departure(
             });
             if let Err(super::engine::EngineError::ActionNotAllowed(_)) = announcement {
                 // CR 733.1: an announcement with no legal completion is reversed.
-                state.waiting_for = super::engine_casting::cancel_pending_cast(
+                let reversed = super::engine_casting::cancel_pending_cast(
                     state,
                     pending_cast.ability.controller,
                     pending_cast,
                     events,
                 )?;
+                state.set_waiting_for(reversed);
                 return Ok(());
             }
             announcement?;
@@ -88,7 +89,7 @@ fn reconcile_fanout_announcement_after_departure(
                 .and_then(|slot| slot.chooser)
                 .unwrap_or(pending_cast.ability.controller);
             if selection.current_slot != target_slots.len() {
-                state.waiting_for = waiting;
+                state.set_waiting_for(waiting);
                 return Ok(());
             }
 
@@ -99,12 +100,12 @@ fn reconcile_fanout_announcement_after_departure(
             let after_departure = state.clone();
             let event_start = events.len();
             let lifecycle = super::lifecycle::enter_action_frame();
-            state.waiting_for = waiting;
+            state.set_waiting_for(waiting);
             match super::engine_casting::handle_target_selection_choose_target(
                 state, controller, None, events,
             ) {
                 Ok(next) => {
-                    state.waiting_for = next;
+                    state.set_waiting_for(next);
                     lifecycle.commit_into_parent();
                 }
                 Err(error) => {
@@ -112,12 +113,13 @@ fn reconcile_fanout_announcement_after_departure(
                     lifecycle.discard();
                     *state = after_departure;
                     events.truncate(event_start);
-                    state.waiting_for = super::engine_casting::cancel_pending_cast(
+                    let reversed = super::engine_casting::cancel_pending_cast(
                         state,
                         controller,
                         &pending_cast,
                         events,
                     )?;
+                    state.set_waiting_for(reversed);
                 }
             }
         }
@@ -155,17 +157,17 @@ fn reconcile_fanout_announcement_after_departure(
             if let Err(super::engine::EngineError::ActionNotAllowed(_)) = rebuilt {
                 // CR 603.3d: a trigger with no legal announcement is removed.
                 super::engine::drop_mid_construction_pending_trigger(state);
-                state.waiting_for = WaitingFor::Priority { player: controller };
+                state.set_waiting_for(WaitingFor::Priority { player: controller });
                 return Ok(());
             }
             rebuilt?;
             if selection.current_slot == target_slots.len() {
-                state.waiting_for =
-                    super::engine_stack::handle_trigger_target_selection_choose_target(
-                        state, waiting, None, events,
-                    )?;
+                let next = super::engine_stack::handle_trigger_target_selection_choose_target(
+                    state, waiting, None, events,
+                )?;
+                state.set_waiting_for(next);
             } else {
-                state.waiting_for = waiting;
+                state.set_waiting_for(waiting);
             }
         }
         _ => {}

@@ -3426,7 +3426,7 @@ impl DeferredTriggerQueue {
     }
 
     /// The queue of a copy that is not the live state (a viewer filter, a loop normalization,
-    /// a resource projection).
+    /// a resource projection), or of a restored state before it is live.
     pub(crate) fn projection_mut(&mut self) -> &mut Vec<crate::game::triggers::DeferredTrigger> {
         &mut self.0
     }
@@ -20706,7 +20706,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
             &lookup_expected_effect,
         )?;
     }
-    for context in &mut state.deferred_triggers {
+    for context in state.deferred_triggers.projection_mut() {
         recover_chain(
             &mut context.pending.ability,
             context.pending.trigger_event.as_mut(),
@@ -20765,13 +20765,15 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
     // carried by in-flight `PendingCast` carriers (e.g., Arcbond paused at
     // `WaitingFor::TargetSelection` or `WaitingFor::ManaPayment`).
     for owner in PendingCastOwner::ALL {
-        if let Some(pending) = state.pending_cast_at_mut(owner) {
-            recover_unfired_resolved_chain(
-                &mut pending.ability,
-                pending.object_id,
-                &lookup_expected_effect,
-            )?;
-        }
+        state
+            .edit_pending_cast_at(owner, |pending| {
+                recover_unfired_resolved_chain(
+                    &mut pending.ability,
+                    pending.object_id,
+                    &lookup_expected_effect,
+                )
+            })
+            .transpose()?;
     }
     Ok(())
 }

@@ -474,6 +474,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_player,
         phase,
         players,
+        // Display data, set only on a viewer's projection by `visibility::filter_state_for_scope`.
+        card_back_seats: _,
         priority_player,
         turn_decision_controller,
         turn_decision_control_timestamp,
@@ -487,6 +489,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_delayed_trigger_instance,
         next_resolution_cast_offer_id,
         next_damage_delivery_owner_id,
+        next_attach_operation_id,
         next_logical_zone_change_group_id,
         next_pip_id,
         next_spell_announcement,
@@ -1035,7 +1038,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         lki_copiable_values_by_incarnation, departed_stack_spells, departed_activated_abilities,
         linked_exile_lki, pending_taps_for_mana_overrides, ring_level, ring_bearer, ring_tempt_count,
         dungeon_progress, planar_die_actions_this_turn, combat_prevention_tally,
-        next_damage_delivery_owner_id, pending_player_scope_reveal, scoped_reveal_sets,
+        next_damage_delivery_owner_id, next_attach_operation_id, pending_player_scope_reveal,
+        scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
         legacy_unmarked_placement_queue,
     );
@@ -1274,6 +1278,8 @@ pub(crate) enum Allocator {
     TrackedSetPublication,
     /// The identity of one damage instruction, minted as it begins.
     DamageDeliveryOwner,
+    /// The identity of one Attach operation, minted as it begins.
+    AttachOperation,
     DrawSequenceFrame,
     DiscardFrame,
     PostReplacementFrame,
@@ -1302,6 +1308,7 @@ impl Allocator {
             Self::TrackedSet => state.next_tracked_set_id,
             Self::TrackedSetPublication => state.tracked_set_publication_generation,
             Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id,
+            Self::AttachOperation => state.next_attach_operation_id,
             Self::DrawSequenceFrame => state.resolution_stack.next_draw_sequence_frame_id(),
             Self::DiscardFrame => state.resolution_stack.next_discard_frame_id(),
             Self::PostReplacementFrame => state.resolution_stack.last_post_replacement_frame_id(),
@@ -1325,6 +1332,7 @@ impl Allocator {
             Self::TrackedSet => state.next_tracked_set_id = value,
             Self::TrackedSetPublication => state.tracked_set_publication_generation = value,
             Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id = value,
+            Self::AttachOperation => state.next_attach_operation_id = value,
             Self::DrawSequenceFrame => state
                 .resolution_stack
                 .restore_next_draw_sequence_frame_id(value),
@@ -3564,6 +3572,7 @@ impl AdvanceOperands for PendingDieRoll {
             local_target_pins,
             keyed_target_incarnations,
             declared_player: _,
+            chain_tracked_set_id,
         } = self;
         source_id.operands(f);
         targets.operands(f);
@@ -3573,6 +3582,7 @@ impl AdvanceOperands for PendingDieRoll {
         declared_capture.operands(f);
         local_target_pins.operands(f);
         keyed_target_incarnations.operands(f);
+        chain_tracked_set_id.operands(f);
     }
 }
 
@@ -3901,6 +3911,7 @@ impl AdvanceOperands for ZoneChangeRecord {
             mana_value: _,
             controller: _,
             owner: _,
+            library_pile_seat: _,
             arrival: _,
             from_zone: _,
             cast_from_zone: _,
@@ -6142,7 +6153,6 @@ impl AdvanceOperands for GameEvent {
                 object_id,
                 color: _,
             }
-            | Self::TurnedFaceUp { object_id }
             | Self::TurnedFaceDown { object_id }
             | Self::Cycled {
                 player_id: _,
@@ -6348,6 +6358,16 @@ impl AdvanceOperands for GameEvent {
                 object_id.operands(f);
                 caused_by.operands(f);
             }
+            Self::TurnedFaceUp {
+                object_id,
+                incarnation,
+                zone: _,
+            } => {
+                if let Some(incarnation) = incarnation {
+                    f(Operand::Incarnation(*object_id, incarnation));
+                }
+                object_id.operands(f);
+            }
             Self::CreatureExerted {
                 object_id,
                 player: _,
@@ -6443,9 +6463,13 @@ impl AdvanceOperands for GameEvent {
                 is_combat: _,
                 excess,
                 source_incarnation,
+                target_incarnation,
             } => {
                 if let Some(incarnation) = source_incarnation {
                     f(Operand::Incarnation(*source_id, incarnation));
+                }
+                if let (TargetRef::Object(id), Some(incarnation)) = (&*target, target_incarnation) {
+                    f(Operand::Incarnation(*id, incarnation));
                 }
                 source_id.operands(f);
                 target.operands(f);
@@ -7468,6 +7492,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
         mana_value: _,
         controller: _,
         owner: _,
+        library_pile_seat,
         arrival,
         from_zone: _,
         cast_from_zone: _,
@@ -7489,6 +7514,7 @@ fn recapture(record: &mut ZoneChangeRecord, card: &GameObject) {
         departure,
         instruction_lead,
     } = std::mem::replace(record, fresh);
+    record.library_pile_seat = library_pile_seat;
     record.arrival = arrival;
     record.attachments = attachments;
     record.linked_exile_snapshot = linked_exile_snapshot;
@@ -7596,6 +7622,7 @@ fn advance_identities(
                 | Allocator::TrackedSet
                 | Allocator::TrackedSetPublication
                 | Allocator::DamageDeliveryOwner
+                | Allocator::AttachOperation
                 | Allocator::DrawSequenceFrame
                 | Allocator::DiscardFrame
                 | Allocator::PostReplacementFrame => None,
@@ -13985,6 +14012,21 @@ mod tests {
             self.defs.contains_key(name) || self.aliases.contains_key(name)
         }
 
+        /// Whether `name`'s hand-written `PartialEq` or `Debug` is classed `Opaque`.
+        fn is_opaque(&self, name: &str) -> bool {
+            [
+                (&self.hand_partial_eq, PARTIAL_EQ_CENSUS),
+                (&self.hand_debug, DEBUG_CENSUS),
+            ]
+            .iter()
+            .any(|(hand, census)| {
+                hand.contains(name)
+                    && census
+                        .iter()
+                        .any(|(ty, class, _)| *ty == name && *class == PositionRead::Opaque)
+            })
+        }
+
         /// The types `root`'s closure reaches and why it is not clean, if it is not.
         fn walk_named(&self, root: &str) -> Walk<'_> {
             let mut walk = Walk {
@@ -14093,17 +14135,20 @@ mod tests {
             match ty {
                 syn::Type::Path(path) if path.qself.is_none() => {
                     let segments = &path.path.segments;
-                    for segment in segments {
-                        if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                            for arg in &args.args {
-                                if let syn::GenericArgument::Type(arg) = arg {
-                                    self.ty(arg, params);
+                    let first = segments[0].ident.to_string();
+                    let name = segments[segments.len() - 1].ident.to_string();
+                    // An opaque type's equality and rendering ignore what it holds.
+                    if !self.types.is_opaque(&name) {
+                        for segment in segments {
+                            if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
+                                for arg in &args.args {
+                                    if let syn::GenericArgument::Type(arg) = arg {
+                                        self.ty(arg, params);
+                                    }
                                 }
                             }
                         }
                     }
-                    let first = segments[0].ident.to_string();
-                    let name = segments[segments.len() - 1].ident.to_string();
                     let foreign_root = segments.len() > 1 && FOREIGN_ROOTS.contains(&&*first);
                     if segments.len() == 1 && params.contains(&name) {
                     } else if name == "f32" || name == "f64" {
@@ -14288,6 +14333,17 @@ mod tests {
             control("#[derive(PartialEq, Debug)] struct S { x: Vec<u32>, y: Option<String> }"),
             BTreeSet::new()
         );
+        let opaque = "struct DisplayOnly<T>(T); \
+             impl<T> PartialEq for DisplayOnly<T> { fn eq(&self, _: &Self) -> bool { true } } \
+             impl<T> std::fmt::Debug for DisplayOnly<T> { \
+             fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }";
+        assert_eq!(
+            control(&format!(
+                "#[derive(PartialEq, Debug)] struct S {{ x: DisplayOnly<f64> }} {opaque}"
+            )),
+            BTreeSet::new()
+        );
+        assert!(!control("#[derive(PartialEq, Debug)] struct S { x: Vec<f64> }").is_empty());
     }
 
     /// The producer map pairs activations one to one.

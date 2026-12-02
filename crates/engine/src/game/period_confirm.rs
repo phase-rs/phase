@@ -3553,7 +3553,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::Intensity { .. }
         | Q::ZoneCardCount { .. }
         | Q::TargetZoneCardCount { .. }
-        | Q::CardsExiledBySource
+        | Q::CardsExiledBySource { .. }
         | Q::DeployedBossCount
         | Q::Devotion { .. }
         | Q::UnspentMana { .. }

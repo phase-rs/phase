@@ -79,6 +79,11 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "migrate_legacy_change_zone_performers",
     ),
     ("types/resolution.rs", "migrate_legacy_prospective_entrants"),
+    // Recovery of a decoded state before it is live.
+    (
+        "types/game_state.rs",
+        "validate_or_recover_legacy_damage_each_player_source",
+    ),
 ];
 
 fn is_cfg_test(attrs: &[Attribute]) -> bool {

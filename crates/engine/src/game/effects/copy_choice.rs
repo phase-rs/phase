@@ -503,7 +503,7 @@ pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
     } else {
         player
     };
-    state.waiting_for = WaitingFor::Priority { player: next };
+    state.set_waiting_for(WaitingFor::Priority { player: next });
     state.priority_player = next;
     true
 }
