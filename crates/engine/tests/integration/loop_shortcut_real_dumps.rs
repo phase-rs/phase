@@ -1994,3 +1994,131 @@ fn a_cast_on_the_large_board_serializes_only_the_objects_it_changes() {
     );
     assert!(recorded.objects <= 2 * recorded.values, "{recorded:?}");
 }
+
+/// One action of the Kiki-Jiki loop: with an empty stack P0 activates Kiki-Jiki, Kiki-Jiki copies
+/// the nontoken Deceiver Exarch, each Exarch untaps Kiki-Jiki, and every other choice takes its
+/// first answer.
+fn kiki_beat(state: &mut GameState) {
+    let who = state.waiting_for.acting_player().expect("an acting player");
+    let actions = engine::ai_support::legal_actions_for_viewer(state, who).0;
+    let named = |id: &ObjectId, name: &str| name_of(state, *id) == name;
+    let chosen = if let WaitingFor::Priority { player } = state.waiting_for {
+        (player == P0 && state.stack.is_empty())
+            .then(|| {
+                actions.iter().find(|action| {
+                    matches!(action, GameAction::ActivateAbility { source_id, .. }
+                        if named(source_id, "Kiki-Jiki, Mirror Breaker"))
+                })
+            })
+            .flatten()
+            .or_else(|| {
+                actions
+                    .iter()
+                    .find(|action| matches!(action, GameAction::PassPriority))
+            })
+    } else {
+        actions
+            .iter()
+            .find(|action| {
+                matches!(action, GameAction::ChooseTarget { target: Some(TargetRef::Object(id)) }
+                    if named(id, "Kiki-Jiki, Mirror Breaker"))
+            })
+            .or_else(|| {
+                actions.iter().find(|action| {
+                    matches!(action, GameAction::ChooseTarget { target: Some(TargetRef::Object(id)) }
+                        if named(id, "Deceiver Exarch") && !state.objects[id].is_token)
+                })
+            })
+            .or_else(|| actions.first())
+    }
+    .cloned()
+    .unwrap_or_else(|| panic!("no action at {:?}", state.waiting_for));
+    let actor = engine::game::turn_control::authorized_submitter_for_player(state, who);
+    apply(state, actor, chosen).expect("the beat applies");
+}
+
+/// The mill dump with Kiki-Jiki, Mirror Breaker and Deceiver Exarch planted, driven to its offer.
+fn kiki_exarch_offer() -> GameState {
+    let mut state = mill_dump();
+    plant(
+        &mut state,
+        P0,
+        "Kiki-Jiki, Mirror Breaker",
+        Zone::Battlefield,
+    );
+    plant(&mut state, P0, "Deceiver Exarch", Zone::Battlefield);
+    assert!(
+        drive_to_offer(&mut state, kiki_beat),
+        "no offer: {:?}",
+        state.waiting_for
+    );
+    state
+}
+
+fn exarch_copies(state: &GameState) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[*id].is_token && name_of(state, **id) == "Deceiver Exarch")
+        .count()
+}
+
+/// CR 603.3b + CR 701.17b + CR 732.2a: Kiki-Jiki, Mirror Breaker ("{T}: Create a token that's a
+/// copy of target nonlegendary creature you control, except it has haste. Sacrifice it at the
+/// beginning of the next end step.") and Deceiver Exarch ("When this creature enters, choose one —
+/// • Untap target permanent you control. …") beside the mill dump's Altar of the Brood: each
+/// repetition makes a hasty Exarch whose entry untaps Kiki-Jiki, and Altar mills P3 a card, none
+/// once P3's library is empty. P3's library end is the mill's own axis, so the offer keeps
+/// `Fixed(1000)`, and the take batches its 1000 Exarchs.
+#[test]
+fn a_kiki_jiki_exarch_loop_beside_altar_of_the_brood_is_offered_and_taken() {
+    let mut state = kiki_exarch_offer();
+    let WaitingFor::LoopShortcut {
+        proposer,
+        schema,
+        certificate,
+        ..
+    } = &state.waiting_for
+    else {
+        unreachable!("kiki_exarch_offer returned at an offer")
+    };
+    assert_eq!(*proposer, P0);
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(1000));
+    assert_eq!(
+        certificate.unbounded,
+        [ResourceAxis::LibraryDelta(P3), ResourceAxis::TokensCreated]
+    );
+    assert_eq!(state.library_of(P3).len(), 76, "reach");
+    let before = exarch_copies(&state);
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut state, P0, 1000);
+    let records = engine::game::perf_counters::take_cost_records();
+    let record = records.last().expect("a take record");
+    assert!(record.applied > 0, "{record:?}");
+    assert_eq!(
+        (exarch_copies(&state) - before, state.library_of(P3).len()),
+        (1000, 0)
+    );
+}
+
+/// CR 603.3b + CR 732.1b: each repetition orders its new Exarch's and Altar's simultaneous
+/// triggers, so the run's order memory grows one a repetition; a take of 120 applied in closed
+/// form reaches the state performing every repetition reaches.
+#[test]
+fn a_kiki_jiki_exarch_take_batched_equals_the_take_performed() {
+    let offer = kiki_exarch_offer();
+    let mut batched = offer.clone();
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut batched, P0, 120);
+    let records = engine::game::perf_counters::take_cost_records();
+    let record = records.last().expect("a take record");
+    assert!(record.applied > 0, "{record:?}");
+    let mut performed = offer.clone();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take(&mut performed, P0, 120);
+    }
+    assert!(offer.library_of(P3).len() < 120, "reach: P3's library ends");
+    assert_eq!(performed.library_of(P3).len(), 0, "reach");
+    assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
+}

@@ -1556,9 +1556,11 @@ fn order_keys(replay: &GameState) -> Option<Vec<OrderKey>> {
     Some(keys)
 }
 
-/// CR 603.3b + CR 732.2a: after a departure, the ordering prompt at `replay` answered with the
-/// record's order of the triggers that remain, consuming the recorded order it stands for; printed
-/// order where the record orders none of them.
+/// CR 603.3b + CR 732.2a: the ordering prompt at `replay`, past the record, answered with an order
+/// the record made. With no departure the same triggers meet the same choice, so only a recorded
+/// order naming every trigger the prompt asks about answers it, consuming no recorded answer.
+/// After a departure, the record's order of the triggers that remain answers it, consuming the
+/// recorded order it stands for; printed order where the record orders none of them.
 fn related_order(
     replay: &GameState,
     end: &FrameEnd,
@@ -1570,6 +1572,9 @@ fn related_order(
     }
     let keys = order_keys(replay)?;
     let related = end.related.borrow();
+    if !end.departed(replay) {
+        return covering_order(&keys, &related).map(|order| GameAction::OrderTriggers { order });
+    }
     let order = match related
         .iter()
         .find(|order| order.iter().any(|key| keys.contains(key)))
@@ -1589,6 +1594,20 @@ fn related_order(
         done[at] = true;
     }
     Some(GameAction::OrderTriggers { order })
+}
+
+/// CR 603.3b: the prompt indices of `keys` in the order of the first recorded order naming every
+/// one of them; `None` when no recorded order does.
+fn covering_order(keys: &[OrderKey], related: &[Vec<OrderKey>]) -> Option<Vec<usize>> {
+    let recorded = related
+        .iter()
+        .find(|order| keys.iter().all(|key| order.contains(key)))?;
+    Some(
+        recorded
+            .iter()
+            .filter_map(|key| keys.iter().position(|prompted| prompted == key))
+            .collect(),
+    )
 }
 
 /// How an ordered replay answers the decision prompts it meets before it stops at one.
@@ -2029,13 +2048,9 @@ fn replay_cycle_ordered(
                 )?;
                 continue;
             }
-            // CR 603.3b + CR 732.2a: after a departure an order the record made answers the
-            // triggers that remain.
-            if let Some((order, seat)) = end
-                .departed(replay)
-                .then(|| related_order(replay, end, items, &mut done))
-                .flatten()
-                .zip(replay.waiting_for.acting_player())
+            // CR 603.3b + CR 732.2a: an order the record made answers the triggers it names.
+            if let Some((order, seat)) =
+                related_order(replay, end, items, &mut done).zip(replay.waiting_for.acting_player())
             {
                 step(
                     replay,
@@ -2903,6 +2918,15 @@ fn executed_sources(frames: &[GameState], events: &[GameEvent]) -> ExecutedSourc
     ExecutedSources(resolved.chain(named).collect())
 }
 
+/// How [`confirm`]'s sign match admitted the replayed pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// The cover admitted it.
+    Covered,
+    /// The cover refused it and a crossing between its repetitions explains it (CR 614.1a).
+    Crossing,
+}
+
 /// CR 732.2a: confirms the span `span` of the current trace as a period `frame`'s priority
 /// holder may propose to repeat.
 pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
@@ -2956,7 +2980,8 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     }
     // A period whose second cycle did not come round has one pair of frames, read as any pair is;
     // CR 800.4a: so has one a seat left in, whose pair spans a board change.
-    let (prior, current) = if second == CycleEnd::CameRound && !end.departed(&replay) {
+    let both_cycles = second == CycleEnd::CameRound && !end.departed(&replay);
+    let (prior, current) = if both_cycles {
         (&s_n1, &replay)
     } else {
         (&s_n, &s_n1)
@@ -3052,11 +3077,18 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             .as_ref()
             .map_err(OfferRefusal::clone)
     };
+    let crossing = || {
+        repetitions().is_ok_and(|(first, second)| {
+            second
+                .as_ref()
+                .is_some_and(|second| crossing_explains(first, second))
+        })
+    };
     // CR 104.2a + CR 732.2a: a second cycle the game ended in with its holder the winner was
     // performed, so the counting replay counts the period.
-    let sign = match (sign, &second) {
+    let (sign, admission) = match (sign, &second) {
         (Ok(PeriodSign::Unbounded(_) | PeriodSign::LossAxis(_)), CycleEnd::HolderWon(_)) => {
-            Ok(PeriodSign::Spend)
+            (Ok(PeriodSign::Spend), Admission::Covered)
         }
         // CR 732.2a: so was a second cycle stopped where the count ends, a repetition the counting
         // replay counts but does not offer; that cycle's pair compares a frame with itself, so the
@@ -3064,23 +3096,27 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         (
             Err(OfferRefusal::Cover(_)) | Ok(PeriodSign::Unbounded(_) | PeriodSign::LossAxis(_)),
             CycleEnd::HolderLeft(_) | CycleEnd::HolderCleanup(_) | CycleEnd::Departed(_),
-        ) if first_pair_certifies(&verdict) && !loss_departed => {
-            period_sign_check(&s_n, &s_n1, holder, library_cost).map(|_| PeriodSign::Spend)
-        }
+        ) if first_pair_certifies(&verdict) && !loss_departed => (
+            period_sign_check(&s_n, &s_n1, holder, library_cost).map(|_| PeriodSign::Spend),
+            Admission::Covered,
+        ),
         // CR 614.1a + CR 614.15 + CR 732.2a: a conditional multiplier that crosses between the
         // replayed repetitions explains a pair the cover did not certify, so the period is signed.
-        (Err(OfferRefusal::Cover(ObjectGrowthVerdict::ResourceRecurrence(None))), _)
-            if repetitions().is_ok_and(|(first, second)| {
-                second
-                    .as_ref()
-                    .is_some_and(|second| crossing_explains(first, second))
-            }) =>
-        {
+        (
+            Err(OfferRefusal::Cover(
+                ObjectGrowthVerdict::ResourceRecurrence(None)
+                | ObjectGrowthVerdict::FodderGrowth(_),
+            )),
+            _,
+        ) if crossing() => {
             // The cover refused this pair, so only performing the period makes its growth.
             growth = CoveredGrowth::PerformedOnly;
-            period_sign_check(prior, current, holder, library_cost)
+            (
+                period_sign_check(prior, current, holder, library_cost),
+                Admission::Crossing,
+            )
         }
-        (sign, _) => sign,
+        (sign, _) => (sign, Admission::Covered),
     };
     let multiplies_itself = derived_fodder_classes(&s_n, &s_n1).is_some_and(|classes| {
         (classes.iter()).any(|(class, _)| admitted_only_as_self_multiplying(class))
@@ -3095,19 +3131,29 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     // self-copying tokens each trigger again, grows past the last repetition every time.
     let grows_each_time = second == CycleEnd::CameRound
         && resolutions(&events[second_from..]) > resolutions(&events[first_from..second_from]);
-    if multiplies_itself && grows_each_time && matches!(sign, Ok(PeriodSign::LossAxis(_))) {
+    // A pair a crossing explains is the loss arm's to count.
+    if multiplies_itself
+        && grows_each_time
+        && matches!(sign, Ok(PeriodSign::LossAxis(_)))
+        && !crossing()
+    {
         return Err(OfferRefusal::UncertifiedMultiplier);
     }
+    let certification = std::cell::OnceCell::new();
+    let certified = || {
+        certification
+            .get_or_init(|| {
+                crate::analysis::repetition_delta::certify(
+                    [&s_n, &s_n1, current],
+                    |state| normalize_period_frame(state, &items, &Written::NONE),
+                    holder,
+                )
+            })
+            .as_ref()
+    };
     // CR 707.2 + CR 732.2a: a certified law counts a self-multiplying period in closed form.
     let multiplying = (multiplies_itself && matches!(sign, Ok(PeriodSign::Unbounded(_))))
-        .then(|| {
-            crate::analysis::repetition_delta::certify(
-                [&s_n, &s_n1, current],
-                |state| normalize_period_frame(state, &items, &Written::NONE),
-                holder,
-            )
-            .and_then(|certified| certified.object_law())
-        })
+        .then(|| certified().and_then(|certified| certified.object_law()))
         .flatten();
     // CR 732.2a: a loop that "repeats a specified number of times" is offered at a count its take
     // performs, so only performing a period that grows each time, without a certified law, counts
@@ -3356,6 +3402,38 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     } else {
         ResourceVector::default()
     };
+    if bounded.is_none() {
+        let budget = repetition_budget(
+            frame,
+            &delta.advanced_by(&added_per_repetition, -1),
+            &added_per_repetition,
+            multiplying,
+        )
+        .min(representable.unwrap_or(crate::game::engine::MAX_SHORTCUT_CYCLES));
+        let horizon = budget.saturating_sub(if both_cycles { 2 } else { 1 });
+        use crate::analysis::repetition_delta::{foreign_breakpoint, ForeignCrossing};
+        // CR 732.2a: an unbounded offer holds only as far as its repetitions stay the same; a
+        // crossing on the loop's own axes keeps the unbounded certificate.
+        let counts =
+            match certified().map(|certified| foreign_breakpoint(certified, current, horizon)) {
+                Some(ForeignCrossing::At(_)) => true,
+                Some(ForeignCrossing::Unread) | None => admission == Admission::Crossing,
+                Some(ForeignCrossing::Clear) => false,
+            };
+        if counts {
+            let counted = count_by_replay(&choices, budget)?;
+            let stated = counted
+                .bounded
+                .as_ref()
+                .map(|parts| match parts.schema.iteration_count {
+                    crate::analysis::decision_template::IterationCount::Fixed(n) => n,
+                    crate::analysis::decision_template::IterationCount::WithoutEnd => 0,
+                });
+            if stated.is_some_and(|stated| stated < budget) {
+                return Ok(counted);
+            }
+        }
+    }
     Ok(Confirmation {
         period: ConfirmedPeriod {
             items,
@@ -3430,7 +3508,7 @@ fn in_class_reads<'a>(
     let mut reads = Vec::new();
     for frame in frames {
         let stacked = frame.stack.iter().flat_map(|entry| {
-            crate::analysis::repetition_delta::stack_entry_comparators(&entry.kind, frame)
+            crate::analysis::repetition_delta::stack_entry_comparators(entry, frame)
         });
         for record in crate::analysis::resource::functioning_comparators(frame)
             .into_iter()
@@ -4834,6 +4912,60 @@ mod tests {
             },
         }));
         state
+    }
+
+    /// CR 603.3b + CR 732.2a: a prompt past the record with no departure takes the first recorded
+    /// order naming every trigger it asks about, in that order; a trigger no recorded order names,
+    /// or an equal trigger ranked past every recorded one, leaves it uncovered. A is Intruder
+    /// Alarm's ("Whenever a creature enters, untap all creatures."), B Impact Tremors' ("Whenever a
+    /// creature you control enters, this enchantment deals 1 damage to each opponent."), and C
+    /// Soul Warden's ("Whenever another creature enters, you gain 1 life."). No printed board was
+    /// found that reaches an uncovered prompt with no departure; the nearest is Chatterfang,
+    /// Squirrel General's, whose `[Intruder Alarm, Intruder Alarm]` rank pair is recorded
+    /// (CR 603.2c).
+    #[test]
+    fn a_prompt_past_the_record_takes_only_a_covering_recorded_order() {
+        use crate::game::scenario::GameScenario;
+        const ALARM: &str = "Creatures don't untap during their controllers' untap steps.\nWhenever a creature enters, untap all creatures.";
+        const TREMORS: &str = "Whenever a creature you control enters, this enchantment deals 1 damage to each opponent.";
+        const WARDEN: &str = "Whenever another creature enters, you gain 1 life.";
+        let mut scenario = GameScenario::new();
+        let alarm = scenario
+            .add_enchantment_from_oracle(PlayerId(0), "Intruder Alarm", ALARM)
+            .id();
+        let tremors = scenario
+            .add_enchantment_from_oracle(PlayerId(0), "Impact Tremors", TREMORS)
+            .id();
+        let warden = scenario
+            .add_creature_from_oracle(PlayerId(0), "Soul Warden", 1, 1, WARDEN)
+            .id();
+        let state = scenario.build().state().clone();
+        let key = |id: ObjectId, rank: usize| -> OrderKey {
+            let trigger = state.objects[&id]
+                .trigger_definitions
+                .iter_all()
+                .find(|entry| {
+                    entry.definition.mode == crate::types::triggers::TriggerMode::ChangesZone
+                })
+                .expect("an enters trigger");
+            let execute = trigger.definition.execute.as_deref().expect("an effect");
+            let mut ability =
+                crate::game::ability_utils::build_resolved_from_def(execute, id, PlayerId(0));
+            crate::game::triggers::normalize_ability_identity(&mut ability);
+            ((id, Box::new(ability)), rank)
+        };
+        let (a, b, c) = (key(alarm, 0), key(tremors, 0), key(warden, 0));
+        let recorded = vec![vec![a.clone(), b.clone()]];
+        assert_eq!(
+            covering_order(&[b.clone(), a.clone()], &recorded),
+            Some(vec![1, 0]),
+            "reach: the covered prompt is answered in the recorded order"
+        );
+        assert_eq!(covering_order(&[a.clone(), c], &recorded), None);
+        assert_eq!(
+            covering_order(&[a.clone(), key(alarm, 1), b.clone()], &recorded),
+            None
+        );
     }
 
     /// Which offer of a mandatory loop [`first_mandatory_recurrence`] reads.

@@ -4,8 +4,8 @@ use engine::analysis::decision_template::{IterationCount, PinnedDecision, Replay
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
-    history_covers_for_tests, CoveredGrowth, FodderCoverRefusal, ObjectGrowthVerdict,
-    PeriodSignature, RecurrenceCover, ResourceAxis,
+    history_covers_for_tests, CounterClass, CoveredGrowth, FodderCoverRefusal, ObjectClass,
+    ObjectGrowthVerdict, PeriodSignature, RecurrenceCover, ResourceAxis,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -5751,8 +5751,8 @@ fn altar_devil_offered(
 }
 
 /// CR 702.12b + CR 120.3e: the damage Mayhem Devil marks each cycle on the proposer's own
-/// Darksteel Myr (indestructible) never destroys it, so the period is offered, and its take
-/// performs the cycles, marking the damage with the Myr tokens it makes.
+/// Darksteel Myr (indestructible) never destroys it, so the period is offered at the budget, and
+/// its take performs the cycles, marking the damage with the Myr tokens it makes.
 #[test]
 fn a_period_damaging_an_indestructible_permanent_is_offered_and_performed() {
     let db = shared_card_db().expect("card db");
@@ -5760,17 +5760,20 @@ fn a_period_damaging_an_indestructible_permanent_is_offered_and_performed() {
     let (mut runner, myr) = altar_devil_offered(mode, P0, "Darksteel Myr", db);
     let state = runner.state();
     assert!(state.objects[&myr].has_keyword(&Keyword::Indestructible));
+    assert_eq!(offered_fixed(state), 1000, "{mode:?}");
     let (damage, made) = (state.objects[&myr].damage_marked, tokens(state, P0).len());
     assert!(damage > 0, "{mode:?}: the hand-driven cycle marked damage");
-    take(&mut runner, 3);
+    take(&mut runner, 1000);
     let state = runner.state();
-    assert_eq!(state.objects[&myr].damage_marked, damage + 3, "{mode:?}");
-    assert_eq!(tokens(state, P0).len(), made + 3, "{mode:?}");
+    assert_eq!(state.objects[&myr].zone, Zone::Battlefield, "{mode:?}");
+    assert_eq!(state.objects[&myr].damage_marked, damage + 1000, "{mode:?}");
+    assert_eq!(tokens(state, P0).len(), made + 1000, "{mode:?}");
     assert!(!marks_tokens(state, P0), "{mode:?}");
 }
 
-/// CR 120.3e + CR 120.6: the damage Mayhem Devil marks each cycle on an opponent's Steel Wall
-/// (0/4) is delivered by the take with the Myr tokens, short of the wall's toughness.
+/// CR 120.3e + CR 704.5g + CR 603.3d: the damage Mayhem Devil marks each cycle on an opponent's
+/// Steel Wall (0/4) destroys it in the third further cycle, after which the Devil's recorded target
+/// is gone, so the offer is 3 and the take of 3 puts the wall in P1's graveyard.
 #[test]
 fn a_period_damaging_an_opponents_permanent_is_performed() {
     let db = shared_card_db().expect("card db");
@@ -5779,11 +5782,11 @@ fn a_period_damaging_an_opponents_permanent_is_performed() {
     let state = runner.state();
     let made = tokens(state, P0).len();
     assert_eq!(state.objects[&wall].damage_marked, 1, "{mode:?}");
-    take(&mut runner, 2);
+    assert_eq!(offered_fixed(state), 3, "{mode:?}");
+    take(&mut runner, 3);
     let state = runner.state();
-    assert_eq!(state.objects[&wall].damage_marked, 3, "{mode:?}");
-    assert_eq!(state.objects[&wall].zone, Zone::Battlefield, "{mode:?}");
-    assert_eq!(tokens(state, P0).len(), made + 2, "{mode:?}");
+    assert_eq!(state.objects[&wall].zone, Zone::Graveyard, "{mode:?}");
+    assert_eq!(tokens(state, P0).len(), made + 3, "{mode:?}");
 }
 
 fn treasures(state: &GameState) -> usize {
@@ -9393,7 +9396,12 @@ fn a_counted_period_counts_what_its_repetitions_reach() {
         };
         assert_eq!(offers[0], (4, Some(1000), IterationCount::Fixed(1000)));
         assert_eq!(offers, performed_offers, "take first: {take_first}");
-        assert!(batch.applied > 0, "take first: {take_first}: {batch:?}");
+        // CR 732.1b: the counting replay closes its certified stretch; only a take applies one.
+        assert_eq!(
+            batch.applied > 0,
+            take_first,
+            "take first: {take_first}: {batch:?}"
+        );
         assert_eq!(delivered(&takes), delivered(&performed_takes));
         assert_eq!(
             delivered(&takes),
@@ -13944,4 +13952,863 @@ fn an_ordered_optional_target_batch_on_four_seats_is_offered_and_taken() {
     let after = taken(state, 19);
     assert_eq!(lives(&after), vec![40, 0, 0, 0]);
     assert_eq!(winner(&after), Some(P0));
+}
+
+/// Drives the Altar + Gravecrawler period `cycles` times, handing each offer to `offered` and then
+/// declining it; stops early once a hand-driven Gravecrawler cast is refused.
+fn altar_offers(
+    runner: &mut GameRunner,
+    altar: ObjectId,
+    gravecrawler: ObjectId,
+    cycles: usize,
+    mut offered: impl FnMut(&GameState),
+) {
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
+    };
+    for _ in 0..cycles {
+        for activates in [false, true] {
+            if activates {
+                let index = ability(runner.state(), altar, true);
+                activate(runner, altar, index);
+            } else {
+                let card_id = runner.state().objects[&gravecrawler].card_id;
+                let cast = GameAction::CastSpell {
+                    object_id: gravecrawler,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                };
+                if runner.act(cast).is_err() {
+                    return;
+                }
+            }
+            settle(runner, &score);
+            while is_offer(runner.state()) {
+                offered(runner.state());
+                act(runner, GameAction::DeclineShortcut);
+                settle(runner, &score);
+            }
+        }
+    }
+}
+
+/// Whether casting Gravecrawler by hand on `state` is refused.
+fn gravecrawler_cast_refused(runner: &mut GameRunner, gravecrawler: ObjectId) -> bool {
+    let card_id = runner.state().objects[&gravecrawler].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: gravecrawler,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .is_err()
+}
+
+fn offered_fixed(state: &GameState) -> u32 {
+    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+        panic!("an offer, got {:?}", state.waiting_for);
+    };
+    fixed(&schema.iteration_count)
+}
+
+/// CR 603.3b + CR 704.5a + CR 732.2a: beside Aetherflux Reservoir ("Whenever you cast a spell, you
+/// gain 1 life for each spell you've cast this turn.") with P0 at 8, Rug of Smothering's ("Whenever
+/// a player casts a spell, they lose 1 life for each spell they've cast this turn.") loss resolves
+/// before the equal gain, so the eighth spell this turn eliminates P0: the offer stops short of it,
+/// a take leaves P0 at 8, and one more cast ends the game for P1.
+#[test]
+fn a_net_zero_life_series_that_dips_is_offered_only_up_to_the_dip() {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let payoffs = [
+        "Genesis Chamber",
+        "Aetherflux Reservoir",
+        "Rug of Smothering",
+    ];
+    let board = || {
+        let (mut runner, altar, gravecrawler) = altar_board(None, db);
+        for payoff in payoffs {
+            place(runner.state_mut(), P0, payoff, db);
+        }
+        runner.state_mut().players[0].life = 8;
+        (runner, altar, gravecrawler)
+    };
+    let (mut runner, altar, gravecrawler) = board();
+    let frames = frames_after_warm_up(&mut runner, |r| altar_cycle(r, altar, gravecrawler));
+    let [s0, s1, s2] = &frames;
+    assert_eq!(
+        engine::analysis::repetition_delta::foreign_breakpoint_for_tests([s0, s1, s2], P0, 20),
+        Some(5),
+        "reach: the loss arm names P0"
+    );
+    let (mut runner, altar, gravecrawler) = board();
+    let mut counts = Vec::new();
+    altar_offers(&mut runner, altar, gravecrawler, 3, |state| {
+        let n = offered_fixed(state);
+        counts.push(n);
+        let mut after = GameRunner::from_state(state.clone());
+        take(&mut after, n);
+        assert_eq!(after.state().players[0].life, 8, "after a take of {n}");
+        cast(&mut after, gravecrawler, vec![], CastPaymentMode::Auto);
+        settle(&mut after, &|_: &GameAction| 0);
+        assert_eq!(eliminated(after.state()), vec![P0], "after a take of {n}");
+        assert_eq!(winner(after.state()), Some(P1), "after a take of {n}");
+    });
+    assert_eq!(counts, vec![6, 5, 4]);
+}
+
+/// CR 101.2 + CR 732.2a: Ward of Bones ("Each opponent who controls more creatures than you can't
+/// cast creature spells.") under P1 forbids Gravecrawler once Genesis Chamber's Myr put P0 past
+/// P1's Grizzly Bears, so each offer stops at the last legal cast and the next cast is refused.
+#[test]
+fn a_per_player_prohibition_crossing_bounds_the_offer() {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    for (bears, expected) in [(5, vec![4, 3, 2]), (7, vec![6, 5, 4, 3, 2])] {
+        let (mut runner, altar, gravecrawler) = altar_board(None, db);
+        place(runner.state_mut(), P0, "Genesis Chamber", db);
+        place(runner.state_mut(), P1, "Ward of Bones", db);
+        for _ in 0..bears {
+            place(runner.state_mut(), P1, "Grizzly Bears", db);
+        }
+        let mut counts = Vec::new();
+        altar_offers(&mut runner, altar, gravecrawler, 8, |state| {
+            let n = offered_fixed(state);
+            counts.push(n);
+            let mut after = GameRunner::from_state(state.clone());
+            take(&mut after, n);
+            assert!(
+                gravecrawler_cast_refused(&mut after, gravecrawler),
+                "{bears} Bears: the cast after a take of {n}"
+            );
+        });
+        assert_eq!(counts, expected, "{bears} Bears");
+    }
+}
+
+/// CR 101.2: the same board without Ward of Bones has no crossing, so each frame offers the
+/// budget while P0's creatures pass P1's.
+#[test]
+fn the_prohibition_board_without_its_prohibition_keeps_the_budget() {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let (mut runner, altar, gravecrawler) = altar_board(None, db);
+    place(runner.state_mut(), P0, "Genesis Chamber", db);
+    for _ in 0..7 {
+        place(runner.state_mut(), P1, "Grizzly Bears", db);
+    }
+    let mut offers = Vec::new();
+    altar_offers(&mut runner, altar, gravecrawler, 3, |state| {
+        offers.push((
+            offered_fixed(state),
+            controlled(state, P0, CoreType::Creature),
+        ))
+    });
+    assert_eq!(offers, vec![(1000, 2), (1000, 3), (1000, 4)]);
+}
+
+/// CR 111.10b + CR 732.2a: Shimmer Dragon's "As long as you control four or more artifacts, this
+/// creature has hexproof." crosses in the first repetition beside Samwise Gamgee ("Whenever another
+/// nontoken creature you control enters, create a Food token."), and nothing the period does reads
+/// it, so the counting replay passes it and each frame keeps the budget.
+#[test]
+fn a_crossing_that_changes_nothing_keeps_the_budget() {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let frames = altar_frames(
+        &["Samwise Gamgee", "Shimmer Dragon"],
+        &[],
+        [&SWAMPS, &SWAMPS],
+    );
+    let [s0, s1, s2] = &frames;
+    assert_eq!(
+        engine::analysis::repetition_delta::foreign_breakpoint_for_tests([s0, s1, s2], P0, 100),
+        Some(1),
+        "reach: the hexproof watch crosses"
+    );
+    let (mut runner, altar, gravecrawler) = altar_board(None, db);
+    for name in ["Samwise Gamgee", "Shimmer Dragon"] {
+        place(runner.state_mut(), P0, name, db);
+    }
+    let mut counts = Vec::new();
+    altar_offers(&mut runner, altar, gravecrawler, 3, |state| {
+        counts.push(offered_fixed(state))
+    });
+    assert_eq!(counts, vec![1000; 3]);
+}
+
+/// The untapper of a Kiki-Jiki, Mirror Breaker + Dryad Arbor board.
+#[derive(Clone, Copy, Debug)]
+enum Untapper {
+    /// Intruder Alarm: "Creatures don't untap during their controllers' untap steps. / Whenever a
+    /// creature enters, untap all creatures."
+    Alarm,
+    /// Retreat to Coralhelm: "Landfall — Whenever a land you control enters, choose one — / • You
+    /// may tap or untap target creature. / • Scry 1."
+    Retreat,
+}
+
+/// A Kiki-Jiki, Mirror Breaker ("{T}: Create a token that's a copy of target nonlegendary creature
+/// you control, except it has haste. Sacrifice it at the beginning of the next end step.") board:
+/// each repetition copies Dryad Arbor, a land creature, so one land and one creature enter, and
+/// the untapper untaps Kiki-Jiki.
+#[derive(Clone, Copy, Debug)]
+struct KikiBoard {
+    untapper: Untapper,
+    forests: usize,
+    /// Scute Swarm: "Landfall — Whenever a land you control enters, create a 1/1 green Insect
+    /// creature token. If you control six or more lands, create a token that's a copy of this
+    /// creature instead."
+    scute: bool,
+    p0: &'static [&'static str],
+    lives: [i32; 2],
+    p1_library: usize,
+}
+
+impl KikiBoard {
+    const fn new(
+        untapper: Untapper,
+        forests: usize,
+        scute: bool,
+        p0: &'static [&'static str],
+    ) -> Self {
+        Self {
+            untapper,
+            forests,
+            scute,
+            p0,
+            lives: [20, 20],
+            p1_library: 300,
+        }
+    }
+}
+
+/// A Kiki-Jiki board's runner, with Kiki-Jiki and Dryad Arbor.
+struct KikiRun {
+    runner: GameRunner,
+    kiki: ObjectId,
+    arbor: ObjectId,
+    untap: ObjectId,
+}
+
+fn kiki_run(board: KikiBoard) -> KikiRun {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let kiki = scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+    let arbor = scenario.add_real_card(P0, "Dryad Arbor", Zone::Battlefield, db);
+    if board.scute {
+        scenario.add_real_card(P0, "Scute Swarm", Zone::Battlefield, db);
+    }
+    let untapper = match board.untapper {
+        Untapper::Alarm => "Intruder Alarm",
+        Untapper::Retreat => "Retreat to Coralhelm",
+    };
+    scenario.add_real_card(P0, untapper, Zone::Battlefield, db);
+    for name in board.p0 {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    for _ in 0..board.forests {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    for _ in 0..board.p1_library {
+        scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for (player, life) in runner.state_mut().players.iter_mut().zip(board.lives) {
+        player.life = life;
+    }
+    let untap = match board.untapper {
+        Untapper::Alarm => arbor,
+        Untapper::Retreat => kiki,
+    };
+    KikiRun {
+        runner,
+        kiki,
+        arbor,
+        untap,
+    }
+}
+
+impl KikiRun {
+    /// Answers every prompt until the stack is empty at P0's priority or an offer stands; whether
+    /// it is an offer. Kiki-Jiki copies Dryad Arbor, the untap aims at Kiki-Jiki's untapper, and
+    /// triggers are put on the stack in printed order.
+    fn settle(&mut self) -> bool {
+        let pick = |legal: &[TargetRef], preferred: ObjectId| {
+            let preferred = TargetRef::Object(preferred);
+            if legal.contains(&preferred) {
+                preferred
+            } else {
+                legal[0].clone()
+            }
+        };
+        for _ in 0..20_000 {
+            let action = match &self.runner.state().waiting_for {
+                WaitingFor::LoopShortcut { .. } => return true,
+                WaitingFor::GameOver { .. } => return false,
+                WaitingFor::Priority { .. } if self.runner.state().stack.is_empty() => {
+                    return false
+                }
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                WaitingFor::AbilityModeChoice { .. } => {
+                    GameAction::SelectModes { indices: vec![0] }
+                }
+                WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                    GameAction::ChooseTarget {
+                        target: Some(pick(&target_slots[0].legal_targets, self.untap)),
+                    }
+                }
+                WaitingFor::TargetSelection { target_slots, .. } => GameAction::ChooseTarget {
+                    target: Some(pick(&target_slots[0].legal_targets, self.arbor)),
+                },
+                WaitingFor::ChooseOneOfBranch { branches, .. } => GameAction::ChooseBranch {
+                    index: branches
+                        .iter()
+                        .position(|branch| {
+                            branch
+                                .description
+                                .as_deref()
+                                .is_some_and(|text| text.to_lowercase().contains("untap"))
+                        })
+                        .unwrap_or(0),
+                },
+                other => panic!("unhandled prompt {}", other.variant_name()),
+            };
+            self.runner.act(action).expect("the answer applies");
+        }
+        panic!("the repetition did not settle");
+    }
+
+    /// One repetition by hand; whether it ended at an offer.
+    fn repetition(&mut self) -> bool {
+        act(
+            &mut self.runner,
+            GameAction::ActivateAbility {
+                source_id: self.kiki,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        self.settle()
+    }
+}
+
+/// `board` driven by hand to its offer, which must stand after the `after`th repetition.
+fn kiki_offered(board: KikiBoard, after: usize) -> KikiRun {
+    let mut run = kiki_run(board);
+    for repetition in 1..=after {
+        let offered = run.repetition();
+        assert_eq!(
+            offered,
+            repetition == after,
+            "{board:?}: offered after repetition {repetition}"
+        );
+    }
+    run
+}
+
+/// `board`'s offer after the `after`th repetition is `Fixed(count)`, and its take of `count`
+/// delivers `count`; the runner after the take.
+fn kiki_counted_row(board: KikiBoard, after: usize, count: u32) -> GameRunner {
+    let mut run = kiki_offered(board, after);
+    assert_eq!(offered_fixed(run.runner.state()), count, "{board:?}");
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut run.runner, count);
+    let records = engine::game::perf_counters::take_cost_records();
+    assert_eq!(
+        records.last().map(|record| record.delivered),
+        Some(count),
+        "{board:?}"
+    );
+    run.runner
+}
+
+/// `board`'s offer after the first repetition is `Fixed(1000)` with `axes` unbounded.
+fn kiki_unbounded_row(board: KikiBoard, axes: &[ResourceAxis]) -> KikiRun {
+    let run = kiki_offered(board, 1);
+    let (count, _, certificate) = offered_parts(&run.runner);
+    assert_eq!(count, IterationCount::Fixed(1000), "{board:?}");
+    assert_eq!(certificate.unbounded, axes, "{board:?}");
+    run
+}
+
+fn named_on_battlefield(state: &GameState, name: &str) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[*id].name == name)
+        .count()
+}
+
+const SCUTE_ONLY: &[&str] = &[];
+
+// The counts below that the cards do not set end where a repetition exceeds the counting replay's
+// 512-beat budget (`CYCLE_BEATS`), which is their authority.
+
+/// CR 732.2a: the Scute Swarm boards cross six lands after the measured pair, and the offer is
+/// the count the counting replay's budget reaches, which the take delivers in full.
+#[test]
+fn f1_a_scute_offer_under_intruder_alarm_is_delivered_in_full() {
+    kiki_counted_row(KikiBoard::new(Untapper::Alarm, 1, true, SCUTE_ONLY), 1, 9);
+}
+
+#[test]
+fn f1_a_scute_offer_under_retreat_to_coralhelm_is_delivered_in_full() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 1, true, SCUTE_ONLY),
+        1,
+        10,
+    );
+}
+
+const TREMORS: &[&str] = &["Impact Tremors"];
+const CARNIVAL: &[&str] = &["Carnival of Souls"];
+const GEOPEDE: &[&str] = &["Tunneling Geopede"];
+const KONRAD_CRAB: &[&str] = &["Syr Konrad, the Grim", "Ruin Crab"];
+
+/// CR 704.5a + CR 104.2a: Impact Tremors ("Whenever a creature you control enters, this
+/// enchantment deals 1 damage to each opponent.") takes P1 from 58 to 0 within the count, so the
+/// take ends the game with P0 the winner.
+fn tremors_row(untapper: Untapper, forests: usize, count: u32) {
+    let board = KikiBoard {
+        lives: [20, 60],
+        ..KikiBoard::new(untapper, forests, true, TREMORS)
+    };
+    let runner = kiki_counted_row(board, 1, count);
+    assert_eq!(runner.state().players[1].life, 0, "{board:?}");
+    assert_eq!(winner(runner.state()), Some(P0), "{board:?}");
+}
+
+#[test]
+fn b11_impact_tremors_retreat_two_forests() {
+    tremors_row(Untapper::Retreat, 2, 7);
+}
+
+#[test]
+fn b11_impact_tremors_retreat_three_forests() {
+    tremors_row(Untapper::Retreat, 3, 6);
+}
+
+#[test]
+fn b11_impact_tremors_alarm_two_forests() {
+    tremors_row(Untapper::Alarm, 2, 7);
+}
+
+/// CR 704.5a: Carnival of Souls ("Whenever a creature enters, you lose 1 life and add {B}.") takes
+/// P0 from 58 down by each creature entering; the count is the last repetition that leaves P0
+/// above 0.
+fn carnival_row(untapper: Untapper, forests: usize, count: u32) {
+    let board = KikiBoard {
+        lives: [60, 20],
+        ..KikiBoard::new(untapper, forests, true, CARNIVAL)
+    };
+    let runner = kiki_counted_row(board, 1, count);
+    let state = runner.state();
+    assert!(state.players[0].life > 0, "{board:?}");
+    assert!(state.game_end.is_none(), "{board:?}");
+}
+
+#[test]
+fn b11_carnival_of_souls_retreat_two_forests() {
+    carnival_row(Untapper::Retreat, 2, 6);
+}
+
+#[test]
+fn b11_carnival_of_souls_retreat_three_forests() {
+    carnival_row(Untapper::Retreat, 3, 5);
+}
+
+#[test]
+fn b11_carnival_of_souls_alarm_two_forests() {
+    carnival_row(Untapper::Alarm, 2, 6);
+}
+
+/// Tunneling Geopede ("Landfall — Whenever a land you control enters, this creature deals 1 damage
+/// to each opponent.") deals P1 1 a repetition from 59, and the budget ends the count first.
+fn geopede_row(untapper: Untapper, forests: usize, count: u32) {
+    let board = KikiBoard {
+        lives: [20, 60],
+        ..KikiBoard::new(untapper, forests, true, GEOPEDE)
+    };
+    let runner = kiki_counted_row(board, 1, count);
+    assert_eq!(
+        runner.state().players[1].life,
+        59 - count as i32,
+        "{board:?}"
+    );
+}
+
+#[test]
+fn b11_tunneling_geopede_retreat_two_forests() {
+    geopede_row(Untapper::Retreat, 2, 9);
+}
+
+#[test]
+fn b11_tunneling_geopede_retreat_three_forests() {
+    geopede_row(Untapper::Retreat, 3, 8);
+}
+
+#[test]
+fn b11_tunneling_geopede_alarm_two_forests() {
+    geopede_row(Untapper::Alarm, 2, 8);
+}
+
+/// Syr Konrad, the Grim ("Whenever another creature dies, or a creature card is put into a
+/// graveyard from anywhere other than the battlefield, or a creature card leaves your graveyard,
+/// Syr Konrad deals 1 damage to each opponent.") beside Ruin Crab ("Landfall — Whenever a land you
+/// control enters, each opponent mills three cards."), milling P1's Forests.
+#[test]
+fn b11_konrad_and_ruin_crab_retreat_three_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 3, true, KONRAD_CRAB),
+        1,
+        8,
+    );
+}
+
+#[test]
+fn b11_konrad_and_ruin_crab_alarm_three_forests() {
+    kiki_counted_row(KikiBoard::new(Untapper::Alarm, 3, true, KONRAD_CRAB), 1, 7);
+}
+
+/// CR 732.2a: a stall-prone board is counted, never left undecided.
+#[test]
+fn b11_konrad_and_ruin_crab_retreat_two_forests_is_counted() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 2, true, KONRAD_CRAB),
+        1,
+        9,
+    );
+}
+
+#[test]
+fn b11_konrad_and_ruin_crab_alarm_two_forests_is_counted() {
+    kiki_counted_row(KikiBoard::new(Untapper::Alarm, 2, true, KONRAD_CRAB), 1, 8);
+}
+
+const SPOREMOUND_SUPPORT: &[&str] = &["Sporemound", "Support Mission"];
+const SUPPORT_AXES: &[ResourceAxis] = &[
+    ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature),
+    ResourceAxis::Counter(CounterClass::Other, ObjectClass::Other),
+    ResourceAxis::TokensCreated,
+];
+
+/// CR 732.1b: Sporemound ("Landfall — Whenever a land you control enters, create a 1/1 green
+/// Saproling creature token.") beside Support Mission ("Whenever a creature you control enters, put
+/// a quest counter on this enchantment. Put a +1/+1 counter on that creature. If this enchantment
+/// has five or more quest counters on it, instead put two +1/+1 counters on that creature.") stays
+/// linear past its crossing, so the counting replay counts the budget without performing it and
+/// the offer keeps its unbounded axes; the take of 1000 makes 1000 Saprolings.
+fn sporemound_support_take_row(untapper: Untapper) {
+    let board = KikiBoard::new(untapper, 1, false, SPOREMOUND_SUPPORT);
+    let before = engine::game::perf_counters::period_batch_counters();
+    let mut run = kiki_unbounded_row(board, SUPPORT_AXES);
+    let offer = engine::game::perf_counters::period_batch_counters().since(before);
+    assert_eq!(
+        offer.applied, 0,
+        "reach: the counting replay closed: {offer:?}"
+    );
+    let saprolings = named_on_battlefield(run.runner.state(), "Saproling");
+    take(&mut run.runner, 1000);
+    assert_eq!(
+        named_on_battlefield(run.runner.state(), "Saproling"),
+        saprolings + 1000
+    );
+}
+
+#[test]
+fn b11_sporemound_and_support_mission_alarm_take_of_1000() {
+    sporemound_support_take_row(Untapper::Alarm);
+}
+
+#[test]
+fn b11_sporemound_and_support_mission_retreat_take_of_1000() {
+    sporemound_support_take_row(Untapper::Retreat);
+}
+
+const IMAGO_KONRAD_CRAB: &[&str] = &[
+    "Sporemound",
+    "Genemorph Imago",
+    "Syr Konrad, the Grim",
+    "Ruin Crab",
+];
+
+/// CR 701.17b + CR 732.2a: beside Sporemound, Genemorph Imago ("Flying / Landfall — Whenever a land
+/// you control enters, target creature has base power and toughness 3/3 until end of turn. If you
+/// control six or more lands, that creature has base power and toughness 6/6 until end of turn
+/// instead.") and Konrad + Ruin Crab: P1's library end is the mill's own axis, so the offer keeps
+/// `Fixed(1000)`, and the take of 1000 makes 1000 Saprolings and empties P1's library.
+fn imago_konrad_crab_row(forests: usize) {
+    let board = KikiBoard::new(Untapper::Retreat, forests, false, IMAGO_KONRAD_CRAB);
+    let mut run = kiki_unbounded_row(
+        board,
+        &[ResourceAxis::LibraryDelta(P1), ResourceAxis::TokensCreated],
+    );
+    let saprolings = named_on_battlefield(run.runner.state(), "Saproling");
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut run.runner, 1000);
+    let records = engine::game::perf_counters::take_cost_records();
+    let record = records.last().expect("a take record");
+    assert!(record.applied > 0, "reach: {record:?}");
+    let state = run.runner.state();
+    assert_eq!(record.delivered, 1000);
+    assert_eq!(named_on_battlefield(state, "Saproling"), saprolings + 1000);
+    assert_eq!(state.players[1].library.len(), 0);
+}
+
+#[test]
+fn b11_imago_konrad_and_ruin_crab_two_forests_take_of_1000() {
+    imago_konrad_crab_row(2);
+}
+
+#[test]
+fn b11_imago_konrad_and_ruin_crab_three_forests_take_of_1000() {
+    imago_konrad_crab_row(3);
+}
+
+/// CR 611.2a + CR 514.2: each repetition's Genemorph Imago effect lasts until the cleanup step,
+/// so the transient effects grow one a repetition beside Sporemound's Saprolings; each target
+/// enumeration reads them once, and the take of 1000 finishes.
+#[test]
+fn a_take_whose_transient_effects_grow_finishes() {
+    let board = KikiBoard::new(
+        Untapper::Retreat,
+        1,
+        false,
+        &["Sporemound", "Genemorph Imago"],
+    );
+    let mut run = kiki_unbounded_row(board, &[ResourceAxis::TokensCreated]);
+    let saprolings = named_on_battlefield(run.runner.state(), "Saproling");
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut run.runner, 1000);
+    let records = engine::game::perf_counters::take_cost_records();
+    let record = records.last().expect("a take record");
+    assert!(record.applied > 0, "reach: {record:?}");
+    let state = run.runner.state();
+    assert!(state.transient_continuous_effects.len() > 1000, "reach");
+    assert_eq!(record.delivered, 1000);
+    assert_eq!(named_on_battlefield(state, "Saproling"), saprolings + 1000);
+}
+
+/// The boards beside B11's rows: each Scute Swarm count ends at the counting replay's budget.
+#[test]
+fn beside_b11_scute_and_toggo_retreat_one_forest() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 1, true, &["Toggo, Goblin Weaponsmith"]),
+        2,
+        10,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_toggo_retreat_three_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 3, true, &["Toggo, Goblin Weaponsmith"]),
+        1,
+        8,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_cathars_crusade_retreat_one_forest() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 1, true, &["Cathars' Crusade"]),
+        2,
+        9,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_cathars_crusade_alarm_two_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Alarm, 2, true, &["Cathars' Crusade"]),
+        1,
+        8,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_support_mission_retreat_no_forest() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 0, true, &["Support Mission"]),
+        1,
+        10,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_support_mission_retreat_one_forest() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 1, true, &["Support Mission"]),
+        1,
+        9,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_support_mission_retreat_three_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 3, true, &["Support Mission"]),
+        1,
+        7,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_support_mission_alarm_one_forest() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Alarm, 1, true, &["Support Mission"]),
+        1,
+        9,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_jetmir_alarm_two_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Alarm, 2, true, &["Jetmir, Nexus of Revels"]),
+        1,
+        8,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_jetmir_retreat_one_forest() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 1, true, &["Jetmir, Nexus of Revels"]),
+        1,
+        10,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_jetmir_retreat_three_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 3, true, &["Jetmir, Nexus of Revels"]),
+        1,
+        8,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_soul_warden_alarm_two_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Alarm, 2, true, &["Soul Warden"]),
+        1,
+        8,
+    );
+}
+
+#[test]
+fn beside_b11_scute_soul_warden_and_angel_of_vitality_alarm_two_forests() {
+    kiki_counted_row(
+        KikiBoard::new(
+            Untapper::Alarm,
+            2,
+            true,
+            &["Soul Warden", "Angel of Vitality"],
+        ),
+        1,
+        8,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_chatterfang_alarm_two_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Alarm, 2, true, &["Chatterfang, Squirrel General"]),
+        1,
+        8,
+    );
+}
+
+// Earthbender Ascension's reflexive trigger and Rosie Cotton's trigger choose a target the record
+// never made; the count awaits phase 8b, which answers that choice.
+#[test]
+fn beside_b11_scute_and_earthbender_ascension_alarm_two_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Alarm, 2, true, &["Earthbender Ascension"]),
+        1,
+        2,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_earthbender_ascension_retreat_three_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Retreat, 3, true, &["Earthbender Ascension"]),
+        1,
+        2,
+    );
+}
+
+#[test]
+fn beside_b11_scute_and_rosie_cotton_alarm_two_forests() {
+    kiki_counted_row(
+        KikiBoard::new(Untapper::Alarm, 2, true, &["Rosie Cotton of South Lane"]),
+        1,
+        2,
+    );
+}
+
+/// Sporemound + Support Mission has no bound at any Forest count; its take is V25's row.
+fn sporemound_support_offer_row(untapper: Untapper, forests: usize, p0: &'static [&'static str]) {
+    kiki_unbounded_row(KikiBoard::new(untapper, forests, false, p0), SUPPORT_AXES);
+}
+
+#[test]
+fn beside_b11_sporemound_and_support_mission_retreat_two_forests() {
+    sporemound_support_offer_row(Untapper::Retreat, 2, SPOREMOUND_SUPPORT);
+}
+
+#[test]
+fn beside_b11_sporemound_and_support_mission_retreat_three_forests() {
+    sporemound_support_offer_row(Untapper::Retreat, 3, SPOREMOUND_SUPPORT);
+}
+
+#[test]
+fn beside_b11_sporemound_and_support_mission_retreat_four_forests() {
+    sporemound_support_offer_row(Untapper::Retreat, 4, SPOREMOUND_SUPPORT);
+}
+
+#[test]
+fn beside_b11_sporemound_and_support_mission_alarm_two_forests() {
+    sporemound_support_offer_row(Untapper::Alarm, 2, SPOREMOUND_SUPPORT);
+}
+
+const SPOREMOUND_SUPPORT_KONRAD_CRAB: &[&str] = &[
+    "Sporemound",
+    "Support Mission",
+    "Syr Konrad, the Grim",
+    "Ruin Crab",
+];
+
+/// The same with Syr Konrad and Ruin Crab milling a 3500-card library.
+fn sporemound_support_konrad_crab_row(untapper: Untapper) {
+    let board = KikiBoard {
+        p1_library: 3500,
+        ..KikiBoard::new(untapper, 1, false, SPOREMOUND_SUPPORT_KONRAD_CRAB)
+    };
+    let run = kiki_offered(board, 1);
+    assert_eq!(
+        offered_parts(&run.runner).0,
+        IterationCount::Fixed(1000),
+        "{board:?}"
+    );
+}
+
+#[test]
+fn beside_b11_sporemound_support_konrad_and_ruin_crab_alarm() {
+    sporemound_support_konrad_crab_row(Untapper::Alarm);
+}
+
+#[test]
+fn beside_b11_sporemound_support_konrad_and_ruin_crab_retreat() {
+    sporemound_support_konrad_crab_row(Untapper::Retreat);
 }

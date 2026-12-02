@@ -9967,25 +9967,21 @@ pub enum MeasuredRepetition {
     Second,
 }
 
-/// CR 608.2c + CR 603.4: the comparisons a stack entry of `kind` reads — its ability's and its
-/// trigger's intervening-if — bound on `state`.
+/// CR 608.2c + CR 603.4: the comparisons `entry` reads — its ability's and its trigger's
+/// intervening-if — bound on `state`.
 pub(crate) fn stack_entry_comparators(
-    kind: &StackEntryKind,
+    entry: &StackEntry,
     state: &GameState,
 ) -> Vec<FunctioningComparator> {
-    let (ability, condition) = match kind {
-        StackEntryKind::Spell { ability, .. } => (ability.as_deref(), None),
-        StackEntryKind::ActivatedAbility { ability, .. } => (Some(ability.as_ref()), None),
-        StackEntryKind::TriggeredAbility {
-            ability, condition, ..
-        } => (Some(ability.as_ref()), condition.as_ref()),
-        StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => (None, None),
-    };
-    let Some(ability) = ability else {
+    let Some(ability) = entry.ability() else {
         return Vec::new();
     };
     let mut reads = Vec::new();
-    if let Some(condition) = condition {
+    if let StackEntryKind::TriggeredAbility {
+        condition: Some(condition),
+        ..
+    } = &entry.kind
+    {
         crate::game::ability_scan::trigger_condition_comparators(condition, &mut reads);
     }
     crate::game::ability_scan::resolved_ability_comparators(ability, &mut reads);
@@ -9998,10 +9994,10 @@ fn pushed_comparators(slice: &RepetitionSlice, state: &GameState) -> Vec<Functio
         .entries
         .iter()
         .filter_map(|entry| match &entry.command {
-            Some(ResolvedRulesCommand::StackPush(push)) => Some(&push.entry.kind),
+            Some(ResolvedRulesCommand::StackPush(push)) => Some(&push.entry),
             _ => None,
         })
-        .flat_map(|kind| stack_entry_comparators(kind, state))
+        .flat_map(|entry| stack_entry_comparators(entry, state))
         .collect()
 }
 
@@ -10515,9 +10511,15 @@ fn functions_where_moved(card: &GameObject, landing: Zone) -> bool {
 
 /// CR 121.1 + CR 701.17a: the first repetition from `frame` within `horizon` that would move a
 /// card from a library position its library no longer holds (CR 104.3c, CR 701.17b), or a card
-/// whose abilities function where it lands.
-fn positional_crossing(cards: &[Positional], frame: &GameState, horizon: u32) -> Option<u32> {
-    let cards: Vec<&Positional> = cards
+/// whose abilities function where it lands. Under [`Crossings::Foreign`] only the holder's draw
+/// from an exhausted library ends the walk.
+fn positional_crossing(
+    cards: &[Positional],
+    frame: &GameState,
+    horizon: u32,
+    crossings: Crossings,
+) -> Option<u32> {
+    let mut cards: Vec<&Positional> = cards
         .iter()
         .filter(|card| card.order == PositionOrder::Library)
         .collect();
@@ -10531,13 +10533,25 @@ fn positional_crossing(cards: &[Positional], frame: &GameState, horizon: u32) ->
         .collect();
     for k in 1..=horizon {
         let mut moved = Vec::new();
-        for card in &cards {
+        let mut exhausted = Vec::new();
+        for (at, card) in cards.iter().enumerate() {
             let next = libraries
                 .get(&card.owner)
                 .and_then(|library| library.get(card.index))
                 .copied();
             let Some(next) = next else {
-                return Some(k);
+                // CR 121.4 + CR 704.5b: the holder's draw from an empty library ends the holder.
+                // CR 701.17b + CR 101.3: a mill from one mills what it can, any other move does
+                // nothing, and another player's draw ends that player, the loop's own axis.
+                match crossings {
+                    Crossings::Foreign(holder)
+                        if card.owner != holder || card.landing != Zone::Hand =>
+                    {
+                        exhausted.push(at);
+                        continue;
+                    }
+                    Crossings::Every | Crossings::Foreign(_) => return Some(k),
+                }
             };
             if frame
                 .objects
@@ -10548,6 +10562,12 @@ fn positional_crossing(cards: &[Positional], frame: &GameState, horizon: u32) ->
             }
             moved.push((card.owner, next));
         }
+        for at in exhausted.into_iter().rev() {
+            cards.remove(at);
+        }
+        if cards.is_empty() {
+            return None;
+        }
         for (owner, id) in moved {
             if let Some(library) = libraries.get_mut(&owner) {
                 library.retain(|card| *card != id);
@@ -10555,6 +10575,55 @@ fn positional_crossing(cards: &[Positional], frame: &GameState, horizon: u32) ->
         }
     }
     None
+}
+
+/// Which crossings a breakpoint reader names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Crossings {
+    /// Every crossing, each of which ends a closed-form application.
+    Every,
+    /// Only the crossings outside the loop's own axes, relative to this holder.
+    Foreign(PlayerId),
+}
+
+/// What [`foreign_breakpoint`] reads of a certified delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ForeignCrossing {
+    /// The delta states no crossing the reader can scope.
+    Unread,
+    /// No foreign crossing within the horizon.
+    Clear,
+    /// The first repetition, counted from the frame, at which a foreign crossing lies.
+    At(u32),
+}
+
+/// CR 732.2a: the first repetition from `frame` within `horizon` at which a crossing outside the
+/// loop's own axes lies: the holder's elimination, the holder's draw from an empty library, a card
+/// that functions where it lands, or a watched margin.
+pub(crate) fn foreign_breakpoint(
+    delta: &CertifiedDelta,
+    frame: &GameState,
+    horizon: u32,
+) -> ForeignCrossing {
+    if !delta.starts_at(frame) {
+        return ForeignCrossing::Unread;
+    }
+    match &delta.stride {
+        Stride::Steady {
+            positional,
+            segment,
+            ..
+        } if segment.watches.is_some() => steady_breakpoint(
+            positional,
+            segment,
+            frame,
+            horizon,
+            Crossings::Foreign(segment.holder),
+        )
+        .map_or(ForeignCrossing::Clear, ForeignCrossing::At),
+        Stride::Steady { .. } | Stride::Grouped(_) => ForeignCrossing::Unread,
+        Stride::Multiplying(_) => ForeignCrossing::Clear,
+    }
 }
 
 /// CR 732.1b + CR 704.3: the first repetition, counted from `frame` (1 is the next), within
@@ -10569,7 +10638,7 @@ pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32)
             positional,
             segment,
             ..
-        } => steady_breakpoint(positional, segment, frame, horizon),
+        } => steady_breakpoint(positional, segment, frame, horizon, Crossings::Every),
         Stride::Grouped(_) => grouped_walk(delta, &mut frame.clone(), horizon)
             .unwrap_or_else(|(repetition, _)| Some(repetition)),
         Stride::Multiplying(_) => None,
@@ -10604,7 +10673,7 @@ pub(crate) fn apply_to_breakpoint(
             positional,
             segment,
             ..
-        } => steady_breakpoint(positional, segment, state, horizon),
+        } => steady_breakpoint(positional, segment, state, horizon, Crossings::Every),
         Stride::Multiplying(_) => None,
         Stride::Grouped(_) => {
             let walked = grouped_walk(delta, state, horizon);
@@ -10633,12 +10702,13 @@ pub(crate) fn apply_to_breakpoint(
 }
 
 /// The least of the loss arm's first departure, the first watched crossing, and the positional
-/// arm's.
+/// arm's, each under `crossings`.
 fn steady_breakpoint(
     positional: &[Positional],
     segment: &Segment,
     frame: &GameState,
     horizon: u32,
+    crossings: Crossings,
 ) -> Option<u32> {
     let Some(watches) = &segment.watches else {
         return (horizon >= 1).then_some(1);
@@ -10656,14 +10726,23 @@ fn steady_breakpoint(
             AnnouncedLead::None,
             horizon.min(crate::analysis::resource::cascade_horizon(frame)),
         )
-        .and_then(|cascade| cascade.entries.first().map(|entry| entry.repetition));
+        .and_then(|cascade| {
+            // CR 704.5a + CR 732.2a: an offer never eliminates its proposer, and an opponent's
+            // elimination is a drain's own axis end.
+            let mut entries = cascade.entries.iter();
+            match crossings {
+                Crossings::Every => entries.next(),
+                Crossings::Foreign(holder) => entries.find(|entry| entry.seats.contains(&holder)),
+            }
+            .map(|entry| entry.repetition)
+        });
     let watched = watches
         .iter()
         .filter_map(|watch| {
             margin_crossing(watch.margins, &watch.offsets, watch.comparator, horizon)
         })
         .min();
-    let positional = positional_crossing(positional, frame, horizon);
+    let positional = positional_crossing(positional, frame, horizon, crossings);
     [loss, watched, positional]
         .into_iter()
         .flatten()
@@ -10700,7 +10779,8 @@ fn grouped_walk(
                     || !advancing.regime_holds(end)
                     || two_frame([&start, &start, end]).is_some()
                     || survival_lapse(&start, end)
-                    || positional_crossing(advancing.positional(), &start, 1).is_some())
+                    || positional_crossing(advancing.positional(), &start, 1, Crossings::Every)
+                        .is_some())
                 .then_some(Ok(Some(repetition)))
             }
             Err(BatchRefusal::NoGroup) => Some(Ok(Some(repetition))),
@@ -12109,6 +12189,21 @@ pub fn linear_prediction_for_tests(
     linear_prediction(expr, frames, controller, source)
 }
 
+/// The repetition [`foreign_breakpoint`] names from the third of `frames` within `horizon`, once
+/// they certify for `holder`; `None` when it names none.
+#[cfg(feature = "test-support")]
+pub fn foreign_breakpoint_for_tests(
+    frames: [&GameState; 3],
+    holder: PlayerId,
+    horizon: u32,
+) -> Option<u32> {
+    let delta = certify(frames, GameState::clone, holder)?;
+    match foreign_breakpoint(&delta, frames[2], horizon) {
+        ForeignCrossing::At(repetition) => Some(repetition),
+        ForeignCrossing::Unread | ForeignCrossing::Clear => None,
+    }
+}
+
 /// The verdict the growth-read leaf reads.
 #[cfg(feature = "test-support")]
 pub fn growth_read_verdict_for_tests(
@@ -12161,6 +12256,72 @@ mod tests {
         for (name, watches, charge, repeats) in legs {
             assert_eq!(segment(watches, charge).repeats(), repeats, "{name}");
         }
+    }
+
+    /// CR 704.5a + CR 732.2a: the foreign scope names the holder's elimination, not an
+    /// opponent's, which `Every` names first.
+    #[test]
+    fn the_foreign_scope_names_only_the_holders_elimination() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 7);
+        state.players[0].life = 5;
+        state.players[1].life = 2;
+        let segment = Segment {
+            holder: PlayerId(0),
+            loss: PeriodicDelta {
+                delta: ResourceVector {
+                    life: BTreeMap::from([(PlayerId(0), -1), (PlayerId(1), -1)]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            watches: Some(Vec::new()),
+        };
+        let read = |crossings| steady_breakpoint(&[], &segment, &state, 20, crossings);
+        assert_eq!(read(Crossings::Every), Some(2));
+        assert_eq!(read(Crossings::Foreign(PlayerId(0))), Some(5));
+        assert_eq!(read(Crossings::Foreign(PlayerId(1))), Some(2));
+    }
+
+    /// CR 121.4 + CR 701.17b + CR 101.3: under the foreign scope a card from an exhausted library
+    /// leaves the positional walk unless it is the holder's draw.
+    #[test]
+    fn the_foreign_positional_walk_ends_only_at_the_holders_draw() {
+        let mut state = GameState::new_two_player(7);
+        for n in 0..2 {
+            crate::game::zones::create_object(
+                &mut state,
+                CardId(n),
+                PlayerId(0),
+                "Grizzly Bears".to_string(),
+                Zone::Library,
+            );
+        }
+        let card = |owner, landing| Positional {
+            owner: PlayerId(owner),
+            order: PositionOrder::Library,
+            index: 0,
+            id: ObjectId(900),
+            incarnation: 0,
+            timestamp: 0,
+            landing,
+        };
+        let read =
+            |cards: &[Positional], crossings| positional_crossing(cards, &state, 20, crossings);
+        let foreign = Crossings::Foreign(PlayerId(0));
+        // P1's library is empty: its draw ends P1, and its mill mills nothing.
+        for landing in [Zone::Hand, Zone::Graveyard] {
+            assert_eq!(read(&[card(1, landing)], Crossings::Every), Some(1));
+            assert_eq!(read(&[card(1, landing)], foreign), None);
+        }
+        assert_eq!(
+            read(&[card(1, Zone::Hand)], Crossings::Foreign(PlayerId(1))),
+            Some(1)
+        );
+        // P0 draws its two cards, then draws from an empty library.
+        let both = [card(1, Zone::Hand), card(0, Zone::Hand)];
+        assert_eq!(read(&both, Crossings::Every), Some(1));
+        assert_eq!(read(&both, foreign), Some(3));
+        assert_eq!(read(&[card(0, Zone::Graveyard)], foreign), None);
     }
 
     /// CR 732.2a: what a prompt offers is taken from the second repetition, not advanced, and a
@@ -15187,6 +15348,59 @@ mod breakpoint_tests {
                         qty: QuantityRef::ObjectCount { .. }
                     },
                     rhs: QuantityExpr::Fixed { value: 6 },
+                    ..
+                })
+            )),
+            "{reads:?}"
+        );
+    }
+
+    /// CR 603.4 + CR 608.2c: a trigger a repetition puts on the stack reads its intervening-if —
+    /// Nissa, Vastwood Seer's "if you control seven or more lands" is gathered from the slice's
+    /// push when a seventh land enters.
+    #[test]
+    fn a_pushed_trigger_s_intervening_if_is_read_from_its_push() {
+        use crate::game::ability_scan::{ComparatorRead, ConditionComparator};
+        use crate::types::ability::{QuantityExpr, QuantityRef};
+        const NISSA: &str = "When Nissa enters, you may search your library for a basic Forest card, reveal it, put it into your hand, then shuffle.\nWhenever a land you control enters, if you control seven or more lands, exile Nissa, then return her to the battlefield transformed under her owner's control.";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature_from_oracle(PlayerId(0), "Nissa, Vastwood Seer", 2, 2, NISSA);
+        for _ in 0..6 {
+            scenario.add_land(PlayerId(0), "Forest");
+        }
+        let land = scenario.add_land_to_hand(PlayerId(0), "Forest").id();
+        let mut runner = scenario.build();
+        let before = runner.state().clone();
+        let card_id = before.objects[&land].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: land,
+                card_id,
+            })
+            .expect("the land play");
+        let after = runner.state().clone();
+        let slice = slice_between(&before, &after).expect("one turn");
+        assert!(
+            slice.entries.iter().any(|entry| matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::StackPush(push))
+                    if matches!(
+                        push.entry.kind,
+                        StackEntryKind::TriggeredAbility { condition: Some(_), .. }
+                    )
+            )),
+            "reach: the landfall trigger is pushed with its intervening-if"
+        );
+        let reads = pushed_comparators(&slice, &after);
+        assert!(
+            reads.iter().any(|record| matches!(
+                &record.read,
+                ComparatorRead::Stated(ConditionComparator {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCount { .. }
+                    },
+                    rhs: QuantityExpr::Fixed { value: 7 },
                     ..
                 })
             )),

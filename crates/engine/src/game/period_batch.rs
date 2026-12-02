@@ -8,14 +8,13 @@ use std::collections::BTreeSet;
 
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
-    apply_to_breakpoint, certify, draws_between, recompute_derived, survival_crossing, two_frame,
-    Advancing, Batched, CertifiedDelta, Footprint, GroupAnswer, Groups, GrowthLeaf, JournalLengths,
-    Marks, MeasuredRepetition, Predecessor, RepetitionSlice,
+    apply_to_breakpoint, certify, draws_between, first_breakpoint, recompute_derived,
+    survival_crossing, two_frame, Advancing, Batched, CertifiedDelta, Footprint, GroupAnswer,
+    Groups, GrowthLeaf, JournalLengths, Marks, MeasuredRepetition, Predecessor, RepetitionSlice,
 };
 use crate::analysis::resource::{AnnouncedLead, PredictedDeparture};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
 use crate::game::extremum::record_extremum_reads;
-#[cfg(feature = "test-support")]
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{seats, Count, CycleEnd, Repetition};
 use crate::game::play_trace::PeriodReach;
@@ -715,9 +714,9 @@ pub(crate) fn perform(
                 let mut reads = [first_read, second_read];
                 let mut slid = false;
                 loop {
-                    // CR 603.3b: each repetition of a self-multiplying segment orders its new copies'
-                    // triggers, so the run's order memory grows by one; any other growth is no
-                    // part of a certified state.
+                    // CR 603.3b: each repetition's new trigger source puts its simultaneous
+                    // triggers on the stack in its controller's chosen order, so the run's order
+                    // memory grows by one; any other growth is no part of a certified state.
                     let grown = repetition.orders_applied() - orders;
                     if grown > 1 || (grown == 1 && draws_between(&s0, state)) {
                         batching = false;
@@ -740,14 +739,11 @@ pub(crate) fn perform(
                             // pair, so one met here is applied only where the count left is within
                             // the object ceiling's count from the pair's first repetition.
                             GroupAnswer::Certified(delta)
-                                if match delta.object_law() {
-                                    Some(law) => {
-                                        let (first, growth) = delta.budget();
-                                        left(&run.count)
-                                            <= repetition_budget(state, first, growth, Some(law))
-                                    }
-                                    None => grown == 0,
-                                } =>
+                                if delta.object_law().is_none_or(|law| {
+                                    let (first, growth) = delta.budget();
+                                    left(&run.count)
+                                        <= repetition_budget(state, first, growth, Some(law))
+                                }) =>
                             {
                                 break delta
                             }
@@ -790,6 +786,24 @@ pub(crate) fn perform(
         };
         let (first, growth) = delta.budget();
         let next = run.count.repetitions;
+        // CR 732.1b: a holder-view performance reads only its count and its ending, so the
+        // repetitions left, when no crossing, departure or boundary lies in them and they fit the
+        // budget, are counted without performing them.
+        if repetition.frame == Frame::HolderView {
+            let rest = left(&run.count);
+            let to_boundary = boundaries.as_ref().map_or(0, |set| {
+                set.range(next..)
+                    .next()
+                    .map_or(u32::MAX, |boundary| boundary - next)
+            });
+            if to_boundary >= rest
+                && rest <= repetition_budget(state, first, growth, delta.object_law())
+                && first_breakpoint(&delta, state, rest).is_none()
+            {
+                run.count.repetitions += rest;
+                break;
+            }
+        }
         let horizon = left(&run.count)
             .saturating_sub(1)
             .min(boundaries.as_ref().map_or(0, |set| {

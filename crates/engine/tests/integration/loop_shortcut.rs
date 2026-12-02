@@ -14216,8 +14216,9 @@ fn object_growth_self_damage_recast_is_counted() {
 }
 
 /// CR 732.1b: on the board of [`object_growth_self_damage_recast_is_counted`], each counted recast
-/// of the declined path confirms its count by applying certified stretches, and a take of six from
-/// the first offer applies one and ends as performing every repetition does. No printed card
+/// of the declined path counts the repetitions after Test Drain Engine's death without applying
+/// them, so no counted recast applies a stretch as long as the 9/9 engine's life, and a take of six
+/// from the first offer applies one and ends as performing every repetition does. No printed card
 /// forces a cast trigger's damage onto its own source; the nearest is Rockslide Sorcerer
 /// ("Whenever you cast an instant, sorcery, or Wizard spell, this creature deals 1 damage to any
 /// target."), aimed at itself.
@@ -14248,7 +14249,9 @@ fn the_self_damage_recast_confirms_batch() {
         );
         applied.push(period_batch_counters().since(before).applied);
     }
-    assert!(applied.iter().all(|&a| a > 0), "{applied:?}");
+    // CR 704.5g: one damage a cast kills the 9/9 within nine repetitions; past that the count
+    // closes.
+    assert!(applied.iter().all(|&a| a < 9), "{applied:?}");
 
     let before = saproling_count(&offer);
     let (taken, (), records) = taken_both_ways(&offer, |state| {

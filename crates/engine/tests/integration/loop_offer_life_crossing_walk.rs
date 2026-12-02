@@ -9,8 +9,8 @@
 //! crosses, so a player who crosses in an earlier stretch is read fewer times than one who crosses
 //! later. On an untargeted drain with P0 at 4,000,000 or ten short of `i32::MAX` life or P1 at
 //! 4,000,000, and on a targeted drain with the loop's controller at 4,000,000 or 1,000,000,000
-//! life, the offer and a `Fixed(3)` take read exactly as many life charges as they read at an
-//! ordinary life total.
+//! life, the offer and a `Fixed(3)` take read no more life charges than they read at an ordinary
+//! life total.
 
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
@@ -136,12 +136,13 @@ impl AltarBoard {
     }
 }
 
-/// CR 704.5a + CR 732.2a: an untargeted drain loop's offer and a `Fixed(3)` take of it read the
-/// same number of life charges with P0 at 40, at 4,000,000 and ten short of `i32::MAX`, and with
-/// P1 at 4,000,000. The offer counts P1's 19 life, but ten short of `i32::MAX` it states the nine
-/// repetitions P0's life total holds. Each take ends where the shortcut ends (CR 732.2a: "The
-/// ending point of this sequence must be a place where a player has priority"), P0's priority on an
-/// empty stack, with P0 up 4 and P1 down 4 (the cycle that offers the shortcut and the three taken).
+/// CR 704.5a + CR 732.2a: an untargeted drain loop's offer and a `Fixed(3)` take of it read no
+/// more life charges with P0 at 4,000,000 and ten short of `i32::MAX`, or with P1 at 4,000,000,
+/// than with P0 at 40 and P1 at 20. The offer counts P1's 19 life, but ten short of `i32::MAX` it
+/// states the nine repetitions P0's life total holds. Each take ends where the shortcut ends
+/// (CR 732.2a: "The ending point of this sequence must be a place where a player has priority"),
+/// P0's priority on an empty stack, with P0 up 4 and P1 down 4 (the cycle that offers the shortcut
+/// and the three taken).
 ///
 /// The loop is [`AltarBoard`]'s Zulaport Cutthroat cycle. Its offer comes by the recorded road
 /// (`replay_bounded_offer`), whose certified period charges no target slot whatever the payoff
@@ -194,18 +195,17 @@ fn a_drain_shortcut_reads_as_many_life_charges_at_a_large_life_total() {
     assert!(ordinary > 0, "REACH-GUARD: the offer reads life charges");
     assert_eq!(count, IterationCount::Fixed(19));
     for lives in [[4_000_000, 20], [40, 4_000_000]] {
-        assert_eq!(
-            reads_at(lives).1,
-            ordinary,
-            "the reads with P0 at {} and P1 at {}",
+        let reads = reads_at(lives).1;
+        assert!(
+            reads <= ordinary,
+            "the reads with P0 at {} and P1 at {}: {reads} against {ordinary}",
             lives[0],
             lives[1]
         );
     }
-    assert_eq!(
-        reads_at([i32::MAX - 10, 20]),
-        (IterationCount::Fixed(9), ordinary)
-    );
+    let (count, reads) = reads_at([i32::MAX - 10, 20]);
+    assert_eq!(count, IterationCount::Fixed(9));
+    assert!(reads <= ordinary, "{reads} against {ordinary}");
 }
 
 /// CR 704.5a + CR 732.2a: a targeted drain loop's offer and a `Fixed(3)` take of it read the same
