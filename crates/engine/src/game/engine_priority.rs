@@ -862,7 +862,7 @@ fn run_post_action_pipeline_core(
                 events,
                 &delayed_input,
             );
-            // CR 603.3b + CR 903.9a + CR 704.5j + CR 310.11: pre-SBA delayed
+            // CR 603.3b + CR 903.9a + CR 704.5j + CR 310.10: pre-SBA delayed
             // triggers collected behind an SBA-owned choice join that choice's
             // combined trigger batch.
             if sba_choice_requires_combined_trigger_batch(&state.waiting_for) {
