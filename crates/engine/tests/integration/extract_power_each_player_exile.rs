@@ -37,6 +37,7 @@ use engine::types::ability::{Effect, PermissionGrantee, PlayerFilter, TargetFilt
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -151,15 +152,18 @@ fn extract_power_exiles_top_card_of_each_player() {
 /// (CR 401.1: every seat has a library, including the caster; CR 118.9: the
 /// "without paying" grant). All three Bears are offered to P0, cast free with
 /// an empty pool, and consumed; P1/P2 are never offered (grantee binding).
+/// Extract Power itself is the printed fixture face, cast paid ({5}{U},
+/// CR 601.2h): deleting its ability from the fixture breaks the cast below.
 ///
 /// Entry: CastSpell through the real cast pipeline. Boundary: Priority with
 /// an empty stack after each granted cast resolves.
 ///
 /// DISCRIMINATING ASSERTS: all three exiled face down (fan-out); all three
 /// offered to P0; every cast succeeds with pool total 0 and lands on the
-/// battlefield under P0 (a paid cast could not even be proposed); no re-offer
-/// after each cast. Reach-guards: P0's own cast-list contains each card (the
-/// same query that excludes P1/P2, so those negatives are not vacuous).
+/// battlefield under P0 (a paid cast could not even be proposed); seven
+/// tapped Islands (the printed {5}{U} was really paid). Reach-guards: P0's
+/// own cast-list contains each card (the same query that excludes P1/P2, so
+/// those negatives are not vacuous).
 #[test]
 fn extract_power_all_player_exile_grants_p0_a_usable_cast_permission() {
     let Some(db) = shared_card_db() else {
@@ -174,9 +178,12 @@ fn extract_power_all_player_exile_grants_p0_a_usable_cast_permission() {
     let p0_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
     let p1_bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
     let p2_bears = scenario.add_real_card(P2, "Grizzly Bears", Zone::Library, db);
-    let extract_power = scenario
-        .add_spell_to_hand_from_oracle(P0, "Extract Power", false, EXTRACT_POWER)
-        .id();
+    // Six Islands pay the printed {5}{U} (CR 601.2h: "The player pays the
+    // total cost").
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let extract_power = scenario.add_real_card(P0, "Extract Power", Zone::Hand, db);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
@@ -188,9 +195,19 @@ fn extract_power_all_player_exile_grants_p0_a_usable_cast_permission() {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("Extract Power must be castable");
+        .expect("Extract Power must be castable paid");
     runner.advance_until_stack_empty();
     ensure_p0_priority(&mut runner);
+
+    // Paid proof: all six Islands tapped for the printed {5}{U}.
+    assert_eq!(
+        islands
+            .iter()
+            .filter(|island| runner.state().objects[island].tapped)
+            .count(),
+        6,
+        "casting the printed Extract Power paid {{5}}{{U}}"
+    );
 
     // All three tops exiled face down (CR 401.1 + CR 406.3): the fan-out.
     for bears in [p0_bears, p1_bears, p2_bears] {
@@ -251,10 +268,9 @@ fn extract_power_all_player_exile_grants_p0_a_usable_cast_permission() {
         assert_eq!(zone_of(&runner, bears), Zone::Battlefield);
         assert_eq!(runner.state().objects[&bears].controller, P0);
         assert_eq!(pool_total(&runner, P0), 0, "still no mana spent");
-        assert!(
-            !spell_objects_available_to_cast(runner.state(), P0).contains(&bears),
-            "consumed: no re-offer after casting"
-        );
+        // No re-offer check here: battlefield creatures are never offered, so
+        // it could not fail. Grant expiry is covered by the Klaw exile-exit
+        // test instead.
     }
 }
 
@@ -528,6 +544,7 @@ fn advance_to_main_of(runner: &mut GameRunner, player: PlayerId) {
 /// T-E2: "play" authorizes the exiled land (CR 305.1): P1's top card is a
 /// land, Extract Power exiles it face down, and P0 plays it as their land
 /// drop. (Scope across seats is proved by T-E1; this proves the land mode.)
+/// Extract Power is the printed fixture face, cast paid ({5}{U}, CR 601.2h).
 ///
 /// Entry: CastSpell through the real cast pipeline. Boundary: Priority with
 /// an empty stack after the land is played.
@@ -536,14 +553,21 @@ fn advance_to_main_of(runner: &mut GameRunner, player: PlayerId) {
 /// Reach-guards: exiled face down, PreCombatMain Priority, drop unused before.
 #[test]
 fn extract_power_play_permission_authorizes_the_exiled_land() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new_n_player(3, 7_434);
     scenario.at_phase(Phase::PreCombatMain);
     let land = scenario.add_land_to_library_top(P1, "P1 Top Land").id();
     // P0/P2 libraries intentionally empty: only P1 contributes a card.
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Extract Power", false, EXTRACT_POWER)
-        .id();
+    // Six Islands pay the printed {5}{U} (CR 601.2h).
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let spell = scenario.add_real_card(P0, "Extract Power", Zone::Hand, db);
     let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
     let card_id = runner.state().objects[&spell].card_id;
     runner
@@ -556,6 +580,16 @@ fn extract_power_play_permission_authorizes_the_exiled_land() {
         .expect("casting Extract Power must be accepted");
     runner.advance_until_stack_empty();
     ensure_p0_priority(&mut runner);
+
+    // Paid proof: all six Islands tapped for the printed {5}{U}.
+    assert_eq!(
+        islands
+            .iter()
+            .filter(|island| runner.state().objects[island].tapped)
+            .count(),
+        6,
+        "casting the printed Extract Power paid {{5}}{{U}}"
+    );
 
     // Guards: P1's top card exiled face down; main-phase Priority; drop unused.
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
@@ -589,6 +623,7 @@ fn extract_power_play_permission_authorizes_the_exiled_land() {
 
 /// T-E3: the free permission lingers into the next turn while the card stays
 /// exiled (CR 611.2a) — remains-exiled, not an end-of-turn window.
+/// Extract Power is the printed fixture face, cast paid ({5}{U}, CR 601.2h).
 ///
 /// Entry: CastSpell, then turn advancement to P0's next main. Boundary:
 /// Priority with an empty stack after the next-turn free cast resolves.
@@ -612,9 +647,11 @@ fn extract_power_free_permission_lingers_into_next_turn() {
     scenario.add_card_to_library_top(P2, "P2 Filler 2");
     // A real nonzero-cost creature for P1's top: the free cast proves the grant.
     let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
-    let extract_power = scenario
-        .add_spell_to_hand_from_oracle(P0, "Extract Power", false, EXTRACT_POWER)
-        .id();
+    // Six Islands pay the printed {5}{U} (CR 601.2h).
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let extract_power = scenario.add_real_card(P0, "Extract Power", Zone::Hand, db);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
@@ -655,6 +692,16 @@ fn extract_power_free_permission_lingers_into_next_turn() {
         })
         .expect("Extract Power must be castable");
     runner.advance_until_stack_empty();
+
+    // Paid proof: all six Islands tapped for the printed {5}{U}.
+    assert_eq!(
+        islands
+            .iter()
+            .filter(|island| runner.state().objects[island].tapped)
+            .count(),
+        6,
+        "casting the printed Extract Power paid {{5}}{{U}}"
+    );
 
     assert_eq!(
         zone_of(&runner, bears),

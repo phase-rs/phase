@@ -14,28 +14,30 @@
 //!   * Revert D.3 (no land-half gate)  ⇒ the hand-play case fires ⇒ assertion fails.
 
 use engine::ai_support::legal_actions;
+use engine::database::card_db::CardDatabase;
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::{drain_order_triggers_with_identity, process_triggers};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     CardPlayMode, CastingPermission, DamageKindFilter, Duration, Effect, EffectKind,
-    LibraryPosition, ManaSpendPermission, QuantityExpr, TargetFilter, TargetRef,
+    LibraryPosition, ManaSpendPermission, PermissionGrantee, QuantityExpr, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId, TrackedSetId};
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use crate::support::assert_damage_dealt;
+use crate::support::{assert_damage_dealt, shared_card_db};
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
@@ -173,44 +175,26 @@ fn klaw_does_not_fire_on_opponent_land_from_exile() {
 }
 
 // ===========================================================================
-// Combat-damage trigger verification (T-K1..T-K8)
+// Combat-damage trigger verification (T-K1..T-K2, T-K4..T-K9)
 //
-// Klaw's full verbatim Oracle text through the real combat pipeline:
+// The printed Klaw fixture face through the real combat pipeline:
 // DeclareAttackers -> combat damage -> DamageDone trigger -> ExileTop face
 // down (CR 406.3) -> lingering Play grant with the any-type rider (CR 609.4b).
 // The three PlayCard half-tests above stay untouched.
 // ===========================================================================
 
 /// Verbatim Oracle text of Klaw, Master of Sound (MTGJSON `MSC` + Scryfall,
-/// `\n` joins) — the full card, driving the combat-damage half below. (The
-/// short `KLAW_ORACLE` above drives only the PlayCard half-tests.)
+/// `\n` joins) — the full card, driving only the T-K8 shape test below. (The
+/// short `KLAW_ORACLE` above drives only the PlayCard half-tests; the runtime
+/// tests drive the printed fixture face.)
 const KLAW_VERBATIM: &str = "Deathtouch\nWhenever you play a card from exile, Klaw gains indestructible until end of turn.\nWhenever Klaw deals combat damage to a player, look at the top card of that player's library, then exile it face down. You may play it for as long as it remains exiled. Mana of any type can be spent to cast a spell this way.";
 
-/// Klaw on the battlefield with its full verbatim text. `add_creature` places
-/// pre-existing permanents (`summoning_sick = false`), so Klaw can attack at
-/// once; the Deathtouch keyword hint mirrors the Gonti precedent.
-fn add_klaw(scenario: &mut GameScenario) -> ObjectId {
-    let mut klaw = scenario.add_creature(P0, "Klaw, Master of Sound", 3, 3);
-    klaw.from_oracle_text_with_keywords(&["Deathtouch"], KLAW_VERBATIM);
-    klaw.id()
-}
-
-/// Copied from `cast_grant_mana_rider_conjunct.rs`: the {G} cost the any-type
-/// concession must cover.
-fn green_sorcery_cost() -> ManaCost {
-    ManaCost::Cost {
-        shards: vec![ManaCostShard::Green],
-        generic: 0,
-    }
-}
-
-/// The {C} cost T-K3 pays with a Swamp (CR 106.1b: colorless is a mana type,
-/// so "any type" covers it where "any color" would not).
-fn colorless_sorcery_cost() -> ManaCost {
-    ManaCost::Cost {
-        shards: vec![ManaCostShard::Colorless],
-        generic: 0,
-    }
+/// Klaw on the battlefield as the printed fixture face (not inline Oracle:
+/// deleting its combat trigger from the fixture breaks the tests below).
+/// `add_real_card` places pre-existing permanents (`summoning_sick = false`),
+/// so Klaw can attack at once.
+fn add_klaw(scenario: &mut GameScenario, db: &CardDatabase) -> ObjectId {
+    scenario.add_real_card(P0, "Klaw, Master of Sound", Zone::Battlefield, db)
 }
 
 /// Copied from `cast_grant_mana_rider_conjunct.rs`: the concession every
@@ -233,49 +217,6 @@ fn recorded_concessions(runner: &GameRunner, card: ObjectId) -> Vec<Option<ManaS
             other => panic!("unexpected permission recorded on the granted card: {other:?}"),
         })
         .collect()
-}
-
-/// Copied from `cast_grant_mana_rider_conjunct.rs`: cast the granted `card`
-/// from exile with P0's Swamps and let it resolve. Returns how many of
-/// `swamps` ended tapped.
-fn cast_granted_card(runner: &mut GameRunner, card: ObjectId, swamps: &[ObjectId]) -> usize {
-    assert!(
-        legal_actions(runner.state()).iter().any(
-            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == card)
-        ),
-        "the granted card must be offered as a legal cast with Swamps"
-    );
-    let card_id = runner.state().objects[&card].card_id;
-    runner
-        .act(GameAction::CastSpell {
-            object_id: card,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("the granted card is cast with Swamps");
-    for _ in 0..10 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } => {
-                if runner.state().stack.is_empty() {
-                    break;
-                }
-                runner
-                    .act(GameAction::PassPriority)
-                    .expect("PassPriority accepted");
-            }
-            other => panic!("unexpected prompt while the granted card resolves: {other:?}"),
-        }
-    }
-    assert_eq!(
-        runner.state().objects[&card].zone,
-        Zone::Graveyard,
-        "the granted sorcery resolved and went to its owner's graveyard"
-    );
-    swamps
-        .iter()
-        .filter(|swamp| runner.state().objects[swamp].tapped)
-        .count()
 }
 
 /// Copied from `cast_grant_mana_rider_conjunct.rs`: two untapped Swamps for P0.
@@ -520,54 +461,78 @@ fn has_exile_top_event(events: &[GameEvent]) -> bool {
 
 /// T-K1: Klaw's combat-damage trigger exiles the damaged player's top card
 /// face down (CR 406.3) and grants its controller a paid Play permission with
-/// the any-type concession (CR 609.4b / CR 118.14 / CR 106.1b); the exiled {G}
-/// instant is cast with a Swamp, resolves, and is consumed.
+/// the any-type concession (CR 609.4b / CR 118.14 / CR 106.1b); the exiled
+/// Spatial Contortion is cast with Swamps — black mana paying {C} through
+/// "any type", which "any color" could not — then consumed. Klaw itself is
+/// the printed fixture face.
 ///
 /// Entry: DeclareAttackers through the real combat pipeline. Boundary:
 /// Priority with an empty stack after the granted cast resolves.
 ///
 /// DISCRIMINATING ASSERTS: zone == Exile + face_down (no trigger => Library);
 /// every recorded concession Some(AnyTypeOrColor) (lost rider => None);
-/// exactly 1 Swamp tapped (no concession => uncastable with Swamps); life +3
-/// and Graveyard (the paid cast resolved); Klaw indestructible (the exile-play
-/// fired the first trigger). Reach-guards: exactly-one combat DamageDealt
-/// event, P1 life -3, P0 offered the cast.
+/// exactly 2 Swamps tapped (no concession => unpayable {C} with Swamps);
+/// wall 3/2 on the battlefield (the +3/-3 resolved); Klaw indestructible
+/// (the exile-play fired the first trigger). Reach-guards: exactly-one
+/// combat DamageDealt event, P1 life -3, P0 offered the cast, identically
+/// priced hand copy not payable with Swamps.
 #[test]
 fn klaw_combat_damage_exiles_top_face_down_and_grants_paid_play_with_any_type_mana() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new_n_player(2, 101);
     scenario.at_phase(Phase::PreCombatMain);
-    let klaw = add_klaw(&mut scenario);
+    let klaw = add_klaw(&mut scenario, db);
     scenario.add_card_to_library_top(P1, "P1 Deep Card");
-    let green = {
-        let mut spell = scenario.add_spell_to_library_top(P1, "Green Instant", true);
-        spell.with_mana_cost(green_sorcery_cost());
-        spell.from_oracle_text("You gain 3 life.");
-        spell.id()
-    };
-    let hand_green = {
-        let mut spell = scenario.add_spell_to_hand(P0, "Hand Green Instant", true);
-        spell.with_mana_cost(green_sorcery_cost());
-        spell.from_oracle_text("You gain 3 life.");
-        spell.id()
-    };
+    // Printed payload ({1}{C}): `add_real_card` appends to the library
+    // bottom, so the copy is re-seated on top below.
+    let contortion = scenario.add_real_card(P1, "Spatial Contortion", Zone::Library, db);
+    let hand_contortion = scenario.add_real_card(P0, "Spatial Contortion", Zone::Hand, db);
+    // A vanilla wall soaks the +3/-3 (5 toughness survives at 2).
+    let wall = scenario.add_creature(P1, "P1 Wall", 0, 5).id();
     let swamps = two_swamps(&mut scenario);
     let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    {
+        let library = &mut runner
+            .state_mut()
+            .players
+            .iter_mut()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library;
+        library.retain(|&id| id != contortion);
+        library.insert(0, contortion);
+    }
+    assert_eq!(
+        runner
+            .state()
+            .players
+            .iter()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library[0],
+        contortion,
+        "setup: Spatial Contortion is P1's top card"
+    );
 
     // Setup guards: Klaw attacks at once with deathtouch; the hand control is
-    // really a {G} instant in hand; both Swamps start untapped.
+    // identically priced; both Swamps start untapped.
     assert!(!runner.state().objects[&klaw].summoning_sick);
     assert!(runner.state().objects[&klaw].has_keyword(&Keyword::Deathtouch));
-    assert_eq!(runner.state().objects[&hand_green].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&hand_contortion].zone, Zone::Hand);
     assert_eq!(
-        runner.state().objects[&hand_green].mana_cost,
-        green_sorcery_cost()
+        runner.state().objects[&hand_contortion].mana_cost,
+        runner.state().objects[&contortion].mana_cost,
+        "the hand control is identically priced"
     );
     assert!(swamps
         .iter()
         .all(|swamp| !runner.state().objects[swamp].tapped));
 
     let p1_life_before = runner.life(P1);
-    let p0_life_before = runner.life(P0);
     let events = drive_combat_and_drain(&mut runner, vec![klaw], vec![]);
     ensure_p0_priority(&mut runner);
 
@@ -585,14 +550,14 @@ fn klaw_combat_damage_exiles_top_face_down_and_grants_paid_play_with_any_type_ma
     assert!(runner.state().stack.is_empty());
 
     // The damaged player's top card is exiled face down (CR 406.3).
-    assert_eq!(runner.state().objects[&green].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&contortion].zone, Zone::Exile);
     assert!(
-        runner.state().objects[&green].face_down,
+        runner.state().objects[&contortion].face_down,
         "exiled face down (CR 406.3)"
     );
 
     // The grant carries the any-type concession on every permission (CR 609.4b).
-    let concessions = recorded_concessions(&runner, green);
+    let concessions = recorded_concessions(&runner, contortion);
     assert!(
         !concessions.is_empty()
             && concessions
@@ -603,30 +568,55 @@ fn klaw_combat_damage_exiles_top_face_down_and_grants_paid_play_with_any_type_ma
 
     // Binding: P0 is offered the exiled card; P1 is not (granted to P0).
     assert!(
-        can_cast(&runner, green),
+        can_cast(&runner, contortion),
         "P0 must be offered the exiled card"
     );
     assert!(
-        !spell_objects_available_to_cast(runner.state(), P1).contains(&green),
+        !spell_objects_available_to_cast(runner.state(), P1).contains(&contortion),
         "P1 must not be offered P0's granted card"
     );
-    // Concession scoping (CR 609.4b): the same-cost instant in P0's HAND is not
-    // payable with Swamps — the rider covers only the exiled card.
+    // Concession scoping (CR 609.4b): the identically priced copy in P0's HAND
+    // is not payable with Swamps — the rider covers only the exiled card, and
+    // black mana cannot pay {C} without it (CR 106.1b).
     assert!(
-        !can_cast(&runner, hand_green),
-        "the hand {{G}} instant is not payable with Swamps: the concession is scoped to the granted card"
+        !can_cast(&runner, hand_contortion),
+        "the hand {{1}}{{C}} copy is not payable with Swamps: the concession is scoped to the granted card"
     );
 
-    // Paid cast: one Swamp pays {G}; the spell resolves and is consumed.
-    let tapped = cast_granted_card(&mut runner, green, &swamps);
-    assert_eq!(tapped, 1, "exactly one Swamp paid for {{G}}");
+    // Paid cast: two Swamps pay {1}{C}; the +3/-3 resolves on the wall.
+    assert!(
+        legal_actions(runner.state()).iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == contortion)
+        ),
+        "the granted card must be offered as a legal cast with Swamps"
+    );
+    runner
+        .cast(contortion)
+        .target_object(wall)
+        .payment_mode(CastPaymentMode::Auto)
+        .commit();
+    runner.advance_until_stack_empty();
     assert_eq!(
-        runner.life(P0),
-        p0_life_before + 3,
-        "the exiled instant resolved for P0"
+        runner.state().objects[&contortion].zone,
+        Zone::Graveyard,
+        "the granted instant resolved and went to its owner's graveyard"
+    );
+    let tapped = swamps
+        .iter()
+        .filter(|swamp| runner.state().objects[swamp].tapped)
+        .count();
+    assert_eq!(tapped, 2, "exactly two Swamps paid for {{1}}{{C}}");
+    assert_eq!(runner.state().objects[&wall].zone, Zone::Battlefield);
+    assert_eq!(
+        (
+            runner.state().objects[&wall].power,
+            runner.state().objects[&wall].toughness
+        ),
+        (Some(3), Some(2)),
+        "Spatial Contortion resolved: the wall is 3/2"
     );
     assert!(
-        !can_cast(&runner, green),
+        !can_cast(&runner, contortion),
         "the resolved spell is consumed: no re-offer"
     );
 
@@ -651,12 +641,17 @@ fn klaw_combat_damage_exiles_top_face_down_and_grants_paid_play_with_any_type_ma
 /// P1 life -3, ExileTop event, land exiled face down, land drop unused.
 #[test]
 fn klaw_play_permission_authorizes_the_exiled_land_after_combat() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new_n_player(2, 102);
     scenario.at_phase(Phase::PreCombatMain);
-    let klaw = add_klaw(&mut scenario);
+    let klaw = add_klaw(&mut scenario, db);
     scenario.add_card_to_library_top(P1, "P1 Deep Card");
     let land = scenario.add_land_to_library_top(P1, "P1 Top Land").id();
     let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
     let p1_life_before = runner.life(P1);
     let events = drive_combat_and_drain(&mut runner, vec![klaw], vec![]);
@@ -709,69 +704,6 @@ fn klaw_play_permission_authorizes_the_exiled_land_after_combat() {
     );
 }
 
-/// T-K3: "any TYPE" pays {C} (CR 106.1b vs AnyColor) — a Swamp's black mana
-/// pays the exiled instant's colorless pip through the concession. No
-/// committed precedent covers this arm, so it discriminates AnyTypeOrColor
-/// from AnyColor end to end.
-///
-/// Entry and boundary: as T-K1. Guards: as T-K1 (damage event, P1 life -3,
-/// ExileTop event, indestructible after the exile-play).
-#[test]
-fn klaw_any_type_concession_pays_colorless_cost() {
-    let mut scenario = GameScenario::new_n_player(2, 103);
-    scenario.at_phase(Phase::PreCombatMain);
-    let klaw = add_klaw(&mut scenario);
-    scenario.add_card_to_library_top(P1, "P1 Deep Card");
-    let gray = {
-        let mut spell = scenario.add_spell_to_library_top(P1, "Gray Instant", true);
-        spell.with_mana_cost(colorless_sorcery_cost());
-        spell.from_oracle_text("You gain 3 life.");
-        spell.id()
-    };
-    let swamps = two_swamps(&mut scenario);
-    let mut runner = scenario.build();
-
-    assert!(swamps
-        .iter()
-        .all(|swamp| !runner.state().objects[swamp].tapped));
-
-    let p1_life_before = runner.life(P1);
-    let p0_life_before = runner.life(P0);
-    let events = drive_combat_and_drain(&mut runner, vec![klaw], vec![]);
-    ensure_p0_priority(&mut runner);
-
-    assert_damage_dealt(&events, klaw, TargetRef::Player(P1), 3, true);
-    assert_eq!(runner.life(P1), p1_life_before - 3);
-    assert!(has_exile_top_event(&events));
-    assert_eq!(runner.state().objects[&gray].zone, Zone::Exile);
-    assert!(runner.state().objects[&gray].face_down);
-
-    let concessions = recorded_concessions(&runner, gray);
-    assert!(
-        !concessions.is_empty()
-            && concessions
-                .iter()
-                .all(|c| *c == Some(ManaSpendPermission::AnyTypeOrColor)),
-        "every permission on the exiled card carries the any-type concession: {concessions:?}"
-    );
-
-    // DISCRIMINATING ASSERT: black mana pays {C} through "any type".
-    let tapped = cast_granted_card(&mut runner, gray, &swamps);
-    assert_eq!(
-        tapped, 1,
-        "exactly one Swamp paid for {{C}} via the any-type concession"
-    );
-    assert_eq!(
-        runner.life(P0),
-        p0_life_before + 3,
-        "the exiled instant resolved for P0"
-    );
-    assert!(
-        runner.state().objects[&klaw].has_keyword(&Keyword::Indestructible),
-        "casting from exile must fire 'whenever you play a card from exile'"
-    );
-}
-
 /// T-K4: creature damage fires nothing — `match_damage_done`'s player arm
 /// rejects a creature recipient at its first branch, so the top card stays
 /// and no exile instruction executes.
@@ -784,9 +716,13 @@ fn klaw_any_type_concession_pays_colorless_cost() {
 /// the blocker, P1 life unchanged, blocker dead by deathtouch.
 #[test]
 fn klaw_creature_damage_fires_no_trigger() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new_n_player(2, 104);
     scenario.at_phase(Phase::PreCombatMain);
-    let klaw = add_klaw(&mut scenario);
+    let klaw = add_klaw(&mut scenario, db);
     let blocker = scenario.add_creature(P1, "P1 Blocker", 1, 1).id();
     scenario.add_card_to_library_top(P1, "P1 Deep Card");
     let top = scenario
@@ -794,6 +730,7 @@ fn klaw_creature_damage_fires_no_trigger() {
         .with_mana_cost(ManaCost::zero())
         .id();
     let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
     assert!(runner.state().objects[&klaw].has_keyword(&Keyword::Deathtouch));
 
@@ -828,11 +765,16 @@ fn klaw_creature_damage_fires_no_trigger() {
 /// Reach-guards: P1 life -3, stack empty, Priority window.
 #[test]
 fn klaw_empty_library_trigger_resolves_without_error() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new_n_player(2, 105);
     scenario.at_phase(Phase::PreCombatMain);
-    let klaw = add_klaw(&mut scenario);
+    let klaw = add_klaw(&mut scenario, db);
     // P1's library intentionally left empty.
     let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
     let p1_life_before = runner.life(P1);
     let events = drive_combat_and_drain(&mut runner, vec![klaw], vec![]);
@@ -871,19 +813,21 @@ fn klaw_empty_library_trigger_resolves_without_error() {
 /// Priority with an empty stack after the post-departure cast resolves.
 ///
 /// DISCRIMINATING ASSERTS: still offered and castable after Klaw dies.
-/// Reach-guards: Klaw in graveyard, card still exiled face down, life +3.
+/// Reach-guards: Klaw in graveyard, card still exiled face down, Memnite on
+/// the battlefield under P0.
 #[test]
 fn klaw_permission_survives_klaw_leaving_the_battlefield() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new_n_player(2, 106);
     scenario.at_phase(Phase::PreCombatMain);
-    let klaw = add_klaw(&mut scenario);
+    let klaw = add_klaw(&mut scenario, db);
     scenario.add_card_to_library_top(P1, "P1 Deep Card");
-    let gift = {
-        let mut spell = scenario.add_spell_to_library_top(P1, "Gift Instant", true);
-        spell.with_mana_cost(ManaCost::zero());
-        spell.from_oracle_text("You gain 3 life.");
-        spell.id()
-    };
+    // Printed zero-cost payload (`add_real_card` appends to the library
+    // bottom, so the copy is re-seated on top below).
+    let gift = scenario.add_real_card(P1, "Memnite", Zone::Library, db);
     let removal = {
         let mut spell = scenario.add_spell_to_hand_from_oracle(
             P0,
@@ -895,8 +839,30 @@ fn klaw_permission_survives_klaw_leaving_the_battlefield() {
         spell.id()
     };
     let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    {
+        let library = &mut runner
+            .state_mut()
+            .players
+            .iter_mut()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library;
+        library.retain(|&id| id != gift);
+        library.insert(0, gift);
+    }
+    assert_eq!(
+        runner
+            .state()
+            .players
+            .iter()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library[0],
+        gift,
+        "setup: Memnite is P1's top card"
+    );
 
-    let p0_life_before = runner.life(P0);
     let events = drive_combat_and_drain(&mut runner, vec![klaw], vec![]);
     ensure_p0_priority(&mut runner);
     assert!(has_exile_top_event(&events));
@@ -917,6 +883,9 @@ fn klaw_permission_survives_klaw_leaving_the_battlefield() {
         "still exiled face down after Klaw left"
     );
 
+    // Memnite is a creature: sorcery timing needs a main phase.
+    advance_to_post_combat_main_with_p0_priority(&mut runner);
+
     // The permission outlives its host: still offered, still castable.
     assert!(
         can_cast(&runner, gift),
@@ -930,10 +899,10 @@ fn klaw_permission_survives_klaw_leaving_the_battlefield() {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("cast the granted instant after Klaw died");
+        .expect("cast the granted Memnite after Klaw died");
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&gift].zone, Zone::Graveyard);
-    assert_eq!(runner.life(P0), p0_life_before + 3);
+    assert_eq!(runner.state().objects[&gift].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&gift].controller, P0);
 }
 
 /// T-K7: the remains-exiled permission lingers across turns while the card
@@ -943,26 +912,50 @@ fn klaw_permission_survives_klaw_leaving_the_battlefield() {
 /// Boundary: Priority with an empty stack after the next-turn cast resolves.
 ///
 /// DISCRIMINATING ASSERTS: offered and castable on a later turn.
-/// Reach-guards: turn advanced, still exiled, life +3.
+/// Reach-guards: turn advanced, still exiled, Memnite on the battlefield
+/// under P0.
 #[test]
 fn klaw_permission_lingers_into_later_turns() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new_n_player(2, 107);
     scenario.at_phase(Phase::PreCombatMain);
-    let klaw = add_klaw(&mut scenario);
+    let klaw = add_klaw(&mut scenario, db);
     scenario.add_card_to_library_top(P1, "P1 Deep Card");
-    let gift = {
-        let mut spell = scenario.add_spell_to_library_top(P1, "Gift Instant", true);
-        spell.with_mana_cost(ManaCost::zero());
-        spell.from_oracle_text("You gain 3 life.");
-        spell.id()
-    };
+    // Printed zero-cost payload (`add_real_card` appends to the library
+    // bottom, so the copy is re-seated on top below).
+    let gift = scenario.add_real_card(P1, "Memnite", Zone::Library, db);
     // Draw-step insurance for the turn pass (P0 draws on the next turn).
     scenario.add_card_to_library_top(P0, "P0 Filler 1");
     scenario.add_card_to_library_top(P0, "P0 Filler 2");
     let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    {
+        let library = &mut runner
+            .state_mut()
+            .players
+            .iter_mut()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library;
+        library.retain(|&id| id != gift);
+        library.insert(0, gift);
+    }
+    assert_eq!(
+        runner
+            .state()
+            .players
+            .iter()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library[0],
+        gift,
+        "setup: Memnite is P1's top card"
+    );
 
     let start_turn = runner.state().turn_number;
-    let p0_life_before = runner.life(P0);
     let events = drive_combat_and_drain(&mut runner, vec![klaw], vec![]);
     assert!(has_exile_top_event(&events));
     assert_eq!(runner.state().objects[&gift].zone, Zone::Exile);
@@ -986,17 +979,18 @@ fn klaw_permission_lingers_into_later_turns() {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("cast the granted instant next turn");
+        .expect("cast the granted Memnite next turn");
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&gift].zone, Zone::Graveyard);
-    assert_eq!(runner.life(P0), p0_life_before + 3);
+    assert_eq!(runner.state().objects[&gift].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&gift].controller, P0);
 }
 
 /// T-K8 (SHAPE): verbatim Klaw parses to DamageDone/CombatOnly/SelfRef/Player
-/// + ExileTop{TriggeringPlayer, 1, Top, face-down} + Grant{PlayFromExile
-///   {Permanent, Play, AnyType}, TrackedSet0} with zero Unimplemented, and the
-///   PlayCard trigger stays intact. Guards the runtime tests' input shape: if
-///   the parser moved, the green runtime tests below would prove the wrong text.
+/// + ExileTop{TriggeringPlayer, 1, Top, face-down} + Conceal{TrackedSet0} +
+///   Grant{PlayFromExile{Permanent, Play, AnyType}, TrackedSet0} with zero
+///   Unimplemented, and the PlayCard trigger stays intact. Guards the runtime
+///   tests' input shape: if the parser moved, the green runtime tests below
+///   would prove the wrong text.
 #[test]
 fn klaw_combat_trigger_parses_to_damage_done_exile_top_grant_shape() {
     let parsed = parse_oracle_text(
@@ -1069,10 +1063,27 @@ fn klaw_combat_trigger_parses_to_damage_done_exile_top_grant_shape() {
         }
         other => panic!("expected ExileTop head, got {other:?}"),
     }
-    let grant = exec
+    // CR 406.3: the look-then-exile fold chains a conceal on the just-published
+    // exiled card (rebinding the erased look) ahead of the play permission.
+    let sub = exec
         .sub_ability
         .as_deref()
-        .expect("the play permission must attach as a sub-ability");
+        .expect("the conceal must attach as a sub-ability");
+    assert!(
+        matches!(
+            &*sub.effect,
+            Effect::HideawayConceal {
+                target: TargetFilter::TrackedSet { .. },
+                grantee: Some(PermissionGrantee::ObjectExiler),
+            }
+        ),
+        "the immediate sub-ability must be the HideawayConceal look grant; got {:?}",
+        sub.effect
+    );
+    let grant = sub
+        .sub_ability
+        .as_deref()
+        .expect("the play permission must attach under the conceal");
     match &*grant.effect {
         Effect::GrantCastingPermission {
             permission:
@@ -1113,5 +1124,133 @@ fn klaw_combat_trigger_parses_to_damage_done_exile_top_grant_shape() {
     assert!(
         !grant.optional,
         "a stated-lifetime grant is no resolution offer"
+    );
+}
+
+/// T-K9: the remains-exiled permission ends when the granted card leaves
+/// exile (CR 400.7: a zone change makes a new object with no memory of its
+/// previous existence; CR 611.2a: the grant lasts "for as long as it remains
+/// exiled"). Klaw exiles Dryad Arbor, P0 plays it from exile, P0 removes it
+/// with Swords to Plowshares (re-exiling it), and on P0's next main — with a
+/// land drop available — the old grant no longer offers it.
+///
+/// Entry: DeclareAttackers, PlayLand, then a removal cast, all through the
+/// real pipelines. Boundary: Priority with an empty stack on P0's next main.
+///
+/// DISCRIMINATING ASSERTS: offered before the removal (positive control, so
+/// the later negative is not vacuous); not offered after the zone change +
+/// turn pass (a lingering grant fails here). Reach-guards: P1 life -3,
+/// ExileTop event, Arbor enters under P0, Swords life gain +1 proving the
+/// removal resolved, drop available next turn.
+#[test]
+fn klaw_grant_ends_when_the_granted_card_leaves_exile() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new_n_player(2, 108);
+    scenario.at_phase(Phase::PreCombatMain);
+    let klaw = add_klaw(&mut scenario, db);
+    scenario.add_card_to_library_top(P1, "P1 Deep Card");
+    // Printed payload + removal (`add_real_card` appends to the library
+    // bottom, so the Arbor is re-seated on top below).
+    let arbor = scenario.add_real_card(P1, "Dryad Arbor", Zone::Library, db);
+    let swords = scenario.add_real_card(P0, "Swords to Plowshares", Zone::Hand, db);
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    // Draw-step insurance for the turn pass.
+    scenario.add_card_to_library_top(P0, "P0 Filler 1");
+    scenario.add_card_to_library_top(P0, "P0 Filler 2");
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    {
+        let library = &mut runner
+            .state_mut()
+            .players
+            .iter_mut()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library;
+        library.retain(|&id| id != arbor);
+        library.insert(0, arbor);
+    }
+    assert_eq!(
+        runner
+            .state()
+            .players
+            .iter()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library[0],
+        arbor,
+        "setup: Dryad Arbor is P1's top card"
+    );
+
+    let p1_life_before = runner.life(P1);
+    let p0_life_before = runner.life(P0);
+    let events = drive_combat_and_drain(&mut runner, vec![klaw], vec![]);
+    ensure_p0_priority(&mut runner);
+
+    // Guards: the trigger fired and exiled the Arbor face down.
+    assert_eq!(runner.life(P1), p1_life_before - 3);
+    assert!(has_exile_top_event(&events));
+    assert_eq!(runner.state().objects[&arbor].zone, Zone::Exile);
+    assert!(runner.state().objects[&arbor].face_down);
+    assert!(runner.state().stack.is_empty());
+
+    // Onto the battlefield via the grant (post-combat main, as T-K2).
+    advance_to_post_combat_main_with_p0_priority(&mut runner);
+    assert!(
+        can_play_land(&runner, arbor),
+        "positive control: the exiled Arbor is offered before removal"
+    );
+    let card_id = runner.state().objects[&arbor].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: arbor,
+            card_id,
+        })
+        .expect("play the exiled Arbor");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&arbor].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&arbor].controller, P0);
+    assert_eq!(runner.state().lands_played_this_turn, 1);
+    ensure_p0_priority(&mut runner);
+
+    // Swords to Plowshares ({W}) exiles the Arbor; P0 gains 1 (Arbor is 1/1).
+    runner
+        .cast(swords)
+        .target_object(arbor)
+        .payment_mode(CastPaymentMode::Auto)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&arbor].zone, Zone::Exile);
+    assert_eq!(
+        runner.life(P0),
+        p0_life_before + 1,
+        "Swords exiled the 1/1 Arbor; P0 gains 1"
+    );
+    assert!(
+        runner.state().objects[&plains].tapped,
+        "{{W}} was paid for Swords"
+    );
+
+    // Next main phase with a land drop available: the re-exiled Arbor is a
+    // new object (CR 400.7) and the old grant must not offer it (CR 611.2a).
+    advance_to_main_of(&mut runner, P0);
+    assert_eq!(
+        runner.state().lands_played_this_turn,
+        0,
+        "land drop available: a live grant would offer the Arbor"
+    );
+    let new_arbor = runner
+        .state()
+        .objects
+        .iter()
+        .find(|(_, obj)| obj.name == "Dryad Arbor" && obj.zone == Zone::Exile)
+        .map(|(id, _)| *id)
+        .expect("the re-exiled Arbor is in exile");
+    assert!(
+        !can_play_land(&runner, new_arbor),
+        "the old grant must not offer the re-exiled Arbor"
     );
 }
