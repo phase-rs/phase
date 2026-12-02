@@ -11,10 +11,12 @@ use engine::types::ability::{Effect, RestrictionExpiry};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CounterMoveChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
 
 const GEORDI: &str = "Lt. Cmdr. Geordi La Forge";
@@ -569,7 +571,7 @@ fn geordi_doubles_charge_counters_you_move_onto_your_artifact() {
 /// creature with the same controller".
 fn add_bioshift_pair(
     scenario: &mut GameScenario,
-    player: engine::types::player::PlayerId,
+    player: PlayerId,
     donor_counters: u32,
 ) -> (ObjectId, ObjectId) {
     let donor = scenario
@@ -712,4 +714,68 @@ fn halving_a_moved_counter_to_zero_still_removes_it_from_the_donor() {
         "CR 122.5: a move whose placement is prohibited removes nothing"
     );
     assert_eq!(counters(&runner, keepers, &CounterType::Plus1Plus1), 0);
+}
+
+/// CR 102.3 + CR 614.1a: in Two-Headed Giant (P0 and P1 against P2 and P3) a
+/// teammate is not an opponent, so P1's Vorinclex leaves counters P0 moves, and
+/// counters P0 gets, as they are. It still halves counters an opposing player
+/// moves.
+#[test]
+fn vorinclex_halves_an_opposing_teams_counters_but_not_a_teammates() {
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 10657);
+    scenario.at_phase(Phase::PreCombatMain);
+    for i in 0..4 {
+        scenario.add_spell_to_library_top(P0, &format!("Filler {i}"), true);
+    }
+    scenario.add_creature_from_oracle(P1, VORINCLEX, 6, 6, VORINCLEX_ORACLE);
+    let (team_donor, team_recipient) = add_bioshift_pair(&mut scenario, P0, 1);
+    let (their_donor, their_recipient) = add_bioshift_pair(&mut scenario, P2, 3);
+    let team_shift = scenario
+        .add_spell_to_hand_from_oracle(P0, "Bioshift", true, BIOSHIFT_ORACLE)
+        .id();
+    let glimmer = scenario
+        .add_spell_to_hand_from_oracle(P0, "Glimmer of Genius", true, GLIMMER_OF_GENIUS_ORACLE)
+        .id();
+    let their_shift = scenario
+        .add_spell_to_hand_from_oracle(P2, "Bioshift", true, BIOSHIFT_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+
+    bioshift(&mut runner, team_shift, team_donor, team_recipient, 1);
+    assert_eq!(counters(&runner, team_donor, &CounterType::Plus1Plus1), 0);
+    assert_eq!(
+        counters(&runner, team_recipient, &CounterType::Plus1Plus1),
+        1,
+        "the teammate's one moved counter arrives"
+    );
+
+    let before = runner.state().players[0].energy;
+    let outcome = runner.cast(glimmer).resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
+        "Glimmer of Genius must finish resolving, got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert_eq!(
+        runner.state().players[0].energy - before,
+        2,
+        "the teammate gets both energy counters"
+    );
+
+    runner
+        .pass_holding_team()
+        .expect("the active team passes priority");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P2),
+        "the opposing team receives priority, got {:?}",
+        runner.state().waiting_for
+    );
+    bioshift(&mut runner, their_shift, their_donor, their_recipient, 3);
+    assert_eq!(counters(&runner, their_donor, &CounterType::Plus1Plus1), 0);
+    assert_eq!(
+        counters(&runner, their_recipient, &CounterType::Plus1Plus1),
+        1,
+        "half of three, rounded down"
+    );
 }

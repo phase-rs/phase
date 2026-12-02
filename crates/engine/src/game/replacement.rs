@@ -10665,8 +10665,9 @@ fn add_counter_replacement_scope_matches(
                     .expect("CounterPlacement::player_id is Some for player counter events"),
             };
             let player_ok = match valid_player {
+                // CR 102.3: a teammate is not an opponent.
                 crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    scope_player != scope_controller
+                    crate::game::players::is_opponent(state, scope_controller, scope_player)
                 }
                 crate::types::ability::ReplacementPlayerScope::You => {
                     scope_player == scope_controller
@@ -10707,8 +10708,9 @@ fn add_counter_replacement_scope_matches(
                 }
             };
             let player_ok = match valid_player {
+                // CR 102.3: a teammate is not an opponent.
                 crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    scope_player != scope_controller
+                    crate::game::players::is_opponent(state, scope_controller, scope_player)
                 }
                 crate::types::ability::ReplacementPlayerScope::You => {
                     scope_player == scope_controller
