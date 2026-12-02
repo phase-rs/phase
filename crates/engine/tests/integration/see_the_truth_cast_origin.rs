@@ -16,15 +16,24 @@
 //!     look at." — the And-wrap discriminator (`ST-copy`).
 //!   * Permission: "See the Truth doesn't give you permission to cast it from
 //!     a zone other than your hand. You'll need to find another way to do
-//!     so." — the flashback vehicle (`ST-nonhand`).
+//!     so." — the printed "another way" is Lier, Disciple of the Drowned
+//!     ("Spells can't be countered. Each instant and sorcery card in your
+//!     graveyard has flashback. The flashback cost is equal to that card's
+//!     mana cost."), whose grant gives See the Truth flashback in the
+//!     graveyard: an alternative cost applied from another effect (CR 118.9)
+//!     that lets it be cast from the graveyard (CR 702.34a) — the non-hand
+//!     vehicle (`ST-nonhand (Lier)`).
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::ai_support::legal_actions;
+use engine::game::keywords::effective_keyword_instances;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::keywords::KeywordKind;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -33,9 +42,11 @@ use engine::types::zones::Zone;
 /// go green while the real card stays broken.
 const SEE_THE_TRUTH: &str = "Look at the top three cards of your library. Put one of those cards into your hand and the rest on the bottom of your library in any order. If this spell was cast from anywhere other than your hand, put each of those cards into your hand instead.";
 
-/// Verbatim body plus a minimal production Flashback vehicle (the permission
-/// ruling: the card grants no non-hand cast, so the test stages one).
-const SEE_THE_TRUTH_FLASHBACK: &str = "Look at the top three cards of your library. Put one of those cards into your hand and the rest on the bottom of your library in any order. If this spell was cast from anywhere other than your hand, put each of those cards into your hand instead.\nFlashback {1}{U}";
+/// Real Lier, Disciple of the Drowned, verbatim (Scryfall-verified).
+const LIER: &str = "Spells can't be countered.\nEach instant and sorcery card in your graveyard has flashback. The flashback cost is equal to that card's mana cost.";
+
+/// Real Murder, verbatim (Scryfall-verified).
+const MURDER: &str = "Destroy target creature.";
 
 /// Real Twincast, verbatim (Scryfall-verified).
 const TWINCAST: &str =
@@ -69,6 +80,37 @@ fn add_library_creature(runner: &mut GameRunner, name: &str) -> ObjectId {
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     id
+}
+
+/// Lier on P0's battlefield, staged from its verbatim text with its printed
+/// characteristics.
+fn lier(s: &mut GameScenario) -> ObjectId {
+    s.add_creature(P0, "Lier, Disciple of the Drowned", 3, 4)
+        .as_legendary()
+        .with_subtypes(vec!["Human", "Wizard"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 3,
+        })
+        .from_oracle_text(LIER)
+        .id()
+}
+
+/// See the Truth in P0's graveyard. The mana cost is set before the text and
+/// is load-bearing: Lier's flashback cost equals it.
+fn see_the_truth_in_graveyard(s: &mut GameScenario) -> ObjectId {
+    s.add_spell_to_graveyard(P0, "See the Truth", false)
+        .with_mana_cost(see_the_truth_cost())
+        .from_oracle_text(SEE_THE_TRUTH)
+        .id()
+}
+
+/// How many `CastSpell` offers for `card` the legal-action set holds.
+fn casts_offered(r: &GameRunner, card: ObjectId) -> usize {
+    legal_actions(r.state())
+        .into_iter()
+        .filter(|a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == card))
+        .count()
 }
 
 /// The Priority-empty halt: no second DigChoice, no DigBottomOrder, and the
@@ -174,23 +216,21 @@ fn see_the_truth_hand_cast_keeps_one_and_bottoms_two() {
     );
 }
 
-/// CR 608.2c + CR 601.2a: a graveyard (flashback) cast takes the alternative
+/// CR 702.34a + CR 118.9 + CR 601.2a + CR 608.2c: Lier's grant gives See the
+/// Truth flashback in P0's graveyard at a cost equal to its mana cost; cast
+/// that way it was cast from the graveyard, so it takes the alternative
 /// branch — keep-all covers the whole looked-at pile, so the engine resolves
 /// directly with NO DigChoice prompt: all 3 to hand, empty rest,
-/// Priority-empty. Reach-guards: the spell is exiled after resolution (proves
-/// the flashback vehicle fired) and hand_drawn is 3 (proves the alt branch
-/// ran). DISCRIMINATION: pre-fix this raised a keep-1 prompt plus a phantom
-/// second prompt, so resolve() halted at DigChoice — the Priority-halt assert
-/// fails pre-fix, and hand_drawn was 0 pre-fix.
+/// Priority-empty, and the granted flashback exiles the spell. DISCRIMINATION:
+/// pre-fix this raised a keep-1 prompt plus a phantom second prompt, so
+/// resolve() halted at DigChoice — the Priority-halt assert fails pre-fix,
+/// and hand_drawn was 0 pre-fix.
 #[test]
 fn see_the_truth_graveyard_flashback_cast_keeps_all_three() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let spell_id = scenario
-        .add_spell_to_graveyard(P0, "See the Truth", false)
-        .with_mana_cost(see_the_truth_cost())
-        .from_oracle_text(SEE_THE_TRUTH_FLASHBACK)
-        .id();
+    lier(&mut scenario);
+    let spell_id = see_the_truth_in_graveyard(&mut scenario);
     let mut runner = scenario.build();
 
     for index in 0..3 {
@@ -199,10 +239,37 @@ fn see_the_truth_graveyard_flashback_cast_keeps_all_three() {
     let sentinel = add_library_creature(&mut runner, "Deep Sentinel");
     add_mana(&mut runner, ManaType::Blue, 2);
 
-    let outcome = runner
-        .cast(spell_id)
-        .casting_variant(CastingVariant::Flashback)
-        .resolve();
+    // Reach-guards: Lier's grant is the card's only flashback, and it yields
+    // exactly one graveyard cast offer.
+    assert_eq!(
+        effective_keyword_instances(runner.state(), spell_id, KeywordKind::Flashback).len(),
+        1,
+        "Lier's grant is the only flashback (See the Truth prints none)"
+    );
+    assert_eq!(casts_offered(&runner, spell_id), 1);
+
+    // One option, so no casting-variant menu appears.
+    let commit = runner.cast(spell_id).commit();
+    let st = commit.state();
+    assert!(
+        st.stack.iter().any(|entry| entry.id == spell_id
+            && matches!(
+                entry.kind,
+                StackEntryKind::Spell {
+                    casting_variant: CastingVariant::Flashback,
+                    ..
+                }
+            )),
+        "See the Truth is on the stack, cast using flashback"
+    );
+    // CR 601.2a: the card moved from the graveyard to the stack.
+    assert_eq!(st.objects[&spell_id].cast_from_zone, Some(Zone::Graveyard));
+    assert_eq!(
+        st.players[0].mana_pool.units().count(),
+        0,
+        "{{1}}{{U}} was paid from the UU staged"
+    );
+    let outcome = commit.resolve();
     // A keep-3-of-3 resolves WITHOUT any DigChoice prompt: the engine
     // correctly skips selection when keep-all covers the whole pile (no
     // choice exists). DISCRIMINATION: pre-fix this raised a keep-1 prompt
@@ -247,7 +314,135 @@ fn see_the_truth_graveyard_flashback_cast_keeps_all_three() {
     assert_eq!(
         st.objects[&spell_id].zone,
         Zone::Exile,
-        "the flashback vehicle exiles the spell after resolution"
+        "the granted flashback exiles the spell (CR 702.34a)"
+    );
+}
+
+/// CR 601.3 + CR 702.34a: permission is needed only to begin the cast, and
+/// the exile keys on the flashback cost having been paid. Lier's ruling: "A
+/// spell cast using flashback will always be exiled afterward, whether it
+/// resolves, is countered, or leaves the stack in some other way." So Murder
+/// destroying Lier in response changes nothing: all three to hand, empty
+/// rest, See the Truth exiled.
+#[test]
+fn see_the_truth_keeps_all_three_after_lier_leaves() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let lier_id = lier(&mut scenario);
+    let spell_id = see_the_truth_in_graveyard(&mut scenario);
+    let murder = scenario
+        .add_spell_to_hand(P1, "Murder", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 1,
+        })
+        .from_oracle_text(MURDER)
+        .id();
+    scenario.with_mana_pool(
+        P1,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+
+    for index in 0..3 {
+        add_library_creature(&mut runner, &format!("Look{index}"));
+    }
+    let sentinel = add_library_creature(&mut runner, "Deep Sentinel");
+    add_mana(&mut runner, ManaType::Blue, 2);
+
+    let mut commit = runner.cast(spell_id).commit();
+    commit
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority with See the Truth on the stack");
+    let murder_commit = commit.cast(murder).target_object(lier_id).commit();
+    // Ordering proof: Murder is on top, so Lier leaves before See the Truth
+    // resolves.
+    let stack = &murder_commit.state().stack;
+    assert_eq!(stack.len(), 2, "See the Truth and Murder are on the stack");
+    assert_eq!(
+        stack.back().map(|entry| entry.id),
+        Some(murder),
+        "Murder is on top of the stack"
+    );
+    murder_commit.resolve();
+    runner.advance_until_stack_empty();
+
+    let st = runner.state();
+    assert_eq!(
+        st.objects[&lier_id].zone,
+        Zone::Graveyard,
+        "Murder destroyed Lier"
+    );
+    assert_priority_empty(&runner);
+    let hand: Vec<ObjectId> = st.players[0].hand.iter().copied().collect();
+    assert_eq!(hand.len(), 3, "all three looked-at cards are in hand");
+    assert!(
+        !hand.contains(&sentinel),
+        "the sentinel sits below the looked-at window"
+    );
+    let library: Vec<ObjectId> = st.players[0].library.iter().copied().collect();
+    assert_eq!(
+        library,
+        vec![sentinel],
+        "the rest is empty — only the sentinel remains"
+    );
+    assert_eq!(
+        st.objects[&spell_id].zone,
+        Zone::Exile,
+        "the granted flashback still exiles the spell after Lier left (CR 702.34a)"
+    );
+}
+
+/// CR 601.3 + CR 117.1a: the permission ruling says See the Truth gives no
+/// non-hand permission, so without Lier there is no graveyard cast. Lier's
+/// timing ruling: "You must still follow any timing restrictions and
+/// permissions, including those based on the card's type. For instance, you
+/// can cast a sorcery using flashback only when you could normally cast a
+/// sorcery." So with Lier outside a main phase the grant is live but there is
+/// no cast. The paired positive is
+/// `see_the_truth_graveyard_flashback_cast_keeps_all_three`'s
+/// `casts_offered == 1` at PreCombatMain with the same pool.
+#[test]
+fn see_the_truth_graveyard_cast_needs_lier_at_sorcery_timing() {
+    // Board A: PreCombatMain, no Lier.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell_id = see_the_truth_in_graveyard(&mut scenario);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Blue, 2);
+    assert!(
+        effective_keyword_instances(runner.state(), spell_id, KeywordKind::Flashback).is_empty(),
+        "without Lier See the Truth has no flashback"
+    );
+    assert_eq!(
+        casts_offered(&runner, spell_id),
+        0,
+        "without Lier there is no graveyard cast"
+    );
+
+    // Board B: BeginCombat, with Lier.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::BeginCombat);
+    lier(&mut scenario);
+    let spell_id = see_the_truth_in_graveyard(&mut scenario);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Blue, 2);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach-guard: P0, See the Truth's controller, has priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        effective_keyword_instances(runner.state(), spell_id, KeywordKind::Flashback).len(),
+        1,
+        "Lier's grant is live outside the main phase"
+    );
+    assert_eq!(
+        casts_offered(&runner, spell_id),
+        0,
+        "a sorcery can't be cast using flashback outside a main phase"
     );
 }
 

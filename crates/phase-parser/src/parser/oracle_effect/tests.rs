@@ -45628,7 +45628,7 @@ fn sage_of_days_on_top_arm_unchanged() {
 }
 
 /// P1.6 guard-arm pin: the Search for Blex face keeps routing the bare
-/// any-number arm (`AnyNumber` to hand), untouched by the `:8837`-only fix.
+/// any-number arm (`AnyNumber` to hand), untouched by the bare-arm explicit-count `Up`/`Exactly` fix.
 #[test]
 fn search_for_blex_any_number_arm_unchanged() {
     let parsed = parse_oracle_text(
