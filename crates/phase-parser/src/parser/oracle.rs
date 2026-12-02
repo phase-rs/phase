@@ -8853,7 +8853,14 @@ fn parse_normalized_oracle_ir(
         // routing it here feeds the wrapper to the counter grammar and
         // publishes a prose counter type (issue #7495). The spell catch-all
         // below parses the grant via `try_parse_boon_creation` instead.
-        if is_replacement_pattern(&lower) && !is_one_time_boon_grant_line(&lower) {
+        //
+        // CR 611.2a: On instants/sorceries, replacement effects created by spell
+        // resolution (e.g., "If ... would ... instead this turn") are one-shot
+        // continuous effects, not card-hosted replacement abilities. They must be
+        // parsed as part of the spell ability at Priority 9, not as separate
+        // ReplacementDefinitions here. The effect chain parser correctly lowers
+        // them to sub-abilities (see Flames of the Blood Hand).
+        if !is_spell && is_replacement_pattern(&lower) && !is_one_time_boon_grant_line(&lower) {
             // The replacement classifier correctly recognizes this prevention
             // wording, but the engine cannot yet model its continuous,
             // repeatable damage-event watcher. Preserve the precise `prevent`

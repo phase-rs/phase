@@ -40751,3 +40751,76 @@ fn hallowed_respite_owns_both_entry_controller_branches() {
     assert!(rider.sub_ability.is_none());
     assert!(other.sub_ability.is_none());
 }
+
+#[test]
+fn flames_of_the_blood_hand_parses_as_spell_ability_with_damage() {
+    use crate::parser::parse_oracle_text;
+    use crate::types::ability::{
+        Effect, GameRestriction, QuantityExpr, RestrictionExpiry, TargetFilter, TypeFilter,
+    };
+
+    let text = "Flames of the Blood Hand deals 4 damage to target player or planeswalker. The damage can't be prevented. If that player or that planeswalker's controller would gain life this turn, that player gains no life instead.";
+    let parsed = parse_oracle_text(
+        text,
+        "Flames of the Blood Hand",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+
+    // Should parse as a spell ability, not a replacement
+    assert_eq!(parsed.abilities.len(), 1, "Should have one spell ability");
+    assert_eq!(
+        parsed.replacements.len(),
+        0,
+        "Should have no separate replacements"
+    );
+
+    let ability = &parsed.abilities[0];
+
+    // Main effect should be DealDamage 4
+    match ability.effect.as_ref() {
+        Effect::DealDamage { amount, target, .. } => {
+            assert_eq!(*amount, QuantityExpr::Fixed { value: 4 });
+            // Target should be player or planeswalker
+            match target {
+                TargetFilter::Or { filters } => {
+                    assert_eq!(filters.len(), 2);
+                    assert!(matches!(&filters[0], TargetFilter::Player));
+                    assert!(
+                        matches!(&filters[1], TargetFilter::Typed(f) if f.type_filters == [TypeFilter::Planeswalker])
+                    );
+                }
+                _ => panic!("Expected Or target, got {:?}", target),
+            }
+        }
+        other => panic!("Expected DealDamage, got {:?}", other),
+    }
+
+    // Sub-ability 1: damage can't be prevented (AddRestriction)
+    let sub1 = ability
+        .sub_ability
+        .as_ref()
+        .expect("Should have sub-ability for damage prevention");
+    match sub1.effect.as_ref() {
+        Effect::AddRestriction { restriction } => match restriction {
+            GameRestriction::DamagePreventionDisabled { expiry, .. } => {
+                assert_eq!(*expiry, RestrictionExpiry::EndOfTurn);
+            }
+            _ => panic!("Expected DamagePreventionDisabled"),
+        },
+        other => panic!("Expected AddRestriction, got {:?}", other),
+    }
+
+    // Sub-ability 2: replacement effect (currently Unimplemented, but should not be a separate replacement)
+    let sub2 = sub1
+        .sub_ability
+        .as_ref()
+        .expect("Should have sub-ability for replacement effect");
+    // The replacement effect clause is currently Unimplemented, but the key point is it's
+    // part of the spell ability chain, not a separate ReplacementDefinition
+    assert!(!matches!(
+        sub2.effect.as_ref(),
+        Effect::AddRestriction { .. }
+    ));
+}
