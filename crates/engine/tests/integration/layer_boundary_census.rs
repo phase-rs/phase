@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use syn::__private::ToTokens;
 use syn::parse::Parser;
+use syn::visit::{self, Visit};
 
 use super::loop_shortcut_offer_writer_census::rs_files;
 
@@ -75,6 +76,172 @@ fn walk_cursor(mut c: syn::buffer::Cursor, out: &mut Vec<String>) {
 
 fn engine_src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+/// Count expression literals, including the unqualified spelling after a variant
+/// import. Destructuring and matches! inspect the variant without creating it.
+#[derive(Default)]
+struct DelayedConstructions {
+    inside_builder: bool,
+    in_builder: usize,
+    outside_builder: usize,
+    renamed_imports: usize,
+}
+
+fn test_item(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("test")
+            || (attr.path().is_ident("cfg")
+                && attr
+                    .parse_args::<syn::Ident>()
+                    .is_ok_and(|ident| ident == "test"))
+    })
+}
+
+impl<'ast> Visit<'ast> for DelayedConstructions {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if !test_item(&module.attrs) {
+            visit::visit_item_mod(self, module);
+        }
+    }
+
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        if !test_item(&function.attrs) {
+            visit::visit_item_fn(self, function);
+        }
+    }
+
+    fn visit_item_impl(&mut self, implementation: &'ast syn::ItemImpl) {
+        if !test_item(&implementation.attrs) {
+            visit::visit_item_impl(self, implementation);
+        }
+    }
+
+    fn visit_item_use(&mut self, import: &'ast syn::ItemUse) {
+        if test_item(&import.attrs) {
+            return;
+        }
+        fn renames_variant(tree: &syn::UseTree, in_variant: bool) -> bool {
+            match tree {
+                syn::UseTree::Path(path) => {
+                    renames_variant(&path.tree, path.ident == "CreateDelayedTrigger")
+                }
+                syn::UseTree::Group(group) => group
+                    .items
+                    .iter()
+                    .any(|item| renames_variant(item, in_variant)),
+                syn::UseTree::Rename(rename) => {
+                    rename.ident == "CreateDelayedTrigger" || (in_variant && rename.ident == "self")
+                }
+                _ => false,
+            }
+        }
+        self.renamed_imports += usize::from(renames_variant(&import.tree, false));
+    }
+
+    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+        if test_item(&method.attrs) {
+            return;
+        }
+        let previous = std::mem::replace(
+            &mut self.inside_builder,
+            method.sig.ident == "create_delayed_trigger",
+        );
+        visit::visit_impl_item_fn(self, method);
+        self.inside_builder = previous;
+    }
+
+    fn visit_expr_struct(&mut self, literal: &'ast syn::ExprStruct) {
+        if literal
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "CreateDelayedTrigger")
+        {
+            if self.inside_builder {
+                self.in_builder += 1;
+            } else {
+                self.outside_builder += 1;
+            }
+        }
+        visit::visit_expr_struct(self, literal);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if mac.path.is_ident("vec") {
+            if let Ok(elements) = mac.parse_body_with(
+                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+            ) {
+                for element in elements {
+                    self.visit_expr(&element);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn delayed_trigger_construction_census() {
+    let mut planted = DelayedConstructions::default();
+    planted.visit_file(&syn::parse_quote! {
+        use Effect::CreateDelayedTrigger as Delayed;
+        use Effect::CreateDelayedTrigger::{self as Timer};
+        #[cfg(test)]
+        use Effect::CreateDelayedTrigger as TestTimer;
+        #[cfg(test)]
+        impl TestEffect { fn literal() { Self::CreateDelayedTrigger { effect }; } }
+        impl Effect {
+            #[cfg(test)]
+            fn literal() { Self::CreateDelayedTrigger { effect }; }
+        }
+        fn bypass(value: Effect) {
+            let _ = match value {
+                Effect::CreateDelayedTrigger { effect, .. } => Some(Effect::CreateDelayedTrigger { effect }),
+                _ => None,
+            };
+            let _ = vec![CreateDelayedTrigger { effect }];
+        }
+        #[cfg(test)]
+        mod fixtures { fn literal() { Self::CreateDelayedTrigger { effect }; } }
+    });
+    assert_eq!(planted.outside_builder, 2, "production literals only");
+    assert_eq!(planted.renamed_imports, 2, "production aliases only");
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut builders = 0;
+    for root in [
+        engine_src(),
+        manifest.join("../phase-ast/src"),
+        manifest.join("../phase-parser/src"),
+    ] {
+        for path in rs_files(&root) {
+            let source = std::fs::read_to_string(&path).unwrap();
+            if !source.contains("CreateDelayedTrigger") {
+                continue;
+            }
+            let file = syn::parse_file(&source).unwrap_or_else(|e| panic!("parse {path:?}: {e}"));
+            let mut hits = DelayedConstructions::default();
+            hits.visit_file(&file);
+            assert_eq!(
+                hits.renamed_imports, 0,
+                "renaming CreateDelayedTrigger evades the constructor census in {path:?}"
+            );
+            assert_eq!(
+                hits.outside_builder, 0,
+                "production delayed construction in {path:?}"
+            );
+            assert_eq!(
+                hits.in_builder,
+                usize::from(path.ends_with("phase-ast/src/types/ability.rs")),
+                "builder authority in {path:?}"
+            );
+            builders += hits.in_builder;
+        }
+    }
+    assert_eq!(
+        builders, 1,
+        "the census must reach the production constructor"
+    );
 }
 
 /// One declared field whose type names a marker: `(file, item, variant, field)`. A tuple

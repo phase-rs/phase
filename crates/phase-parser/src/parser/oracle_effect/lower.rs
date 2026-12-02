@@ -4494,19 +4494,51 @@ pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
 }
 
 /// CR 603.7c + CR 608.2c: Resolve the count-less plural sacrifice only
-/// after assembly has enough context to identify its token-producing clause.
-pub(super) fn bind_plural_token_sacrifice(
+/// after assembly has enough context to identify its producing clause.
+pub(super) fn bind_plural_sacrifice(
     def: &mut AbilityDefinition,
     prior_defs: &[AbilityDefinition],
+    referent: Option<&crate::parser::oracle_target::AnaphorNoun>,
+    terminal: bool,
 ) {
+    use crate::parser::oracle_target::AnaphorNoun;
+
+    let simple = |node: &AbilityDefinition| {
+        node.sub_ability.is_none()
+            && node.else_ability.is_none()
+            && node.repeat_for.is_none()
+            && node.repeat_until.is_none()
+            && node.mode_abilities.is_empty()
+            && node.modal.is_none()
+            && node.condition.is_none()
+            && node.unless_pay.is_none()
+            && node.player_scope.is_none()
+            && !node.optional
+    };
+    let names_pumped_group = |producer: &AbilityDefinition| {
+        let Effect::PumpAll { target, .. } = producer.effect.as_ref() else {
+            return false;
+        };
+        match referent {
+            None | Some(AnaphorNoun::Type(TypeFilter::Permanent)) => true,
+            Some(AnaphorNoun::Type(TypeFilter::Creature)) => {
+                target_filter_has_demonstrative_type(target, DemonstrativeNoun::Creature)
+            }
+            Some(AnaphorNoun::Token | AnaphorNoun::Type(_)) => false,
+        }
+    };
+    let terminal_pump_cleanup = terminal
+        && simple(def)
+        && matches!(prior_defs, [producer] if simple(producer) && names_pumped_group(producer));
     let Effect::CreateDelayedTrigger {
         effect,
         uses_tracked_set,
-        ..
+        condition,
     } = def.effect.as_mut()
     else {
         return;
     };
+    let simple_payload = simple(effect);
     let Effect::Sacrifice { target, count, .. } = effect.effect.as_mut() else {
         return;
     };
@@ -4514,6 +4546,26 @@ pub(super) fn bind_plural_token_sacrifice(
         count,
         crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 })
     ) {
+        return;
+    }
+    // CR 611.2c + CR 608.2c: the later instruction names the permanents
+    // affected when the pump began. Request and consume the same publication.
+    if terminal_pump_cleanup
+        && simple_payload
+        && matches!(
+            condition,
+            DelayedTriggerCondition::AtNextPhase { .. }
+                | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
+        )
+        && matches!(
+            target,
+            TargetFilter::TrackedSet {
+                id: crate::types::identifiers::TrackedSetId(0)
+            }
+        )
+    {
+        *count = crate::types::ability::SacrificeSelection::EntireReferent;
+        def.effect.refresh_delayed_creation_demand(None);
         return;
     }
     // LastCreated and tracked-set anaphors can see different publications.
@@ -4587,7 +4639,9 @@ pub(super) fn bind_plural_token_sacrifice(
         && matches!(target, TargetFilter::TrackedSet { .. })
     {
         *target = TargetFilter::LastCreated;
-        *uses_tracked_set = false;
+        *count = crate::types::ability::SacrificeSelection::EntireReferent;
+        def.effect.refresh_delayed_creation_demand(None);
+        return;
     }
     // Populate and other copy batches routed through a tracked set are outside
     // the admitted cleanup class.

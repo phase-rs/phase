@@ -18214,17 +18214,15 @@ fn ability_or_branch_references_tracked_set(ability: &ResolvedAbility) -> bool {
     node_or_branch_references_tracked_set(ability, ParentAnaphor::NamesPublisher)
 }
 
-fn node_or_branch_references_tracked_set(
-    ability: &ResolvedAbility,
-    anaphor: ParentAnaphor,
-) -> bool {
-    let consumes = matches!(
+fn node_consumes_tracked_set(ability: &ResolvedAbility) -> bool {
+    matches!(
         &ability.effect,
         Effect::CreateDelayedTrigger {
             uses_tracked_set: true,
             ..
         } | Effect::ChooseFromZone { .. }
-    ) || effect_references_tracked_set(&ability.effect)
+    ) || roll_die::table_reads_incoming_set(&ability.effect)
+        || ability_node_references_tracked_set(ability)
         // CR 608.2c: `repeat_for` is a loop-count quantity on the
         // ResolvedAbility, not inside Effect — e.g. "for each nonland card
         // discarded this way, create a token" uses `repeat_for: TrackedSetSize`.
@@ -18239,17 +18237,12 @@ fn node_or_branch_references_tracked_set(
             .player_scope
             .as_ref()
             .is_some_and(player_filter_references_tracked_set)
-        // CR 608.2c: a gate that measures the set ("If all cards revealed this
-        // way are creature cards, …") reads it as surely as the effect does —
-        // and so does one that tests a filter over it, on any filter axis.
-        || ability
-            .condition
-            .as_ref()
-            .is_some_and(|condition| {
-                condition.any_quantity_expr(&quantity_expr_references_tracked_set)
-                    || condition.any_filter_grammar(&filter_grammar_node_consumes_tracked_set)
-            });
+}
 
+fn node_or_branch_references_tracked_set(
+    ability: &ResolvedAbility,
+    anaphor: ParentAnaphor,
+) -> bool {
     // CR 700.2 + CR 608.2c: both descents stop at a mode boundary. Guarding only
     // the entry hop in `next_sub_needs_tracked_set` is INSUFFICIENT whenever a
     // mode has more than one node: `append_to_sub_chain` hangs the next mode's
@@ -18286,7 +18279,7 @@ fn node_or_branch_references_tracked_set(
     let enters = |node: &ResolvedAbility| {
         !crosses_modal_boundary(node) && node_or_branch_references_tracked_set(node, child_anaphor)
     };
-    consumes
+    node_consumes_tracked_set(ability)
         || (anaphor == ParentAnaphor::NamesPublisher
             && grant_affects_parent_target(&ability.effect))
         || ability.child_links().any(|(_, child)| enters(child))
@@ -20675,7 +20668,8 @@ fn first_tracked_set_consumer(ability: Option<&ResolvedAbility>) -> Option<&Reso
             uses_tracked_set: true,
             ..
         } | Effect::ChooseFromZone { .. }
-    ) || effect_references_tracked_set(&ability.effect)
+    ) || roll_die::table_reads_incoming_set(&ability.effect)
+        || effect_references_tracked_set(&ability.effect)
         || node_counts_tracked_set(ability)
         || ability
             .player_scope
