@@ -16108,7 +16108,7 @@ mod tests {
         }
     }
 
-    /// CR 611.3a + CR 109.5: a static whose magnitude is a population relative to
+    /// CR 611.3a + CR 613.4c: a static whose magnitude is a population relative to
     /// the RECIPIENT's characteristics — Coat of Arms's "each creature gets +1/+1
     /// for each other creature that shares a creature type with it" (`ObjectCount`
     /// over `Typed[Creature] + Another + SharesQuality[CreatureType, ParentTarget]`)

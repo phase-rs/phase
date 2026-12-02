@@ -3485,7 +3485,7 @@ fn entered_object_perturbs_quantity_ref(
         // `Or` contributes 4). The upgrade is a plain `=> true` if either divergence
         // case becomes reachable.
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. } => {
-            // CR 611.3a + CR 109.5: a population relative to the RECIPIENT's
+            // CR 611.3a + CR 613.4c: a population relative to the RECIPIENT's
             // characteristics ("each other creature that shares a creature type
             // with it" — Coat of Arms) is read per recipient, so the source-only
             // `ctx` cannot answer whether the entrant joins it. The entrant
