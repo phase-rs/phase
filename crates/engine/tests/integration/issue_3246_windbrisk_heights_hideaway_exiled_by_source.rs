@@ -284,8 +284,8 @@ fn windbrisk_heights_plays_correct_hidden_card_across_unrelated_tracked_set_acti
 
 /// CR 603.4 + CR 607.2a + CR 608.2g + CR 702.75a: Evercoat Ursine's
 /// combat-damage trigger must offer exactly one card from its own Hideaway
-/// exile links. The exact printed Oracle text is parsed through the production
-/// scenario pipeline; no ability AST is constructed by this test.
+/// exile links. Ursine is loaded with `add_real_card` from its parsed face in
+/// the committed integration fixture; no ability AST is constructed by this test.
 #[test]
 fn evercoat_ursine_plays_one_linked_hideaway_card_after_combat_damage() {
     let Some(db) = load_db() else {
