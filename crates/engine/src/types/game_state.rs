@@ -13506,14 +13506,19 @@ pub struct ManaAbilityCostCursor {
     pub parent: Option<Box<ManaAbilityCostParent>>,
 }
 
-/// Replacement approvals retained across a spell sacrifice payment's pauses.
+/// Replacement consultation outcomes retained across a spell sacrifice payment's pauses.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PendingSpellSacrificeBatch {
     /// Ordered payments as ranges into the continuation's chosen objects.
     pub payments: Vec<std::ops::Range<usize>>,
     /// The payment currently being consulted or delivered.
     pub payment_index: usize,
-    pub deliveries: VecDeque<PendingSacrificeDelivery>,
+    /// One slot per consulted member in payment order. `None` records a
+    /// completed consultation that produced no move.
+    pub deliveries: VecDeque<Option<PendingSacrificeDelivery>>,
+    /// The number of outcome slots consumed from this payment during delivery.
+    #[serde(default)]
+    pub next_delivery_offset: usize,
     /// A delivery can pause inside its post-replacement work. Resume only
     /// after the child frames above this depth have retired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -22199,7 +22204,10 @@ impl GameState {
             .ok_or("paused batch has no current payment")?;
         let consulted_end = if let Some(depth) = batch.delivery_resume_at_depth {
             // Delivery pauses use the end of chosen as their cursor sentinel.
-            if *paused_at_index != chosen.len() || depth > self.resolution_stack.len() {
+            if *paused_at_index != chosen.len()
+                || depth > self.resolution_stack.len()
+                || batch.next_delivery_offset == 0
+            {
                 return Err("invalid sacrifice delivery pause cursor".into());
             }
             payment.end
@@ -22207,10 +22215,32 @@ impl GameState {
             if !payment.contains(paused_at_index) {
                 return Err("sacrifice consult cursor is outside the current payment".into());
             }
+            if batch.next_delivery_offset != 0 {
+                return Err("sacrifice consultation has already consumed delivery slots".into());
+            }
+            if !self
+                .pending_replacement
+                .as_ref()
+                .is_some_and(|replacement| {
+                    replacement.affects_sacrifice_of(chosen[*paused_at_index])
+                })
+            {
+                return Err(
+                    "sacrifice consult cursor does not match the pending replacement".into(),
+                );
+            }
             *paused_at_index
         };
-        let mut consulted = chosen[payment.start..consulted_end].iter().copied();
-        for delivery in &batch.deliveries {
+        let remaining = chosen[payment.start..consulted_end]
+            .get(batch.next_delivery_offset..)
+            .ok_or("sacrifice delivery cursor is outside the consulted payment")?;
+        if batch.deliveries.len() != remaining.len() {
+            return Err("sacrifice outcomes do not cover the consulted payment suffix".into());
+        }
+        for (&chosen_id, outcome) in remaining.iter().zip(&batch.deliveries) {
+            let Some(delivery) = outcome else {
+                continue;
+            };
             let object_id = match &delivery.sacrifice {
                 PendingSacrificeMove::Sacrifice {
                     object_id,
@@ -22226,7 +22256,7 @@ impl GameState {
                 } => *object_id,
                 _ => return Err("invalid approved sacrifice move".into()),
             };
-            if !consulted.any(|chosen_id| chosen_id == object_id) {
+            if chosen_id != object_id {
                 return Err("queued sacrifice is outside the consulted payment order".into());
             }
         }
@@ -38389,6 +38419,13 @@ impl GameState {
 }
 
 impl PendingReplacement {
+    pub(crate) fn affects_sacrifice_of(&self, object_id: ObjectId) -> bool {
+        self.sacrifice_provenance
+            .map(|provenance| provenance.object_id)
+            .or_else(|| self.proposed.affected_object_id())
+            == Some(object_id)
+    }
+
     /// CR 616.1f: a record re-parked while its predecessor (stamped with
     /// `predecessor_policy`) was being answered keeps the ingress stamp. Copies
     /// `Reject` onto a record still at the default and never downgrades a

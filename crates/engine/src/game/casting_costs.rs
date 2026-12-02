@@ -6527,15 +6527,21 @@ fn continue_deferred_spell_sacrifice_batch(
             for (offset, &id) in chosen[next_consult..payment.end].iter().enumerate() {
                 let index = next_consult + offset;
                 match sacrifice::consult_sacrifice(state, id, player, events) {
-                    SacrificeConsult::Ready(delivery) => batch.deliveries.push_back(*delivery),
-                    SacrificeConsult::NoMove => {}
+                    SacrificeConsult::Ready(delivery) => {
+                        batch.deliveries.push_back(Some(*delivery))
+                    }
+                    SacrificeConsult::NoMove => batch.deliveries.push_back(None),
                     SacrificeConsult::Prohibited => return Err(prohibited_sacrifice_cost()),
                     SacrificeConsult::NeedsChoice(choice_player) => {
                         break 'batch Some((index, choice_player));
                     }
                 }
             }
-            while let Some(delivery) = batch.deliveries.pop_front() {
+            while let Some(outcome) = batch.deliveries.pop_front() {
+                batch.next_delivery_offset += 1;
+                let Some(delivery) = outcome else {
+                    continue;
+                };
                 let depth = state.resolution_stack.len();
                 match sacrifice::deliver_consulted_sacrifice(state, delivery, events) {
                     SacrificeDelivery::Delivered | SacrificeDelivery::Skipped => {}
@@ -6546,6 +6552,7 @@ fn continue_deferred_spell_sacrifice_batch(
                 }
             }
             next_consult = payment.end;
+            batch.next_delivery_offset = 0;
             batch.payment_index += 1;
         }
         None
@@ -6612,13 +6619,7 @@ pub(super) fn spell_sacrifice_consult_awaits_replacement_choice(state: &GameStat
     state
         .pending_replacement
         .as_ref()
-        .is_some_and(|replacement| {
-            replacement
-                .sacrifice_provenance
-                .map(|provenance| provenance.object_id)
-                .or_else(|| replacement.proposed.affected_object_id())
-                == Some(*chosen)
-        })
+        .is_some_and(|replacement| replacement.affects_sacrifice_of(*chosen))
 }
 
 /// CR 616.1: An answer during consultation approves a move for the queue.
@@ -6629,21 +6630,9 @@ pub(super) fn answer_spell_sacrifice_consult(
     operation: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> super::replacement::ReplacementResult,
 ) -> Result<WaitingFor, EngineError> {
     let cost_event_start = events.len();
-    match sacrifice::consult_answered_sacrifice(state, events, operation) {
-        SacrificeConsult::Ready(delivery) => {
-            let Some(PendingCostMoveResume::SacrificeForCost {
-                completion:
-                    PendingSacrificeCostCompletion::FinalizeSpell {
-                        batch: Some(batch), ..
-                    },
-                ..
-            }) = state.pending_cost_move_resume.as_mut()
-            else {
-                unreachable!("a spell sacrifice consult requires a parked batch");
-            };
-            batch.deliveries.push_back(*delivery);
-        }
-        SacrificeConsult::NoMove => {}
+    let outcome = match sacrifice::consult_answered_sacrifice(state, events, operation) {
+        SacrificeConsult::Ready(delivery) => Some(*delivery),
+        SacrificeConsult::NoMove => None,
         SacrificeConsult::Prohibited => return Err(prohibited_sacrifice_cost()),
         SacrificeConsult::NeedsChoice(choice_player) => {
             super::costs::pause_cost_payment_for_replacement_choice(state, choice_player);
@@ -6656,7 +6645,18 @@ pub(super) fn answer_spell_sacrifice_consult(
             }
             return Ok(state.waiting_for.clone());
         }
-    }
+    };
+    let Some(PendingCostMoveResume::SacrificeForCost {
+        completion:
+            PendingSacrificeCostCompletion::FinalizeSpell {
+                batch: Some(batch), ..
+            },
+        ..
+    }) = state.pending_cost_move_resume.as_mut()
+    else {
+        unreachable!("a spell sacrifice consult requires a parked batch");
+    };
+    batch.deliveries.push_back(outcome);
     state.waiting_for = WaitingFor::Priority {
         player: state.active_player,
     };

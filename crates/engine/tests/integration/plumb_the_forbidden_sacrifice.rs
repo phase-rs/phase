@@ -1005,6 +1005,8 @@ fn plumb_payment_count_survives_replacement_pause_and_restore() {
                 "completed payment index",
                 "consult cursor",
                 "delivery queue",
+                "missing approved delivery",
+                "rewound consult cursor",
             ] {
                 let mut malformed = saved.clone();
                 let resume =
@@ -1023,6 +1025,16 @@ fn plumb_payment_count_survives_replacement_pause_and_restore() {
                         let deliveries = batch["deliveries"].as_array_mut().unwrap();
                         assert_eq!(deliveries.len(), 1);
                         deliveries.push(deliveries[0].clone());
+                    }
+                    "missing approved delivery" | "rewound consult cursor" => {
+                        let deliveries = batch["deliveries"].as_array_mut().unwrap();
+                        assert_eq!(deliveries.len(), 1);
+                        assert!(deliveries[0].is_object());
+                        deliveries.clear();
+                        if corruption == "rewound consult cursor" {
+                            assert_eq!(resume["paused_at_index"].as_u64(), Some(1));
+                            resume["paused_at_index"] = 0.into();
+                        }
                     }
                     _ => unreachable!(),
                 }
