@@ -5583,6 +5583,10 @@ mod tests {
 
         let submitted_deck = engine::starter_decks::DeckData {
             main_deck: vec![PRIVATE_CARD.into()],
+            sleeve: Some(engine::types::sleeve::SleeveRef::Pattern {
+                pattern: engine::types::sleeve::SleevePattern::Lattice,
+                color: engine::types::sleeve::SleeveColor::from_rgb(0x362637),
+            }),
             ..Default::default()
         };
         let submitted = broker.handle(

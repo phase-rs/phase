@@ -558,7 +558,9 @@ fn confirmed_misparse_hidden_key_is_not_a_printed_name_lookup() {
 
 #[test]
 fn confirmed_misparse_removal_restores_only_marker_induced_support() {
-    for key in ["lightning bolt", "a premonition of your demise"] {
+    // Academy Loremaster carries a real gap (unrecognized_clause_head); A Premonition of
+    // Your Demise used to fill this slot but the parser now supports it fully.
+    for key in ["lightning bolt", "academy loremaster"] {
         let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
             .into_iter()
             .collect();

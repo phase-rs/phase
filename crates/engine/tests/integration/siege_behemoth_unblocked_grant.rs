@@ -1,6 +1,7 @@
 //! "[As long as <cond>, ]for each <creature class> you control, you may have that
 //! creature assign its combat damage as though it weren't blocked." (Siege Behemoth,
-//! Zilortha, Apex of Ikoria, Ruxa, Patient Professor).
+//! Zilortha, Apex of Ikoria, Ruxa, Patient Professor), and the equivalent permission
+//! granted as an ability (Proud Wildbonder).
 //!
 //! CR 510.1c: a blocked attacker normally assigns its damage among its blockers; the
 //! grant replaces that for the affected creatures only (CR 609.4). The Siege Behemoth
@@ -17,6 +18,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CombatDamageAssignmentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -25,9 +27,51 @@ const ZILORTHA: &str = "Reach\nFor each non-Human creature you control, you may 
 const RUXA: &str = "Whenever Ruxa enters or attacks, return target creature card with no abilities from your graveyard to your hand.\nCreatures you control with no abilities get +1/+1.\nFor each creature you control with no abilities, you may have that creature assign its combat damage as though it weren't blocked.";
 const LONE_WOLF_GRANT: &str =
     "You may have this creature assign its combat damage as though it weren't blocked.";
+const PROUD_WILDBONDER: &str = "Trample\nCreatures you control with trample have \"You may have this creature assign its combat damage as though it weren't blocked.\"";
 
 fn flag(runner: &GameRunner, id: ObjectId) -> bool {
     runner.state().objects[&id].assigns_damage_as_though_unblocked
+}
+
+#[test]
+fn proud_wildbonder_grants_combat_assignment_ability_on_resolution() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 4],
+    );
+    let wildbonder = scenario
+        .add_creature_to_hand(P0, "Proud Wildbonder", 4, 3)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R/G}{R/G}"))
+        .from_oracle_text_with_keywords(&["trample"], PROUD_WILDBONDER)
+        .id();
+    let ally = scenario
+        .add_creature(P0, "Charging Badger", 1, 1)
+        .from_oracle_text_with_keywords(&["trample"], "Trample")
+        .id();
+    let opponent = scenario
+        .add_creature(P1, "Charging Badger", 1, 1)
+        .from_oracle_text_with_keywords(&["trample"], "Trample")
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    assert!(!flag(&runner, ally));
+
+    let outcome = runner.cast(wildbonder).resolve();
+    outcome.assert_zone(&[wildbonder], Zone::Battlefield);
+    assert!(outcome.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    assert!(flag(&runner, wildbonder), "Wildbonder grants to itself");
+    assert!(flag(&runner, ally), "allied Badger gains the ability");
+    assert!(!flag(&runner, opponent), "opposing Badger is excluded");
+    assert!(
+        !flag(&runner, bears),
+        "creature without trample is excluded"
+    );
 }
 
 /// Pass priority from precombat main and declare `attackers` against P1, landing at

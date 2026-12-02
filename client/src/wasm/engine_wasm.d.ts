@@ -222,6 +222,12 @@ export function deckSupplyForFormat(format: any): any;
 export function deck_signals_for_deck(deck_js: any): any;
 
 /**
+ * Decode a guest seat's pattern and color using the shared deck codec.
+ * Unsupported or malformed cosmetic payloads decode to null.
+ */
+export function decodeDeckSleeve(sleeve: any): any;
+
+/**
  * Host the running Eye to Eye / Mouth to Mouth contest locally (single-player and
  * P2P-host engines have no server to stamp time). The JS driver passes its own
  * monotonic `now_ms` (`performance.now()`), the seats that are AI, and any clicks it
@@ -947,6 +953,7 @@ export interface InitOutput {
     readonly deckCopyLimit: (a: number, b: number) => any;
     readonly deckSupplyForFormat: (a: any) => any;
     readonly deck_signals_for_deck: (a: any) => [number, number, number];
+    readonly decodeDeckSleeve: (a: any) => [number, number, number];
     readonly drive_contest_js: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
     readonly estimate_bracket_for_deck: (a: any) => [number, number, number];
     readonly evaluateDeckFormatGate: (a: any) => [number, number, number];

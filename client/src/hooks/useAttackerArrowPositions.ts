@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { ObjectId, PlayerId } from "../adapter/types.ts";
 import { objectAnchorSelector } from "../utils/objectAnchorSelector.ts";
+import { visibleRect } from "../utils/visibleRect.ts";
 
 export interface Pos {
   x: number;
@@ -92,11 +93,11 @@ export function useAttackerArrowPositions(
         const toKey = targetKey(a.target);
         if (!current.has(fromKey)) {
           const el = document.querySelector(objectAnchorSelector(a.attackerId));
-          if (el) current.set(fromKey, el.getBoundingClientRect());
+          if (el) current.set(fromKey, visibleRect(el));
         }
         if (!current.has(toKey)) {
           const el = document.querySelector(targetSelector(a.target));
-          if (el) current.set(toKey, el.getBoundingClientRect());
+          if (el) current.set(toKey, visibleRect(el));
         }
         for (const key of [fromKey, toKey]) {
           const prev = prevRectsRef.current.get(key);
@@ -107,6 +108,7 @@ export function useAttackerArrowPositions(
             || Math.abs(prev.left - now.left) > 0.5
             || Math.abs(prev.top - now.top) > 0.5
             || Math.abs(prev.width - now.width) > 0.5
+            || Math.abs(prev.height - now.height) > 0.5
           ) {
             changed = true;
           }
