@@ -4630,17 +4630,33 @@ fn parse_turns_taken_this_game(input: &str) -> OracleResult<'_, QuantityRef> {
 /// `StaticCondition::QuantityComparison` to express thresholds over the source's
 /// linked-exile pile (Veteran Survivor: "three or more cards exiled with ~").
 fn parse_cards_exiled_with_source(input: &str) -> OracleResult<'_, QuantityRef> {
+    // CR 406.6 + CR 607.2a + CR 205.2a: "[<type phrase>] cards exiled with
+    // <self>" — the bare head ("cards exiled with ~") counts every linked
+    // card; a type infix ("creature cards exiled with ~" — Negative Zone
+    // Portal) narrows via the shared zone-count type-text authority (the
+    // same Or-flattening "instant and/or sorcery" reading ZoneCardCount
+    // uses). An infix that yields no types declines rather than silently
+    // counting everything, so neighboring heads ("all cards exiled with ~",
+    // the share-quality arm's) keep routing past this production.
+    if let Ok((after_types, type_text)) =
+        take_until::<_, _, OracleError<'_>>(" cards exiled with ").parse(input)
+    {
+        let (rest, _) = tag::<_, _, OracleError<'_>>(" cards exiled with ").parse(after_types)?;
+        let (rest, _) = parse_exile_link_self_ref(rest)?;
+        let card_types = super::condition::parse_zone_card_type_text(type_text);
+        if card_types.is_empty() {
+            return Err(oracle_err(input));
+        }
+        return Ok((rest, QuantityRef::CardsExiledBySource { card_types }));
+    }
     let (rest, _) = tag("cards exiled with ").parse(input)?;
-    let (rest, _) = alt((
-        tag("~"),
-        tag("it"),
-        preceded(
-            tag("this "),
-            take_while1(|c: char| c.is_ascii_alphabetic() || c == '-'),
-        ),
+    let (rest, _) = parse_exile_link_self_ref(rest)?;
+    Ok((
+        rest,
+        QuantityRef::CardsExiledBySource {
+            card_types: Vec::new(),
+        },
     ))
-    .parse(rest)?;
-    Ok((rest, QuantityRef::CardsExiledBySource))
 }
 
 /// Parse "opponents" / "opponents you have" after "the number of".
@@ -13948,8 +13964,32 @@ mod tests {
     #[test]
     fn test_parse_number_of_cards_exiled_with_it() {
         let (rest, q) = parse_quantity_ref("the number of cards exiled with it").unwrap();
-        assert_eq!(q, QuantityRef::CardsExiledBySource);
+        assert_eq!(q, QuantityRef::CardsExiledBySource { card_types: vec![] });
         assert_eq!(rest, "");
+    }
+
+    #[test]
+    fn test_parse_number_of_creature_cards_exiled_with_source() {
+        // CR 406.6 + CR 607.2a + CR 205.2a: Negative Zone Portal — a type
+        // infix narrows the linked-exile count ("creature cards exiled
+        // with ~" counts only creatures).
+        let (rest, q) = parse_quantity_ref("the number of creature cards exiled with ~").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::CardsExiledBySource {
+                card_types: vec![TypeFilter::Creature]
+            }
+        );
+        assert_eq!(rest, "");
+    }
+
+    #[test]
+    fn test_parse_type_infix_with_no_types_declines() {
+        // Fail-closed: an infix that yields no card types must decline
+        // rather than silently count every linked card — and neighboring
+        // heads ("all cards exiled with ~", the share-quality arm's) must
+        // keep routing past this production.
+        assert!(parse_quantity_ref("the number of all cards exiled with ~").is_err());
     }
 
     #[test]

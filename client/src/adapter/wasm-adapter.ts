@@ -1151,8 +1151,19 @@ export class WasmAdapter
     this.assertInitialized("restoreState");
     await this.requireCardDb();
     const json = JSON.stringify(state);
-    if (this.engine) await this.engine.restoreState(json);
-    else await this.fallback!.restoreState(json);
+    try {
+      if (this.engine) await this.engine.restoreState(json);
+      else await this.fallback!.restoreState(json);
+    } catch (error) {
+      // The restore ingress has a legacy string refusal, unlike init's typed
+      // envelope. Normalize it once for worker and main-thread callers: this
+      // says nothing about the saved data's compatibility.
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === "restore_game_state refused: undo is disabled in multiplayer sessions") {
+        throw new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, message, false);
+      }
+      throw error;
+    }
     this.invalidateAiDecisionDiagnostics();
   }
 
@@ -1452,10 +1463,10 @@ export class WasmAdapter
    * End a multiplayer host session's hold on this adapter — the single
    * authority for undoing a host session.
    *
-   * A private host adapter is disposed outright (today's behaviour). The
-   * shared adapter keeps its worker — the card database and TurboFan-compiled
-   * code stay resident for the rest of the tab — and instead clears the
-   * multiplayer flag plus any game state the host installed. Branching on
+   * A private host adapter is disposed after its queued reads and release
+   * settle. The shared adapter keeps its worker — the card database and
+   * TurboFan-compiled code stay resident — and clears only the multiplayer
+   * flag plus game state the host installed. Branching on
    * identity (`sharedAdapter === this`) rather than a stored mode flag mirrors
    * `dispose()` below.
    *
@@ -1472,6 +1483,19 @@ export class WasmAdapter
         if (!owner) throw new Error("Main-thread host release requires its owner handle");
         try {
           await this.fallback.releaseHostSession(owner);
+        } finally {
+          this.dispose();
+        }
+        return;
+      }
+      if (claimed && this.engine) {
+        // Final recipient reads may already be posted. Release in worker order,
+        // just like the shared-worker branch, rather than terminating the worker
+        // underneath those reads. No guest receipt participates in this release.
+        const flagCleared = this.setMultiplayerMode(false);
+        const stateCleared = this.resetGameState();
+        try {
+          await Promise.all([flagCleared, stateCleared]);
         } finally {
           this.dispose();
         }

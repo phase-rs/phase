@@ -1990,9 +1990,15 @@ export function GameProvider({
           controller.start();
           audioManager.setContext("battlefield");
         } catch (err) {
-          // Saved state is incompatible (e.g. engine type changes) — clear it
-          // and fall through to start a fresh game.
+          // Occupancy is not evidence of an incompatible save. Other failures
+          // retain the existing fresh-game fallback below.
           if (cancelled) return;
+          if (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED) {
+            // An occupied engine has not inspected the save. Keep it and its
+            // checkpoints intact so the same URL can resume after host exit.
+            onNoDeckRef.current?.(err.message);
+            return;
+          }
           console.warn("Failed to resume saved game, starting fresh:", err);
           const wasAutoUpdate = consumeRecentAutoUpdateMarker();
           const reason = wasAutoUpdate

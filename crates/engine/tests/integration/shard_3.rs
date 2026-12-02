@@ -78,6 +78,7 @@ mod dismantle;
 mod disorder_in_the_court_5955;
 mod displacer_kitten_firesinger_loop;
 mod display_identity_serde;
+mod display_of_power_copies_each_target;
 mod disturbing_conversion;
 mod divine_gambit_metamorphose_prompt_8257;
 mod divine_visitation_token_substitution;

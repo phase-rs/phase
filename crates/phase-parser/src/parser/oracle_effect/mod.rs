@@ -18311,7 +18311,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::ControlledByEachPlayer { .. }
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -24455,7 +24455,9 @@ fn refine_put_at_library_position(
             *target = TargetFilter::ExiledBySource;
             if matches!(*count, QuantityExpr::Fixed { value: 1 }) {
                 *count = QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 };
             }
         }
@@ -27736,7 +27738,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::DistinctCardTypes { .. }
             | QuantityRef::SharedCardTypes { .. }
             | QuantityRef::DistinctSubtypes { .. }
-            | QuantityRef::CardsExiledBySource
+            | QuantityRef::CardsExiledBySource { .. }
             | QuantityRef::DeployedBossCount
             | QuantityRef::ExiledCardPower { .. }
             | QuantityRef::ZoneCardCount { .. }
@@ -41264,7 +41266,8 @@ fn lower_copy_each_tracked_spell(
             inner: Box::new(members),
         }
     };
-    // CR 707.10: to copy a spell is to put a copy of it onto the stack, so the count is a number of separate copies. They are modelled as `Sequential`, one copy after another, not as a set of simultaneous instances.
+    // CR 707.10: `Sequential` describes the copy choices. The engine
+    // publishes the batch of spell copies together.
     (clause, Some(RepeatCount::sequential(count)))
 }
 

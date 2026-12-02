@@ -823,7 +823,7 @@ fn legal_new_targets_for_entry(
 /// so retargeting an Aura spell (CR 115.7) enumerates the permanents it could
 /// legally enchant. Mirrors the Aura branch of `casting::spell_has_legal_targets`.
 pub(crate) fn aura_enchant_filter(state: &GameState, source_id: ObjectId) -> Option<TargetFilter> {
-    let obj = state.objects.get(&source_id)?;
+    let obj = state.targeting_source_object(source_id)?;
     if !obj.card_types.subtypes.iter().any(|s| s == "Aura") {
         return None;
     }

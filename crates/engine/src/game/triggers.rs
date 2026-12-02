@@ -19627,7 +19627,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
                 }
         }
         // CR 607.2a + CR 406.6: the source's linked-exile set.
-        QuantityRef::CardsExiledBySource => match reader {
+        QuantityRef::CardsExiledBySource { .. } => match reader {
             // Read through the resolving ability's materialized candidate set
             // (`quantity::materialized_linked_exile_candidates`, which reads
             // `ability.targets`).
@@ -36274,7 +36274,9 @@ pub mod tests {
             // CR 607.2a: the persistent linked-exile store is state.
             (
                 "QuantityRef::CardsExiledBySource",
-                quantity(QuantityRef::CardsExiledBySource),
+                quantity(QuantityRef::CardsExiledBySource {
+                    card_types: Vec::new(),
+                }),
                 (true, false, false),
             ),
             (
