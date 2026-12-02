@@ -1,4 +1,5 @@
 use engine::game::derived_views::ClientGameStateRef;
+use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -6,13 +7,16 @@ use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::game::zones::{move_to_zone, remove_from_zone};
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, ControllerRef,
-    CopyRetargetPermission, Effect, EffectOutcomeSignal, FilterProp, QuantityExpr, QuantityRef,
-    SubAbilityLink, TargetFilter, TargetRef, TriggerDefinition, TypeFilter, TypedFilter,
+    CopyRetargetPermission, Effect, EffectOutcomeSignal, FilterProp, KeywordAction, QuantityExpr,
+    QuantityRef, SubAbilityLink, TargetFilter, TargetRef, TriggerDefinition, TypeFilter,
+    TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, MemberOrderPurpose, StackEntryKind, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::game_state::{
+    CastPaymentMode, MemberOrderPurpose, PersistedGameState, StackEntryKind, WaitingFor,
+};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::triggers::TriggerMode;
@@ -554,6 +558,223 @@ fn ulalek_bulk_copy_publishes_spells_then_abilities_with_deferred_observers() {
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
+    }
+}
+
+#[test]
+fn ulalek_bulk_copy_retargets_equip_after_checked_restore() {
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ulalek = ulalek(
+        &mut scenario,
+        CopyRetargetPermission::MayChooseNewTargets,
+        None,
+    );
+    let equipment = scenario.add_real_card(P0, "Swiftfoot Boots", Zone::Battlefield, db);
+    let lithoform = scenario.add_real_card(P0, "Lithoform Engine", Zone::Battlefield, db);
+    let original_creature = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let other_creature = scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let opponent_creature = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let eldrazi = infiltrator(&mut scenario);
+    scenario.with_mana_pool(
+        P0,
+        mana(ManaType::Blue, 1)
+            .chain(mana(ManaType::Colorless, 4))
+            .collect(),
+    );
+
+    let mut runner = scenario.build();
+    assert!(runner.state().stack.is_empty());
+    let equip = GameAction::Equip {
+        equipment_id: equipment,
+        target_id: original_creature,
+    };
+    act(&mut runner, equip.clone());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::EquipTarget { player: P0, .. }
+    ));
+    act(&mut runner, equip);
+    let original_equip = top(&runner);
+    let equip_pins = |runner: &GameRunner, id| {
+        let entry = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap();
+        let StackEntryKind::KeywordAction {
+            action:
+                KeywordAction::Equip {
+                    equipment,
+                    target_creature,
+                },
+        } = &entry.kind
+        else {
+            panic!("expected a keyword Equip entry, got {:?}", entry.kind);
+        };
+        (*equipment, *target_creature)
+    };
+    let (equipment_pin, original_pin) = equip_pins(&runner, original_equip);
+    assert_eq!(original_pin.object_id, original_creature);
+    assert!(original_pin.is_current(runner.state()));
+
+    // CR 400.7: the returned creature has the same storage id but is a
+    // different object from the one Equip targeted.
+    let mut zone_events = Vec::new();
+    for zone in [Zone::Exile, Zone::Battlefield] {
+        move_to_zone(
+            runner.state_mut(),
+            original_creature,
+            zone,
+            &mut zone_events,
+        );
+    }
+    let returned_pin =
+        ObjectIncarnationRef::from_object(&runner.state().objects[&original_creature]);
+    assert_ne!(returned_pin, original_pin);
+
+    // CR 707.10c: a single-copy effect uses the same walk with a live copy.
+    let mut live = GameRunner::from_state(runner.state().clone());
+    act(
+        &mut live,
+        GameAction::ActivateAbility {
+            source_id: lithoform,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    if matches!(live.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        act(
+            &mut live,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(original_equip)),
+            },
+        );
+    }
+    let copy_activation = live.state().stack.last().unwrap();
+    assert_eq!(copy_activation.source_id, lithoform);
+    assert_eq!(
+        copy_activation.ability().unwrap().targets,
+        [TargetRef::Object(original_equip)]
+    );
+    live.resolve_top();
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        ..
+    } = live.state().waiting_for
+    else {
+        panic!("expected the live Equip copy's retarget prompt");
+    };
+    assert_eq!(top(&live), copy_id);
+    act(
+        &mut live,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(original_creature)),
+        },
+    );
+    assert!(matches!(
+        live.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(equip_pins(&live, copy_id), (equipment_pin, returned_pin));
+    assert_eq!(
+        equip_pins(&live, original_equip),
+        (equipment_pin, original_pin)
+    );
+
+    runner.cast(eldrazi).commit();
+    assert_eq!(runner.state().stack.last().unwrap().source_id, ulalek);
+    pay_for_batch(&mut runner);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        target_slots,
+        can_keep_rest: true,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the staged Equip copy's retarget prompt");
+    };
+    let copy_id = *copy_id;
+    let [slot] = target_slots.as_slice() else {
+        panic!("Equip has one target");
+    };
+    // CR 702.6a + CR 707.10c: keeping the illegal original is allowed, and
+    // choosing the returned creature is a new election. Opposing creatures
+    // are ineligible.
+    assert!(slot.can_keep);
+    assert_eq!(slot.current, Some(TargetRef::Object(original_creature)));
+    assert!(slot
+        .legal_alternatives
+        .contains(&TargetRef::Object(original_creature)));
+    assert!(slot
+        .legal_alternatives
+        .contains(&TargetRef::Object(other_creature)));
+    assert!(!slot
+        .legal_alternatives
+        .contains(&TargetRef::Object(opponent_creature)));
+    assert!(!runner.state().stack.iter().any(|entry| entry.id == copy_id));
+
+    let wire = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let restored = serde_json::from_value::<PersistedGameState>(wire)
+        .unwrap()
+        .into_game_state()
+        .expect("staged Equip retarget restores through the checked walk");
+    assert_eq!(restored.waiting_for, runner.state().waiting_for);
+
+    let mut restored_runner = GameRunner::from_state(restored.clone());
+    assert!(restored_runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(opponent_creature)),
+        })
+        .is_err());
+    assert_eq!(restored_runner.state().waiting_for, restored.waiting_for);
+    assert_eq!(
+        equip_pins(&restored_runner, original_equip),
+        (equipment_pin, original_pin)
+    );
+
+    let other_pin = ObjectIncarnationRef::from_object(&restored.objects[&other_creature]);
+    for (answer, expected_pin) in [
+        (GameAction::KeepAllCopyTargets, original_pin),
+        (
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(original_creature)),
+            },
+            returned_pin,
+        ),
+        (
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(other_creature)),
+            },
+            other_pin,
+        ),
+    ] {
+        let mut branch = GameRunner::from_state(restored.clone());
+        act(&mut branch, answer);
+        assert!(matches!(
+            branch.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(top(&branch), copy_id);
+        assert_eq!(equip_pins(&branch, copy_id), (equipment_pin, expected_pin));
+        assert_eq!(
+            equip_pins(&branch, original_equip),
+            (equipment_pin, original_pin)
+        );
+
+        branch.resolve_top();
+        assert_eq!(
+            branch.state().objects[&equipment].attached_to,
+            (expected_pin != original_pin).then_some(AttachTarget::Object(expected_pin.object_id))
+        );
+        assert_eq!(
+            equip_pins(&branch, original_equip),
+            (equipment_pin, original_pin)
+        );
     }
 }
 

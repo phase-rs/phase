@@ -40,8 +40,8 @@ pub fn resolve(
     // CR 707.10c / CR 115.1: arm retarget selection only when the copy effect
     // explicitly granted "you may choose new targets". Otherwise the copy keeps
     // the original spell's declared targets and resolution proceeds without a
-    // player choice. Whether there is anything to choose is the chain census
-    // (`chain_retarget_slots`), not the root node's own `targets`.
+    // player choice. The walk discovers the declared positions in the copied
+    // ability chain or keyword payload.
     if may_retarget(ability)
         && super::copy_choice::open_copy_retarget_walk(
             state,

@@ -4189,12 +4189,11 @@ fn resolve_keyword_action(
                 Some(equipment.object_id),
                 Some(equipment.incarnation),
             );
-            if !targeting::pinned_battlefield_target_is_legal(
+            if !targeting::equip_target_is_legal(
                 state,
                 target_creature,
-                &TargetFilter::equip_target(),
                 controller,
-                equipment.object_id,
+                equipment,
                 source,
             ) {
                 return;

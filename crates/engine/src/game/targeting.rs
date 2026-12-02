@@ -5065,6 +5065,25 @@ pub(crate) fn pinned_battlefield_target_is_legal(
         && battlefield_target_is_legal(state, target.object_id, filter, &ctx, &source)
 }
 
+/// CR 702.6a: the target of a stack Equip ability is a creature its controller
+/// controls and can target using the pinned Equipment's characteristics.
+pub(super) fn equip_target_is_legal(
+    state: &GameState,
+    target: ObjectIncarnationRef,
+    controller: PlayerId,
+    equipment: ObjectIncarnationRef,
+    source: ProtectionSourceRef<'_>,
+) -> bool {
+    pinned_battlefield_target_is_legal(
+        state,
+        target,
+        &TargetFilter::equip_target(),
+        controller,
+        equipment.object_id,
+        source,
+    )
+}
+
 /// Full battlefield targeting check: shroud + hexproof + protection (CR 702.16b).
 #[cfg(test)]
 fn can_target(

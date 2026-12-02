@@ -22530,7 +22530,22 @@ impl GameState {
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
         use super::identifiers::LEGACY_INCARNATION;
 
-        for entry in self.stack.iter().chain(&self.resolving_stack_entry) {
+        let staged_entries = self
+            .resolution_stack
+            .iter()
+            .flat_map(|frame| match frame {
+                ResolutionFrame::RepeatFor(repeat) => {
+                    repeat.staged_copies.as_deref().unwrap_or_default()
+                }
+                _ => &[],
+            })
+            .map(|copy| &copy.entry);
+        for entry in self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .chain(staged_entries)
+        {
             let reason = match &entry.kind {
                 StackEntryKind::CombatDamage { .. } => {
                     "combat damage on the stack is not resolvable in this build"
