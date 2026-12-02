@@ -6,6 +6,7 @@ use engine::types::card::{CardFace, PrintedCardRef};
 use engine::types::game_state::{GameState, PlayerDeckPool, StackEntryKind};
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DeckCardKey {
@@ -130,7 +131,21 @@ fn public_account_object_ids(
     // into `resolving_stack_entry`. Without it, a prompt mid-resolution (Demonic
     // Consultation's card-name choice) counts the resolving card as still in
     // its owner's library.
-    let stack_entries = state.stack.iter().chain(state.resolving_stack_entry.iter());
+    // The carrier can outlive the card's stay on the stack (its own instruction
+    // moved it, or it was cast again onto `state.stack`), so read it only while
+    // the card is still in the stack zone and not already a live stack entry,
+    // mirroring the guard on the engine's own carrier read in `printed_cards`.
+    let resolving = state.resolving_stack_entry.iter().filter(|entry| {
+        state
+            .objects
+            .get(&entry.source_id)
+            .is_some_and(|object| object.zone == Zone::Stack)
+            && !state
+                .stack
+                .iter()
+                .any(|live| live.source_id == entry.source_id)
+    });
+    let stack_entries = state.stack.iter().chain(resolving);
     object_ids.extend(stack_entries.filter_map(|entry| match &entry.kind {
         StackEntryKind::Spell { .. } => Some(entry.source_id),
         // CR 113.3b: Activated abilities (including KeywordAction) are not card

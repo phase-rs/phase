@@ -1,6 +1,6 @@
-//! Named reveal-until spells: "choose a card name, then reveal cards from the
+//! Named reveal-until effects: "choose a card name, then reveal cards from the
 //! top of your library until you reveal a card with the chosen name"
-//! (Demonic Consultation, Spoils of the Vault).
+//! (Demonic Consultation, Divining Witch, Spoils of the Vault).
 //!
 //! Report: the AI cast Demonic Consultation as soon as it could, sometimes on
 //! turn two, named a card that was not in its library, exiled the whole
@@ -11,17 +11,22 @@
 //!    spell's own name, and no policy scored `ChooseOption` at a card-name
 //!    prompt, so the AI named "Demonic Consultation" — the one name that is
 //!    never in its library while the spell is resolving.
-//! 2. **The cast.** Played as a tutor, the spell exiles six cards and, against
-//!    a singleton library, a large share of the rest — and a single miss exiles
-//!    everything. In practice these spells are combo pieces: they win only with
-//!    a payoff that turns an empty library into a win already in place.
+//! 2. **The cast.** Played as a tutor, Consultation exiles six cards before it
+//!    starts looking and, against a singleton library, a large share of the
+//!    rest — and a named card among those six is a miss that exiles
+//!    everything. An effect that exiles cards before revealing is a combo
+//!    piece: it pays off only with an empty-library win already in place.
 //!
 //! This policy answers both:
 //!
-//! - **Cast gate** (`CastSpell`): reject casting a spell whose resolution names
-//!   a card and then reveals the caster's own library until that name, unless
-//!   an empty-library win is already set up for the AI. Rejecting makes the AI
-//!   hold the card; the card stays available for the turn the combo is live.
+//! - **Commit gate** (every cast-family action and `ActivateAbility`): reject
+//!   committing to an effect that names a card, exiles a fixed number of cards
+//!   from the top of its controller's library, and then reveals that library
+//!   until the name — unless an empty-library win is already set up for the
+//!   AI. Rejecting makes the AI hold the card; it stays available for the turn
+//!   the combo is live. An effect that exiles nothing first (Spoils of the
+//!   Vault) is a working tutor once the name is chosen well, so it is left to
+//!   the name scorer below rather than vetoed.
 //! - **Name choice** (`NamedChoice { CardName }` for such a spell): with an
 //!   empty-library win set up, prefer names that miss (so the whole library is
 //!   exiled); otherwise prefer names whose remaining copies are most likely to
@@ -31,10 +36,12 @@
 //! "Empty-library win set up" (`empty_library_win_ready`) is read from typed
 //! card data, not card names:
 //!
-//! - a spell or triggered ability the AI controls on the stack whose source has
-//!   a trigger that wins the game under a condition on the AI's library count
-//!   (Thassa's Oracle on the stack, or its enters trigger: CR 608.2c, the
-//!   trigger compares devotion with the library as it resolves), or
+//! - a creature spell the AI controls on the stack whose own enters trigger
+//!   wins the game under a condition on its controller's library count
+//!   (Thassa's Oracle), or that trigger itself on the stack (CR 608.2c: it
+//!   compares devotion with the library as it resolves); a library-count win
+//!   on any other trigger (Fblthp, Impossibly Lost's combat-damage trigger)
+//!   does not count, because emptying the library now does not fire it; or
 //! - a permanent the AI controls with a draw replacement that wins the game
 //!   while the AI's library is empty (Laboratory Maniac, Jace, Wielder of
 //!   Mysteries — CR 614.1a).
@@ -56,11 +63,14 @@ use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::triggers::TriggerMode;
+use engine::types::zones::Zone;
 
+use crate::cast_facts::is_cast_family_action;
 use crate::deck_knowledge::remaining_deck_view;
 use crate::features::DeckFeatures;
 
-use super::context::{collect_ability_effects, PolicyContext};
+use super::context::{collect_ability_effects, collect_resolved_abilities, PolicyContext};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 
 pub struct RevealUntilNameChoicePolicy;
@@ -91,7 +101,8 @@ impl TacticalPolicy for RevealUntilNameChoicePolicy {
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
         match &ctx.candidate.action {
-            GameAction::CastSpell { .. } => cast_verdict(ctx),
+            action if is_cast_family_action(action) => commit_verdict(ctx),
+            GameAction::ActivateAbility { .. } => commit_verdict(ctx),
             GameAction::ChooseOption { choice } => name_verdict(ctx, choice),
             _ => na(),
         }
@@ -102,10 +113,15 @@ fn na() -> PolicyVerdict {
     PolicyVerdict::neutral(PolicyReason::new("reveal_until_name_choice_na"))
 }
 
-/// The cast gate: hold a named reveal-until spell until it wins.
-fn cast_verdict(ctx: &PolicyContext<'_>) -> PolicyVerdict {
+/// The commit gate: hold a named reveal-until effect that exiles cards before
+/// revealing until it wins.
+fn commit_verdict(ctx: &PolicyContext<'_>) -> PolicyVerdict {
     let effects = ctx.effects();
     if !names_then_reveals_own_library(effects.iter().copied()) {
+        return na();
+    }
+    let exiled_first = fixed_cards_exiled_first(effects.iter().copied());
+    if exiled_first == 0 {
         return na();
     }
     if empty_library_win_ready(ctx.state, ctx.ai_player) {
@@ -113,7 +129,8 @@ fn cast_verdict(ctx: &PolicyContext<'_>) -> PolicyVerdict {
     }
     PolicyVerdict::reject(
         PolicyReason::new("reveal_until_name_cast_without_payoff")
-            .with_fact("library", ctx.state.library_of(ctx.ai_player).len() as i64),
+            .with_fact("library", ctx.state.library_of(ctx.ai_player).len() as i64)
+            .with_fact("exiled_first", i64::from(exiled_first)),
     )
 }
 
@@ -244,14 +261,21 @@ fn probability_found(copies: u32, library_size: u32, exiled_first: u32) -> f64 {
 pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bool {
     let on_stack = state.stack.iter().any(|entry| {
         entry.controller == player
-            && matches!(
-                entry.kind,
-                StackEntryKind::Spell { .. } | StackEntryKind::TriggeredAbility { .. }
-            )
-            && state
-                .objects
-                .get(&entry.source_id)
-                .is_some_and(has_library_count_win_trigger)
+            && match &entry.kind {
+                StackEntryKind::Spell { .. } => state
+                    .objects
+                    .get(&entry.source_id)
+                    .is_some_and(has_self_etb_library_count_win),
+                StackEntryKind::TriggeredAbility { ability, .. } => {
+                    collect_resolved_abilities(ability).into_iter().any(|node| {
+                        matches!(node.effect, Effect::WinTheGame { .. })
+                            && node.condition.as_ref().is_some_and(reads_own_library_count)
+                    })
+                }
+                StackEntryKind::ActivatedAbility { .. }
+                | StackEntryKind::KeywordAction { .. }
+                | StackEntryKind::CombatDamage { .. } => false,
+            }
     });
     on_stack
         || state.battlefield.iter().any(|id| {
@@ -261,27 +285,26 @@ pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bo
         })
 }
 
-/// A trigger whose resolution wins the game under a condition that reads its
-/// controller's library size (Thassa's Oracle).
-fn has_library_count_win_trigger(object: &GameObject) -> bool {
+/// CR 603.6a: an enters trigger of the card itself ("When ~ enters") whose
+/// resolution wins the game under a condition on its controller's library
+/// size (Thassa's Oracle). Only this trigger fires because the spell resolves.
+fn has_self_etb_library_count_win(object: &GameObject) -> bool {
     object
         .trigger_definitions
         .iter_unchecked()
-        .filter_map(|entry| entry.definition.execute.as_deref())
+        .map(|entry| &entry.definition)
+        .filter(|trigger| {
+            trigger.mode == TriggerMode::ChangesZone
+                && trigger.destination == Some(Zone::Battlefield)
+                && matches!(trigger.valid_card, Some(TargetFilter::SelfRef))
+        })
+        .filter_map(|trigger| trigger.execute.as_deref())
         .any(chain_wins_on_library_count)
 }
 
 fn chain_wins_on_library_count(def: &AbilityDefinition) -> bool {
     let wins_here = matches!(*def.effect, Effect::WinTheGame { .. })
-        && def
-            .condition
-            .as_ref()
-            .is_some_and(|condition| match condition {
-                AbilityCondition::QuantityCheck { lhs, rhs, .. } => {
-                    is_own_library_count(lhs) || is_own_library_count(rhs)
-                }
-                _ => false,
-            });
+        && def.condition.as_ref().is_some_and(reads_own_library_count);
     wins_here
         || def
             .sub_ability
@@ -291,6 +314,14 @@ fn chain_wins_on_library_count(def: &AbilityDefinition) -> bool {
             .else_ability
             .as_deref()
             .is_some_and(chain_wins_on_library_count)
+}
+
+fn reads_own_library_count(condition: &AbilityCondition) -> bool {
+    matches!(
+        condition,
+        AbilityCondition::QuantityCheck { lhs, rhs, .. }
+            if is_own_library_count(lhs) || is_own_library_count(rhs)
+    )
 }
 
 /// CR 614.1a: "If you would draw a card while your library has no cards in

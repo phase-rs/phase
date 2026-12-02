@@ -18,7 +18,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
-use engine::types::game_state::{GameState, PlayerDeckPool, WaitingFor};
+use engine::types::game_state::{GameState, PlayerDeckPool, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -28,11 +28,13 @@ use rand::SeedableRng;
 use std::sync::Arc;
 
 use crate::config::{create_config, AiDifficulty, Platform};
+use crate::policies::PolicyVerdict;
 use crate::search::choose_action;
 
 const CONSULTATION: &str = "Demonic Consultation";
 const ORACLE: &str = "Thassa's Oracle";
 const LAB_MANIAC: &str = "Laboratory Maniac";
+const FBLTHP: &str = "Fblthp, Impossibly Lost";
 
 /// P0's library, top first. Twelve cards, so the named card can sit below the
 /// six that Consultation exiles first.
@@ -66,6 +68,11 @@ enum Payoff {
     None,
     /// Thassa's Oracle cast and waiting on the stack (the cEDH win line).
     OracleOnStack,
+    /// Thassa's Oracle resolved; its enters trigger waits on the stack.
+    OracleTriggerOnStack,
+    /// Fblthp, Impossibly Lost cast and waiting on the stack: it wins on an
+    /// empty library only from a combat-damage trigger, so it is no payoff.
+    FblthpOnStack,
     /// Laboratory Maniac on the battlefield.
     LabManiacInPlay,
 }
@@ -80,8 +87,10 @@ fn consultation_board(payoff: Payoff) -> (GameRunner, ObjectId) {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &LIBRARY);
     let consult = scenario.add_real_card(P0, CONSULTATION, Zone::Hand, &db);
-    let oracle = (payoff == Payoff::OracleOnStack)
+    let oracle = matches!(payoff, Payoff::OracleOnStack | Payoff::OracleTriggerOnStack)
         .then(|| scenario.add_real_card(P0, ORACLE, Zone::Hand, &db));
+    let fblthp = (payoff == Payoff::FblthpOnStack)
+        .then(|| scenario.add_real_card(P0, FBLTHP, Zone::Hand, &db));
     if payoff == Payoff::LabManiacInPlay {
         scenario.add_real_card(P0, LAB_MANIAC, Zone::Battlefield, &db);
     }
@@ -103,6 +112,7 @@ fn consultation_board(payoff: Payoff) -> (GameRunner, ObjectId) {
                 deck_entry(&db, CONSULTATION, 1),
                 deck_entry(&db, ORACLE, 1),
                 deck_entry(&db, LAB_MANIAC, 1),
+                deck_entry(&db, FBLTHP, 1),
                 deck_entry(&db, "Swamp", 6),
                 deck_entry(&db, "Island", 6),
             ]),
@@ -112,6 +122,7 @@ fn consultation_board(payoff: Payoff) -> (GameRunner, ObjectId) {
             CONSULTATION,
             ORACLE,
             LAB_MANIAC,
+            FBLTHP,
             "Swamp",
             "Island",
             "Lightning Bolt",
@@ -127,6 +138,32 @@ fn consultation_board(payoff: Payoff) -> (GameRunner, ObjectId) {
             runner.state().stack.len(),
             1,
             "reach: Thassa's Oracle waits on the stack"
+        );
+    }
+    if payoff == Payoff::OracleTriggerOnStack {
+        // Both players pass: the Oracle resolves and its enters trigger goes on
+        // the stack, with P0 (the active player) receiving priority first.
+        for _ in 0..2 {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("passing priority is legal");
+        }
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.stack.last().map(|entry| &entry.kind),
+                Some(StackEntryKind::TriggeredAbility { .. })
+            ),
+            "reach: Thassa's Oracle's enters trigger waits on the stack, got {:?}",
+            state.stack
+        );
+    }
+    if let Some(fblthp) = fblthp {
+        runner.cast(fblthp).free_cast().commit();
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "reach: Fblthp waits on the stack"
         );
     }
     (runner, consult)
@@ -270,4 +307,91 @@ fn deck_knowledge_accounts_the_resolving_consultation() {
     let left =
         crate::policies::reveal_until_name_choice::remaining_copies(&state, P0, CONSULTATION);
     assert_eq!(left, 0, "the resolving Consultation is not in the library");
+}
+
+#[test]
+fn consultation_is_cast_in_response_to_thassas_oracle_trigger() {
+    let (action, consult) = priority_action(Payoff::OracleTriggerOnStack);
+    assert!(
+        casts(&action, consult),
+        "with Thassa's Oracle's enters trigger on the stack the AI must respond with \
+         Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_under_thassas_oracle_trigger_names_a_card_not_in_the_library() {
+    let state = consultation_name_prompt(Payoff::OracleTriggerOnStack);
+    let library = library_names(&state);
+    let name = chosen_name(&state, AiDifficulty::VeryHard);
+    assert!(
+        !library.contains(&name),
+        "with Thassa's Oracle's trigger waiting the AI must empty its library, \
+         but named {name:?}, which is in {library:?}"
+    );
+}
+
+#[test]
+fn consultation_is_held_under_a_library_win_that_is_not_an_enters_trigger() {
+    // Fblthp's "if your library has no cards in it, you win the game" rides a
+    // combat-damage trigger, so emptying the library under it only loses.
+    let (action, consult) = priority_action(Payoff::FblthpOnStack);
+    assert!(
+        !casts(&action, consult),
+        "Fblthp on the stack is no empty-library payoff; the AI must hold \
+         Demonic Consultation, chose {action:?}"
+    );
+}
+
+/// The policy's own verdict on casting Consultation from [`consultation_board`].
+fn commit_gate_verdict(payoff: Payoff) -> PolicyVerdict {
+    use crate::context::AiContext;
+    use crate::policies::context::{PolicyContext, SearchDepth};
+    use crate::policies::reveal_until_name_choice::RevealUntilNameChoicePolicy;
+    use crate::policies::TacticalPolicy;
+    use engine::ai_support::AiDecisionContext;
+
+    let (runner, consult) = consultation_board(payoff);
+    let state = runner.state();
+    let candidate = engine::ai_support::candidate_actions(state)
+        .into_iter()
+        .find(|candidate| casts(&Some(candidate.action.clone()), consult))
+        .expect("reach: casting Demonic Consultation is a legal candidate");
+    let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+    let mut context = AiContext::empty(&config.weights);
+    context.player = P0;
+    let decision = AiDecisionContext {
+        waiting_for: state.waiting_for.clone(),
+        candidates: Vec::new(),
+    };
+    let ctx = PolicyContext {
+        state,
+        decision: &decision,
+        candidate: &candidate,
+        ai_player: P0,
+        config: &config,
+        context: &context,
+        cast_facts: None,
+        search_depth: SearchDepth::Root,
+    };
+    RevealUntilNameChoicePolicy.verdict(&ctx)
+}
+
+#[test]
+fn commit_gate_allows_consultation_with_a_lab_maniac_in_play() {
+    // Positive control: with no payoff the same helper sees a veto.
+    assert!(
+        matches!(
+            commit_gate_verdict(Payoff::None),
+            PolicyVerdict::Reject { .. }
+        ),
+        "reach: without a payoff the gate rejects the cast"
+    );
+    assert!(
+        !matches!(
+            commit_gate_verdict(Payoff::LabManiacInPlay),
+            PolicyVerdict::Reject { .. }
+        ),
+        "Laboratory Maniac in play turns an empty library into a win; the gate must allow the cast"
+    );
 }

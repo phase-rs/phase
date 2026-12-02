@@ -692,7 +692,8 @@ pub struct PolicyPenalties {
     /// Score swing between a card name certain to do what the AI needs at a
     /// "choose a card name, then reveal your library until that name" prompt
     /// (Demonic Consultation) and one certain not to. A wrong answer exiles the
-    /// whole library (CR 121.4) or fails to win, so it sits in the strong band.
+    /// whole library, and the next draw loses the game (CR 121.4), or fails to
+    /// win, so it sits in the strong band.
     /// Consumed by `RevealUntilNameChoicePolicy`.
     #[serde(default = "default_reveal_until_name_choice_weight")]
     pub reveal_until_name_choice_weight: f64,
@@ -876,8 +877,8 @@ fn default_creature_type_tribe_bonus() -> f64 {
     0.25
 }
 
-/// CR 121.4. Three cards of swing each way: strong band, because naming a card
-/// that misses exiles the library. Shared by `Default` and `#[serde(default)]`
+/// Three cards of swing each way: strong band, because naming a card that
+/// misses exiles the library. Shared by `Default` and `#[serde(default)]`
 /// so a tuning artifact written before this field existed still deserializes.
 fn default_reveal_until_name_choice_weight() -> f64 {
     3.0
