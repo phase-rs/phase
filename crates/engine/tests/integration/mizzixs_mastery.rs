@@ -403,3 +403,81 @@ fn overload_with_empty_graveyard_resolves_and_self_exiles() {
         "overloaded Mizzix's Mastery with an empty graveyard still exiles itself"
     );
 }
+
+const UNMOORED_EGO: &str = "Choose a card name. Search target opponent's graveyard, hand, and library for up to four cards with that name and exile them. That player shuffles, then draws a card for each card exiled from their hand this way.";
+
+/// CR 707.12 + CR 601.2i + CR 707.10: In a duel, Mizzix's Mastery exiles
+/// Unmoored Ego from P0's graveyard and P0 casts the copy, which pauses at
+/// "Choose a card name." The copy was cast, but by the copy-cast effect rather
+/// than the casting process, so live play holds no paid snapshot for it. A
+/// v0.137.0 save there cannot show which of the two cast routes the copy
+/// took, so checked restore refuses it explicitly instead of guessing its
+/// terminal paid row.
+#[test]
+fn legacy_duel_save_at_resolving_cast_copy_is_refused() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mizzix = add_mizzix(&mut scenario);
+    let ego = scenario
+        .add_spell_to_graveyard(P0, "Unmoored Ego", false)
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![
+                engine::types::mana::ManaCostShard::Blue,
+                engine::types::mana::ManaCostShard::Black,
+            ],
+            generic: 1,
+        })
+        .from_oracle_text(UNMOORED_EGO)
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().all_card_names = std::sync::Arc::from(["Filler".to_string()]);
+    with_p0_priority(&mut runner);
+
+    cast_normal_to_copy_choice(&mut runner, mizzix, ego);
+    runner
+        .act(GameAction::SelectCards { cards: vec![ego] })
+        .expect("cast the copy of Unmoored Ego");
+    for _ in 0..20 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::NamedChoice { .. } => break,
+            WaitingFor::TargetSelection { .. } | WaitingFor::CopyRetarget { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(engine::game::scenario::P1)),
+                    })
+                    .expect("the copy targets P1");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        }
+    }
+
+    let state = runner.state();
+    let copy = state
+        .resolving_stack_entry
+        .as_ref()
+        .map(|entry| entry.id)
+        .expect("reach guard: a spell is paused at its card-name prompt");
+    assert_ne!(copy, ego);
+    assert!(
+        state.objects[&copy].is_copy && state.objects[&copy].cast_occurrence.is_some(),
+        "reach guard: the resolving spell is the cast copy"
+    );
+    assert!(
+        !state.stack_paid_facts.contains_key(&copy),
+        "the copy-cast effect records no paid snapshot"
+    );
+
+    let err = crate::support::strip_resolving_stack_metadata_as_v0137(state)
+        .into_game_state()
+        .expect_err("a legacy duel save at a resolving cast copy is refused");
+    assert!(
+        matches!(
+            err,
+            engine::types::game_state::PersistedRestoreError::MissingResolutionMetadata
+        ),
+        "expected MissingResolutionMetadata, got {err:?}"
+    );
+}

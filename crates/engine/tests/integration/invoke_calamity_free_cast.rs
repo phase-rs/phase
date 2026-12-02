@@ -32,6 +32,8 @@ use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
+use crate::support::strip_resolving_stack_metadata_as_v0137;
+
 const INVOKE_CALAMITY_TEXT: &str = "You may cast up to two instant and/or sorcery spells with \
      total mana value 6 or less from your graveyard and/or hand without paying their mana costs. \
      If those spells would be put into your graveyard, exile them instead. Exile Invoke Calamity.";
@@ -935,6 +937,60 @@ fn concession_during_invoke_calamity_free_cast_window_keeps_stack_order_and_paid
     }));
 }
 
+/// Invoke Calamity's printed mana cost, {1}{R}{R}{R}{R}.
+fn invoke_calamity_printed_cost() -> ManaCost {
+    ManaCost::Cost {
+        shards: vec![engine::types::mana::ManaCostShard::Red; 4],
+        generic: 1,
+    }
+}
+
+/// Exactly enough mana for Invoke Calamity's printed cost: four red and one
+/// colorless, so the cast spends five mana of one color.
+fn invoke_calamity_printed_cost_mana() -> Vec<ManaUnit> {
+    let mut pool = vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 4];
+    pool.push(ManaUnit::new(
+        ManaType::Colorless,
+        ObjectId(0),
+        false,
+        vec![],
+    ));
+    pool
+}
+
+/// CR 601.2h: paying {1}{R}{R}{R}{R} with four red and one colorless spends
+/// five mana and one color.
+fn assert_invoke_calamity_printed_cost_paid(paid: &engine::types::game_state::StackPaidSnapshot) {
+    assert_eq!(paid.actual_mana_spent, 5, "paid facts: {paid:?}");
+    assert_eq!(paid.distinct_colors_spent, 1, "paid facts: {paid:?}");
+}
+
+/// The terminal row for Invoke Calamity after a printed-cost cast: the engine
+/// snapshot equals the one recorded at casting, and the board projection
+/// shows five mana spent and one color spent.
+fn assert_invoke_calamity_terminal_paid_row(
+    state: &engine::types::game_state::GameState,
+    invoke: ObjectId,
+    invoke_paid_before: &engine::types::game_state::StackPaidSnapshot,
+) {
+    let paid = state
+        .stack_paid_facts
+        .get(&invoke)
+        .expect("terminal Invoke Calamity row keeps a paid snapshot");
+    assert_eq!(paid, invoke_paid_before);
+    assert_invoke_calamity_printed_cost_paid(paid);
+    let views = engine::game::derived_views::derive_views(state, None);
+    let row = &views.stack_entry_details[&invoke].paid;
+    assert!(
+        row.contains(&engine::game::derived_views::StackPaidFactView::ManaSpent { amount: 5 }),
+        "terminal row shows five mana spent: {row:?}"
+    );
+    assert!(
+        row.contains(&engine::game::derived_views::StackPaidFactView::ColorsSpent { distinct: 1 }),
+        "terminal row shows one color spent: {row:?}"
+    );
+}
+
 fn setup_invoke_calamity_free_cast_window(
     num_players: u8,
 ) -> (
@@ -952,7 +1008,7 @@ fn setup_invoke_calamity_free_cast_window(
     scenario.at_phase(Phase::PreCombatMain);
     let invoke = scenario
         .add_spell_to_hand_from_oracle(P0, "Invoke Calamity", true, INVOKE_CALAMITY_TEXT)
-        .with_mana_cost(ManaCost::generic(1))
+        .with_mana_cost(invoke_calamity_printed_cost())
         .id();
     let divination = scenario
         .add_spell_to_graveyard(P0, "Divination", false)
@@ -969,15 +1025,7 @@ fn setup_invoke_calamity_free_cast_window(
             "Scry 1. (Look at the top card of your library. You may put that card on the bottom.) Draw a card.",
         )
         .id();
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(
-            ManaType::Colorless,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
-    );
+    scenario.with_mana_pool(P0, invoke_calamity_printed_cost_mana());
 
     let mut runner = scenario.build();
     let invoke_card_id = runner.state().objects[&invoke].card_id;
@@ -990,6 +1038,7 @@ fn setup_invoke_calamity_free_cast_window(
         })
         .expect("casting Invoke Calamity must succeed");
     let invoke_paid_before = runner.state().stack_paid_facts[&invoke].clone();
+    assert_invoke_calamity_printed_cost_paid(&invoke_paid_before);
     for _ in 0..num_players {
         runner.act(GameAction::PassPriority).expect("pass priority");
     }
@@ -1001,32 +1050,6 @@ fn setup_invoke_calamity_free_cast_window(
         }
     ));
     (runner, invoke, divination, opt, invoke_paid_before)
-}
-
-fn strip_resolving_stack_metadata_as_v0137(
-    state: &engine::types::game_state::GameState,
-) -> engine::types::game_state::PersistedGameState {
-    let persisted = engine::types::game_state::PersistedGameState::capture(state.clone());
-    let mut value = serde_json::to_value(&persisted).expect("serialize persisted state");
-    fn strip_key(val: &mut serde_json::Value) {
-        match val {
-            serde_json::Value::Object(map) => {
-                map.remove("resolving_stack_metadata");
-                for child in map.values_mut() {
-                    strip_key(child);
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for child in items {
-                    strip_key(child);
-                }
-            }
-            _ => {}
-        }
-    }
-    strip_key(&mut value);
-    serde_json::from_value(value)
-        .expect("v0.137.0 payload without resolving_stack_metadata decodes")
 }
 
 /// CR 405.2 + CR 608.2g + CR 107.3a: A v0.137.0 save captured at Invoke
@@ -1078,11 +1101,7 @@ fn legacy_v0137_invoke_calamity_save_with_nonempty_stack_recovers_stack_order_an
         vec![invoke, divination],
         "CR 405.2 + CR 608.2g: restored v0.137.0 save must place Divination above Invoke Calamity"
     );
-    assert_eq!(
-        state.stack_paid_facts.get(&invoke),
-        Some(&invoke_paid_before),
-        "restored v0.137.0 save must retain Invoke Calamity's original paid snapshot"
-    );
+    assert_invoke_calamity_terminal_paid_row(state, invoke, &invoke_paid_before);
     let views = engine::game::derived_views::derive_views(state, None);
     assert_eq!(
         views
@@ -1092,12 +1111,6 @@ fn legacy_v0137_invoke_calamity_save_with_nonempty_stack_recovers_stack_order_an
             .collect::<Vec<_>>(),
         vec![invoke, divination]
     );
-    assert!(views.stack_entry_details[&invoke].paid.iter().any(|fact| {
-        matches!(
-            fact,
-            engine::game::derived_views::StackPaidFactView::ManaSpent { amount: 1 }
-        )
-    }));
 }
 
 /// CR 405.2 + CR 405.5 + CR 608.2g: A v0.137.0 save where Invoke Calamity was
@@ -1117,7 +1130,7 @@ fn legacy_v0137_invoke_calamity_between_prior_spell_and_free_cast_recovers_exact
         .id();
     let invoke = scenario
         .add_spell_to_hand_from_oracle(P0, "Invoke Calamity", true, INVOKE_CALAMITY_TEXT)
-        .with_mana_cost(ManaCost::generic(1))
+        .with_mana_cost(invoke_calamity_printed_cost())
         .id();
     let divination = scenario
         .add_spell_to_graveyard(P0, "Divination", false)
@@ -1140,15 +1153,7 @@ fn legacy_v0137_invoke_calamity_between_prior_spell_and_free_cast_recovers_exact
             vec![],
         )],
     );
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(
-            ManaType::Colorless,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
-    );
+    scenario.with_mana_pool(P0, invoke_calamity_printed_cost_mana());
 
     let mut runner = scenario.build();
     {
@@ -1180,6 +1185,7 @@ fn legacy_v0137_invoke_calamity_between_prior_spell_and_free_cast_recovers_exact
         })
         .expect("P0 responds with Invoke Calamity");
     let invoke_paid_before = runner.state().stack_paid_facts[&invoke].clone();
+    assert_invoke_calamity_printed_cost_paid(&invoke_paid_before);
     runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
     runner
@@ -1221,10 +1227,7 @@ fn legacy_v0137_invoke_calamity_between_prior_spell_and_free_cast_recovers_exact
         vec![p1_opt, invoke, divination],
         "CR 405.2 + CR 608.2g: Opt stays below Invoke Calamity and Divination stays above it"
     );
-    assert_eq!(
-        state.stack_paid_facts.get(&invoke),
-        Some(&invoke_paid_before)
-    );
+    assert_invoke_calamity_terminal_paid_row(state, invoke, &invoke_paid_before);
 }
 
 /// CR 405.2 + CR 608.2g: When a legacy duel save lacks `resolving_stack_metadata`
@@ -1293,10 +1296,7 @@ fn current_format_invoke_calamity_save_round_trip_preserves_stack_order_and_paid
         state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
         vec![invoke, divination]
     );
-    assert_eq!(
-        state.stack_paid_facts.get(&invoke),
-        Some(&invoke_paid_before)
-    );
+    assert_invoke_calamity_terminal_paid_row(state, invoke, &invoke_paid_before);
     let views = engine::game::derived_views::derive_views(state, None);
     assert_eq!(
         views
@@ -1306,12 +1306,6 @@ fn current_format_invoke_calamity_save_round_trip_preserves_stack_order_and_paid
             .collect::<Vec<_>>(),
         vec![invoke, divination]
     );
-    assert!(views.stack_entry_details[&invoke].paid.iter().any(|fact| {
-        matches!(
-            fact,
-            engine::game::derived_views::StackPaidFactView::ManaSpent { amount: 1 }
-        )
-    }));
 }
 
 /// CR 405.2 + CR 608.2g + CR 107.3a: A v0.137.0 duel save paused on an EMPTY
@@ -1349,10 +1343,7 @@ fn legacy_v0137_invoke_calamity_save_with_empty_stack_recovers_metadata_and_paid
         state.stack.iter().map(|e| e.id).collect::<Vec<_>>(),
         vec![invoke, divination]
     );
-    assert_eq!(
-        state.stack_paid_facts.get(&invoke),
-        Some(&invoke_paid_before)
-    );
+    assert_invoke_calamity_terminal_paid_row(state, invoke, &invoke_paid_before);
 }
 
 /// CR 800.1 + CR 800.4a: A v0.137.0 multiplayer save (`players.len() > 2`) with

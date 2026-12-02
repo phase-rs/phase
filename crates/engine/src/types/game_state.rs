@@ -22321,8 +22321,12 @@ impl GameState {
     ///   resolving entry (CR 405.2 / CR 603.3) or cast during its resolution
     ///   (CR 608.2g) in a monotone `[Below*, Above*]` partition; any unproved
     ///   or contradictory entry is refused explicitly.
-    /// - Paid facts are reconstructed from the spell entry + stack object
-    ///   whenever no unpersisted cost flag could be lost.
+    /// - Paid facts follow [`legacy_resolving_spell_paid_record`]: a spell
+    ///   represented by a card is reconstructed from the spell entry + stack
+    ///   object whenever no unpersisted cost flag could be lost, an uncast
+    ///   copy gets none, and a cast copy is refused.
+    ///
+    /// [`legacy_resolving_spell_paid_record`]: Self::legacy_resolving_spell_paid_record
     fn recover_or_refuse_legacy_resolving_stack_metadata(
         &mut self,
     ) -> Result<(), PersistedRestoreError> {
@@ -22353,66 +22357,15 @@ impl GameState {
                     .objects
                     .get(&entry.id)
                     .ok_or(PersistedRestoreError::MissingResolutionMetadata)?;
-                // A permanent spell with `ability: None` drops `ability.context.additional_cost_paid`
-                // on finalization; if the card declares an additional cost or casting option
-                // without a counted payment stamp on the object, whether it was paid cannot
-                // be proved from the legacy record.
-                if ability.is_none()
-                    && (obj.additional_cost.is_some() || !obj.casting_options.is_empty())
-                    && obj.additional_cost_payment_count == 0
-                    && obj.kickers_paid.is_empty()
-                {
-                    return Err(PersistedRestoreError::MissingResolutionMetadata);
-                }
-                let x_value = ability
-                    .as_ref()
-                    .and_then(|a| a.chosen_x)
-                    .or(obj.cost_x_paid);
-                let distinct_colors_spent = obj.colors_spent_to_cast.distinct_colors() as u32;
-                let kickers_paid = ability
-                    .as_ref()
-                    .map(|a| a.context.kickers_paid.len())
-                    .unwrap_or(obj.kickers_paid.len());
-                let additional_cost_payment_count = obj.additional_cost_payment_count.max(
-                    ability
-                        .as_ref()
-                        .map(|a| a.context.additional_cost_payment_count)
-                        .unwrap_or(0),
-                );
-                let additional_cost_payments = if !obj.additional_cost_payments.is_empty() {
-                    obj.additional_cost_payments.clone()
-                } else {
-                    ability
-                        .as_ref()
-                        .map(|a| a.context.additional_cost_payments.clone())
-                        .unwrap_or_default()
+                let snapshot = match Self::legacy_resolving_spell_paid_record(obj)? {
+                    LegacySpellPaidRecord::NeverPaid => None,
+                    LegacySpellPaidRecord::Cast => Some(Self::legacy_cast_spell_paid_snapshot(
+                        obj,
+                        ability.as_deref(),
+                        *casting_variant,
+                        *actual_mana_spent,
+                    )?),
                 };
-                let additional_cost_paid = ability
-                    .as_ref()
-                    .is_some_and(|a| a.context.additional_cost_paid)
-                    || additional_cost_payment_count > 0
-                    || kickers_paid > 0;
-                let convoked_creatures = obj.convoked_creatures.len();
-                let has_cast_record = obj.cast_from_zone.is_some()
-                    || *actual_mana_spent > 0
-                    || x_value.is_some()
-                    || distinct_colors_spent > 0
-                    || kickers_paid > 0
-                    || additional_cost_paid
-                    || *casting_variant != CastingVariant::Normal
-                    || convoked_creatures > 0;
-                let snapshot = has_cast_record.then_some(StackPaidSnapshot {
-                    actual_mana_spent: *actual_mana_spent,
-                    x_value,
-                    distinct_colors_spent,
-                    kickers_paid,
-                    additional_cost_payment_count,
-                    additional_cost_payments,
-                    additional_cost_paid,
-                    casting_variant: *casting_variant,
-                    cast_transformed: false,
-                    convoked_creatures,
-                });
                 (snapshot, None)
             }
             StackEntryKind::TriggeredAbility { .. } => {
@@ -22431,6 +22384,88 @@ impl GameState {
             trigger_event_batch,
         });
         Ok(())
+    }
+
+    /// CR 601.2i + CR 707.10 + CR 707.12: Classify what a legacy record proves
+    /// about a resolving spell's paid snapshot. Live play installs a snapshot
+    /// only when a spell completes the casting process (`finalize_cast`); the
+    /// copy-onto-stack authority (`push_copy_to_stack`) never installs one.
+    ///
+    /// The entry's payment-shaped fields are not proof of a cast: CR 707.10
+    /// says a copy copies the original's decisions and "a copy of a spell
+    /// isn't cast", and the copy effects clone the original entry's
+    /// `actual_mana_spent`, X, kicker, additional-cost and casting-variant
+    /// fields. Only the identity of the spell object decides:
+    ///
+    /// - A spell represented by a card was cast (CR 601.2a: casting is how a
+    ///   card moves to the stack), so live play paid it.
+    /// - A copy with no cast occurrence was put onto the stack, not cast
+    ///   (CR 707.10), so live play holds no snapshot for it.
+    /// - A copy with a cast occurrence was cast (CR 707.12), either through
+    ///   the casting process, which records a snapshot, or by a copy-cast
+    ///   effect's commit, which records none. The legacy record cannot tell
+    ///   the two apart, so it is refused.
+    fn legacy_resolving_spell_paid_record(
+        obj: &GameObject,
+    ) -> Result<LegacySpellPaidRecord, PersistedRestoreError> {
+        match (
+            obj.is_represented_by_a_card(),
+            obj.cast_occurrence.is_some(),
+        ) {
+            (true, _) => Ok(LegacySpellPaidRecord::Cast),
+            (false, false) => Ok(LegacySpellPaidRecord::NeverPaid),
+            (false, true) => Err(PersistedRestoreError::MissingResolutionMetadata),
+        }
+    }
+
+    /// CR 601.2b + CR 601.2f + CR 601.2h + CR 107.3a: Rebuild the paid snapshot
+    /// of a cast spell represented by a card from its legacy stack entry and
+    /// stack object, refusing when an unpersisted cost decision could be lost.
+    fn legacy_cast_spell_paid_snapshot(
+        obj: &GameObject,
+        ability: Option<&ResolvedAbility>,
+        casting_variant: CastingVariant,
+        actual_mana_spent: u32,
+    ) -> Result<StackPaidSnapshot, PersistedRestoreError> {
+        // A permanent spell with `ability: None` drops `ability.context.additional_cost_paid`
+        // on finalization; if the card declares an additional cost or casting option
+        // without a counted payment stamp on the object, whether it was paid cannot
+        // be proved from the legacy record.
+        if ability.is_none()
+            && (obj.additional_cost.is_some() || !obj.casting_options.is_empty())
+            && obj.additional_cost_payment_count == 0
+            && obj.kickers_paid.is_empty()
+        {
+            return Err(PersistedRestoreError::MissingResolutionMetadata);
+        }
+        let kickers_paid = ability
+            .map(|a| a.context.kickers_paid.len())
+            .unwrap_or(obj.kickers_paid.len());
+        let additional_cost_payment_count = obj
+            .additional_cost_payment_count
+            .max(ability.map_or(0, |a| a.context.additional_cost_payment_count));
+        let additional_cost_payments = if !obj.additional_cost_payments.is_empty() {
+            obj.additional_cost_payments.clone()
+        } else {
+            ability
+                .map(|a| a.context.additional_cost_payments.clone())
+                .unwrap_or_default()
+        };
+        let additional_cost_paid = ability.is_some_and(|a| a.context.additional_cost_paid)
+            || additional_cost_payment_count > 0
+            || kickers_paid > 0;
+        Ok(StackPaidSnapshot {
+            actual_mana_spent,
+            x_value: ability.and_then(|a| a.chosen_x).or(obj.cost_x_paid),
+            distinct_colors_spent: obj.colors_spent_to_cast.distinct_colors() as u32,
+            kickers_paid,
+            additional_cost_payment_count,
+            additional_cost_payments,
+            additional_cost_paid,
+            casting_variant,
+            cast_transformed: false,
+            convoked_creatures: obj.convoked_creatures.len(),
+        })
     }
 
     /// CR 500.2: Return the per-turn zone-change index of a non-token spell's
@@ -22655,6 +22690,19 @@ pub struct PreparedPersistedGameState {
     state: GameState,
     finalization: PersistedRestoreFinalization,
     recovered_terminal_rest: bool,
+}
+
+/// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
+/// installed a paid snapshot for a resolving spell. A record that proves
+/// neither is refused rather than classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacySpellPaidRecord {
+    /// The spell was cast through the casting process, which records a paid
+    /// snapshot.
+    Cast,
+    /// The spell is a copy put onto the stack without being cast, so live
+    /// play holds no paid snapshot for it.
+    NeverPaid,
 }
 
 /// A persisted state reached a priority window with unresolved resolution
