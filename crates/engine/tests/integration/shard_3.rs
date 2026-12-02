@@ -244,6 +244,7 @@ mod floodpits_drowner;
 mod flowstone_surge_mixed_anthem;
 mod foil_alternative_cost;
 mod fold_into_aether_counter_put;
+mod for_each_player_target_fanout;
 mod for_each_put_counter_head;
 mod for_the_ancestors_chosen_creature_type_4834;
 mod forced_retarget_multi_role_mana_6056;
