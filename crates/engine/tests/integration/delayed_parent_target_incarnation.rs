@@ -282,6 +282,125 @@ const END_BLAZE_EPIPHANY_WATCH: &str = concat!(
     "card exiled this way. Until the end of your next turn, you may play that card.",
 );
 
+#[test]
+fn waltz_of_rage_plays_the_card_exiled_by_each_firing() {
+    use engine::types::ability::{CastingPermission, Duration, PlayerScope};
+    use engine::types::identifiers::TrackedSetId;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario);
+    scenario.with_mana_pool(P0, mana_of(ManaType::Red, 16));
+    let dancer = scenario.add_creature(P0, "Dancer", 1, 5).id();
+    let first = scenario.add_creature(P0, "First creature", 2, 5).id();
+    let second = scenario.add_creature(P0, "Second creature", 2, 5).id();
+    let opponent = scenario.add_creature(P1, "Opponent's creature", 2, 5).id();
+    let second_land = scenario.add_land_to_library_top(P0, "Second land").id();
+    let first_land = scenario.add_land_to_library_top(P0, "First land").id();
+    let unrelated = scenario
+        .add_land_to_exile(P0, "Previously exiled land")
+        .id();
+    let spell = scenario.add_spell_to_hand_from_oracle(P0, "Waltz of Rage", false,
+        "Target creature you control deals damage equal to its power to each other creature. Until end of turn, whenever a creature you control dies, exile the top card of your library. You may play it until the end of your next turn.").id();
+    let removals = [first, opponent, second].map(|victim| {
+        (
+            victim,
+            scenario
+                .add_spell_to_hand_from_oracle(P0, "Removal", true, DESTROY_TARGET_CREATURE)
+                .id(),
+        )
+    });
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(dancer).commit();
+    let announced = runner.state().stack.last().unwrap().ability().unwrap();
+    let installation =
+        std::iter::successors(Some(announced), |ability| ability.sub_ability.as_deref())
+            .find(|ability| matches!(ability.effect, Effect::CreateDelayedTrigger { .. }))
+            .expect("the damage spell installs its repeated death trigger");
+    assert!(matches!(
+        installation.effect,
+        Effect::CreateDelayedTrigger {
+            uses_tracked_set: false,
+            ..
+        }
+    ));
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    let [watcher] = runner.state().delayed_triggers.as_slice() else {
+        panic!("expected the death watcher")
+    };
+    assert!(matches!(watcher.ability.effect, Effect::ExileTop { .. }));
+    assert!(matches!(
+        watcher
+            .ability
+            .sub_ability
+            .as_deref()
+            .map(|sub| &sub.effect),
+        Some(Effect::GrantCastingPermission {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            ..
+        })
+    ));
+    for (victim, removal) in removals {
+        runner.cast(removal).target_object(victim).commit();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to removal");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve removal");
+        assert_eq!(runner.state().objects[&victim].zone, Zone::Graveyard);
+        if victim == opponent {
+            assert!(runner.state().stack.is_empty());
+            assert_eq!(runner.state().objects[&second_land].zone, Zone::Library);
+            continue;
+        }
+        let [trigger] = runner.state().stack.as_slice() else {
+            panic!("each friendly death puts one trigger on the stack")
+        };
+        assert_eq!(trigger.source_id, spell);
+        let firing = trigger.id;
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to watcher");
+        let fired = runner
+            .act(GameAction::PassPriority)
+            .expect("resolve watcher");
+        assert_eq!(fired.events.iter().filter(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == firing)).count(), 1);
+        let land = if victim == first {
+            first_land
+        } else {
+            second_land
+        };
+        assert_eq!(runner.state().objects[&land].zone, Zone::Exile);
+        assert!(matches!(
+            runner.state().objects[&land].casting_permissions.as_slice(),
+            [CastingPermission::PlayFromExile {
+                granted_to: P0,
+                duration: Duration::UntilEndOfNextTurnOf {
+                    player: PlayerScope::Controller
+                },
+                ..
+            }]
+        ));
+        assert_eq!(runner.state().objects[&unrelated].zone, Zone::Exile);
+        assert!(runner.state().objects[&unrelated]
+            .casting_permissions
+            .is_empty());
+        assert!(runner.state().stack.is_empty());
+    }
+    runner
+        .act(GameAction::PlayLand {
+            object_id: first_land,
+            card_id: runner.state().objects[&first_land].card_id,
+        })
+        .expect("play the first firing's land after the second firing");
+    assert_eq!(runner.state().objects[&first_land].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&second_land].zone, Zone::Exile);
+}
+
 fn exercise_watchers_with_existing_payload_gaps(live_card: Option<&str>) {
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::ability::CastingPermission;

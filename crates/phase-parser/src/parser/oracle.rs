@@ -872,11 +872,7 @@ fn try_parse_opening_hand_reveal_delayed_trigger(
 
     let delayed = AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition,
-            effect: Box::new(lowered.value),
-            uses_tracked_set: false,
-        },
+        Effect::create_delayed_trigger(condition, lowered.value, None),
     );
 
     let mut def = AbilityDefinition::new(
@@ -3984,13 +3980,13 @@ fn upgrade_host_bound_phase_out_at_head(def: &mut AbilityDefinition) {
 
     let mut delayed = AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::WhenLeavesPlayFiltered {
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
             },
-            effect: Box::new(return_ability),
-            uses_tracked_set: false,
-        },
+            return_ability,
+            None,
+        ),
     );
     delayed.sub_ability = tail;
 
@@ -4986,13 +4982,13 @@ fn parse_flash_cleanup_sacrifice_casting_option(
     );
     let delayed = AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::AtNextPhase {
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::AtNextPhase {
                 phase: Phase::Cleanup,
             },
-            effect: Box::new(sacrifice),
-            uses_tracked_set: false,
-        },
+            sacrifice,
+            None,
+        ),
     );
     let trigger = TriggerDefinition::new(TriggerMode::ChangesZone)
         .destination(Zone::Battlefield)

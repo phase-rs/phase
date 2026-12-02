@@ -4562,8 +4562,8 @@ pub(super) fn bind_plural_sacrifice(
             }
         )
     {
-        *uses_tracked_set = true;
         *count = crate::types::ability::SacrificeSelection::EntireReferent;
+        def.effect.refresh_delayed_creation_demand(None);
         return;
     }
     // LastCreated and tracked-set anaphors can see different publications.
@@ -4637,7 +4637,9 @@ pub(super) fn bind_plural_sacrifice(
         && matches!(target, TargetFilter::TrackedSet { .. })
     {
         *target = TargetFilter::LastCreated;
-        *uses_tracked_set = false;
+        *count = crate::types::ability::SacrificeSelection::EntireReferent;
+        def.effect.refresh_delayed_creation_demand(None);
+        return;
     }
     // Populate and other copy batches routed through a tracked set are outside
     // the admitted cleanup class.
