@@ -213,6 +213,65 @@ fn flashback_does_not_count_drown_in_its_own_graveyard() {
 }
 
 #[test]
+fn flashback_offer_requires_a_legal_drown_mode_after_announcement() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    for other_card in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let drown = scenario.add_real_card(P0, "Drown in the Loch", Zone::Graveyard, db);
+        if other_card {
+            scenario.add_land_to_graveyard(P0, "Swamp");
+        }
+        let snapcaster = scenario.add_real_card(P0, "Snapcaster Mage", Zone::Hand, db);
+        let ritual = scenario.add_real_card(P0, "Dark Ritual", Zone::Hand, db);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Blue);
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        let mut runner = scenario.build();
+        runner.cast(snapcaster).target_object(drown).resolve();
+        assert_eq!(zone(&runner, snapcaster), Zone::Battlefield);
+        assert!(runner.state().stack.is_empty());
+        runner.cast(ritual).commit();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(zone(&runner, ritual), Zone::Stack);
+        assert_eq!(
+            runner.state().graveyard_of(P0).len(),
+            1 + usize::from(other_card)
+        );
+
+        let offer = engine::ai_support::legal_actions(runner.state())
+            .into_iter()
+            .find(|action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == drown));
+        // CR 601.2a + CR 700.2a: Drown leaves the graveyard before its modes
+        // are chosen. Snapcaster costs two, and Ritual costs one.
+        assert_eq!(offer.is_some(), other_card, "Drown's flashback offer");
+        if let Some(offer) = offer {
+            runner.act(offer).expect("announce the offered flashback");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ModeChoice { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::SelectModes { indices: vec![0] })
+                .expect("choose the counter mode targeting Dark Ritual");
+            assert_eq!(runner.state().stack.last().unwrap().source_id, drown);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            runner.resolve_top();
+            assert_eq!(zone(&runner, drown), Zone::Exile);
+            assert_eq!(zone(&runner, ritual), Zone::Graveyard);
+            assert!(runner.state().stack.is_empty());
+        }
+    }
+}
+
+#[test]
 fn destroy_mode_uses_a_stolen_creatures_controller() {
     let (mut scenario, drown) = scenario(&["A", "B"]);
     let stolen = scenario

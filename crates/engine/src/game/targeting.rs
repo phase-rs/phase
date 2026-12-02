@@ -724,7 +724,7 @@ fn find_legal_targets_with_context(
                     }
                 }
                 Zone::Stack => {
-                    for entry in targetable_stack_spell_entries(state) {
+                    for entry in stack_spell_target_candidates(state, source_id) {
                         let obj_id = entry.id;
                         if stack_entry_matches_filter_with_context(
                             state,
@@ -4669,14 +4669,7 @@ fn add_stack_spells(
     target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
-    for entry in targetable_stack_spell_entries(state) {
-        // CR 601.2c: A spell choosing stack targets during its own cast cannot
-        // select itself — targeting the counterspell removes only the counter
-        // from the stack and leaves the intended opponent spell to resolve
-        // (issue #3300).
-        if entry.id == source_id {
-            continue;
-        }
+    for entry in stack_spell_target_candidates(state, source_id) {
         if !stack_spell_entry_matches_filter(state, entry, filter, target_ctx) {
             continue;
         }
@@ -4689,6 +4682,14 @@ fn add_stack_spells(
             targets.push(TargetRef::Object(entry.id));
         }
     }
+}
+
+/// CR 115.5: A spell or ability on the stack is an illegal target for itself.
+fn stack_spell_target_candidates(
+    state: &GameState,
+    source_id: ObjectId,
+) -> impl Iterator<Item = &StackEntry> {
+    targetable_stack_spell_entries(state).filter(move |entry| entry.id != source_id)
 }
 
 /// CR 110.1 + CR 113.6: targeting restrictions for an object that is not a

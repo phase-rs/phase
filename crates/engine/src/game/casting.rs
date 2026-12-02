@@ -22166,6 +22166,16 @@ fn announce_spell_on_stack(
         obj.spell_announcement = Some(announcement);
     }
 
+    // CR 601.2a + CR 611.3a: the provisional stack entry changes the zone
+    // counts that continuous effects read before target selection.
+    if super::layers::static_layer_dependency_for_zone_transition(
+        state,
+        prepared.object_id,
+        prepared.origin_zone,
+        Zone::Stack,
+    ) {
+        super::layers::mark_layers_full(state);
+    }
     stack::push_to_stack(
         state,
         StackEntry {
@@ -22264,11 +22274,10 @@ fn continue_with_prepared(
     // Build the resolved ability from the ability_def, or a placeholder for auras
     // with no spell-level ability (aura targeting is via the Enchant keyword).
     let mut resolved = if let Some(ref ability_def) = prepared.ability_def {
-        // CR 601.2c: The player announcing a spell with modes chooses the mode(s).
+        // CR 601.2b: The player announcing a spell with modes chooses the mode(s).
         if let Some(ref modal_choice) = prepared.modal {
             // CR 613.1: judge the mode selection on characteristics with every
-            // continuous effect applied — the state the castability verdict
-            // (`castable_spell_modes_in_flushed_state` via `with_flushed_cast_state`) read.
+            // continuous effect applied, as in the detached castability probe.
             super::layers::flush_layers(state);
             // CR 700.2a + CR 601.2e: a mode whose targets can't be chosen can't be
             // chosen; a spell whose minimum number of modes can't be met can't be
@@ -23422,8 +23431,32 @@ fn spell_has_legal_targets_in_flushed_state(
         return false;
     };
 
-    // Aura spells target via the Enchant keyword rather than the effect's target field.
     let is_aura = obj.card_types.subtypes.iter().any(|s| s == "Aura");
+    // CR 700.2a + CR 601.2b-c: Modal spells are castable only when a legal
+    // mode selection exists — enough modes with a legal targeting assignment
+    // (or no targets) to meet the spell's minimum.
+    if !is_aura && obj.modal.is_some() {
+        return projected_castable_spell_modes(state, obj.id, player).is_some();
+    }
+
+    if !is_aura && !obj.abilities.iter().any(|a| a.kind == AbilityKind::Spell) {
+        return true;
+    }
+
+    // CR 601.2a + CR 601.2c: Choose targets after the spell has left its
+    // origin zone, so continuous effects see the announced spell.
+    let projected;
+    let (state, obj) = if matches!(obj.zone, Zone::Stack | Zone::Library) {
+        (state, obj)
+    } else {
+        let Some((announced, _)) = project_spell_on_stack(state, player, object_id, None) else {
+            return false;
+        };
+        projected = announced;
+        (&*projected, &projected.objects[&object_id])
+    };
+
+    // Aura spells target via the Enchant keyword rather than the effect's target field.
     if is_aura {
         let enchant_filter = obj.keywords.iter().find_map(|k| {
             if let crate::types::keywords::Keyword::Enchant(filter) = k {
@@ -23435,13 +23468,6 @@ fn spell_has_legal_targets_in_flushed_state(
         return enchant_filter.is_some_and(|filter| {
             !targeting::find_legal_targets(state, &filter, player, obj.id).is_empty()
         });
-    }
-
-    // CR 700.2a + CR 601.2b-c: Modal spells are castable only when a legal
-    // mode selection exists — enough modes with a legal targeting assignment
-    // (or no targets) to meet the spell's minimum.
-    if obj.modal.is_some() {
-        return castable_spell_modes_in_flushed_state(state, obj.id, player).is_some();
     }
 
     // Only Spell-kind abilities contribute targets when casting.
@@ -23524,6 +23550,17 @@ pub(super) fn spell_mode_choice(
         mode_abilities,
         unavailable_modes,
     }
+}
+
+/// CR 601.2a + CR 700.2a: A cast offer reads mode legality after the proposed
+/// spell has left its origin zone, as the live mode prompt does.
+fn projected_castable_spell_modes(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+) -> Option<Vec<usize>> {
+    let (projected, _) = project_spell_on_stack(state, player, object_id, None)?;
+    castable_spell_modes_in_flushed_state(&projected, object_id, player)
 }
 
 /// CR 700.2a + CR 601.2b-c: The modes a modal spell could choose if it were
@@ -24550,7 +24587,7 @@ fn can_cast_prepared_now_with_probe(
     if let Some(ref modal) = prepared.modal {
         if !modal.mode_costs.is_empty() {
             let Some(choosable) = with_flushed_cast_state(state, player, probe, |flushed| {
-                castable_spell_modes_in_flushed_state(flushed, obj.id, player)
+                projected_castable_spell_modes(flushed, obj.id, player)
             }) else {
                 return false;
             };
@@ -35661,18 +35698,7 @@ pub fn handle_cancel_cast(
         // CR 601.2 + CR 733.1: Remove the placeholder stack entry pushed at announcement.
         // No other player can interject between announce and cancel, so the
         // entry is still the topmost object for this cast.
-        if let Some(pos) = state
-            .stack
-            .iter()
-            .rposition(|entry| entry.id == pending.object_id)
-        {
-            super::stack::remove_nonresolving_stack_entry_at(
-                state,
-                pos,
-                super::lifecycle::DelayedTerminalDisposition::Removed,
-            )
-            .expect("rposition yielded a live stack index");
-        }
+        remove_announced_spell_from_stack(state, pending.object_id);
     }
 
     let restore_swapped_cast_face = pending
@@ -35738,6 +35764,30 @@ pub fn handle_cancel_cast(
             }
         }
     }
+}
+
+/// CR 733.1 + CR 611.3a: withdrawing the announcement restores the card's
+/// contribution to continuous effects in its origin zone.
+pub(super) fn remove_announced_spell_from_stack(state: &mut GameState, object_id: ObjectId) {
+    let Some(pos) = state.stack.iter().rposition(|entry| entry.id == object_id) else {
+        return;
+    };
+    if state.objects.get(&object_id).is_some_and(|obj| {
+        super::layers::static_layer_dependency_for_zone_transition(
+            state,
+            object_id,
+            Zone::Stack,
+            obj.zone,
+        )
+    }) {
+        super::layers::mark_layers_full(state);
+    }
+    super::stack::remove_nonresolving_stack_entry_at(
+        state,
+        pos,
+        super::lifecycle::DelayedTerminalDisposition::Removed,
+    )
+    .expect("rposition yielded a live stack index");
 }
 
 // Cost payment handlers are in casting_costs module.
