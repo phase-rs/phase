@@ -48739,11 +48739,6 @@ mod tests {
         assert!(!CardTypeSetSource::ExiledBySource.try_for_each_member(0, &mut |_| {}));
     }
 
-    /// CR 400.1: the population-zone authority reports EVERY zone a population
-    /// reads, per variant. The craft row is the one that was silently wrong:
-    /// evaluation scanned exile for `And[ExiledBySource, Owned{You}]` while the
-    /// dependency classifier reported that population as reading no zone, so no
-    /// exile transition ever dirtied a characteristic derived from it.
     #[test]
     fn stack_exclusive_requires_a_positive_stack_constraint_in_every_alternative() {
         use crate::types::zones::Zone;
@@ -48789,6 +48784,11 @@ mod tests {
         .is_stack_exclusive());
     }
 
+    /// CR 400.1: the population-zone authority reports EVERY zone a population
+    /// reads, per variant. The craft row is the one that was silently wrong:
+    /// evaluation scanned exile for `And[ExiledBySource, Owned{You}]` while the
+    /// dependency classifier reported that population as reading no zone, so no
+    /// exile transition ever dirtied a characteristic derived from it.
     #[test]
     fn population_zones_reports_every_zone_each_population_reads() {
         // Craft linked-exile (Sunbird Effigy), in both the shapes that reach it:
