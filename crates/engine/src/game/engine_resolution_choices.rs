@@ -13326,6 +13326,7 @@ mod tests {
                             is_combat: true,
                             excess: 0,
                             source_incarnation: None,
+                            target_incarnation: None,
                         };
                         captured = Some(ResolvingTriggerContext {
                             event: Some(event.clone()),
