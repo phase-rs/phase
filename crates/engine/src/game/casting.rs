@@ -7,10 +7,10 @@ use crate::types::ability::{
     CastingPermission, ChoiceType, CombatRelationSubject, ContinuousModification, ControllerRef,
     CostMoveOutcome, CostObjectCount, CostPaidObjectSnapshot, CostReduction, CounterCostSelection,
     Duration, Effect, EffectKind, FilterProp, GameRestriction, ModalSelectionCondition,
-    NameStickerSet, ObjectScope, ParsedCondition, PlayerFilter, PlayerScope, ProhibitedActivity,
-    QuantityExpr, QuantityRef, ResolvedAbility, RestrictionPlayerScope, SacrificeCost,
-    SacrificeRequirement, StaticCondition, StaticDefinition, SubAbilityLink,
-    TapCreaturesRequirement, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    NameStickerSet, ObjectScope, ParsedCondition, PlayFromExileProvenance, PlayerFilter,
+    PlayerScope, ProhibitedActivity, QuantityExpr, QuantityRef, ResolvedAbility,
+    RestrictionPlayerScope, SacrificeCost, SacrificeRequirement, StaticCondition, StaticDefinition,
+    SubAbilityLink, TapCreaturesRequirement, TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::actions::{AlternativeCastDecision, GameAction};
 use crate::types::card::LayoutKind;
@@ -1959,7 +1959,7 @@ fn graveyard_spell_objects_available_to_cast(
         // consultable from the graveyard exactly as from exile; only non-land
         // cards reach the cast path (CR 305.1 — milled lands are played via
         // `graveyard_lands_playable_by_permission`).
-        if play_from_exile_object_in_cast_path(obj)
+        if (play_from_exile_object_in_cast_path(obj)
             && play_from_exile_permission_source(
                 state,
                 obj,
@@ -1967,7 +1967,8 @@ fn graveyard_spell_objects_available_to_cast(
                 state.turn_number,
                 Some(CardPlayMode::Cast),
             )
-            .is_some()
+            .is_some())
+            || graveyard_adventure_face_offered(state, obj, player)
         {
             play_from_exile_objects.push(obj_id);
         }
@@ -4341,10 +4342,13 @@ pub fn has_potentially_authorizing_object_cast_permission(
                     ..
                 } => {
                     *granted_to == player
-                        && !matches!(
-                            provenance,
-                            crate::types::ability::PlayFromExileProvenance::LandLookCompanion
-                        )
+                        && match provenance {
+                            PlayFromExileProvenance::Impulse => true,
+                            PlayFromExileProvenance::LandLookCompanion => false,
+                            PlayFromExileProvenance::GraveyardAdventure => {
+                                obj.zone == Zone::Graveyard
+                            }
+                        }
                 }
             })
 }
@@ -4551,6 +4555,10 @@ pub(crate) fn castable_from_current_zone(
         // during-resolution free-cast (Memory Plunder) may drive a cast on a card
         // still in its real origin zone — the one disjunct carrying no zone test.
         || (has_during_resolution_alt_cost_permission(state, obj, player) && normal_cost_route())
+        // CR 715.3a + CR 601.3: this object grant authorizes the Adventure
+        // proposal from the grantee's graveyard.
+        || (variant_override == Some(CastingVariant::Adventure)
+            && graveyard_adventure_permission_index(state, obj, player).is_some())
         // CR 109.5: the would-be caster of a hand-origin alternative-cost grant is the player
         // the permission NAMES, not the card's owner, so the grant cannot ride the owner/hand
         // route below — an opponent-owned card in hand is refused before cost selection ever
@@ -5345,6 +5353,31 @@ fn has_collection_counter(obj: &crate::game::game_object::GameObject) -> bool {
         > 0
 }
 
+/// CR 601.3 + CR 715.3a: Select the standing permission for this object's
+/// Adventure face from the graveyard. The caller supplies the casting method.
+fn graveyard_adventure_permission_index(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+) -> Option<CastingPermissionIndex> {
+    if !state.object_in_players_zone(obj, Zone::Graveyard, player) {
+        return None;
+    }
+    obj.casting_permissions
+        .iter()
+        .position(|permission| {
+            matches!(
+                permission,
+                CastingPermission::PlayFromExile {
+                    provenance: PlayFromExileProvenance::GraveyardAdventure,
+                    granted_to,
+                    ..
+                } if *granted_to == player
+            )
+        })
+        .map(CastingPermissionIndex)
+}
+
 pub(crate) fn play_from_exile_permission_source(
     state: &GameState,
     obj: &crate::game::game_object::GameObject,
@@ -5392,12 +5425,14 @@ fn play_from_exile_permission_source_at_index(
         card_filter,
         single_use_group,
         single_use,
+        provenance,
         ..
     } = obj.casting_permissions.get(index)?
     else {
         return None;
     };
-    if *granted_to != player {
+    // CR 715.3a: The generic cast/play query has no chosen Adventure face.
+    if *granted_to != player || *provenance == PlayFromExileProvenance::GraveyardAdventure {
         return None;
     }
     // CR 305.1 + CR 305.9: A "cast" permission authorizes spell casts only,
@@ -5474,6 +5509,11 @@ pub(super) fn selected_object_cast_permission_index(
     player: PlayerId,
     variant_override: Option<CastingVariant>,
 ) -> Option<CastingPermissionIndex> {
+    if variant_override == Some(CastingVariant::Adventure) {
+        if let Some(index) = graveyard_adventure_permission_index(state, obj, player) {
+            return Some(index);
+        }
+    }
     // CR 601.2a-b: An explicit casting variant elects only a permission
     // compatible with that method. When there is no override, Foretell is the
     // existing default for an active `Foretold` card in exile; otherwise the
@@ -9233,9 +9273,9 @@ pub(crate) fn effective_spell_cost_for_variant(
 /// RaiseCost, pending one-shot reductions, etc.) so the display layer can show
 /// the actual cost the player would pay if and when they could cast.
 ///
-/// Returns `None` only for structural rejections — object missing, not in a
-/// player-castable zone, or a land (which is played, not cast). All other
-/// restrictions are deliberately suppressed.
+/// Normally suppresses restrictions other than structural rejections. With a
+/// graveyard Adventure grant, the live front-face options supply a single
+/// price only when they agree. With none, display the Adventure's price.
 ///
 /// This is the engine-authoritative answer for "what does this spell cost?"
 /// and is the only source of truth the UI may consult for cost display.
@@ -9244,9 +9284,29 @@ pub fn display_spell_cost(
     player: PlayerId,
     object_id: ObjectId,
 ) -> Option<crate::types::mana::ManaCost> {
-    prepare_spell_cast_for_display(state, player, object_id)
+    let obj = state.objects.get(&object_id)?;
+    if !graveyard_adventure_face_offered(state, obj, player) {
+        return prepare_spell_cast_for_display(state, player, object_id)
+            .ok()
+            .map(|prepared| prepared.mana_cost);
+    }
+
+    // CR 601.2b + CR 601.2f: the legal front options price their own
+    // announcement methods, including when several permissions could apply.
+    let mut front_costs = casting_variant_choice_set(state, player, object_id, None)
+        .options
+        .into_iter()
+        .map(|option| option.mana_cost);
+    if let Some(first_cost) = front_costs.next() {
+        return front_costs
+            .all(|cost| cost == first_cost)
+            .then_some(first_cost);
+    }
+    // CR 715.3a + CR 601.2f: an unpayable permanent proposal does not supply
+    // the price of an Adventure. Price the Adventure even when it cannot be paid.
+    prepare_graveyard_adventure(state, player, object_id, CastingMode::Display)
         .ok()
-        .map(|p| p.mana_cost)
+        .map(|candidate| candidate.prepared.mana_cost)
 }
 
 fn prepare_spell_cast(
@@ -9360,7 +9420,9 @@ pub fn for_each_structurally_selectable_alternate_spell_payload(
         && object.owner == player
         && object.is_commander;
 
-    if (owned_hand_card || owned_commander) && alternative_spell_layout(object).is_some() {
+    if ((owned_hand_card || owned_commander) && alternative_spell_layout(object).is_some())
+        || graveyard_adventure_face_offered(state, object, player)
+    {
         if let Some(back_face) = object.back_face.as_ref() {
             visit(StructurallySelectableAlternateSpellPayload::BackFace(
                 back_face,
@@ -9468,6 +9530,18 @@ fn apply_casting_variant_characteristics(
                 ));
             }
         }
+        CastingVariant::Adventure => {
+            let object = state
+                .objects
+                .get_mut(&object_id)
+                .ok_or_else(|| EngineError::InvalidAction("Object not found".to_string()))?;
+            if alternative_spell_layout(object) != Some(LayoutKind::Adventure) {
+                return Err(EngineError::InvalidAction(
+                    "Object has no castable Adventure face".to_string(),
+                ));
+            }
+            swap_to_alternative_spell_face(object);
+        }
         CastingVariant::MoreThanMeetsTheEye | CastingVariant::Disturb => {
             if let Some(object) = state.objects.get_mut(&object_id) {
                 swap_to_alternative_spell_face(object);
@@ -9478,7 +9552,6 @@ fn apply_casting_variant_characteristics(
             super::zone_pipeline::apply_face_down_entry_profile(state, object_id, &profile);
         }
         CastingVariant::Normal
-        | CastingVariant::Adventure
         | CastingVariant::Omen
         | CastingVariant::Warp
         | CastingVariant::Escape
@@ -9547,6 +9620,25 @@ fn prepare_casting_variant(
         transformed_state,
         prepared,
     })
+}
+
+/// CR 715.3a + CR 601.2f: prepare the Adventure with the same proposed
+/// characteristics for offer, price and payment.
+fn prepare_graveyard_adventure(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    mode: CastingMode,
+) -> Result<PreparedCastingVariant, EngineError> {
+    prepare_casting_variant(
+        state,
+        player,
+        object_id,
+        CastingVariant::Adventure,
+        mode,
+        None,
+        InstanceElection::Announced(None),
+    )
 }
 
 /// Prepare one exact menu tuple. A Fuse pair's right-half cast must install the
@@ -17564,6 +17656,12 @@ fn cast_face_choice_offered_from_zone(
         || (state.format_config.command_zone && obj.zone == Zone::Command && obj.is_commander)
 }
 
+/// CR 715.3a: A graveyard Adventure grant opens the alternative spell face.
+fn graveyard_adventure_face_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
+    graveyard_adventure_permission_index(state, obj, player).is_some()
+        && alternative_spell_layout(obj) == Some(LayoutKind::Adventure)
+}
+
 /// CR 715.3a / CR 720.3a: A library permission can admit either face
 /// using that face's own characteristics.
 fn adventure_face_choice_offered_from_zone(
@@ -17575,6 +17673,7 @@ fn adventure_face_choice_offered_from_zone(
         return false;
     }
     cast_face_choice_offered_from_zone(state, obj)
+        || graveyard_adventure_face_offered(state, obj, player)
         || (obj.zone == Zone::Library
             && (top_of_library_grant_for_object(state, player, obj.id, CardPlayMode::Cast)
                 .is_some()
@@ -17693,11 +17792,40 @@ pub fn handle_adventure_choice_with_payment_mode(
     state: &mut GameState,
     player: PlayerId,
     object_id: ObjectId,
-    _card_id: CardId,
+    card_id: CardId,
     creature: bool,
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.zone == Zone::Graveyard)
+    {
+        // CR 601.2a-b: choosing the permanent face leaves its own graveyard
+        // permissions to the same announcement step as a normal cast.
+        if creature {
+            return continue_cast_after_face_choice(
+                state,
+                player,
+                object_id,
+                card_id,
+                payment_mode,
+                events,
+            );
+        }
+        let candidate = prepare_graveyard_adventure(state, player, object_id, CastingMode::Actual)?;
+        let payment_mode =
+            payment_mode_for_elected_variant(state, player, &candidate, payment_mode);
+        return continue_with_prepared_casting_variant(
+            state,
+            player,
+            candidate,
+            payment_mode,
+            events,
+        );
+    }
+
     if creature {
         // Creature face is just a normal creature spell — delegate to the standard
         // cast pipeline so vanilla creature faces (no spell ability), modal cards,
@@ -19351,21 +19479,30 @@ pub fn handle_casting_variant_choice_with_payment_mode(
     // mode is classified from that option's prepared cost under its payment
     // terms, as a cast offered with one route is when offered. An explicit mode
     // is kept.
-    let payment_mode = match payment_mode {
+    let payment_mode = payment_mode_for_elected_variant(state, player, &candidate, payment_mode);
+    continue_with_prepared_casting_variant(state, player, candidate, payment_mode, events)
+}
+
+fn payment_mode_for_elected_variant(
+    state: &GameState,
+    player: PlayerId,
+    candidate: &PreparedCastingVariant,
+    payment_mode: CastPaymentMode,
+) -> CastPaymentMode {
+    match payment_mode {
         CastPaymentMode::Auto => {
             let options_state = &candidate.transformed_state;
             let terms = prepared_payment_terms_state(options_state, &candidate.prepared);
             payment_mode_for_prepared_spell_cost(
                 terms.as_ref().unwrap_or(options_state),
                 player,
-                object_id,
+                candidate.prepared.object_id,
                 &candidate.prepared.mana_cost,
                 &super::mana_sources::activatable_mana_source_selections(state, player),
             )
         }
         CastPaymentMode::AutoExceptSacrificialMana | CastPaymentMode::Manual => payment_mode,
-    };
-    continue_with_prepared_casting_variant(state, player, candidate, payment_mode, events)
+    }
 }
 
 /// CR 702.190a + b: Cast a spell from HAND via the Sneak alternative cost.
@@ -20680,6 +20817,17 @@ pub fn handle_cast_spell_with_payment_mode(
         }
     }
 
+    continue_cast_after_face_choice(state, player, object_id, card_id, payment_mode, events)
+}
+
+fn continue_cast_after_face_choice(
+    state: &mut GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    card_id: CardId,
+    payment_mode: CastPaymentMode,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
     let variant_choices = casting_variant_choice_set(state, player, object_id, None);
     if variant_choices.options.len() > 1 {
         return Ok(WaitingFor::CastingVariantChoice {
@@ -23545,6 +23693,34 @@ pub fn can_cast_adventure_face_now(
     object_id: ObjectId,
     creature: bool,
 ) -> bool {
+    if creature
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| graveyard_adventure_face_offered(state, obj, player))
+    {
+        // CR 715.2a + CR 601.2f: The front still has an Adventure, so its
+        // cost must be determined with the original back-face data present.
+        return castable_spell_verdict(state, player, object_id, None, PrintedFaceFallback::Skip)
+            .is_some();
+    }
+
+    if !creature
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.zone == Zone::Graveyard)
+    {
+        return prepare_graveyard_adventure(state, player, object_id, CastingMode::Actual)
+            .is_ok_and(|candidate| {
+                can_cast_prepared_now_with_probe(
+                    &candidate.transformed_state,
+                    player,
+                    &candidate.prepared,
+                    None,
+                )
+            });
+    }
     let mut sim = state.clone();
     let Some(obj) = sim.objects.get_mut(&object_id) else {
         return false;
@@ -23640,9 +23816,23 @@ fn castable_alternative_spell_face_verdict(
     // castable even when `prepare_spell_cast` fails on the creature face —
     // most commonly the sorcery-speed timing gate outside main phases.
     if adventure_face_choice_offered_from_zone(state, player, obj) {
-        let mut transformed_state = state.clone();
-        swap_to_alternative_spell_face(transformed_state.objects.get_mut(&object_id)?);
-        if let Ok(prepared) = prepare_spell_cast(&transformed_state, player, object_id) {
+        let candidate = if obj.zone == Zone::Graveyard {
+            prepare_graveyard_adventure(state, player, object_id, CastingMode::Actual)
+        } else {
+            let mut transformed_state = state.clone();
+            swap_to_alternative_spell_face(transformed_state.objects.get_mut(&object_id)?);
+            prepare_spell_cast(&transformed_state, player, object_id).map(|prepared| {
+                PreparedCastingVariant {
+                    transformed_state,
+                    prepared,
+                }
+            })
+        };
+        if let Ok(PreparedCastingVariant {
+            transformed_state,
+            prepared,
+        }) = candidate
+        {
             if can_cast_prepared_now_with_probe(&transformed_state, player, &prepared, None) {
                 return Some(CastableSpellVerdict {
                     payment_state: prepared_payment_terms_state(&transformed_state, &prepared)
@@ -23677,13 +23867,34 @@ fn castable_spell_verdict_with_probe(
     object_id: ObjectId,
     probe: Option<&PriorityCastProbe>,
 ) -> Option<CastableSpellVerdict> {
+    castable_spell_verdict(state, player, object_id, probe, PrintedFaceFallback::Allow)
+}
+
+enum PrintedFaceFallback {
+    Allow,
+    Skip,
+}
+
+fn castable_spell_verdict(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    probe: Option<&PriorityCastProbe>,
+    printed_face_fallback: PrintedFaceFallback,
+) -> Option<CastableSpellVerdict> {
     // CR 702.61a: While a spell with split second is on the stack, players can't
     // cast spells (mana abilities are exempt per CR 702.61b, but spells are not).
     if super::keywords::stack_has_split_second(state) {
         return None;
     }
     let Ok(prepared) = prepare_spell_cast(state, player, object_id) else {
-        if let Some(verdict) = castable_alternative_spell_face_verdict(state, player, object_id) {
+        let alternative_face = match printed_face_fallback {
+            PrintedFaceFallback::Allow => {
+                castable_alternative_spell_face_verdict(state, player, object_id)
+            }
+            PrintedFaceFallback::Skip => None,
+        };
+        if let Some(verdict) = alternative_face {
             return Some(verdict);
         }
         // CR 708.4 + CR 702.37c / CR 702.168b: a morph/megamorph/disguise card whose
@@ -23742,12 +23953,14 @@ fn castable_spell_verdict_with_probe(
             prepared_cost: None,
         });
     }
-    // CR 712.11c + CR 709.3a: A permitted back face can be affordable even
-    // when the front face passes preparation and fails the payment check.
-    state
-        .objects
-        .get(&object_id)
-        .filter(|obj| obj.zone == Zone::Library)?;
+    // CR 715.3a + CR 712.11c + CR 709.3a: a permitted alternative face can
+    // be affordable even when the normal face prepares but cannot be paid for.
+    if matches!(printed_face_fallback, PrintedFaceFallback::Skip) {
+        return None;
+    }
+    state.objects.get(&object_id).filter(|obj| {
+        obj.zone == Zone::Library || graveyard_adventure_face_offered(state, obj, player)
+    })?;
     castable_alternative_spell_face_verdict(state, player, object_id)
 }
 
@@ -24433,12 +24646,10 @@ fn can_cast_prepared_now_with_probe(
     // alternative spell face. The creature face may be unaffordable while the
     // spell face is castable; in that case the card is still legally castable
     // and will prompt AdventureCastChoice.
-    if adventure_face_choice_offered_from_zone(state, player, obj) {
-        let mut sim = state.clone();
-        if let Some(sim_obj) = sim.objects.get_mut(&prepared.object_id) {
-            swap_to_alternative_spell_face(sim_obj);
-        }
-        return can_cast_object_now_with_probe(&sim, player, prepared.object_id, None);
+    // The graveyard's independent Adventure proposal has its own verdict.
+    // A prepared permanent permission cannot borrow its affordability.
+    if obj.zone != Zone::Graveyard && adventure_face_choice_offered_from_zone(state, player, obj) {
+        return can_cast_adventure_face_now(state, player, prepared.object_id, false);
     }
 
     // CR 712.11c: For a spell//spell Modal DFC, only the face that will be face
@@ -36555,7 +36766,12 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
                 && match subject {
                     CombatRelationSubject::ParentTarget
                     | CombatRelationSubject::AnaphoricTarget => true,
-                    CombatRelationSubject::Source => false,
+                    // `Source` reads the resolving object; `EventParentTarget`
+                    // reads the unannounced event narrowing — neither is a
+                    // chosen target.
+                    CombatRelationSubject::Source | CombatRelationSubject::EventParentTarget => {
+                        false
+                    }
                 }
         }
         FilterProp::ControllerMatches { player } => player_filter_reads_chosen_target(player, read),
@@ -39123,16 +39339,19 @@ fn is_blocked_from_casting_from_zone(
     false
 }
 
-/// CR 601.3 + CR 101.2: the effect that stops `player` from beginning to cast `obj` from its
-/// current zone, as the message shown for it. The cast proposal and suspend's hand ability
-/// (CR 702.62c) both read it; split second (CR 702.61a) is asked beside it. `fused` projects a
-/// pre-payment fused split spell (CR 702.102b).
+/// CR 601.3 + CR 101.2: the reason `player` cannot begin to cast `obj` from its current zone,
+/// as the message shown for it. The cast proposal and suspend's hand ability (CR 702.62c) both
+/// read it. `fused` projects a pre-payment fused split spell (CR 702.102b).
 fn cast_prohibition(
     state: &GameState,
     player: PlayerId,
     obj: &GameObject,
     fused: bool,
 ) -> Option<&'static str> {
+    // CR 702.61a: a spell with split second on the stack prevents casting other spells.
+    if super::keywords::stack_has_split_second(state) {
+        return Some("Split second prevents casting spells");
+    }
     // CR 101.2: "can't" beats a casting permission for the zone (Grafdigger's Cage,
     // Drannith Magistrate).
     if is_blocked_from_casting_from_zone(state, obj, player) {
@@ -39173,11 +39392,10 @@ pub(super) fn hand_cast_may_begin(
     player: PlayerId,
     object_id: ObjectId,
 ) -> bool {
-    state.objects.get(&object_id).is_some_and(|obj| {
-        // CR 702.61a: "players can't cast other spells".
-        !super::keywords::stack_has_split_second(state)
-            && cast_prohibition(state, player, obj, false).is_none()
-    })
+    state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| cast_prohibition(state, player, obj, false).is_none())
 }
 
 /// CR 602.5 + CR 605.1a: shared predicate — does one `CantBeActivated` static

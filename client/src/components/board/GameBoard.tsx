@@ -11,9 +11,9 @@ import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts
 import {
   buildPlayerBattlefieldView,
   getBoardChoiceView,
+  getBoardOpponentIds,
   getBattlefieldSacrificeChoice,
   getWaitingForObjectChoiceIds,
-  getOpponentIds,
   getSeatCount,
   isSplitBoardActive,
   isOneOnOne,
@@ -60,7 +60,7 @@ export const GameBoard = memo(function GameBoard({
   const focusedOpponent = useUiStore((s) => s.focusedOpponent) as PlayerId | null;
 
   const opponents = useMemo(() => {
-    return getOpponentIds(gameState, myId);
+    return getBoardOpponentIds(gameState, myId);
   }, [gameState, myId]);
 
   const focusedId = resolveFocusedOpponent(focusedOpponent, opponents);
