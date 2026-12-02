@@ -1,0 +1,667 @@
+//! Runtime regression for PR #11519 — Titan of Littjara must draw a card for
+//! each other creature its controller controls that shares a creature type
+//! with it, on both the enters and attacks legs.
+//!
+//! https://github.com/phase-rs/phase/pull/11519
+//!
+//! Oracle (verbatim, MTGJSON 5.3.0+20261124):
+//!   "As this creature enters, choose a creature type.
+//!    This creature is the chosen type in addition to its other types.
+//!    Whenever this creature enters or attacks, you may draw a card for each
+//!    other creature you control that shares a creature type with it. If you
+//!    do, discard a card."
+//!
+//! Root cause: the trigger body's shares-"it" bound to `ParentTarget`, but the
+//! ability declares no target, so `parent_target_shared_quality_values`
+//! resolved to nothing and the count was always zero. The fix binds a
+//! self-trigger shares-"it" with no declared target to `TriggeringSource`
+//! (the firing incarnation, read live else via its exit LKI, CR 608.2h).
+//! Every accept-path count below flips to zero when the fix is reverted.
+
+use engine::game::combat::AttackTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db as load_db;
+
+fn mana(kind: ManaType, count: usize) -> Vec<ManaUnit> {
+    vec![ManaUnit::new(kind, ObjectId(0), false, vec![]); count]
+}
+
+fn hand_size(runner: &GameRunner) -> usize {
+    runner.state().players[P0.0 as usize].hand.len()
+}
+
+fn library_len(runner: &GameRunner) -> usize {
+    runner.state().players[P0.0 as usize].library.len()
+}
+
+/// `GameScenario` leaves the creature-type vocabulary empty; seed the types
+/// this board needs (choice list + changeling expansion + share checks).
+fn seed_creature_types(runner: &mut GameRunner) {
+    for name in ["Elf", "Illusion", "Bear", "Druid", "Shapeshifter", "Goblin"] {
+        if !runner
+            .state()
+            .all_creature_types
+            .iter()
+            .any(|known| known == name)
+        {
+            runner.state_mut().all_creature_types.push(name.to_string());
+        }
+    }
+    engine::game::layers::mark_layers_full(runner.state_mut());
+    engine::game::layers::flush_layers(runner.state_mut());
+}
+
+/// Cast Titan of Littjara from hand and answer its as-enters creature-type
+/// choice, leaving the ETB trigger to resolve. Panics unless the real
+/// `NamedChoice` prompt surfaces.
+fn cast_titan_and_choose(runner: &mut GameRunner, titan: ObjectId, choice: &str) {
+    let outcome = runner.cast(titan).resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::NamedChoice { .. }),
+        "Titan must reach its real as-enters choice, got {:?}",
+        outcome.final_waiting_for()
+    );
+    let WaitingFor::NamedChoice { options, .. } = runner.state().waiting_for.clone() else {
+        panic!("Titan must present a NamedChoice");
+    };
+    assert!(
+        options.iter().any(|option| option == choice),
+        "Titan creature-type choice must offer {choice}, got {options:?}"
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: choice.to_string(),
+        })
+        .expect("answering Titan's as-enters choice must succeed");
+}
+
+/// Pass priority until the engine surfaces an `OptionalEffectChoice` (Titan's
+/// trigger prompt), failing loudly on any other pause.
+fn drive_to_optional_effect(runner: &mut GameRunner) {
+    for _ in 0..48 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { .. } => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the trigger prompt");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("ordering triggers must succeed");
+            }
+            other => panic!("unexpected waiting state before OptionalEffectChoice: {other:?}"),
+        }
+    }
+    panic!("trigger never reached OptionalEffectChoice");
+}
+
+/// Pass priority until the stack is empty and the engine is back at `Priority`.
+fn drive_to_completion(runner: &mut GameRunner) {
+    for _ in 0..64 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        runner.advance_until_stack_empty();
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            panic!(
+                "unexpected waiting state while completing: {:?} (stack len {})",
+                runner.state().waiting_for,
+                runner.state().stack.len()
+            );
+        }
+    }
+    panic!("resolution did not complete");
+}
+
+/// Answer the if-you-do `DiscardChoice` (prompt asserted unconditionally by
+/// every accept-path test) by discarding the first legal card.
+fn answer_discard(runner: &mut GameRunner) {
+    let WaitingFor::DiscardChoice { cards, count, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "the if-you-do discard must prompt after accepting, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(count, 1, "Titan discards exactly one card");
+    runner
+        .act(GameAction::SelectCards {
+            cards: cards.iter().take(count).copied().collect(),
+        })
+        .expect("discarding must succeed");
+}
+
+/// V1 (enters leg) + V3 (overlap counts creatures, not types) + V4 (accept
+/// discards): Titan choosing Elf with two Elf Druids, a changeling (shares
+/// both Illusion and Elf, must count once), and a non-matching Bear draws
+/// exactly 3, then discards 1. One Elf shares as a token.
+#[test]
+fn titan_of_littjara_enters_draws_for_each_other_sharing_creature() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let titan = scenario.add_real_card(P0, "Titan of Littjara", Zone::Hand, db);
+    scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    let token_mystic = scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    let changeling = scenario.add_real_card(P0, "Changeling Outcast", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.with_library_top(
+        P0,
+        &[
+            "Draw 1", "Draw 2", "Draw 3", "Draw 4", "Draw 5", "Draw 6", "Draw 7", "Draw 8",
+        ],
+    );
+    scenario.with_mana_pool(
+        P0,
+        [mana(ManaType::Colorless, 4), mana(ManaType::Blue, 2)].concat(),
+    );
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    seed_creature_types(&mut runner);
+    // Token-matcher hostile: a token shares its types like any permanent.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&token_mystic)
+        .unwrap()
+        .is_token = true;
+
+    cast_titan_and_choose(&mut runner, titan, "Elf");
+    assert_eq!(
+        runner.state().objects[&titan].chosen_creature_type(),
+        Some("Elf"),
+        "the as-enters choice must persist on Titan"
+    );
+    // Changeling premise: the Outcast must carry the seeded types (Elf and
+    // Illusion both shared with Titan, so a per-type count would exceed 1).
+    assert!(
+        runner.state().objects[&changeling]
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype == "Elf"),
+        "Changeling Outcast must have every creature type via the seeded vocabulary"
+    );
+
+    let hand_before = hand_size(&runner);
+    let library_before = library_len(&runner);
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the draw must succeed");
+    // The draw count itself proves the chosen type applied: the Mystics share
+    // only Elf with Titan, so a missing AddChosenSubtype would draw 0.
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 3,
+        "two Elves + the changeling (once) must draw 3"
+    );
+    assert_eq!(
+        library_len(&runner),
+        library_before - 3,
+        "the 3 draws must come from the library"
+    );
+    answer_discard(&mut runner);
+    drive_to_completion(&mut runner);
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 2,
+        "draw 3 then discard 1 nets +2 cards"
+    );
+}
+
+/// V1 zero-match + V4 accept-with-zero: with no other Elf, accepting still
+/// prompts (draw 0) and the if-you-do discard still fires (the outcome gate
+/// reads the accept decision, not the cards drawn).
+#[test]
+fn titan_of_littjara_enters_draws_zero_with_no_sharing_creature() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let titan = scenario.add_real_card(P0, "Titan of Littjara", Zone::Hand, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    // Fodder: the zero-draw accept still discards, and the starting hand
+    // holds only Titan itself.
+    scenario.with_cards_in_hand(P0, &["Fodder 1", "Fodder 2"]);
+    scenario.with_library_top(P0, &["Draw 1", "Draw 2", "Draw 3", "Draw 4"]);
+    scenario.with_mana_pool(
+        P0,
+        [mana(ManaType::Colorless, 4), mana(ManaType::Blue, 2)].concat(),
+    );
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    seed_creature_types(&mut runner);
+
+    cast_titan_and_choose(&mut runner, titan, "Elf");
+    let hand_before = hand_size(&runner);
+    let library_before = library_len(&runner);
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the draw must succeed");
+    assert_eq!(
+        hand_size(&runner),
+        hand_before,
+        "no other Elf means zero draws"
+    );
+    assert_eq!(
+        library_len(&runner),
+        library_before,
+        "zero draws must not touch the library"
+    );
+    answer_discard(&mut runner);
+    drive_to_completion(&mut runner);
+    assert_eq!(
+        hand_size(&runner),
+        hand_before - 1,
+        "draw 0 then discard 1 nets -1 card"
+    );
+}
+
+/// V4 decline: with matchers on board (so the trigger could draw), declining
+/// draws nothing and prompts no discard.
+#[test]
+fn titan_of_littjara_declined_trigger_draws_and_discards_nothing() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let titan = scenario.add_real_card(P0, "Titan of Littjara", Zone::Hand, db);
+    scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    scenario.with_library_top(P0, &["Draw 1", "Draw 2", "Draw 3", "Draw 4"]);
+    scenario.with_mana_pool(
+        P0,
+        [mana(ManaType::Colorless, 4), mana(ManaType::Blue, 2)].concat(),
+    );
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    seed_creature_types(&mut runner);
+
+    cast_titan_and_choose(&mut runner, titan, "Elf");
+    let hand_before = hand_size(&runner);
+    let library_before = library_len(&runner);
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining the draw must succeed");
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::DiscardChoice { .. }),
+        "declining must not prompt a discard, got {:?}",
+        runner.state().waiting_for
+    );
+    drive_to_completion(&mut runner);
+    assert_eq!(hand_size(&runner), hand_before, "decline draws nothing");
+    assert_eq!(
+        library_len(&runner),
+        library_before,
+        "decline touches nothing"
+    );
+}
+
+/// V2 (attacks leg): the ETB trigger is declined first, then Titan attacks and
+/// its attacks trigger counts identically (1 Elf matcher draws 1, discards 1).
+#[test]
+fn titan_of_littjara_attacks_draws_for_sharing_creatures() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let titan = scenario.add_real_card(P0, "Titan of Littjara", Zone::Hand, db);
+    scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    scenario.with_library_top(P0, &["Draw 1", "Draw 2", "Draw 3", "Draw 4"]);
+    scenario.with_mana_pool(
+        P0,
+        [mana(ManaType::Colorless, 4), mana(ManaType::Blue, 2)].concat(),
+    );
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    seed_creature_types(&mut runner);
+
+    cast_titan_and_choose(&mut runner, titan, "Elf");
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining the ETB leg must succeed");
+    drive_to_completion(&mut runner);
+
+    // The attacks leg needs no turn to pass: clear sickness directly, the
+    // established integration-test shorthand.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&titan)
+        .unwrap()
+        .summoning_sick = false;
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(titan, AttackTarget::Player(P1))])
+        .expect("declaring Titan as an attacker must succeed");
+
+    let hand_before = hand_size(&runner);
+    let library_before = library_len(&runner);
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the attacks draw must succeed");
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 1,
+        "the one Elf must draw 1 on attack"
+    );
+    assert_eq!(
+        library_len(&runner),
+        library_before - 1,
+        "the attacks draw must come from the library"
+    );
+    answer_discard(&mut runner);
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "the attacks trigger must finish resolving"
+    );
+    assert_eq!(
+        hand_size(&runner),
+        hand_before,
+        "draw 1 then discard 1 nets +0 cards"
+    );
+    // Combat proceeds normally past the resolved trigger.
+    for _ in 0..8 {
+        if runner.waiting_for_kind() == "DeclareBlockers" {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass toward declare blockers");
+    }
+    assert_eq!(runner.waiting_for_kind(), "DeclareBlockers");
+}
+
+/// Let Titan's ETB trigger reach the stack without resolving it, so the
+/// caller can cast a response spell. Panics if the trigger resolves first.
+fn trigger_to_stack(runner: &mut GameRunner, titan: ObjectId) {
+    for _ in 0..16 {
+        if runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == titan)
+        {
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the trigger on the stack");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("ordering triggers must succeed");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                panic!("the trigger resolved before the response could be cast");
+            }
+            other => panic!("unexpected waiting state before the response: {other:?}"),
+        }
+    }
+    panic!("the trigger never reached the stack");
+}
+
+/// Cast a targeted instant in response to the trigger on the stack and
+/// resolve the spell while leaving the trigger unanswered. Answers
+/// `TargetSelection`, `ManaPayment`, `OrderTriggers`, and (Cloudshift's blink
+/// return) `NamedChoice` with `blink_choice`.
+fn cast_response_spell(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    target: ObjectId,
+    blink_choice: Option<&str>,
+) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the response spell is castable");
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(target)],
+                    })
+                    .expect("targeting Titan must succeed");
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("automatic mana payment");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("ordering triggers must succeed");
+            }
+            WaitingFor::NamedChoice { options, .. } => {
+                let choice =
+                    blink_choice.expect("unexpected NamedChoice (only a blink return asks)");
+                assert!(
+                    options.iter().any(|option| option == choice),
+                    "blink return must offer {choice}, got {options:?}"
+                );
+                runner
+                    .act(GameAction::ChooseOption {
+                        choice: choice.to_string(),
+                    })
+                    .expect("answering the blink return choice must succeed");
+            }
+            WaitingFor::Priority { .. } => {
+                if !runner
+                    .state()
+                    .stack
+                    .iter()
+                    .any(|entry| entry.source_id == spell)
+                {
+                    return;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority to resolve the response");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                assert!(
+                    !runner
+                        .state()
+                        .stack
+                        .iter()
+                        .any(|entry| entry.source_id == spell),
+                    "the response spell must resolve before the trigger prompts"
+                );
+                return;
+            }
+            other => panic!("unexpected waiting state casting the response: {other:?}"),
+        }
+    }
+    panic!("the response spell never resolved");
+}
+
+/// V8 (removal in response): Titan is murdered with its trigger on the stack,
+/// yet the trigger still counts via the exit LKI (chosen Elf included).
+#[test]
+fn titan_of_littjara_removed_in_response_counts_via_lki() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let titan = scenario.add_real_card(P0, "Titan of Littjara", Zone::Hand, db);
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    scenario.with_library_top(P0, &["Draw 1", "Draw 2", "Draw 3", "Draw 4"]);
+    scenario.with_mana_pool(
+        P0,
+        [
+            mana(ManaType::Colorless, 7),
+            mana(ManaType::Blue, 2),
+            mana(ManaType::Black, 2),
+        ]
+        .concat(),
+    );
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    seed_creature_types(&mut runner);
+
+    cast_titan_and_choose(&mut runner, titan, "Elf");
+    trigger_to_stack(&mut runner, titan);
+    cast_response_spell(&mut runner, murder, titan, None);
+    assert_eq!(
+        runner.state().objects[&titan].zone,
+        Zone::Graveyard,
+        "Murder must kill Titan in response (reach-guard)"
+    );
+
+    let hand_before = hand_size(&runner);
+    let library_before = library_len(&runner);
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the draw must succeed");
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 2,
+        "the dead Titan's exit LKI (Elf) must still count 2 Elves"
+    );
+    assert_eq!(
+        library_len(&runner),
+        library_before - 2,
+        "the LKI draws must come from the library"
+    );
+    answer_discard(&mut runner);
+    drive_to_completion(&mut runner);
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 1,
+        "draw 2 then discard 1 nets +1 card"
+    );
+}
+
+/// V8 (flicker in response, CR 400.7): Titan is cloudshifted with its trigger
+/// on the stack; the new incarnation chooses Goblin (no Goblin matchers), yet
+/// the original trigger still counts the FIRING incarnation's Elves — never
+/// the live new incarnation's types.
+#[test]
+fn titan_of_littjara_flickered_in_response_counts_firing_incarnation_types() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let titan = scenario.add_real_card(P0, "Titan of Littjara", Zone::Hand, db);
+    let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    scenario.with_library_top(P0, &["Draw 1", "Draw 2", "Draw 3", "Draw 4"]);
+    scenario.with_mana_pool(
+        P0,
+        [
+            mana(ManaType::Colorless, 6),
+            mana(ManaType::Blue, 2),
+            mana(ManaType::White, 1),
+        ]
+        .concat(),
+    );
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    seed_creature_types(&mut runner);
+
+    cast_titan_and_choose(&mut runner, titan, "Elf");
+    trigger_to_stack(&mut runner, titan);
+    cast_response_spell(&mut runner, cloudshift, titan, Some("Goblin"));
+    // Reach-guard: the blink completed and the NEW incarnation chose Goblin.
+    let (&blinked_titan, _) = runner
+        .state()
+        .objects
+        .iter()
+        .find(|(_, object)| object.zone == Zone::Battlefield && object.name == "Titan of Littjara")
+        .expect("the blinked Titan must be on the battlefield");
+    assert_eq!(
+        runner.state().objects[&blinked_titan].chosen_creature_type(),
+        Some("Goblin"),
+        "the new incarnation must choose Goblin (no Goblin matchers exist)"
+    );
+
+    // The new incarnation's own ETB trigger resolves first (LIFO): decline it.
+    drive_to_optional_effect(&mut runner);
+    let library_before_decline = library_len(&runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining the new incarnation's trigger must succeed");
+    assert_eq!(
+        library_len(&runner),
+        library_before_decline,
+        "the declined blink trigger draws nothing"
+    );
+
+    // The original trigger resolves against the firing incarnation's LKI.
+    let hand_before = hand_size(&runner);
+    let library_before = library_len(&runner);
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the original draw must succeed");
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 2,
+        "the firing incarnation's Elf LKI must count 2 Elves (CR 400.7: not the live Goblin incarnation)"
+    );
+    assert_eq!(
+        library_len(&runner),
+        library_before - 2,
+        "the LKI draws must come from the library"
+    );
+    answer_discard(&mut runner);
+    drive_to_completion(&mut runner);
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 1,
+        "draw 2 then discard 1 nets +1 card"
+    );
+}
