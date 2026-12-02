@@ -64807,6 +64807,12 @@ fn cast_this_way_gains_rider_prefix_and_body_grammar() {
             "the effect route must lower to the shared payload for {text:?}"
         );
     }
+    // The next three inputs are synthetic: no printed card carries them, and
+    // each isolates one way the rider must decline. The nearest printed cards are
+    // Thundermane Dragon ("If you cast a creature spell this way, it gains haste
+    // until end of turn.") and, for the no-quality head, Bolas's Citadel ("If you
+    // cast a spell this way, pay life equal to its mana value rather than pay its
+    // mana cost.").
     // Negative — a duration not at the sentence tail leaves the body
     // incomplete. Paired with the duration positive above.
     assert!(
