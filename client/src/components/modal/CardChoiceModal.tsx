@@ -6,6 +6,7 @@ import type { ParseKeys, TFunction } from "i18next";
 
 import { CardImage } from "../card/CardImage.tsx";
 import { TriggerContextLabel } from "../stack/TriggerContextLabel.tsx";
+import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
@@ -1302,7 +1303,9 @@ function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
               onClick={() => dispatch({ type: "SelectCards", data: { cards: [id] } })}
             >
               <span>{row?.source_name || t("cardChoice.spellCopyOrder.unknownEntry")}</span>
-              {row && <span className="text-xs">{row.kind_label}</span>}
+              {row && <span className="text-xs">
+                {live?.ability_kind ? formatStackAbilityKind(live.ability_kind, t) : row.kind_label}
+              </span>}
               {row?.ability_description && (
                 <span className="text-sm">{row.ability_description}</span>
               )}

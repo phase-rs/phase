@@ -4679,6 +4679,8 @@ pub struct StagedSpellCopy {
     pub(crate) object: Option<Box<GameObject>>,
     pub(crate) original_id: ObjectId,
     pub(crate) copied_trigger_firing: Option<TriggerFiring>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trigger_event_batch: Option<Vec<GameEvent>>,
 }
 
 /// CR 705.2: The controller-relevant result of the most recent coin flip

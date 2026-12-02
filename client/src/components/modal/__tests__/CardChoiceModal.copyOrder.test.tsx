@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import i18n from "i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { GameState, WaitingFor } from "../../../adapter/types";
@@ -110,4 +111,29 @@ it("still renders the offered object for an instruction loop", () => {
   expect(screen.queryByText("Unused stack row")).not.toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("Loading Source permanent"));
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "SelectCards", data: { cards: [10] } });
+});
+
+it("localizes typed copy-order ability labels and keeps the activation number", async () => {
+  await i18n.changeLanguage("ja");
+  try {
+    renderChoice([101, 102], "SpellCopies", {
+      stack_entry_details: {
+        "101": {
+          source_name: "Source permanent",
+          kind_label: "Triggered ability",
+          ability_kind: { type: "Triggered" },
+        },
+        "102": {
+          source_name: "Source permanent",
+          kind_label: "Activated ability 2",
+          ability_kind: { type: "Activated", data: { number: 2 } },
+        },
+      },
+    });
+    expect(screen.getByRole("button", { name: "Source permanent 誘発型能力" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Source permanent 起動型能力 2" })).toBeInTheDocument();
+  } finally {
+    cleanup();
+    await i18n.changeLanguage("en");
+  }
 });

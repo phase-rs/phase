@@ -5109,8 +5109,14 @@ fn matches_stack_entry_filter(
                 return state.objects.contains_key(&stack_obj_id)
                     && matches_target_filter(state, stack_obj_id, filter, ctx);
             }
-            if !stack_entry_controller_matches(state, tf.controller.as_ref(), entry.controller, ctx)
-            {
+            // CR 112.2: A spell can change controllers after it is put on the stack.
+            let controller = match &entry.kind {
+                StackEntryKind::Spell { .. } => {
+                    crate::game::stack::stack_object_controller(state, entry)
+                }
+                _ => entry.controller,
+            };
+            if !stack_entry_controller_matches(state, tf.controller.as_ref(), controller, ctx) {
                 return false;
             }
             tf.properties.iter().all(|prop| match prop {

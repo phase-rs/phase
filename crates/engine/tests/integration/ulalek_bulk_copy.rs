@@ -1,3 +1,4 @@
+use engine::game::combat::AttackTarget;
 use engine::game::derived_views::ClientGameStateRef;
 use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use engine::game::quantity::resolve_quantity;
@@ -20,6 +21,7 @@ use engine::types::game_state::{
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
@@ -264,70 +266,105 @@ fn assert_departed_order_projection(
     }
 }
 
-#[test]
-fn ulalek_bulk_copy_from_oracle_pays_and_copies_spells_before_abilities() {
+fn ulalek_from_oracle(scenario: &mut GameScenario) -> ObjectId {
     const ORACLE: &str = "Devoid (This card has no color.)\nWhenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells you control, then copy all other activated and triggered abilities you control. You may choose new targets for the copies. (Mana abilities can't be copied.)";
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let ulalek = scenario
+    scenario
         .add_creature_from_oracle(P0, "Ulalek, Fused Atrocity", 2, 5, ORACLE)
         .with_subtypes(vec!["Eldrazi"])
         .as_legendary()
-        .id();
+        .id()
+}
+
+#[test]
+fn ulalek_bulk_copy_from_oracle_pays_and_copies_spells_before_abilities() {
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ulalek = ulalek_from_oracle(&mut scenario);
     let first_bell = scenario
         .add_artifact_from_oracle(P0, "Ghoulcaller's Bell", "{T}: Each player mills a card.")
         .id();
     let second_bell = scenario
         .add_artifact_from_oracle(P0, "Ghoulcaller's Bell", "{T}: Each player mills a card.")
         .id();
+    let boots = scenario.add_real_card(P0, "Swiftfoot Boots", Zone::Battlefield, db);
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let other_bear = scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
     let eldrazi = infiltrator(&mut scenario);
     scenario.with_mana_pool(
         P0,
         mana(ManaType::Blue, 1)
-            .chain(mana(ManaType::Colorless, 3))
+            .chain(mana(ManaType::Colorless, 4))
+            .chain(mana(ManaType::Red, 1))
             .collect(),
     );
 
     let mut runner = scenario.build();
+    let equip = GameAction::Equip {
+        equipment_id: boots,
+        target_id: bear,
+    };
+    act(&mut runner, equip.clone());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::EquipTarget { player: P0, .. }
+    ));
+    act(&mut runner, equip);
+    let original_equip = top(&runner);
     let first = activate(&mut runner, first_bell);
     let second = activate(&mut runner, second_bell);
+    runner.cast(bolt).target_player(P1).commit();
     runner.cast(eldrazi).commit();
     let firing = runner.state().stack.last().unwrap();
     assert_eq!(firing.source_id, ulalek);
     assert!(firing.ability().unwrap().targets.is_empty());
 
+    let colorless_before = runner.state().players[0]
+        .mana_pool
+        .count_color(ManaType::Colorless);
+    pay_for_batch(&mut runner);
     assert_eq!(
         runner.state().players[0]
             .mana_pool
             .count_color(ManaType::Colorless),
-        2
+        colorless_before - 2
     );
-    let events = pay_for_batch(&mut runner);
-    assert_eq!(
-        runner.state().players[0]
-            .mana_pool
-            .count_color(ManaType::Colorless),
-        0
+    choose_copy(&mut runner, &[bolt, eldrazi], bolt);
+    let bolt_copy = retarget_copy(&mut runner, TargetRef::Player(P1), TargetRef::Player(P0));
+    choose_copy(
+        &mut runner,
+        &[original_equip, first, second],
+        original_equip,
     );
-    let copies = copy_events(&events);
-    let [(spell_copy, original)] = copies.as_slice() else {
-        panic!("expected one spell copy, got {copies:?}");
-    };
-    assert_eq!(*original, eldrazi);
-    assert_eq!(top(&runner), *spell_copy);
-
+    retarget_copy(
+        &mut runner,
+        TargetRef::Object(bear),
+        TargetRef::Object(other_bear),
+    );
     choose_copy(&mut runner, &[first, second], second);
+
     let stack = &runner.state().stack;
-    assert_eq!(stack.len(), 6);
+    assert_eq!(stack.len(), 10);
     assert_eq!(
         stack
             .iter()
-            .take(4)
+            .take(6)
             .map(|entry| entry.id)
             .collect::<Vec<_>>(),
-        [first, second, eldrazi, *spell_copy],
+        [original_equip, first, second, bolt, eldrazi, bolt_copy],
     );
-    for (entry, source) in stack.iter().skip(4).zip([second_bell, first_bell]) {
+    assert_eq!(stack[3].ability().unwrap().targets, [TargetRef::Player(P1)]);
+    assert_eq!(stack[5].ability().unwrap().targets, [TargetRef::Player(P0)]);
+    assert!(matches!(stack[6].kind, StackEntryKind::Spell { .. }));
+    for (index, target) in [(0, bear), (7, other_bear)] {
+        assert!(matches!(
+            &stack[index].kind,
+            StackEntryKind::KeywordAction { action: KeywordAction::Equip { target_creature, .. } }
+                if target_creature.object_id == target
+        ));
+    }
+    for (entry, source) in stack.iter().skip(8).zip([second_bell, first_bell]) {
         assert!(matches!(
             entry.kind,
             StackEntryKind::ActivatedAbility { source_id, .. } if source_id == source
@@ -339,6 +376,34 @@ fn ulalek_bulk_copy_from_oracle_pays_and_copies_spells_before_abilities() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+fn retarget_copy(runner: &mut GameRunner, current: TargetRef, replacement: TargetRef) -> ObjectId {
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected new-target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let copy_id = *copy_id;
+    let [slot] = target_slots.as_slice() else {
+        panic!("expected one target slot");
+    };
+    assert_eq!(slot.current, Some(current));
+    assert!(slot.legal_alternatives.contains(&replacement));
+    act(
+        runner,
+        GameAction::ChooseTarget {
+            target: Some(replacement),
+        },
+    );
+    copy_id
 }
 
 #[test]
@@ -1096,4 +1161,227 @@ fn stack_exclusive_object_count_keeps_mixed_populations_on_the_object_path() {
             "{filter:?}",
         );
     }
+}
+
+#[test]
+fn ulalek_bulk_copy_uses_the_controller_after_each_chimera_exchange() {
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ulalek = ulalek_from_oracle(&mut scenario);
+    let chimera = scenario.add_real_card(P0, "Perplexing Chimera", Zone::Battlefield, db);
+    let opt = scenario.add_real_card(P1, "Opt", Zone::Hand, db);
+    let consider = scenario.add_real_card(P0, "Consider", Zone::Hand, db);
+    let eldrazi = infiltrator(&mut scenario);
+    scenario.with_mana_pool(
+        P0,
+        mana(ManaType::Blue, 2)
+            .chain(mana(ManaType::Colorless, 3))
+            .collect(),
+    );
+    scenario.with_mana_pool(P1, mana(ManaType::Blue, 1).collect());
+
+    let mut runner = scenario.build();
+    act(&mut runner, GameAction::PassPriority);
+    for (spell, controller) in [(opt, P0), (consider, P1)] {
+        runner.cast(spell).commit();
+        assert_eq!(runner.state().stack.last().unwrap().source_id, chimera);
+        runner.resolve_top();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == controller
+        ));
+        act(
+            &mut runner,
+            GameAction::DecideOptionalEffect { accept: true },
+        );
+        assert_eq!(runner.state().objects[&spell].controller, controller);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, source_id, .. }
+                if player == controller && source_id == chimera
+        ));
+        act(
+            &mut runner,
+            GameAction::DecideOptionalEffect { accept: false },
+        );
+        assert_eq!(top(&runner), spell);
+    }
+
+    assert_eq!(runner.state().objects[&chimera].controller, P0);
+    runner.cast(eldrazi).commit();
+    assert_eq!(runner.state().stack.last().unwrap().source_id, ulalek);
+    pay_for_batch(&mut runner);
+    let events = choose_copy(&mut runner, &[opt, eldrazi], opt);
+    assert_eq!(
+        copy_events(&events)
+            .iter()
+            .map(|&(_, original)| original)
+            .collect::<Vec<_>>(),
+        [opt, eldrazi]
+    );
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.id == consider));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn ulalek_bulk_copy_preserves_the_skaab_event_batch_through_staged_restore() {
+    const P2: PlayerId = PlayerId(2);
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 11723);
+    scenario.at_phase(Phase::PreCombatMain);
+    let ulalek = ulalek_from_oracle(&mut scenario);
+    let skaab = scenario.add_real_card(P0, "Hordewing Skaab", Zone::Battlefield, db);
+    let crawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Battlefield, db);
+    let first_bell = scenario.add_real_card(P0, "Ghoulcaller's Bell", Zone::Battlefield, db);
+    let second_bell = scenario.add_real_card(P0, "Ghoulcaller's Bell", Zone::Battlefield, db);
+    let lithoform = scenario.add_real_card(P0, "Lithoform Engine", Zone::Battlefield, db);
+    let eldrazi = infiltrator(&mut scenario);
+    scenario.add_creature_to_hand(P0, "Grizzly Bears", 2, 2);
+    for _ in 0..10 {
+        scenario.add_card_to_library_top(P0, "Island");
+    }
+
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (skaab, AttackTarget::Player(P1)),
+            (crawler, AttackTarget::Player(P2)),
+        ])
+        .unwrap();
+    for _ in 0..12 {
+        if runner
+            .state()
+            .stack
+            .last()
+            .is_some_and(|entry| entry.source_id == skaab)
+        {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).unwrap();
+            }
+            WaitingFor::Priority { .. } => {
+                act(&mut runner, GameAction::PassPriority);
+            }
+            ref waiting => panic!("unexpected combat prompt {waiting:?}"),
+        }
+    }
+    let original = top(&runner);
+    assert_eq!(runner.state().stack.last().unwrap().source_id, skaab);
+    assert_eq!(
+        runner.state().stack_trigger_event_batches[&original].len(),
+        2
+    );
+    // Fund the flash spell and Ulalek payment in the combat-damage priority window.
+    for unit in mana(ManaType::Blue, 1).chain(mana(ManaType::Colorless, 3)) {
+        let _ = runner.state_mut().add_mana_to_pool(P0, unit);
+    }
+    let mut single = GameRunner::from_state(runner.state().clone());
+    let first = activate(&mut runner, first_bell);
+    let second = activate(&mut runner, second_bell);
+    runner.cast(eldrazi).commit();
+    assert_eq!(runner.state().stack.last().unwrap().source_id, ulalek);
+    pay_for_batch(&mut runner);
+    choose_copy(&mut runner, &[original, first, second], original);
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|entry| entry.source_id == skaab)
+            .count(),
+        1
+    );
+
+    let wire = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let restored = serde_json::from_value::<PersistedGameState>(wire)
+        .unwrap()
+        .into_game_state()
+        .expect("restore the batch with the Skaab copy staged");
+    assert_eq!(restored.waiting_for, runner.state().waiting_for);
+    for mut branch in [GameRunner::from_state(restored), runner] {
+        choose_copy(&mut branch, &[first, second], second);
+        for _ in 0..2 {
+            branch.resolve_top();
+        }
+        let copy = top(&branch);
+        assert_ne!(copy, original);
+        assert_eq!(branch.state().stack.last().unwrap().source_id, skaab);
+        resolve_skaab_trigger(&mut branch);
+        for _ in 0..4 {
+            branch.resolve_top();
+        }
+        assert_eq!(top(&branch), original);
+        resolve_skaab_trigger(&mut branch);
+        assert!(branch.state().stack.is_empty());
+    }
+
+    activate(&mut single, lithoform);
+    if matches!(
+        single.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, .. }
+    ) {
+        act(
+            &mut single,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(original)),
+            },
+        );
+    }
+    let activation = single.state().stack.last().unwrap();
+    assert_eq!(activation.source_id, lithoform);
+    assert_eq!(
+        activation.ability().unwrap().targets,
+        [TargetRef::Object(original)]
+    );
+    for _ in 0..3 {
+        act(&mut single, GameAction::PassPriority);
+    }
+    assert_ne!(top(&single), original);
+    assert_eq!(single.state().stack.last().unwrap().source_id, skaab);
+    resolve_skaab_trigger(&mut single);
+    assert_eq!(top(&single), original);
+    resolve_skaab_trigger(&mut single);
+    assert!(single.state().stack.is_empty());
+}
+
+fn resolve_skaab_trigger(runner: &mut GameRunner) {
+    let library_before = runner.state().players[0].library.len();
+    let hand_before = runner.state().players[0].hand.len();
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    act(runner, GameAction::DecideOptionalEffect { accept: true });
+    assert_eq!(runner.state().players[0].library.len(), library_before - 2);
+    let WaitingFor::DiscardChoice {
+        player: P0,
+        count: 2,
+        cards,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected to discard two, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let cards = cards.iter().copied().take(2).collect();
+    act(runner, GameAction::SelectCards { cards });
+    assert_eq!(runner.state().players[0].hand.len(), hand_before);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

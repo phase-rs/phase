@@ -20,6 +20,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
+import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
@@ -33,7 +34,6 @@ import { TriggerContextLabel } from "./TriggerContextLabel.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import type {
   ObjectId,
-  StackAbilityKindView,
   StackEntry as StackEntryType,
   StackEntryDisplay,
   StackPaidFactView,
@@ -764,17 +764,6 @@ function formatPaidFact(fact: StackPaidFactView, t: TFunction<"game">): string {
       return t("stack.paidConvoked", { count: fact.data.count });
     default:
       return "";
-  }
-}
-
-function formatStackAbilityKind(kind: StackAbilityKindView, t: TFunction<"game">): string {
-  switch (kind.type) {
-    case "Activated":
-      return kind.data.number != null
-        ? t("stack.activatedAbilityNumber", { number: kind.data.number })
-        : t("stack.activatedAbility");
-    case "Triggered":
-      return t("stack.triggeredAbility");
   }
 }
 

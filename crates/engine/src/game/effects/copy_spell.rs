@@ -331,6 +331,10 @@ fn prepare_from_source(
             .stack_trigger_firings
             .get(&top_entry.entry.id)
             .copied(),
+        trigger_event_batch: state
+            .stack_trigger_event_batches
+            .get(&top_entry.entry.id)
+            .cloned(),
     }))
 }
 
@@ -350,6 +354,11 @@ pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {
 fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEvent>) {
     if let Some(object) = copy.object {
         state.objects.insert(copy.entry.id, *object);
+    }
+    if let Some(batch) = copy.trigger_event_batch {
+        state
+            .stack_trigger_event_batches
+            .insert(copy.entry.id, batch);
     }
     crate::game::stack::push_copy_to_stack(state, copy.entry, copy.copied_trigger_firing, events);
 }
