@@ -132,37 +132,7 @@ pub(crate) fn claim_ordinary_collected_span(
 /// selected object has moved (CR 603.2c: collected once, by that owner).
 fn retained_by_cost_owners(state: &GameState) -> Vec<GameEvent> {
     let mut retained = super::engine_priority::retained_logical_zone_events(state);
-    match state.pending_cost_move_resume.as_ref() {
-        Some(
-            PendingCostMoveResume::Cast {
-                deferred_cost_events,
-                ..
-            }
-            | PendingCostMoveResume::SacrificeForCost {
-                deferred_cost_events,
-                ..
-            },
-        ) => retained.extend(deferred_cost_events.iter().cloned()),
-        Some(PendingCostMoveResume::ManaAbilityPayment { cursor, .. }) => {
-            retained.extend(cursor.deferred_cost_events.iter().cloned());
-        }
-        Some(
-            PendingCostMoveResume::WardSacrificePayment { .. }
-            | PendingCostMoveResume::ReplacementMayCost { .. }
-            | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
-            | PendingCostMoveResume::Foretell { .. }
-            | PendingCostMoveResume::CollectEvidencePayment { .. }
-            | PendingCostMoveResume::UnlessBouncePayment { .. }
-            | PendingCostMoveResume::ActivationMillPayment { .. }
-            | PendingCostMoveResume::CounterCostRemovalPayment { .. }
-            | PendingCostMoveResume::LoyaltyActivation { .. }
-            | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
-            | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
-            | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
-            | PendingCostMoveResume::TurnFaceUpCostMove { .. },
-        )
-        | None => {}
-    }
+    retained.extend(super::engine_priority::retained_cost_events(state));
     retained
 }
 
@@ -634,5 +604,192 @@ fn take_completed_cast_prefix(state: &mut GameState, owner: PendingCastOwner) ->
             | PendingCostMoveResume::TurnFaceUpCostMove { .. },
         )
         | None => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::engine_priority::retained_cost_events;
+    use crate::types::ability::TurnUpCostSource;
+    use crate::types::game_state::{
+        CastPaymentMode, ManaAbilityActivationStage, ManaAbilityCostCursor, ManaAbilityCostParent,
+        ManaAbilityCostParentLifecycle, ManaAbilityCostResolutionMode, ManaAbilityResume,
+        PendingCostMoveCompletion, PendingManaAbility, PendingSacrificeCostCompletion,
+        TurnFaceUpMoveKind, ZoneChangeRecord,
+    };
+    use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+    use crate::types::player::PlayerId;
+    use crate::types::zones::Zone;
+
+    fn zone_event(object_id: ObjectId, from: Zone, to: Zone) -> GameEvent {
+        GameEvent::ZoneChanged {
+            object_id,
+            from: Some(from),
+            to,
+            record: Box::new(ZoneChangeRecord::test_minimal(object_id, Some(from), to)),
+        }
+    }
+
+    fn empty_mana_cursor(deferred_cost_events: Vec<GameEvent>) -> ManaAbilityCostCursor {
+        ManaAbilityCostCursor {
+            remaining: Vec::new(),
+            activation: ManaAbilityActivationStage::Unpublished,
+            remaining_life_payments: Vec::new(),
+            resolution_mode: ManaAbilityCostResolutionMode::AutoResolved,
+            excluded_sources: Vec::new(),
+            sub_cost_demand: None,
+            next_tapper: 0,
+            next_discard: 0,
+            next_exiled: 0,
+            next_sacrificed: 0,
+            next_counter_choice: 0,
+            cost_removed_counters: None,
+            counter_removal: None,
+            selected_exile_remaining: None,
+            selected_sacrifice_remaining: None,
+            deferred_cost_events,
+            current_action_deferred_start: 0,
+            parent: None,
+        }
+    }
+
+    fn minimal_pending_mana_ability(source_id: ObjectId) -> PendingManaAbility {
+        PendingManaAbility {
+            player: PlayerId(0),
+            source_id,
+            ability_snapshot: None,
+            announced_source_incarnation: None,
+            announced_usage_key: None,
+            ability_index: Some(0),
+            rules_execution_node: None,
+            color_override: None,
+            resume: ManaAbilityResume::Priority,
+            cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
+            chosen_tappers: None,
+            chosen_discards: Vec::new(),
+            chosen_mana_payment: None,
+            payment_mode: CastPaymentMode::Auto,
+            pinned_pool_units: Vec::new(),
+            chosen_counter_counts: Vec::new(),
+            chosen_x: None,
+            collected_evidence: Vec::new(),
+            chosen_exiled: Vec::new(),
+            chosen_sacrificed_battlefield: Vec::new(),
+            cost_paid_object: None,
+            cost_removed_counters: None,
+            batch_siblings: Vec::new(),
+        }
+    }
+
+    /// CR 603.2c: announcement and post-action/combat collectors must agree on
+    /// every typed cost owner, including `TurnFaceUpCostMove` and suspended
+    /// parent mana cursors, and `commit_announcement_span` must leave those
+    /// retained occurrences unclaimed for their own owner.
+    #[test]
+    fn retained_by_cost_owners_matches_typed_owner_and_leaves_events_unclaimed() {
+        let cast_event = zone_event(ObjectId(1), Zone::Battlefield, Zone::Exile);
+        let sac_event = zone_event(ObjectId(2), Zone::Battlefield, Zone::Graveyard);
+        let turn_up_event = zone_event(ObjectId(3), Zone::Battlefield, Zone::Hand);
+        let parent_mana_event = zone_event(ObjectId(4), Zone::Battlefield, Zone::Graveyard);
+        let child_mana_event = zone_event(ObjectId(5), Zone::Battlefield, Zone::Exile);
+        let unrelated_event = zone_event(ObjectId(99), Zone::Battlefield, Zone::Graveyard);
+
+        let mut child_cursor = empty_mana_cursor(vec![child_mana_event.clone()]);
+        child_cursor.parent = Some(Box::new(ManaAbilityCostParent {
+            pending: Box::new(minimal_pending_mana_ability(ObjectId(40))),
+            cursor: Box::new(empty_mana_cursor(vec![parent_mana_event.clone()])),
+            lifecycle: ManaAbilityCostParentLifecycle::Synchronous,
+            current_action_event_start: 0,
+        }));
+
+        let cases = [
+            (
+                "Cast",
+                PendingCostMoveResume::Cast {
+                    player: PlayerId(0),
+                    pending: None,
+                    chosen: vec![ObjectId(1)],
+                    paused_at_index: 0,
+                    destination: Zone::Exile,
+                    completion: PendingCostMoveCompletion::FinishPending,
+                    requested_cost_count: None,
+                    deferred_cost_events: vec![cast_event.clone()],
+                    departure_record_indices: Vec::new(),
+                },
+                vec![cast_event],
+            ),
+            (
+                "SacrificeForCost",
+                PendingCostMoveResume::SacrificeForCost {
+                    player: PlayerId(0),
+                    pending: None,
+                    chosen: vec![ObjectId(2)],
+                    paused_at_index: 0,
+                    completion: PendingSacrificeCostCompletion::SelectedNonSelf,
+                    deferred_cost_events: vec![sac_event.clone()],
+                    departure_record_indices: Vec::new(),
+                },
+                vec![sac_event],
+            ),
+            (
+                "TurnFaceUpCostMove",
+                PendingCostMoveResume::TurnFaceUpCostMove {
+                    player: PlayerId(0),
+                    source: ObjectIncarnationRef::of(ObjectId(30), 1),
+                    cost_source: TurnUpCostSource::Morph,
+                    move_kind: TurnFaceUpMoveKind::ReturnToHand,
+                    chosen: vec![ObjectId(3)],
+                    paused_at_index: 0,
+                    remaining_cost: None,
+                    deferred_cost_events: vec![turn_up_event.clone()],
+                    departure_record_indices: Vec::new(),
+                },
+                vec![turn_up_event],
+            ),
+            (
+                "ManaAbilityPayment with suspended parent cursor",
+                PendingCostMoveResume::ManaAbilityPayment {
+                    pending: Box::new(minimal_pending_mana_ability(ObjectId(50))),
+                    cursor: child_cursor,
+                },
+                vec![child_mana_event, parent_mana_event],
+            ),
+        ];
+
+        for (label, resume, expected) in cases {
+            let mut state = GameState::new_two_player(77);
+            state.pending_cost_move_resume = Some(resume);
+            assert_eq!(
+                retained_by_cost_owners(&state),
+                expected,
+                "{label}: announcement collector must retain the typed owner's cost events"
+            );
+            assert_eq!(
+                retained_cost_events(&state),
+                expected,
+                "{label}: priority/paused-exit/combat collector must match the typed owner"
+            );
+
+            let mut events = expected.clone();
+            events.push(unrelated_event.clone());
+            commit_announcement_span(
+                &mut state,
+                PendingActivationTriggerCollection::for_spell(),
+                &events,
+                0,
+            );
+            let claimed_events: Vec<GameEvent> = state
+                .consumed_before_priority_trigger_events
+                .iter()
+                .map(|c| c.event.clone())
+                .collect();
+            assert_eq!(
+                claimed_events,
+                vec![unrelated_event.clone()],
+                "{label}: commit_announcement_span must claim only non-retained events"
+            );
+        }
     }
 }

@@ -5642,8 +5642,8 @@ mod oversized_publication {
         assert!(exiled.iter().all(|card| card["zone"] == "Exile"));
     }
 
-    /// Enough cards in P1's graveyard that exiling it, and P1's concession (CR 104.3a), each
-    /// emit more than MAX_SNAPSHOT_EVENTS events.
+    /// Enough cards in P1's graveyard that exiling it, and P1's concession from a multiplayer
+    /// game (CR 104.3a + CR 800.4a), each emit more than MAX_SNAPSHOT_EVENTS events.
     const GRAVEYARD: usize = 2_000;
 
     /// P0 has cast Ravenous Trap ("Exile target player's graveyard.") at P1's graveyard of
@@ -5891,15 +5891,28 @@ mod oversized_publication {
         });
     }
 
+    /// CR 800.1 + CR 800.4a: P1's concession in a game that began with three players
+    /// takes P1's whole graveyard out of the game, and P0 and P2 play on. (A concession
+    /// that ends a two-player game moves nothing, so it would emit no oversized update.)
     #[test]
     fn oversized_concession_reaches_the_opponent_trimmed() {
         run_async_test(|| async {
             capture_server_log();
-            let table = NativeTable::duel().await;
+            let table = NativeTable::seated(
+                GameExecutor::new(NonZeroUsize::MIN),
+                3,
+                FormatConfig::free_for_all(),
+            )
+            .await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut opponent = table.connect(P0).await;
                 let mut conceder = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[]).await;
+                install(
+                    &table,
+                    trap_held_by(GameScenario::new_n_player(3, 42), P1),
+                    &[],
+                )
+                .await;
                 send_test_message(&mut conceder, &ClientMessage::Concede, false).await;
                 let update = loop {
                     let frame = receive_command_frame(&mut opponent).await;

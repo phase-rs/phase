@@ -5498,7 +5498,27 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
     // Case 2: CreateDelayedTrigger whose inner ability references the token
     // via ParentTarget. Rewrite to LastCreated and recurse into the inner
     // effect for any nested anaphors.
-    if let Effect::CreateDelayedTrigger { effect: inner, .. } = effect {
+    if let Effect::CreateDelayedTrigger {
+        condition,
+        effect: inner,
+        ..
+    } = effect
+    {
+        // CR 701.66a + CR 603.7c: earthbend's delayed return ("When that land
+        // dies or is put into exile, return it …") already names the land
+        // that changed zones through `TriggeringSource`, the zone-change
+        // event's subject. That binding is not an anaphor for a token this
+        // chain created (Bumi's Feast Lecture: "Create a Food token. Then
+        // earthbend X"), so the post-token rebind must preserve it.
+        if matches!(
+            condition,
+            DelayedTriggerCondition::WhenDies { .. }
+                | DelayedTriggerCondition::WhenDiesOrExiled { .. }
+                | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
+                | DelayedTriggerCondition::WhenLeavesPlay { .. }
+        ) {
+            return;
+        }
         rewrite_parent_target_to_last_created(&mut inner.effect, token_is_attachable);
         // CR 603.7c + CR 608.2c (issue #4601): a PHASE-triggered token-copier
         // (Mishra, Eminent One — "At the beginning of combat on your turn,
@@ -20880,5 +20900,60 @@ mod change_zone_target_choice_timing_tests {
         let zones = target.extract_zones();
         assert!(zones.contains(&Zone::Hand));
         assert!(zones.contains(&Zone::Graveyard));
+    }
+}
+
+#[cfg(test)]
+mod earthbend_after_token_tests {
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{AbilityDefinition, DelayedTriggerCondition, Effect, TargetFilter};
+    use crate::types::zones::Zone;
+
+    /// Walk the sub-ability chain for the earthbend `CreateDelayedTrigger`.
+    fn delayed_return(def: &AbilityDefinition) -> Option<(&DelayedTriggerCondition, &Effect)> {
+        let mut cur = Some(def);
+        while let Some(d) = cur {
+            if let Effect::CreateDelayedTrigger {
+                condition, effect, ..
+            } = d.effect.as_ref()
+            {
+                return Some((condition, effect.effect.as_ref()));
+            }
+            cur = d.sub_ability.as_deref();
+        }
+        None
+    }
+
+    /// CR 701.66a + CR 603.7c: the earthbend return acts on the land that died,
+    /// even when an earlier clause of the same spell created a token (Bumi's
+    /// Feast Lecture: "Create a Food token. Then earthbend X ...").
+    #[test]
+    fn earthbend_return_after_token_creation_targets_the_dying_land() {
+        let text = "Create a Food token. Then earthbend X, where X is twice the number of Foods you control. (A Food token is an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\" To earthbend X, target land you control becomes a 0/0 creature with haste that's still a land. Put X +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped.)";
+        let parsed = parse_oracle_text(
+            text,
+            "Bumi's Feast Lecture",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let spell = parsed.abilities.first().expect("spell ability");
+        let (condition, effect) = delayed_return(spell).expect("earthbend delayed return");
+        assert!(matches!(
+            condition,
+            DelayedTriggerCondition::WhenDiesOrExiled { .. }
+        ));
+        let Effect::ChangeZone {
+            origin,
+            destination,
+            target,
+            ..
+        } = effect
+        else {
+            panic!("expected ChangeZone, got {effect:?}");
+        };
+        assert_eq!(*target, TargetFilter::TriggeringSource);
+        assert_eq!(*origin, None);
+        assert_eq!(*destination, Zone::Battlefield);
     }
 }

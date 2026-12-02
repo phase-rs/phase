@@ -374,102 +374,21 @@ pub fn player_is_legal_target(
     player_is_legal_target_with_source_name(state, player, source_id, source_controller, None)
 }
 
-/// CR 113.7a + CR 608.2b + CR 608.2h: the characteristics a targeting source
-/// contributes to protection (CR 702.16b). A trigger reads the exact source
-/// that put it on the stack: live while it is still that object, otherwise its
-/// last known information as it left (a dies trigger's source, which may have
-/// been a Ring-bearer). An activated ability reads the incarnation that
-/// activated it the same way (its announcement epoch, taken before costs), so
-/// a source that left before the resolution recheck answers from its exit
-/// snapshot (Royal Assassin chosen as a Ring-bearer, then killed in response).
-/// Anything else (a spell, or an ability that is source-less at gameplay such
-/// as a one-time boon) and a source that left a zone that records no last
-/// known information are read live. Only the announcement epoch is read:
-/// delayed and boon abilities also carry `source_incarnation`.
-fn source_projection_characteristics<'a>(
-    state: &'a GameState,
-    target_ctx: &'a super::filter::FilterContext,
-    source_id: ObjectId,
-) -> ProtectionSourceRef<'a> {
-    // A trigger's provenance describes its gameplay source only when it names
-    // the same object: a one-time boon keeps its creator's provenance but is
-    // source-less at gameplay (`ObjectId(0)`, `effects::create_boon`).
-    match target_ctx
-        .trigger_source
-        .filter(|source| source.identity.reference.object_id == source_id)
-        .map(|source| source.source_read(state))
-    {
-        Some(crate::types::game_state::TriggerSourceRead::ExactLive(obj)) => {
-            ProtectionSourceRef::Live(obj)
-        }
-        Some(crate::types::game_state::TriggerSourceRead::Latched(latched)) => {
-            ProtectionSourceRef::Lki(
-                crate::game::filter::exit_lki_for_incarnation(
-                    state,
-                    latched.identity.reference.object_id,
-                    latched.identity.reference.incarnation,
-                )
-                .unwrap_or(&latched.lki),
-            )
-        }
-        None => {
-            let activated = target_ctx
-                .ability
-                .and_then(|ability| ability.announced_source_incarnation)
-                .map(|incarnation| {
-                    crate::game::keywords::protection_source(
-                        state,
-                        Some(source_id),
-                        Some(incarnation),
-                    )
-                });
-            match activated {
-                Some(source @ (ProtectionSourceRef::Live(_) | ProtectionSourceRef::Lki(_))) => {
-                    source
-                }
-                Some(ProtectionSourceRef::NameOnly) | None => state
-                    .objects
-                    .get(&source_id)
-                    .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
-            }
-        }
-    }
-}
-
-/// CR 608.2h + CR 702.16: The name protection checks compare a target source against.
-/// A captured trigger source contributes its live name only while `ExactLive`;
-/// otherwise its last-known name. Without one, the live source object's name.
-fn source_projection_name<'a>(
-    state: &'a GameState,
-    target_ctx: &'a super::filter::FilterContext,
-    source_id: ObjectId,
-) -> Option<&'a str> {
-    target_ctx
-        .trigger_source
-        .map(|source| match source.source_read(state) {
-            crate::types::game_state::TriggerSourceRead::ExactLive(obj) => obj.name.as_str(),
-            crate::types::game_state::TriggerSourceRead::Latched(latched) => {
-                crate::game::filter::exit_lki_for_incarnation(
-                    state,
-                    latched.identity.reference.object_id,
-                    latched.identity.reference.incarnation,
-                )
-                .map(|exit| exit.name.as_str())
-                .unwrap_or(latched.lki.name.as_str())
-            }
-        })
-        .or_else(|| state.objects.get(&source_id).map(|obj| obj.name.as_str()))
-        .or_else(|| {
-            state
-                .lki_by_incarnation
-                .get(&source_id)
-                .and_then(|history| {
-                    history
-                        .iter()
-                        .max_by_key(|(&inc, _)| inc)
-                        .map(|(_, exit)| exit.name.as_str())
-                })
-        })
+fn player_is_legal_target_from(
+    state: &GameState,
+    player: PlayerId,
+    controller: PlayerId,
+    source: TargetingProtectionSource<'_>,
+) -> bool {
+    crate::game::players::player_exists_for_choice(state, player)
+        && !super::static_abilities::player_cannot_be_targeted_from(
+            state,
+            player,
+            controller,
+            source.characteristics,
+            source.name,
+            source.stack_ability_controller,
+        )
 }
 
 /// CR 702.16b + CR 608.2h: Player target legality with an optional source name
@@ -531,11 +450,6 @@ fn find_legal_targets_with_context(
 ) -> Vec<TargetRef> {
     let mut targets = Vec::new();
 
-    // CR 608.2h + CR 702.16: Determine the effective source name for protection checks.
-    // When the ability carries a captured trigger source, use the live object only if
-    // `ExactLive`; otherwise use the captured LKI name.
-    let source_projection_name = source_projection_name(state, target_ctx, source_id);
-
     // SpecificObject is runtime-bound (not used for target selection)
     if matches!(filter, TargetFilter::SpecificObject { .. }) {
         return targets;
@@ -584,6 +498,9 @@ fn find_legal_targets_with_context(
         return targets;
     }
 
+    let protection_source =
+        TargetingProtectionSource::from_context(state, source_controller, source_id, target_ctx);
+
     // CR 102.1 + CR 115.1 + CR 601.2c: a player-PREDICATE target filter denotes a
     // PLAYER population, so its legal set is enumerated over seats — never over
     // objects. Without this door a `TargetFilter::PlayerMatching` used as an
@@ -601,13 +518,8 @@ fn find_legal_targets_with_context(
     // targeting exclusions), exactly as the `Typed` player branch below.
     if denotes_player_predicate_target(filter) {
         for player in &state.players {
-            if !player_is_legal_target_with_source_name(
-                state,
-                player.id,
-                source_id,
-                source_controller,
-                source_projection_name,
-            ) {
+            if !player_is_legal_target_from(state, player.id, source_controller, protection_source)
+            {
                 continue;
             }
             if super::filter::player_matches_target_filter_in_state(
@@ -646,24 +558,13 @@ fn find_legal_targets_with_context(
 
     // Check if filter could match players
     if matches!(filter, TargetFilter::Any | TargetFilter::Player) || is_any_other_target {
-        add_players(
-            state,
-            &mut targets,
-            source_id,
-            source_controller,
-            source_projection_name,
-        );
+        add_players(state, &mut targets, source_controller, protection_source);
     }
 
     if let TargetFilter::SpecificPlayer { id } = filter {
-        add_specific_player(
-            state,
-            &mut targets,
-            *id,
-            source_id,
-            source_controller,
-            source_projection_name,
-        );
+        if player_is_legal_target_from(state, *id, source_controller, protection_source) {
+            targets.push(TargetRef::Player(*id));
+        }
         return targets;
     }
 
@@ -689,12 +590,11 @@ fn find_legal_targets_with_context(
                 // CR 115.1: one authority for player-target legality — existence
                 // (CR 800.4 + CR 102.1, phasing per the CR 702.26b MIRROR) plus the
                 // targeting-only exclusions (CR 702.11c / CR 702.18a / CR 702.16b).
-                if !player_is_legal_target_with_source_name(
+                if !player_is_legal_target_from(
                     state,
                     player.id,
-                    source_id,
                     source_controller,
-                    source_projection_name,
+                    protection_source,
                 ) {
                     continue;
                 }
@@ -751,15 +651,7 @@ fn find_legal_targets_with_context(
     // Target-invariant player-scoped hexproof bypass (CR 702.11b, Detection Tower):
     // hoisted ONCE per enumeration and threaded into every `can_target` call below, so the
     // O(battlefield) player-scoped scan runs once rather than once per candidate target.
-    let source = BattlefieldTargetingSource {
-        characteristics: source_projection_characteristics(state, target_ctx, source_id),
-        ..BattlefieldTargetingSource::live(
-            state,
-            source_controller,
-            source_id,
-            source_projection_name,
-        )
-    };
+    let source = BattlefieldTargetingSource::new(state, source_controller, protection_source);
 
     let explicit_zones = extract_explicit_zones(filter);
 
@@ -908,16 +800,9 @@ fn has_legal_target_with_context(
     // Target-invariant player-scoped hexproof bypass (CR 702.11b) hoisted ONCE per
     // enumeration and threaded into every `can_target` below (mirrors
     // `find_legal_targets_with_context`).
-    let source_projection_name = source_projection_name(state, target_ctx, source_id);
-    let source = BattlefieldTargetingSource {
-        characteristics: source_projection_characteristics(state, target_ctx, source_id),
-        ..BattlefieldTargetingSource::live(
-            state,
-            source_controller,
-            source_id,
-            source_projection_name,
-        )
-    };
+    let protection_source =
+        TargetingProtectionSource::from_context(state, source_controller, source_id, target_ctx);
+    let source = BattlefieldTargetingSource::new(state, source_controller, protection_source);
 
     let explicit_zones = extract_explicit_zones(filter);
     if !explicit_zones.is_empty() {
@@ -5001,9 +4886,8 @@ fn filter_targets_stack_abilities(filter: &TargetFilter) -> bool {
 fn add_players(
     state: &GameState,
     targets: &mut Vec<TargetRef>,
-    source_id: ObjectId,
     source_controller: PlayerId,
-    source_name: Option<&str>,
+    protection_source: TargetingProtectionSource<'_>,
 ) {
     // CR 115.1: one authority for player-target legality — existence (CR 800.4:
     // multiplayer games continue after players leave, + CR 102.1: a player is one of the
@@ -5012,66 +4896,135 @@ fn add_players(
     // CR 702.16b protection). CR 608.2b's illegal-target fizzle still applies on
     // resolution; this is the announcement-time legal set.
     for player in &state.players {
-        if !player_is_legal_target_with_source_name(
-            state,
-            player.id,
-            source_id,
-            source_controller,
-            source_name,
-        ) {
+        if !player_is_legal_target_from(state, player.id, source_controller, protection_source) {
             continue;
         }
         targets.push(TargetRef::Player(player.id));
     }
 }
 
-fn add_specific_player(
-    state: &GameState,
-    targets: &mut Vec<TargetRef>,
-    player_id: PlayerId,
-    source_id: ObjectId,
-    source_controller: PlayerId,
-    source_name: Option<&str>,
-) {
-    // CR 115.1: same single authority as `add_players`. The former `find` membership
-    // guard is subsumed — `player_exists_for_choice` begins with `is_alive`, which is
-    // itself a membership test, so a nonexistent id is rejected identically.
-    if !player_is_legal_target_with_source_name(
-        state,
-        player_id,
-        source_id,
-        source_controller,
-        source_name,
-    ) {
-        return;
+#[derive(Clone, Copy)]
+struct TargetingProtectionSource<'a> {
+    // CR 113.8: carried ability controller for announcement and stack-ability rechecks.
+    stack_ability_controller: Option<PlayerId>,
+    characteristics: ProtectionSourceRef<'a>,
+    name: Option<&'a str>,
+}
+
+impl<'a> TargetingProtectionSource<'a> {
+    fn from_context(
+        state: &'a GameState,
+        controller: PlayerId,
+        id: ObjectId,
+        context: &super::filter::FilterContext<'a>,
+    ) -> Self {
+        use crate::game::keywords::protection_source;
+        use crate::types::game_state::TriggerSourceRead;
+
+        // A source-less ability can still carry trigger provenance (a one-time
+        // boon's creator). It is not a source for CR 702.16b protection.
+        if id == ObjectId(0) {
+            return Self {
+                stack_ability_controller: None,
+                characteristics: ProtectionSourceRef::NameOnly,
+                name: None,
+            };
+        }
+
+        let read_unpinned = || {
+            let live = state.objects.get(&id);
+            let name = if live.is_none() {
+                state.lki_by_incarnation.get(&id).and_then(|history| {
+                    history
+                        .iter()
+                        .max_by_key(|(&inc, _)| inc)
+                        .map(|(_, exit)| exit.name.as_str())
+                })
+            } else {
+                None
+            };
+            (
+                live.map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
+                name,
+            )
+        };
+
+        // CR 608.2b + CR 608.2h + CR 400.7: A departed ability source is
+        // read as it last was in its original zone, not at its current ID.
+        // Prefer the activation epoch: paying the cost can itself move the source.
+        let (characteristics, name, stack_ability_controller) = if let Some(source) = context
+            .trigger_source
+            .filter(|source| source.identity.reference.object_id == id)
+        {
+            let characteristics = match source.source_read(state) {
+                TriggerSourceRead::ExactLive(object) => ProtectionSourceRef::Live(object),
+                TriggerSourceRead::Latched(latched) => {
+                    let reference = latched.identity.reference;
+                    ProtectionSourceRef::Lki(
+                        super::filter::exit_lki_for_incarnation(
+                            state,
+                            reference.object_id,
+                            reference.incarnation,
+                        )
+                        .unwrap_or(&latched.lki),
+                    )
+                }
+            };
+            // CR 603.3a + CR 702.16k: ordinary trigger control is fixed at triggering;
+            // protection reads the carried ability controller, not relative filter scope.
+            (
+                characteristics,
+                None,
+                Some(
+                    context
+                        .ability
+                        .map_or(controller, |ability| ability.controller),
+                ),
+            )
+        } else if let Some((ability, incarnation)) = context.ability.and_then(|ability| {
+            ability
+                .announced_source_incarnation
+                .map(|incarnation| (ability, incarnation))
+        }) {
+            // CR 400.7: a hidden-zone source has no exit LKI here; read the
+            // live object (or latest exit record), as on base. The pre-payment
+            // activation record is not present on a stacked ability and is not
+            // consulted.
+            let (characteristics, name) =
+                match protection_source(state, Some(id), Some(incarnation)) {
+                    ProtectionSourceRef::NameOnly => read_unpinned(),
+                    source => (source, None),
+                };
+            // CR 602.2a + CR 702.16k: a relative filter may override the
+            // enumeration controller, but protection still reads the activator.
+            (characteristics, name, Some(ability.controller))
+        } else {
+            let (characteristics, name) = read_unpinned();
+            (characteristics, name, None)
+        };
+        Self {
+            stack_ability_controller,
+            characteristics,
+            name,
+        }
     }
-    targets.push(TargetRef::Player(player_id));
 }
 
 struct BattlefieldTargetingSource<'a> {
     controller: PlayerId,
-    // CR 113.8: available when rechecking a specific ability on the stack.
-    stack_ability_controller: Option<PlayerId>,
-    characteristics: ProtectionSourceRef<'a>,
-    name: Option<&'a str>,
+    protection: TargetingProtectionSource<'a>,
     ignores_hexproof: bool,
 }
 
 impl<'a> BattlefieldTargetingSource<'a> {
-    fn live(
-        state: &'a GameState,
+    fn new(
+        state: &GameState,
         controller: PlayerId,
-        id: ObjectId,
-        name: Option<&'a str>,
+        protection: TargetingProtectionSource<'a>,
     ) -> Self {
         Self {
             controller,
-            stack_ability_controller: None,
-            characteristics: state
-                .objects
-                .get(&id)
-                .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live),
-            name,
+            protection,
             ignores_hexproof: crate::game::static_abilities::player_ignores_hexproof(
                 state, controller,
             ),
@@ -5103,13 +5056,12 @@ pub(crate) fn pinned_battlefield_target_is_legal(
     characteristics: ProtectionSourceRef<'_>,
 ) -> bool {
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, controller);
-    let source = BattlefieldTargetingSource {
-        controller,
+    let protection = TargetingProtectionSource {
         stack_ability_controller: Some(controller),
         characteristics,
         name: None,
-        ignores_hexproof: crate::game::static_abilities::player_ignores_hexproof(state, controller),
     };
+    let source = BattlefieldTargetingSource::new(state, controller, protection);
     target.is_current(state)
         && battlefield_target_is_legal(state, target.object_id, filter, &ctx, &source)
 }
@@ -5123,9 +5075,14 @@ fn can_target(
     source_ignores_hexproof: bool,
     state: &GameState,
 ) -> bool {
+    let context =
+        super::filter::FilterContext::from_source_with_controller(source_id, source_controller);
+    let protection =
+        TargetingProtectionSource::from_context(state, source_controller, source_id, &context);
     let source = BattlefieldTargetingSource {
         ignores_hexproof: source_ignores_hexproof,
-        ..BattlefieldTargetingSource::live(state, source_controller, source_id, None)
+        controller: source_controller,
+        protection,
     };
     can_target_from(obj, &source, state)
 }
@@ -5242,7 +5199,7 @@ fn can_target_from(
             if let Keyword::HexproofFrom(ref filter) = kw {
                 if crate::game::keywords::source_ref_matches_hexproof_filter(
                     filter,
-                    source.characteristics,
+                    source.protection.characteristics,
                 ) {
                     return false;
                 }
@@ -5253,9 +5210,9 @@ fn can_target_from(
     if crate::game::keywords::protection_prevents_from_source(
         state,
         obj,
-        source.characteristics,
-        source.name,
-        source.stack_ability_controller,
+        source.protection.characteristics,
+        source.protection.name,
+        source.protection.stack_ability_controller,
     ) {
         return false;
     }
