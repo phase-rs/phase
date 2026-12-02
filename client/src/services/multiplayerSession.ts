@@ -8,6 +8,8 @@ export const WS_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 export interface HostedAiSleeveBinding {
   identityKey: string;
   hashes: readonly string[];
+  /** Host-local catalog option selected for this seat. */
+  deckId?: string;
   /** Earlier seat values in publication order. A string is the legacy saved form. */
   pendingFrom?: string | readonly string[];
 }

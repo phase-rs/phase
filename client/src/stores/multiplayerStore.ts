@@ -120,7 +120,7 @@ import {
   isOfficialMultiplayerServerUrl,
 } from "../config/multiplayerServer";
 import { saveActiveGame, useGameStore } from "./gameStore";
-import { usePreferencesStore, type AiDeckSelection } from "./preferencesStore";
+import { AI_DECK_RANDOM, usePreferencesStore, type AiDeckSelection } from "./preferencesStore";
 import {
   canAttemptNativeEngine,
   ensureNativeEngine,
@@ -1487,7 +1487,7 @@ export interface AiSeatConfig {
   deck?: DeckChoice;
   /** The seat's deck selection: an AI deck catalog id, or the Random sentinel
    *  (which stays Random even after `deck` is resolved). Used by the host form and
-   *  the all-AI local start only; it is never sent on the wire — `deck` carries
+   *  the all-AI local start and host lobby picker; it is never sent on the wire — `deck` carries
    *  the concrete decklist. */
   deckId?: AiDeckSelection;
 }
@@ -1763,8 +1763,9 @@ interface MultiplayerActions {
   takeActiveP2PHost: (gameId: string) => P2PHostAdapter | null;
   seatMutate: (mutation: SeatMutation) => void;
   /** Awaits P2P work; server sends are fire-and-forget. Deck selections pass
-   * hashes or an empty list, and edits that reuse the deck omit the argument. */
-  seatMutateAsync: (mutation: SeatMutation, localSleeve?: readonly string[]) => Promise<void>;
+   * hashes or an empty list and an optional local catalog ID. Edits that
+   * reuse the deck omit both arguments. */
+  seatMutateAsync: (mutation: SeatMutation, localSleeve?: readonly string[], deckId?: string) => Promise<void>;
   /** Remove open seats, then start — mutations run in order (fixes Start-now races). */
   startLobbyWithCurrentPlayers: () => Promise<void>;
   /**
@@ -1953,10 +1954,9 @@ function activeServerHostingSocket(get: () => MultiplayerState): ServerHostSocke
   return null;
 }
 
-function hostedAiSleeveKey(deck: DeckChoice): string | undefined {
-  if (deck.type !== "DeckList" || !deck.data.sleeve) return;
-  const { pattern, color } = deck.data.sleeve;
-  return JSON.stringify([deckListIdentityKey(deck.data), pattern, color]);
+function hostedAiDeckKey(deck: DeckChoice): string | undefined {
+  if (deck.type !== "DeckList") return;
+  return JSON.stringify([deckListIdentityKey(deck.data), deck.data.sleeve?.pattern, deck.data.sleeve?.color]);
 }
 
 function pendingHostedSlotValues(pendingFrom: string | readonly string[] | undefined): readonly string[] {
@@ -1964,10 +1964,9 @@ function pendingHostedSlotValues(pendingFrom: string | readonly string[] | undef
 }
 
 function recordHostedAiSleeve(
-  room: HostSession, seat: number, deck: DeckChoice, hashes: readonly string[], prior?: HostedSlot,
+  room: HostSession, seat: number, deck: DeckChoice, hashes: readonly string[], prior?: HostedSlot, deckId?: string,
 ): void {
-  const sleeveKey = hostedAiSleeveKey(deck);
-  const identityKey = sleeveKey ?? "Ai";
+  const identityKey = hostedAiDeckKey(deck) ?? "Ai";
   const previous = room.aiSleeves?.[seat];
   const pendingFrom = [...pendingHostedSlotValues(previous?.pendingFrom)];
   const published = prior && hostedSlotValue(prior);
@@ -1980,7 +1979,8 @@ function recordHostedAiSleeve(
   // A hashless submission can still publish before the next deck selection.
   (room.aiSleeves ??= {})[seat] = {
     identityKey,
-    hashes: sleeveKey === undefined ? [] : hashes,
+    hashes: deck.type === "DeckList" && deck.data.sleeve ? hashes : [],
+    ...(deckId && deckId !== AI_DECK_RANDOM && { deckId }),
     ...(pendingFrom.length && { pendingFrom }),
   };
 }
@@ -1995,19 +1995,24 @@ function captureHostSession(settings: HostingSettings, aiSeats: AiSeatConfig[]):
   };
   for (const seat of aiSeats) {
     recordHostedAiSleeve(room, seat.seatIndex, seat.deck ?? aiSeatDeckChoice(seat.deckName),
-      settings.localSleeves?.[seat.seatIndex] ?? []);
+      settings.localSleeves?.[seat.seatIndex] ?? [], undefined, seat.deckId);
   }
   return room;
 }
 
 type HostedSlot = Pick<PlayerSlot, "playerId" | "kind">;
 
-function hostedSlotSleeveKey({ kind }: HostedSlot): string | undefined {
-  return kind.type === "Ai" ? hostedAiSleeveKey(kind.data.deck) : undefined;
+function hostedSlotDeckKey({ kind }: HostedSlot): string | undefined {
+  return kind.type === "Ai" ? hostedAiDeckKey(kind.data.deck) : undefined;
 }
 
 function hostedSlotValue(slot: HostedSlot): string {
-  return hostedSlotSleeveKey(slot) ?? slot.kind.type;
+  return hostedSlotDeckKey(slot) ?? slot.kind.type;
+}
+
+export function hostedAiDeckSelection(room: HostSession | null, slot: PlayerSlot): string | undefined {
+  const binding = room?.aiSleeves?.[slot.playerId];
+  if (slot.kind.type === "Ai" && binding?.identityKey === hostedSlotValue(slot)) return binding.deckId;
 }
 
 function reconcileHostedAiSleeves(
@@ -2039,17 +2044,17 @@ function reconcileHostedAiSleeves(
   if (shrink && removals.length === 0 && prior.length === oldSize) {
     // Surviving copies of an unchanged AI deck retain their relative order,
     // including copies with no local image.
-    for (const key of new Set(published.map(hostedSlotSleeveKey))) {
+    for (const key of new Set(published.map(hostedSlotDeckKey))) {
       if (key === undefined) continue;
-      const before = prior.filter((slot) => hostedSlotSleeveKey(slot) === key)
+      const before = prior.filter((slot) => hostedSlotDeckKey(slot) === key)
         .sort((a, b) => a.playerId - b.playerId);
-      const after = published.filter((slot) => hostedSlotSleeveKey(slot) === key);
+      const after = published.filter((slot) => hostedSlotDeckKey(slot) === key);
       if (before.length !== after.length) continue;
       before.forEach((slot, index) => {
         const seat = after[index].playerId;
         occupied.add(seat);
         const binding = previous[slot.playerId];
-        if (binding?.identityKey !== key || !binding.hashes.length) return;
+        if (binding?.identityKey !== key || (!binding.hashes.length && !binding.deckId)) return;
         next[seat] = binding;
         assigned.add(slot.playerId);
       });
@@ -2066,9 +2071,9 @@ function reconcileHostedAiSleeves(
       // Keep the last observed value for subsequent snapshots of the same deck.
       next[seat] = earlier === 0 ? binding : { ...binding, pendingFrom: pending.slice(earlier) };
     } else if (binding.identityKey === value) {
-      if (binding.hashes.length) {
-        next[seat] = binding.pendingFrom === undefined
-          ? binding : { identityKey: binding.identityKey, hashes: binding.hashes };
+      if (binding.hashes.length || binding.deckId) {
+        const { pendingFrom, ...confirmed } = binding;
+        next[seat] = pendingFrom === undefined ? binding : confirmed;
       }
     } else {
       continue;
@@ -2078,9 +2083,10 @@ function reconcileHostedAiSleeves(
   }
   if (shrink > removals.length) {
     for (const [seat, binding] of Object.entries(previous)) {
-      if (!binding?.hashes.length || binding.pendingFrom !== undefined || assigned.has(Number(seat))) continue;
+      if (!binding || (!binding.hashes.length && !binding.deckId)
+        || binding.pendingFrom !== undefined || assigned.has(Number(seat))) continue;
       const match = published.find((slot) =>
-        !occupied.has(slot.playerId) && hostedSlotSleeveKey(slot) === binding.identityKey);
+        !occupied.has(slot.playerId) && hostedSlotDeckKey(slot) === binding.identityKey);
       if (match) {
         next[match.playerId] = binding;
         occupied.add(match.playerId);
@@ -2103,7 +2109,7 @@ function bindHostedGameSleeves(
     reconcileHostedAiSleeves(room, slots);
     for (const slot of slots) {
       const binding = room.aiSleeves?.[slot.playerId];
-      if (binding?.hashes.length && binding.identityKey === hostedSlotSleeveKey(slot)) {
+      if (binding?.hashes.length && binding.identityKey === hostedSlotDeckKey(slot)) {
         bindings[slot.playerId] = binding.hashes;
       }
     }
@@ -2123,6 +2129,58 @@ function publishP2PHostSlots(
   const slots = adapter.getPlayerSlots();
   reconcileHostedAiSleeves(hostSession, slots, playerSlots);
   set({ playerSlots: slots });
+}
+
+function requirePublishedServerSeats(room: HostSession | null): void {
+  if (hostSocket && room?.sleeveRemovals?.length) {
+    throw new Error(i18n.t("common:hostControl.seatRemovalPending"));
+  }
+}
+
+async function runHostedSeatMutation(
+  mutation: SeatMutation, set: MultiplayerSet, get: MultiplayerGet, localSleeve?: readonly string[], deckId?: string,
+): Promise<void> {
+  const { hostSession: room, playerSlots } = get();
+  const serverSocket = activeServerHostingSocket(get);
+  if (serverSocket) {
+    serverSocket.ws.send(JSON.stringify({
+      type: "SeatMutate",
+      data: { mutation },
+    }));
+  }
+
+  const removal = mutation.type === "Remove" ? mutation.data.seatIndex : undefined;
+  if (room) {
+    const projectedSize = (room.sleeveLayoutSize ?? playerSlots.length)
+      - (room.sleeveRemovals?.length ?? 0);
+    if (removal !== undefined && removal > 0 && removal < projectedSize) {
+      (room.sleeveRemovals ??= []).push(removal);
+    }
+    // Deck selections supply hashes or an empty list. Difficulty edits omit them.
+    if (localSleeve !== undefined && mutation.type === "SetKind" && mutation.data.kind.type === "Ai") {
+      recordHostedAiSleeve(room, mutation.data.seatIndex, mutation.data.kind.data.deck, localSleeve,
+        playerSlots.find((slot) => slot.playerId === mutation.data.seatIndex), deckId);
+    }
+    const session = serverSocket?.session;
+    if (session && (removal !== undefined || localSleeve !== undefined)) {
+      saveWsSession({ ...session, hostSession: room }, session);
+      // Local-only changes can leave the published slot values identical.
+      set({ hostSession: room });
+    }
+  }
+
+  if (!serverSocket) {
+    try {
+      await runP2PSeatMutation(mutation, set);
+    } catch (error) {
+      if (removal !== undefined) {
+        const pending = room?.sleeveRemovals;
+        const index = pending?.indexOf(removal) ?? -1;
+        if (index !== -1) pending?.splice(index, 1);
+      }
+      throw error;
+    }
+  }
 }
 
 async function runP2PSeatMutation(
@@ -2935,8 +2993,9 @@ function handleServerHostMessage(
     if (data.message === "Seat mutation failed: SeatClaimed"
       || data.message === "Seat mutation failed: BelowFormatMin") {
       const room = get().hostSession;
-      if (room?.sleeveRemovals?.shift() !== undefined && held.session) {
-        saveWsSession({ ...held.session, hostSession: room }, held.session);
+      if (room?.sleeveRemovals?.shift() !== undefined) {
+        if (held.session) saveWsSession({ ...held.session, hostSession: room }, held.session);
+        set({ hostSession: room });
       }
     }
     console.error("Host error:", data.message);
@@ -3747,7 +3806,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           for (const seat of aiSeats) {
             const choice = seat.deck ?? aiSeatDeckChoice(seat.deckName);
             recordHostedAiSleeve(hostSession, seat.seatIndex, choice,
-              settings.localSleeves?.[seat.seatIndex] ?? []);
+              settings.localSleeves?.[seat.seatIndex] ?? [], undefined, seat.deckId);
             // An admitted human keeps this seat; a stale AI assignment succeeds
             // without seating that AI, and setup continues with the other seats.
             await p2pAdapter.applySeatMutation({
@@ -3801,46 +3860,9 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         return adapter;
       },
 
-      seatMutateAsync: async (mutation, localSleeve) => {
-        const { hostSession: room, playerSlots } = get();
-        const serverSocket = activeServerHostingSocket(get);
-        if (serverSocket) {
-          serverSocket.ws.send(JSON.stringify({
-            type: "SeatMutate",
-            data: { mutation },
-          }));
-        }
-
-        const removal = mutation.type === "Remove" ? mutation.data.seatIndex : undefined;
-        if (room) {
-          const projectedSize = (room.sleeveLayoutSize ?? playerSlots.length)
-            - (room.sleeveRemovals?.length ?? 0);
-          if (removal !== undefined && removal > 0 && removal < projectedSize) {
-            (room.sleeveRemovals ??= []).push(removal);
-          }
-          // Deck selections supply hashes or an empty list. Difficulty edits omit them.
-          if (localSleeve !== undefined && mutation.type === "SetKind" && mutation.data.kind.type === "Ai") {
-            recordHostedAiSleeve(room, mutation.data.seatIndex, mutation.data.kind.data.deck, localSleeve,
-              playerSlots.find((slot) => slot.playerId === mutation.data.seatIndex));
-          }
-          const session = serverSocket?.session;
-          if (session && (removal !== undefined || localSleeve !== undefined)) {
-            saveWsSession({ ...session, hostSession: room }, session);
-          }
-        }
-
-        if (!serverSocket) {
-          try {
-            await runP2PSeatMutation(mutation, set);
-          } catch (error) {
-            if (removal !== undefined) {
-              const pending = room?.sleeveRemovals;
-              const index = pending?.indexOf(removal) ?? -1;
-              if (index !== -1) pending?.splice(index, 1);
-            }
-            throw error;
-          }
-        }
+      seatMutateAsync: async (mutation, localSleeve, deckId) => {
+        if (mutation.type !== "Start") requirePublishedServerSeats(get().hostSession);
+        await runHostedSeatMutation(mutation, set, get, localSleeve, deckId);
       },
 
       seatMutate: (mutation) => {
@@ -3853,16 +3875,15 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
       },
 
       startLobbyWithCurrentPlayers: async () => {
+        requirePublishedServerSeats(get().hostSession);
         const waiting = get()
           .playerSlots.filter((slot) => slot.kind.type === "WaitingHuman")
           .sort((a, b) => b.playerId - a.playerId);
+        // Removing from highest to lowest keeps the remaining indices valid.
         for (const slot of waiting) {
-          await get().seatMutateAsync({
-            type: "Remove",
-            data: { seatIndex: slot.playerId },
-          });
+          await runHostedSeatMutation({ type: "Remove", data: { seatIndex: slot.playerId } }, set, get);
         }
-        await get().seatMutateAsync({ type: "Start" });
+        await runHostedSeatMutation({ type: "Start" }, set, get);
       },
 
       ensureSubscriptionSocket: async (url) => {

@@ -455,7 +455,7 @@ describe("HostControlTile", () => {
 
     function mount(slots = [host, waiting, joined, seated]) {
       catalogMocks.candidates = [A, B];
-      const dispatch = vi.fn<(mutation: SeatMutation, localSleeve?: readonly string[]) => Promise<void>>().mockResolvedValue(undefined);
+      const dispatch = vi.fn<(mutation: SeatMutation, localSleeve?: readonly string[], deckId?: string) => Promise<void>>().mockResolvedValue(undefined);
       const immediate = vi.fn();
       const startNow = vi.fn().mockResolvedValue(undefined);
       useMultiplayerStore.setState({
@@ -488,10 +488,10 @@ describe("HostControlTile", () => {
       }
     });
 
-    it("selects by candidate ID when names collide, excludes only artwork from matching and preserves seated art on difficulty changes", async () => {
+    it("dispatches the picked ID for ambiguous lists and preserves seated art on difficulty changes", async () => {
       const { dispatch, immediate } = mount([host, seated]);
       const picker = screen.getAllByRole("combobox")[1];
-      expect(picker).toHaveValue(A.id);
+      expect(picker).toHaveValue("");
       fireEvent.change(picker, { target: { value: B.id } });
       await waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
       const mutation = dispatch.mock.calls[0][0];
@@ -501,7 +501,8 @@ describe("HostControlTile", () => {
       if (mutation.type !== "SetKind") throw new Error("Expected assignment");
       act(() => useMultiplayerStore.setState({ playerSlots: [host, { ...seated, kind: mutation.data.kind }] }));
       act(() => usePreferencesStore.setState({ artChain: [{ type: "oldest" }] }));
-      expect(picker).toHaveValue(B.id);
+      expect(dispatch.mock.calls[0][2]).toBe(B.id);
+      expect(picker).toHaveValue("");
       expect(dispatch).toHaveBeenCalledOnce();
       fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "Easy" } });
       expect(immediate).toHaveBeenCalledWith({ type: "SetKind", data: {
@@ -899,7 +900,7 @@ describe("HostControlTile", () => {
             },
           },
         },
-      }, []);
+      }, [], DECK_C.id);
 
       echoSeat(echo.companion);
       expect(selectedLabel(deckSelect("A"))).toBe("C");
@@ -936,7 +937,7 @@ describe("HostControlTile", () => {
             },
           },
         },
-      }, []);
+      }, [], DECK_IF.id);
       expect(expandParsedDeck(DECK_IF.deck).main_deck).toEqual(["Island", "Forest"]);
 
       echoSeat(echo.islandForest);

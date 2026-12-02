@@ -1,3 +1,7 @@
+import { Blob as NodeBlob } from "node:buffer";
+import "fake-indexeddb/auto";
+import { openDB } from "idb";
+import { installFifoWebLocks, uninstallWebLocks } from "../../test/helpers/webLocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CUSTOM_SLEEVES_CHANGED_EVENT, resolveCustomSleeve } from "../customSleeves";
 import { activateGameSleeve, gameSleeveUrlForSeat, useGameSleeveImage } from "../gameSleeves";
@@ -59,6 +63,33 @@ it("refreshes the captured hashes in order when a custom image is removed", asyn
   expect(resolveCustomSleeve).toHaveBeenLastCalledWith([ownHash, profileHash]);
   await vi.waitFor(() => expect(useGameSleeveImage.getState().urls[0]).toBe("blob:ai"));
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:own");
+});
+
+it("falls back and revokes the old URL on focus after another tab deletes an image", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  installFifoWebLocks();
+  const actual = await vi.importActual<typeof import("../customSleeves")>("../customSleeves");
+  vi.mocked(resolveCustomSleeve).mockImplementation(actual.resolveCustomSleeve);
+  // Let production open the database and create its stores.
+  await actual.resolveCustomSleeve([ownHash]);
+  const db = await openDB("phase-custom-sleeves", 2);
+  try {
+    await db.put("images", new NodeBlob([], { type: "image/png" }), ownHash);
+    activateGameSleeve("cross-tab", { 0: [ownHash] });
+    await vi.waitFor(() => expect(useGameSleeveImage.getState().urls[0]).toBe("blob:own"));
+
+    await db.delete("images", ownHash);
+    expect(useGameSleeveImage.getState().urls[0]).toBe("blob:own");
+    window.dispatchEvent(new Event("focus"));
+
+    await vi.waitFor(() => expect(useGameSleeveImage.getState().urls[0]).toBeUndefined());
+    expect(resolveBack({ seat: 0, sleeve }, 0, true, useGameSleeveImage.getState().urls[0]))
+      .toBe(sleeveAsset("Slash", "#763137"));
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:own");
+  } finally {
+    db.close();
+    uninstallWebLocks();
+  }
 });
 
 it("opens legacy arrays as viewer-only and preserves them beside new seat maps", async () => {

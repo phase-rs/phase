@@ -117,8 +117,10 @@ function refreshGameSleeve(): void {
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener(CUSTOM_SLEEVES_CHANGED_EVENT, () => {
+  const refreshActiveBindings = () => {
     const { gameId } = useGameSleeveImage.getState();
     if (gameId !== null && activeBindings) refreshGameSleeve();
-  });
+  };
+  window.addEventListener(CUSTOM_SLEEVES_CHANGED_EVENT, refreshActiveBindings);
+  window.addEventListener("focus", refreshActiveBindings);
 }

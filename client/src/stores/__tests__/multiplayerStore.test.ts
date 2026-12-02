@@ -1,4 +1,4 @@
-import { act, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const localStorageItems = vi.hoisted(() => {
@@ -28,7 +28,13 @@ const localStorageItems = vi.hoisted(() => {
 import type { DeckChoice, PlayerSlot, SeatMutation } from "../../multiplayer/seatTypes";
 import { P2PHostAdapter } from "../../adapter/p2p-adapter";
 import { DECK_LIST_FIELDS, type DeckListField } from "../../multiplayer/deckListData";
-import { expandParsedDeck } from "../../services/deckParser";
+import { createElement } from "react";
+import { MemoryRouter } from "react-router";
+import { HostControlTile } from "../../components/chrome/HostControlTile";
+import { DECK_METADATA_KEY } from "../../constants/storage";
+import type { AiDeckCandidate } from "../../services/aiDeckCatalog";
+import { DEFAULT_SLEEVE, sleeveRef } from "../../services/sleeves";
+import { detectAndParseDeck, expandParsedDeck } from "../../services/deckParser";
 import { formatMetadata } from "../../data/formatRegistry";
 import {
   FORMAT_DEFAULTS,
@@ -91,6 +97,12 @@ import {
 } from "../../services/brokerClient";
 import i18n from "i18next";
 import multiplayerEn from "../../i18n/locales/en/multiplayer.json";
+
+const aiCatalog = vi.hoisted(() => ({ candidates: [] as AiDeckCandidate[] }));
+vi.mock("../../services/aiDeckCatalog", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../services/aiDeckCatalog")>(),
+  useAiDeckCatalog: () => aiCatalog,
+}));
 
 const p2pMocks = vi.hoisted(() => ({
   hostDestroy: vi.fn(),
@@ -1154,7 +1166,7 @@ describe("multiplayerStore", () => {
     expect(migratePersistedMultiplayerState(state, 5)).toBe(state);
   });
 
-  it("normalizes current-version persisted host settings during hydration", () => {
+  it("normalizes current-version persisted host settings during hydration", async () => {
     localStorage.setItem(
       "phase-multiplayer",
       JSON.stringify({
@@ -1175,7 +1187,7 @@ describe("multiplayerStore", () => {
       }),
     );
 
-    act(() => useMultiplayerStore.persist.rehydrate());
+    await useMultiplayerStore.persist.rehydrate();
 
     expect(useMultiplayerStore.getState().lastHostConfig?.formatConfig).toEqual(
       FORMAT_DEFAULTS.Commander,
@@ -1191,26 +1203,26 @@ describe("multiplayerStore", () => {
     ["a junk string", "peer-to-peer"],
     ["a non-string", 7],
     ["null", null],
-  ])("hydrates %s connection mode as never-chosen", (_label, stored) => {
+  ])("hydrates %s connection mode as never-chosen", async (_label, stored) => {
     localStorage.setItem(
       "phase-multiplayer",
       JSON.stringify({ state: { connectionMode: stored }, version: 6 }),
     );
 
-    act(() => useMultiplayerStore.persist.rehydrate());
+    await useMultiplayerStore.persist.rehydrate();
 
     expect(useMultiplayerStore.getState().connectionMode).toBeNull();
   });
 
   it.each(["server", "p2p"] as const)(
     "hydrates a stored %s connection mode as a real choice",
-    (stored) => {
+    async (stored) => {
       localStorage.setItem(
         "phase-multiplayer",
         JSON.stringify({ state: { connectionMode: stored }, version: 6 }),
       );
 
-      act(() => useMultiplayerStore.persist.rehydrate());
+      await useMultiplayerStore.persist.rehydrate();
 
       expect(useMultiplayerStore.getState().connectionMode).toBe(stored);
     },
@@ -1220,26 +1232,26 @@ describe("multiplayerStore", () => {
     ["a string", "yes"],
     ["a number", 1],
     ["null", null],
-  ])("hydrates %s remembered pod listing choice as never chosen", (_label, stored) => {
+  ])("hydrates %s remembered pod listing choice as never chosen", async (_label, stored) => {
     localStorage.setItem(
       "phase-multiplayer",
       JSON.stringify({ state: { lastPodListingPublic: stored }, version: 6 }),
     );
 
-    act(() => useMultiplayerStore.persist.rehydrate());
+    await useMultiplayerStore.persist.rehydrate();
 
     expect(useMultiplayerStore.getState().lastPodListingPublic).toBeNull();
   });
 
   it.each([true, false])(
     "hydrates a stored %s pod listing choice",
-    (stored) => {
+    async (stored) => {
       localStorage.setItem(
         "phase-multiplayer",
         JSON.stringify({ state: { lastPodListingPublic: stored }, version: 6 }),
       );
 
-      act(() => useMultiplayerStore.persist.rehydrate());
+      await useMultiplayerStore.persist.rehydrate();
 
       expect(useMultiplayerStore.getState().lastPodListingPublic).toBe(stored);
     },
@@ -1890,6 +1902,79 @@ describe("multiplayerStore", () => {
         expect(gameBindings()).toBeUndefined();
       },
     );
+
+    it("refuses a deck edit until the earlier server seat removal is published", async () => {
+      const island = { ...aiDeck, data: { ...aiDeck.data, main_deck: ["Island"] } };
+      const islandImage = "c".repeat(64);
+      await createServerRoom(hostingSettings({
+        formatConfig: { ...FORMAT_DEFAULTS.Commander, max_players: 4 },
+      }));
+      const before = [host, waiting(1), ai(2), ai(3)];
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+      await selectAi(2, [custom]);
+      await selectAi(3, [latest]);
+      emitServerMessage("PlayerSlotsUpdate", { slots: before });
+
+      render(createElement(MemoryRouter, null, createElement(HostControlTile)));
+      expect(screen.getAllByRole("combobox")[1]).toBeEnabled();
+      await act(() => useMultiplayerStore.getState().seatMutateAsync({ type: "Remove", data: { seatIndex: 1 } }));
+      const sent = socketMocks.send.mock.calls.length;
+      await expect(selectAi(2, [islandImage], island)).rejects.toThrow("Wait for the seat removal");
+      await expect(useMultiplayerStore.getState()
+        .seatMutateAsync({ type: "Remove", data: { seatIndex: 2 } })).rejects.toThrow("Wait for the seat removal");
+      expect(socketMocks.send).toHaveBeenCalledTimes(sent);
+      expect(screen.getAllByRole("combobox")[1]).toBeDisabled();
+
+      act(() => emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2)] }));
+      expect(screen.getAllByRole("combobox")[1]).toBeEnabled();
+      await act(() => selectAi(2, [islandImage], island));
+      expect(socketMocks.send).toHaveBeenCalledTimes(sent + 1);
+      act(() => {
+        emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), ai(2, island)] });
+        emitServerMessage("GameStarted", {});
+      });
+      expect(gameBindings()).toEqual({ 1: [custom], 2: [islandImage] });
+    });
+
+    it.each(["pinned", "ambiguous"] as const)("switches directly to the first identical AI deck from the %s selection", async (selection) => {
+      const parsed = detectAndParseDeck("Deck\n1 Forest");
+      const first: AiDeckCandidate = {
+        id: "saved:First", name: "First", source: { type: "saved" }, deck: parsed,
+        coveragePct: 100, archetype: null, bracket: null, declaredBracket: null,
+        comboDeclaration: { kind: "undeclared" },
+      };
+      const second = { ...first, id: "saved:Second", name: "Second" };
+      aiCatalog.candidates = [first, second];
+      localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+        First: { addedAt: 1, sleeve: { choice: { custom }, updatedAt: 1 } },
+        Second: { addedAt: 1, sleeve: { choice: { custom: latest }, updatedAt: 1 } },
+      }));
+      const shared = { ...aiDeck, data: { ...deck, sleeve: sleeveRef({ ...DEFAULT_SLEEVE, custom })! } };
+      try {
+        await createServerRoom(hostingSettings({
+          aiSeats: [{
+            seatIndex: 1, difficulty: "Hard", deckName: null, deck: shared,
+            ...(selection === "pinned" && { deckId: second.id }),
+          }],
+          localSleeves: { 1: [latest] },
+        }));
+        expect(socketMocks.send.mock.lastCall?.[0]).not.toContain(second.id);
+        emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1, shared)] });
+        expect(useMultiplayerStore.getState().hostingStatus).toBe("waiting");
+        render(createElement(MemoryRouter, null, createElement(HostControlTile)));
+        const picker = screen.getAllByRole("combobox")[1];
+        expect(picker).toHaveValue(selection === "pinned" ? second.id : "");
+        const sent = socketMocks.send.mock.calls.length;
+        fireEvent.change(picker, { target: { value: first.id } });
+        await waitFor(() => expect(socketMocks.send).toHaveBeenCalledTimes(sent + 1));
+        expect(socketMocks.send.mock.lastCall?.[0]).not.toContain(first.id);
+        expect(picker).toHaveValue(first.id);
+        act(() => emitServerMessage("GameStarted", {}));
+        expect(gameBindings()).toEqual({ 1: [custom] });
+      } finally {
+        aiCatalog.candidates = [];
+      }
+    });
 
     describe.each(["server", "p2p"] as const)("%s duplicate AI decks", (transport) => {
       function publish(slots: PlayerSlot[]) {
