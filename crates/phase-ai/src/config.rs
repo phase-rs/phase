@@ -689,6 +689,13 @@ pub struct PolicyPenalties {
     /// options with equal presence. Consumed by `CreatureTypeChoicePolicy`.
     #[serde(default = "default_creature_type_tribe_bonus")]
     pub creature_type_tribe_bonus: f64,
+    /// Score swing between a card name certain to do what the AI needs at a
+    /// "choose a card name, then reveal your library until that name" prompt
+    /// (Demonic Consultation) and one certain not to. A wrong answer exiles the
+    /// whole library (CR 121.4) or fails to win, so it sits in the strong band.
+    /// Consumed by `RevealUntilNameChoicePolicy`.
+    #[serde(default = "default_reveal_until_name_choice_weight")]
+    pub reveal_until_name_choice_weight: f64,
     /// Card-equivalent value of ONE colored pip the AI's near-term
     /// hand demands, that its battlefield lands cannot yet produce, and that the
     /// land being played does produce. Counted per unmet color and capped by the
@@ -809,6 +816,7 @@ impl Default for PolicyPenalties {
             graveyard_authority_idle_slot: default_graveyard_authority_idle_slot(),
             graveyard_authority_destination: default_graveyard_authority_destination(),
             creature_type_tribe_bonus: default_creature_type_tribe_bonus(),
+            reveal_until_name_choice_weight: default_reveal_until_name_choice_weight(),
             land_color_demand_unit: default_land_color_demand_unit(),
             land_tempo_rider_penalty: default_land_tempo_rider_penalty(),
             self_cost_material_life: default_self_cost_material_life(),
@@ -866,6 +874,13 @@ fn default_creature_type_presence_unit() -> f64 {
 /// `Default` and `#[serde(default)]` for the same artifact-compatibility reason.
 fn default_creature_type_tribe_bonus() -> f64 {
     0.25
+}
+
+/// CR 121.4. Three cards of swing each way: strong band, because naming a card
+/// that misses exiles the library. Shared by `Default` and `#[serde(default)]`
+/// so a tuning artifact written before this field existed still deserializes.
+fn default_reveal_until_name_choice_weight() -> f64 {
+    3.0
 }
 
 /// Half a card per unmet color the land covers, so the capped
@@ -1375,6 +1390,10 @@ pub const UNTUNED_POLICY_PENALTY_FIELDS: &[(&str, &str)] = &[
     (
         "creature_type_tribe_bonus",
         "CreatureTypeChoicePolicy dominant-tribe tiebreak; must stay strictly below creature_type_presence_unit, and no paired-seed calibration exists — the duel suite never raises a creature-type prompt",
+    ),
+    (
+        "reveal_until_name_choice_weight",
+        "RevealUntilNameChoicePolicy name weight; load-bearing for correctness (a wrong name exiles the library and loses the game), and the duel suite never raises a Demonic Consultation name prompt, so ai-gate carries no gradient for it",
     ),
     (
         "land_color_demand_unit",

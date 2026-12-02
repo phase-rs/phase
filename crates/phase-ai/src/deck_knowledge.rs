@@ -125,7 +125,13 @@ fn public_account_object_ids(
     object_ids.extend(state.graveyard_of(player).iter().copied());
     object_ids.extend(state.battlefield.iter().filter(owned_by_pool).copied());
     object_ids.extend(state.exile.iter().filter(owned_by_pool).copied());
-    object_ids.extend(state.stack.iter().filter_map(|entry| match &entry.kind {
+    // CR 405.1 + CR 608.2n: a resolving spell stays on the stack until the
+    // final part of its resolution, but the engine has already popped its entry
+    // into `resolving_stack_entry`. Without it, a prompt mid-resolution (Demonic
+    // Consultation's card-name choice) counts the resolving card as still in
+    // its owner's library.
+    let stack_entries = state.stack.iter().chain(state.resolving_stack_entry.iter());
+    object_ids.extend(stack_entries.filter_map(|entry| match &entry.kind {
         StackEntryKind::Spell { .. } => Some(entry.source_id),
         // CR 113.3b: Activated abilities (including KeywordAction) are not card
         // sources for deck knowledge — only spells expose their card source.
