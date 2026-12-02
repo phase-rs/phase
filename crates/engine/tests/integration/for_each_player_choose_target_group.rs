@@ -1,9 +1,13 @@
 use engine::game::ability_utils::{declared_targets_in_chain, validate_targets_in_chain};
-use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{EffectKind, ResolvedAbility, TargetRef};
+use engine::types::ability::{
+    AbilityCost, Effect, EffectKind, ManaProduction, ResolvedAbility, SacrificeCost, TargetFilter,
+    TargetRef,
+};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastPaymentMode, ConvokeMode, ShardChoice, TargetSelectionSlot, WaitingFor,
@@ -78,18 +82,22 @@ fn pass(runner: &mut GameRunner) -> Vec<GameEvent> {
 }
 
 fn complete(runner: &mut GameRunner) -> Vec<GameEvent> {
+    resolve_to_stack_depth(runner, 0)
+}
+
+fn resolve_to_stack_depth(runner: &mut GameRunner, depth: usize) -> Vec<GameEvent> {
     let mut events = Vec::new();
     for _ in 0..32 {
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
-        if runner.state().stack.is_empty() {
+        if runner.state().stack.len() == depth {
             return events;
         }
         events.extend(pass(runner));
     }
-    panic!("stack did not clear");
+    panic!("stack did not resolve down to depth {depth}");
 }
 
 fn slots(runner: &GameRunner) -> &[TargetSelectionSlot] {
@@ -448,10 +456,41 @@ fn kitesail_rider_witness(remove_source: bool, decline: bool, change_controller:
         (spare, false),
         (third, false),
     ] {
+        let object = &runner.state().objects[&id];
+        if affected {
+            assert_treasure_rider(object);
+        } else {
+            assert_eq!(object.card_types, object.base_card_types);
+            assert_eq!(object.abilities, object.base_abilities);
+        }
         assert_eq!(runner.state().transient_continuous_effects.iter().any(|effect| {
-            effect.source_id == kitesail && matches!(effect.affected, engine::types::ability::TargetFilter::SpecificObject { id: target } if target == id)
+            effect.source_id == kitesail && matches!(effect.affected, TargetFilter::SpecificObject { id: target } if target == id)
         }), affected, "rider population for {id:?}");
     }
+}
+
+fn assert_treasure_rider(chosen: &GameObject) {
+    assert!(chosen.card_types.core_types.contains(&CoreType::Artifact));
+    assert!(chosen.card_types.subtypes.iter().any(|ty| ty == "Treasure"));
+    let [ability] = chosen.abilities.as_slice() else {
+        panic!("expected exactly one Treasure mana ability");
+    };
+    assert!(matches!(
+        ability.effect.as_ref(),
+        Effect::Mana {
+            produced: ManaProduction::AnyOneColor { .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        ability.cost,
+        Some(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Tap,
+                AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+            ],
+        })
+    );
 }
 
 #[test]
@@ -498,16 +537,35 @@ fn kitesail_original_trigger_applies_no_rider_after_cloudshift() {
     assert_eq!(returned_trigger.source_id, kitesail);
     assert_ne!(returned_trigger.id, original);
     assert!(declared_targets_in_chain(returned_trigger.ability().unwrap()).is_empty());
+    let returned_id = returned_trigger.id;
+    assert_eq!(runner.state().stack.len(), 2);
+    let returned_events = resolve_to_stack_depth(&mut runner, 1);
+    assert!(resolved(&returned_events, returned_id));
+    assert!(!resolved(&returned_events, original));
 
+    let state = runner.state();
+    let original_entry = state.stack.last().expect("original trigger still on stack");
+    assert_eq!(original_entry.id, original);
+    let validated = validate_targets_in_chain(state, original_entry.ability().unwrap());
+    assert_eq!(
+        chosen_group_reader(&validated).targets,
+        [TargetRef::Object(ring)]
+    );
+    let next_effect_id = state.next_continuous_effect_id;
     let events = complete(&mut runner);
     assert!(resolved(&events, original));
     assert!(effect_ran(&events, kitesail, EffectKind::GenericEffect));
     // CR 400.7 + CR 611.2b: the original source is gone, so the rider never starts.
+    assert_eq!(runner.state().next_continuous_effect_id, next_effect_id);
     assert!(
-        !runner.state().transient_continuous_effects.iter().any(|effect| {
-            effect.source_id == kitesail
-                && matches!(effect.affected, engine::types::ability::TargetFilter::SpecificObject { id } if id == ring)
-        }),
+        !runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .any(|effect| {
+                effect.source_id == kitesail
+                    && matches!(effect.affected, TargetFilter::SpecificObject { id } if id == ring)
+            }),
         "the original trigger must leave Sol Ring unchanged"
     );
     assert_eq!(runner.state().objects[&ring].card_types, ring_types);
