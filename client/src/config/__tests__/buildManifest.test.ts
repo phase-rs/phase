@@ -78,10 +78,14 @@ describe("build manifest", () => {
 
 it("emits an offline runtime route for the singleton printing catalog", async () => {
   const outDir = await mkdtemp(path.join(tmpdir(), "phase-worker-test-"));
+  const dataBase = "https://data.example.test/releases/fall-2026";
+  vi.stubEnv("DATA_BASE_URL", dataBase);
   try {
     const config = await resolveConfig({
       root: CLIENT, logLevel: "silent", publicDir: false, build: { outDir },
     }, "build", "production");
+    const singleton = JSON.parse(config.define?.__SCRYFALL_PRINTINGS_SINGLETONS_URL__ as string) as string;
+    expect(singleton).toBe(`${dataBase}/scryfall-printings-singletons.json`);
     const pwa = config.plugins.find((plugin) => plugin.name === "vite-plugin-pwa");
     const api = pwa?.api as VitePluginPWAAPI;
     await api.generateSW();
@@ -92,12 +96,16 @@ it("emits an offline runtime route for the singleton printing catalog", async ()
     expect(pattern.test("https://phase.rs/scryfall-printings.json")).toBe(true);
     expect(pattern.test("https://phase.rs/scryfall-printings-singletons.json")).toBe(true);
     // Workbox only accepts cross-origin RegExp matches that start at index zero.
+    expect(pattern.exec(singleton)?.index).toBe(0);
+    expect(pattern.exec(singleton.replace("data.example.test", "dataXexample.test"))?.index).toBeGreaterThan(0);
+    expect(pattern.exec(singleton.replace("fall-2026", "fall-2026-sibling"))?.index).toBeGreaterThan(0);
     for (const prefix of ["https://data.phase-rs.dev", "https://data.phase-rs.dev/staging"]) {
       for (const catalog of ["scryfall-printings-singletons", "scryfall-printings", "scryfall-data"]) {
         expect(pattern.exec(`${prefix}/${catalog}.json`)?.index).toBe(0);
       }
     }
   } finally {
+    vi.unstubAllEnvs();
     await rm(outDir, { recursive: true, force: true });
   }
 }, 30_000);

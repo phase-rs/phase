@@ -91,6 +91,9 @@ import {
 } from "../../services/brokerClient";
 import i18n from "i18next";
 import multiplayerEn from "../../i18n/locales/en/multiplayer.json";
+import multiplayerDe from "../../i18n/locales/de/multiplayer.json";
+import { resources, SUPPORTED_LNGS } from "../../i18n/resources";
+import { usePreferencesStore } from "../preferencesStore";
 
 const p2pMocks = vi.hoisted(() => ({
   hostDestroy: vi.fn(),
@@ -221,16 +224,8 @@ const metricsMocks = vi.hoisted(() => ({
 }));
 vi.mock("../../services/serverMetrics", () => metricsMocks);
 
-vi.mock("../../services/openPhaseSocket", () => ({
-  // Argument order mirrors the production class: `(kind, message)`.
-  HandshakeError: class HandshakeError extends Error {
-    kind: string;
-
-    constructor(kind: string, message: string) {
-      super(message);
-      this.kind = kind;
-    }
-  },
+vi.mock("../../services/openPhaseSocket", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../services/openPhaseSocket")>(),
   openPhaseSocket: vi.fn(async () => ({
     serverInfo: { mode: "Full", protocolVersion: 14 },
     ws: (() => {
@@ -1993,6 +1988,82 @@ describe("multiplayerStore", () => {
         now.mockRestore();
       }
     });
+  });
+
+  it("localizes a compatible LobbyOnly hosting refusal and sends setup for Full", async () => {
+    const { default: appI18n } = await import("../../i18n");
+    const { openPhaseSocket: realOpenPhaseSocket } =
+      await vi.importActual<typeof import("../../services/openPhaseSocket")>("../../services/openPhaseSocket");
+    const sockets: HostHandshakeSocket[] = [];
+    class HostHandshakeSocket extends EventTarget {
+      static OPEN = 1;
+      readyState = HostHandshakeSocket.OPEN;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      send = vi.fn<(frame: string) => void>();
+      close = vi.fn(() => { this.readyState = 3; });
+
+      constructor() {
+        super();
+        sockets.push(this);
+      }
+    }
+    const previousWebSocket = globalThis.WebSocket;
+    const previousLanguage = usePreferencesStore.getState().language;
+    vi.stubGlobal("WebSocket", HostHandshakeSocket);
+    usePreferencesStore.getState().setLanguage("de");
+    useMultiplayerStore.setState({ toasts: new Map() });
+
+    const start = () => useMultiplayerStore.getState().startHosting(
+      hostingSettings(),
+      { main_deck: ["Forest"], sideboard: [], commander: [] },
+      HOST_URL,
+    );
+    const deliverHello = (ws: HostHandshakeSocket, mode: ServerInfo["mode"]) => {
+      expect(ws.onmessage).toBeTypeOf("function");
+      ws.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+        type: "ServerHello",
+        data: {
+          server_version: "test",
+          build_commit: "test",
+          protocol_version: PROTOCOL_VERSION,
+          lobby_protocol_version: LOBBY_PROTOCOL_VERSION,
+          mode,
+        },
+      }) }));
+    };
+
+    try {
+      expect(appI18n.language).toBe("de");
+      vi.mocked(openPhaseSocket).mockImplementationOnce(realOpenPhaseSocket);
+      start();
+      await waitFor(() => expect(sockets).toHaveLength(1));
+      expect(useMultiplayerStore.getState().hostingStatus).not.toBe("idle");
+      const lobby = sockets[0];
+      deliverHello(lobby, "LobbyOnly");
+      await waitFor(() => {
+        const state = useMultiplayerStore.getState();
+        expect(state.toasts.get("generic")?.message).toBe(multiplayerDe.connectionToast.lobbyOnly);
+        expect(state.hostingStatus).toBe("idle");
+      });
+      expect(lobby.close).toHaveBeenCalledOnce();
+      expect(lobby.send).not.toHaveBeenCalled();
+
+      vi.mocked(openPhaseSocket).mockImplementationOnce(realOpenPhaseSocket);
+      start();
+      await waitFor(() => expect(sockets).toHaveLength(2));
+      const full = sockets[1];
+      deliverHello(full, "Full");
+      await waitFor(() => expect(full.send.mock.calls.map(([frame]) => JSON.parse(frame).type))
+        .toEqual(["ClientHello", "CreateGameWithSettings"]));
+    } finally {
+      useMultiplayerStore.getState().cancelHosting();
+      usePreferencesStore.getState().setLanguage(previousLanguage);
+      vi.stubGlobal("WebSocket", previousWebSocket);
+    }
+  });
+
+  it.each(SUPPORTED_LNGS)("supplies the lobby-only hosting message in %s", (lng) => {
+    expect(resources[lng].multiplayer).toHaveProperty("connectionToast.lobbyOnly", expect.stringMatching(/\S/));
   });
 
   // ── U15: the chosen host server ─────────────────────────────────────────

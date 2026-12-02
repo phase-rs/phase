@@ -1,3 +1,4 @@
+import i18n from "i18next";
 import {
   LOBBY_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -183,6 +184,7 @@ export class HandshakeError extends Error {
      * instead of placeholder zeroes.
      */
     public readonly serverInfo?: ServerInfo,
+    public readonly reason?: "lobby_only",
   ) {
     super(message);
     this.name = "HandshakeError";
@@ -441,14 +443,15 @@ export function openPhaseSocket(
         stateCodecs: parseStateCodecs(data.state_codecs),
       };
 
+      const reason = opts.requireFull && info.mode === "LobbyOnly" ? "lobby_only" : undefined;
       const rejection = opts.requireFull && info.mode !== "Full"
-        ? "This server only supports lobby traffic"
+        ? i18n.t("multiplayer:connectionToast.lobbyOnly")
         : serverProtocolRejection(info, surface);
       if (rejection) {
         settle(() => {
           releaseLease();
           ws.close();
-          reject(new HandshakeError("protocol_mismatch", rejection, info));
+          reject(new HandshakeError("protocol_mismatch", rejection, info, reason));
         });
         return;
       }
