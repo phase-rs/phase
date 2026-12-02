@@ -83,6 +83,9 @@ pub fn resolve(
         selectable_cards: cards.clone(),
         cards,
         keep_count,
+        // CR 701.20e + CR 608.2h: every candidate is selectable, so the
+        // authoritative count is already public — carry it through.
+        public_keep_count: Some(keep_count),
         up_to: false,
         kept_destination: None,
         rest_destination: None,

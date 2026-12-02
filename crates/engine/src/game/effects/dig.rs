@@ -288,6 +288,15 @@ pub fn resolve(
     } else {
         raw_keep_count
     };
+    // CR 701.20e + CR 608.2h: the count viewers without private access see —
+    // the printed count clamped by the public pile size (`raw_keep_count`
+    // is already pile-clamped above); the pile size for the unbounded
+    // sentinel, which keeps everything rather than naming a number.
+    let public_keep_count = if raw_keep_num == u32::MAX as usize {
+        Some(cards.len())
+    } else {
+        Some(raw_keep_count)
+    };
 
     state.waiting_for = WaitingFor::DigChoice {
         player: ability.controller,
@@ -295,6 +304,7 @@ pub fn resolve(
         selectable_cards,
         cards: cards.clone(),
         keep_count,
+        public_keep_count,
         up_to: is_up_to,
         kept_destination: kept_dest,
         rest_destination: rest_dest,
@@ -627,6 +637,15 @@ fn resolve_from_prior_look(
     } else {
         raw_keep_num.min(selectable_cards.len())
     };
+    // CR 701.20e + CR 608.2h: the count viewers without private access see —
+    // the printed count clamped by the public pile size (`raw_keep_count`
+    // is already pile-clamped above); the pile size for the unbounded
+    // sentinel, which keeps everything rather than naming a number.
+    let public_keep_count = if raw_keep_num == u32::MAX as usize {
+        Some(cards.len())
+    } else {
+        Some(raw_keep_count)
+    };
 
     state.waiting_for = WaitingFor::DigChoice {
         player: ability.controller,
@@ -634,6 +653,7 @@ fn resolve_from_prior_look(
         selectable_cards,
         cards: cards.clone(),
         keep_count,
+        public_keep_count,
         up_to: is_up_to,
         kept_destination: kept_dest,
         rest_destination: rest_dest,
@@ -1209,6 +1229,7 @@ mod tests {
             selectable_cards: cards_on_top.clone(),
             cards: cards_on_top.clone(),
             keep_count: 2,
+            public_keep_count: Some(2),
             up_to: true,
             kept_destination: None,
             rest_destination: Some(Zone::Library),
@@ -1297,6 +1318,7 @@ mod tests {
             selectable_cards: cards.clone(),
             cards,
             keep_count: 2,
+            public_keep_count: Some(2),
             up_to: true,
             kept_destination: None,
             rest_destination: Some(Zone::Library),
@@ -1364,6 +1386,7 @@ mod tests {
             selectable_cards: cards_on_top.clone(),
             cards: cards_on_top,
             keep_count: 3,
+            public_keep_count: Some(3),
             up_to: false,
             kept_destination: Some(Zone::Library),
             rest_destination: Some(Zone::Library),
@@ -1442,6 +1465,7 @@ mod tests {
             selectable_cards: cards_on_top.clone(),
             cards: cards_on_top.clone(),
             keep_count: 3,
+            public_keep_count: Some(3),
             up_to: false,
             kept_destination: Some(Zone::Library),
             rest_destination: Some(Zone::Library),
@@ -1512,6 +1536,7 @@ mod tests {
             selectable_cards: Vec::new(),
             cards: cards_on_top,
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             kept_destination: Some(Zone::Hand),
             rest_destination: Some(Zone::Graveyard),
@@ -1579,6 +1604,7 @@ mod tests {
             selectable_cards: Vec::new(),
             cards: cards_on_top.clone(),
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             kept_destination: Some(Zone::Hand),
             rest_destination: Some(Zone::Graveyard),
@@ -1655,6 +1681,7 @@ mod tests {
             selectable_cards: vec![kept, other],
             cards: vec![kept, other],
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             kept_destination: Some(Zone::Hand),
             rest_destination: Some(Zone::Library),
@@ -1735,6 +1762,7 @@ mod tests {
             selectable_cards: vec![first],
             cards: vec![first, second],
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             kept_destination: Some(Zone::Hand),
             rest_destination: Some(Zone::Library),
@@ -1808,6 +1836,7 @@ mod tests {
             selectable_cards: vec![first],
             cards: vec![first, second],
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             kept_destination: Some(Zone::Hand),
             rest_destination: Some(Zone::Library),
@@ -2427,6 +2456,7 @@ mod tests {
             selectable_cards: cards_on_top.clone(),
             cards: cards_on_top.clone(),
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             kept_destination: Some(Zone::Battlefield),
             rest_destination: Some(Zone::Library),

@@ -8518,6 +8518,7 @@ mod tests {
             library_owner: dig_player,
             cards: top_three.clone(),
             keep_count: 3,
+            public_keep_count: Some(3),
             up_to: false,
             selectable_cards: top_three.clone(),
             kept_destination: Some(Zone::Library),

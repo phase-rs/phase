@@ -23949,6 +23949,14 @@ pub enum WaitingFor {
         library_owner: PlayerId,
         cards: Vec<ObjectId>,
         keep_count: usize,
+        /// CR 701.20e + CR 608.2h: keep count shown to viewers without
+        /// private access. Fixed where the prompt is constructed with
+        /// snapshot semantics (the printed count clamped by the public pile
+        /// size; the pile size for the unbounded sentinel), so the projected
+        /// count cannot encode private-pile eligibility. `None` (legacy
+        /// snapshots) falls back to `keep_count` in projection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        public_keep_count: Option<usize>,
         /// True = select 0..=keep_count ("up to N"), false = exactly keep_count.
         #[serde(default)]
         up_to: bool,
@@ -70116,6 +70124,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             library_owner: PlayerId(0),
             cards: vec![ObjectId(1)],
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: false,
             selectable_cards: vec![ObjectId(1)],
             kept_destination: None,

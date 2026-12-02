@@ -445,6 +445,9 @@ pub(crate) fn resolve_explore_effect(
             selectable_cards: vec![top_card_id],
             cards: vec![top_card_id],
             keep_count: 1,
+            // CR 701.20e + CR 608.2h: the single public card keeps at most
+            // one — carry the already-public count through.
+            public_keep_count: Some(1),
             up_to: true,
             kept_destination: Some(crate::types::zones::Zone::Library),
             rest_destination: Some(crate::types::zones::Zone::Graveyard),

@@ -18568,6 +18568,7 @@ mod tests {
             library_owner: ai,
             cards: pool.clone(),
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             selectable_cards: pool,
             kept_destination: None,
@@ -18699,6 +18700,7 @@ mod tests {
                 // Filter matched one of three while `keep_count` is 2 — the
                 // shape Step 6's handler clamp makes answerable at all.
                 keep_count: 2,
+                public_keep_count: Some(2),
                 up_to: false,
                 selectable_cards: vec![pool[0]],
                 kept_destination: None,

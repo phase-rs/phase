@@ -2091,11 +2091,21 @@ fn raise_second_dig_keep_choice(
     } else {
         pending.keep_count.min(selectable.len())
     };
+    // CR 701.20e + CR 608.2h: the count viewers without private access see —
+    // the printed pending count clamped by the public remainder size; the
+    // remainder size for the unbounded sentinel, which keeps everything
+    // rather than naming a number.
+    let public_keep_count = if pending.keep_count == u32::MAX as usize {
+        Some(remainder.len())
+    } else {
+        Some(pending.keep_count.min(remainder.len()))
+    };
     state.waiting_for = WaitingFor::DigChoice {
         player,
         library_owner: pending.library_owner,
         cards: remainder,
         keep_count,
+        public_keep_count,
         up_to: pending.up_to,
         selectable_cards: selectable,
         kept_destination: pending.destination,
@@ -16428,6 +16438,7 @@ mod tests {
                 library_owner: PlayerId(0),
                 cards: vec![black, white],
                 keep_count: 1,
+                public_keep_count: Some(1),
                 up_to: false,
                 selectable_cards: vec![black, white],
                 kept_destination: Some(Zone::Library),
@@ -16516,6 +16527,7 @@ mod tests {
                 library_owner: PlayerId(0),
                 cards: vec![keep, rest[0], rest[1], rest[2]],
                 keep_count: 1,
+                public_keep_count: Some(1),
                 up_to: false,
                 selectable_cards: vec![keep, rest[0], rest[1], rest[2]],
                 kept_destination: Some(Zone::Library),
@@ -16561,6 +16573,7 @@ mod tests {
                 library_owner: PlayerId(0),
                 cards: vec![keep, rest[0], rest[1], rest[2]],
                 keep_count: 1,
+                public_keep_count: Some(1),
                 up_to: false,
                 selectable_cards: vec![keep, rest[0], rest[1], rest[2]],
                 kept_destination: Some(Zone::Library),

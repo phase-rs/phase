@@ -686,6 +686,9 @@ fn resolve_choose_any_number(
         library_owner: revealing_player,
         cards: revealed,
         keep_count: matched.len(),
+        // CR 701.20a + CR 608.2h: the revealed pile is public, so the
+        // matched count is already public — carry it through.
+        public_keep_count: Some(matched.len()),
         up_to: true,
         selectable_cards: matched,
         kept_destination: Some(kept_destination),

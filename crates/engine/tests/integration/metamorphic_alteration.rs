@@ -678,6 +678,7 @@ fn non_spell_aura_entry_copies_chosen_creature() {
         library_owner: P0,
         cards: vec![aura],
         keep_count: 1,
+        public_keep_count: Some(1),
         up_to: false,
         selectable_cards: vec![aura],
         kept_destination: Some(Zone::Battlefield),
