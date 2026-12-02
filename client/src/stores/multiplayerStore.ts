@@ -3042,10 +3042,11 @@ function handleServerHostMessage(
         set({ hostSession: room });
       }
     } else if (data.message === "This socket's game session identity is no longer current") {
-      // Another tab holds this room and may have moved its seats, so this tab
-      // can't tell which AI its images belong to. Use the public sleeves.
+      // Another tab holds this room and may have moved its seats. Saving the
+      // refused removals replaced that tab's record with this tab's old seats,
+      // so drop the AI images. Without one, the other tab's record is intact.
       const room = get().hostSession;
-      if (room?.aiSleeves || room?.sleeveRemovals) {
+      if (room?.sleeveRemovals?.length) {
         delete room.aiSleeves;
         delete room.sleeveRemovals;
         stopSeatRemovalRecovery(held);

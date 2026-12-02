@@ -2133,6 +2133,17 @@ describe("multiplayerStore", () => {
       expect(gameBindings()).toBeUndefined();
     });
 
+    it("keeps the room's saved AI images when a superseded tab only asked to start", async () => {
+      await createServerRoom();
+      emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1)] });
+      await selectAi(1, [custom]);
+      const saved = loadWsSession();
+      await useMultiplayerStore.getState().seatMutateAsync({ type: "Start" });
+      emitServerMessage("Error", { message: "This socket's game session identity is no longer current" });
+      expect(saved?.hostSession?.aiSleeves?.[1]?.hashes).toEqual([custom]);
+      expect(loadWsSession()).toEqual(saved);
+    });
+
     it.each([false, true])("preserves an unaffected AI binding after a waiting seat removal (ambiguous=%s)", async (ambiguous) => {
       await createServerRoom();
       const before = ambiguous ? [host, waiting(1), waiting(2)] : [host, waiting(1)];
