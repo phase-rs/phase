@@ -56,7 +56,7 @@ fn invisible_woman_reflexive_pumps_and_makes_unblockable() {
             bands: vec![],
         })
         .expect("declare attackers");
-    // Fund the {R}{G}{W}{U} attack-trigger payment AFTER declaring: CR 106.4a
+    // Fund the {R}{G}{W}{U} attack-trigger payment AFTER declaring: CR 106.4
     // empties pools when a phase ends, so any earlier mana would be gone
     // before the trigger resolves (and the payment would auto-decline).
     for ty in [
