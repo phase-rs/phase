@@ -37504,7 +37504,10 @@ fn top_of_library_permission_carries_gains_rider() {
     .expect("Thundermane Dragon's permission line must parse");
     assert_eq!(top_of_library_rider(&standard), Some(&haste_until_eot));
     // Standard form without a duration: the rider is carried with none stated
-    // (CR 611.2a: until end of game).
+    // (CR 611.2a: until end of game). No printed top-of-library permission
+    // carries a duration-free gains rider; the nearest printed card is
+    // Thundermane Dragon ("…it gains haste until end of turn."), and the
+    // duration-free body is Strago and Relm's ("…it gains haste and …").
     let no_duration = parse_static_line(
         "You may cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste.",
     )
@@ -37517,7 +37520,9 @@ fn top_of_library_permission_carries_gains_rider() {
         top_of_library_rider(&no_duration).map(|rider| rider.modifications.clone()),
         Some(haste_until_eot.modifications.clone())
     );
-    // Disjunctive form.
+    // Disjunctive form. No printed disjunctive top-of-library permission carries
+    // a gains rider; the nearest printed card is Thundermane Dragon (standard
+    // form, same rider sentence verbatim).
     let disjunctive = parse_static_line(
         "You may play lands and cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.",
     )
@@ -37531,15 +37536,24 @@ fn top_of_library_permission_carries_gains_rider() {
     .expect("the bare permission line must parse");
     assert!(top_of_library_rider(&bare).is_some_and(|rider| rider.is_empty()));
     // Negative — a host-bound stated duration declines the rider (the exhaustive
-    // duration gate); the permission itself still parses.
+    // duration gate); the permission itself still parses. No printed card
+    // carries a host-bound duration on this rider; the nearest printed card is
+    // Thundermane Dragon ("…it gains haste until end of turn.").
     let host_bound = parse_static_line(
         "You may cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste for as long as ~ remains on the battlefield.",
+    );
+    assert!(
+        matches!(
+            host_bound.as_ref().map(|def| &def.mode),
+            Some(StaticMode::TopOfLibraryCastPermission { .. })
+        ),
+        "reach guard: the host-bound permission line must still parse, got {host_bound:?}"
     );
     assert!(
         host_bound
             .as_ref()
             .and_then(top_of_library_rider)
-            .is_none_or(|rider| rider.is_empty()),
+            .is_some_and(|rider| rider.is_empty()),
         "a host-bound duration must not be carried, got {host_bound:?}"
     );
 }

@@ -64735,7 +64735,10 @@ fn cast_this_way_gains_rider_prefix_and_body_grammar() {
     );
     // F3 negative — CR 611.3d + CR 611.2a: a host-bound stated duration cannot
     // be carried (the install keys the grant to the cast object, not to the
-    // permission's host), so the exhaustive duration gate declines it.
+    // permission's host), so the exhaustive duration gate declines it. No
+    // printed card carries a host- or source-bound duration on this rider; the
+    // nearest printed card is Thundermane Dragon ("…it gains haste until end of
+    // turn.").
     let host_bound =
         "if you cast a creature spell this way, it gains haste for as long as ~ remains on the battlefield.";
     // Reach guard (a): the identical sentence ending "until end of turn." parses.
