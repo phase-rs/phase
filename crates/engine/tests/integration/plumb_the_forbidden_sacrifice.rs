@@ -465,7 +465,8 @@ fn plumb_and_granted_casualty_record_separate_payments() {
     }
 }
 
-/// CR 601.2i + CR 702.153b: both triggers use the payment bound to their own cost.
+/// CR 601.2i + CR 702.153a: Casualty triggers when the spell is cast after its own cost was paid.
+/// Plumb the Forbidden's Oracle text ties its copy count to its printed sacrifice cost.
 #[test]
 fn plumb_copies_follow_only_the_printed_payment_when_casualty_is_also_paid() {
     for printed_paid in [0, 2] {
