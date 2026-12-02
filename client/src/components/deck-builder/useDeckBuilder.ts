@@ -523,7 +523,10 @@ export function useDeckBuilder({
   );
 
   const handleChangePrinting = useCallback(
-    ({ entry, section }: DeckCardTarget, finishIntent: FinishIntent | undefined, sourcePrinting = entry.sourcePrinting) => {
+    ({ entry, section }: DeckCardTarget, finishIntent: FinishIntent | undefined, chosenSource?: DeckEntry["sourcePrinting"]) => {
+      const sourcePrinting = chosenSource
+        ? { ...chosenSource, selection: "explicit" as const }
+        : entry.sourcePrinting;
       const replacement = {
         name: entry.name, count: 1, finishIntent,
         ...(sourcePrinting !== undefined || "sourcePrinting" in entry ? { sourcePrinting } : {}),

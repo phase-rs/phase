@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../../constants/storage";
 import {
@@ -373,7 +374,7 @@ it("saves and reopens the printing and finish selected in Choose Art for a sideb
     format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
   }));
   act(() => {
-    result.current.handleImport(parseMtgaDeck(`Deck\n1 Forest\n\nSideboard\n2 ${name} (CMM) 401`));
+    result.current.handleImport(parseMtgaDeck(`Deck\n1 ${name}\n\nSideboard\n2 ${name} (CMM) 401`));
     result.current.handleDeckNameChange("Picker finish test");
   });
   const [entry] = result.current.deck.sideboard;
@@ -384,7 +385,7 @@ it("saves and reopens the printing and finish selected in Choose Art for a sideb
   />);
   expect(await screen.findByRole("button", { name: "Normal" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: /#612/ }));
-  expect(usePreferencesStore.getState().artOverrides[medallionOracle]?.scryfallId).toBe(etchedMedallion.id);
+  expect(usePreferencesStore.getState().artOverrides[medallionOracle]?.scryfallId).toBe(normalMedallion.id);
   // CMM 612 is etched-only, so picking its art applies it without a finish step.
   expect(screen.queryByRole("button", { name: "Etched" })).not.toBeInTheDocument();
   expect(onClose).toHaveBeenCalledOnce();
@@ -394,11 +395,99 @@ it("saves and reopens the printing and finish selected in Choose Art for a sideb
   await act(async () => expect(await result.current.handleLoad("Picker finish test")).toBe(true));
   expect(result.current.deck.sideboard).toMatchObject([
     { ...entry, count: 1 },
-    { name, count: 1, sourcePrinting: { setCode: "cmm", collectorNumber: "612" }, finishIntent: "etched" },
+    { name, count: 1, sourcePrinting: { setCode: "cmm", collectorNumber: "612", selection: "explicit" }, finishIntent: "etched" },
   ]);
   expect(exportMtgaDeck(result.current.deck)).toContain(`1 ${name} (CMM) 612 *E*`);
   expect((await submitParsedDeck(result.current.deck)).printings).toEqual([{
-    section: "sideboard", name, count: 2,
+    section: "main_deck", name, count: 1,
+    printing: { set_code: "cmm", collector_number: "401" },
+  }, {
+    section: "sideboard", name, count: 1,
+    printing: { set_code: "cmm", collector_number: "401" },
+  }, {
+    section: "sideboard", name, count: 1,
     printing: { set_code: "cmm", collector_number: "612", finish: "etched" },
   }]);
+});
+
+it.each(["dismiss", "zero-finish"] as const)("keeps an absent pin after %s in Choose Art", async (action) => {
+  mocks.oracleId = medallionOracle;
+  const noFinish = { ...normalMedallion, finishes: [] };
+  mocks.printings.mockResolvedValue([etchedMedallion, action === "dismiss" ? normalMedallion : noFinish]);
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  act(() => {
+    result.current.handleImport(parseMtgaDeck(`Deck\n1 ${medallionName} (CMM) 612 *E*`));
+    result.current.handleDeckNameChange("Pending picker test");
+  });
+  const before = result.current.deck;
+  const submission = await submitParsedDeck(before);
+  const [entry] = before.main;
+  function Picker() {
+    const [open, setOpen] = useState(true);
+    return open && <PrintingPickerModal cardName={medallionName} oracleId={medallionOracle}
+      entry={entry} onClose={() => setOpen(false)}
+      onApplyPrinting={(finish, source) => result.current.handleChangePrinting({ entry, section: "main" }, finish, source)}
+    />;
+  }
+  render(<Picker />);
+  fireEvent.click(await screen.findByRole("button", { name: /#401/ }));
+  if (action === "dismiss") {
+    expect(screen.getByRole("button", { name: /#401/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Foil" })).toBeEnabled();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /close/i }));
+    expect(result.current.deck).toBe(before);
+    expect(await submitParsedDeck(result.current.deck)).toEqual(submission);
+  } else {
+    const selected = {
+      count: 1, name: medallionName, sourcePrinting: { setCode: "cmm", collectorNumber: "401", selection: "explicit" },
+    };
+    await act(async () => expect(await result.current.handleSave()).toBe("saved"));
+    act(() => result.current.handleImport({ main: [], sideboard: [] }));
+    await act(async () => expect(await result.current.handleLoad("Pending picker test")).toBe(true));
+    expect(result.current.deck.main).toEqual([selected]);
+    expect((await submitParsedDeck(result.current.deck)).printings).toEqual([{
+      section: "main_deck", name: medallionName, count: 1,
+      printing: { set_code: "cmm", collector_number: "401" },
+    }]);
+  }
+  expect(screen.queryByRole("button", { name: /#401/ })).not.toBeInTheDocument();
+  expect(usePreferencesStore.getState().artOverrides).toEqual({});
+});
+
+it("adds an unmarked imported copy without merging it into explicitly chosen art", async () => {
+  const name = medallionName;
+  mocks.oracleId = medallionOracle;
+  mocks.printings.mockResolvedValue([normalMedallion, etchedMedallion]);
+  usePreferencesStore.getState().setArtOverride(medallionOracle, {
+    scryfallId: etchedMedallion.id, setCode: "cmm", collectorNumber: "612",
+  });
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  act(() => {
+    result.current.handleImport(parseMtgaDeck(`Deck\n1 ${name} (CMM) 401 *F*\n1 ${name} (CMM) 401`));
+  });
+  const [marked, entry] = result.current.deck.main;
+  const picker = render(<PrintingPickerModal cardName={name} oracleId={medallionOracle}
+    entry={entry} onClose={vi.fn()}
+    onApplyPrinting={(finish, source) => result.current.handleChangePrinting({ entry, section: "main" }, finish, source)}
+  />);
+  fireEvent.click(await screen.findByRole("button", { name: /#401/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Normal" }));
+  picker.unmount();
+  act(() => result.current.handleAddCard({ name } as ScryfallCard));
+
+  expect(result.current.deck.main).toEqual([
+    marked,
+    { ...entry, sourcePrinting: { ...entry.sourcePrinting, selection: "explicit" } },
+    entry,
+  ]);
+  const submitted = await submitParsedDeck(result.current.deck);
+  expect(submitted.printings).toEqual([
+    { section: "main_deck", name, count: 1, printing: { set_code: "cmm", collector_number: "612", finish: "etched" } },
+    { section: "main_deck", name, count: 1, printing: { set_code: "cmm", collector_number: "401" } },
+    { section: "main_deck", name, count: 1, printing: { set_code: "cmm", collector_number: "612", finish: "etched" } },
+  ]);
 });

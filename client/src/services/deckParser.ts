@@ -3,10 +3,14 @@ import type { SourcePrinting } from "../hooks/useCardImage";
 
 export type FinishIntent = "foil" | "etched" | "surge";
 
+export interface DeckSourcePrinting extends SourcePrinting {
+  selection?: "explicit";
+}
+
 export interface DeckEntry {
   count: number;
   name: string;
-  sourcePrinting?: SourcePrinting;
+  sourcePrinting?: DeckSourcePrinting;
   finishIntent?: FinishIntent;
 }
 
@@ -373,9 +377,8 @@ export function addOneCopy(entries: DeckEntry[], name: string): DeckEntry[] {
   const { sourcePrinting } = entries[selected];
   if (sourcePrinting) unmarked.sourcePrinting = sourcePrinting;
   const printingKey = deckEntryPrintingKey(unmarked);
-  const index = entries.findIndex((entry) =>
-    entry.finishIntent === undefined && deckEntryPrintingKey(entry) === printingKey,
-  );
+  const unmarkedKey = deckEntryKey(unmarked);
+  const index = entries.findIndex((entry) => deckEntryKey(entry) === unmarkedKey);
   if (index !== -1) {
     return entries.map((entry, i) => i === index ? { ...entry, count: entry.count + 1 } : entry);
   }
@@ -474,9 +477,8 @@ export function deckEntryPrintingKey({ name, sourcePrinting }: DeckEntry): strin
 }
 
 export function deckEntryKey(entry: DeckEntry): string {
-  return JSON.stringify([deckEntryPrintingKey(entry), normalizedFinishIntent(
-    entry.finishIntent, hasUsablePrinting(entry.sourcePrinting) ? entry.sourcePrinting : undefined,
-  )]);
+  const source = hasUsablePrinting(entry.sourcePrinting) ? entry.sourcePrinting : undefined;
+  return JSON.stringify([deckEntryPrintingKey(entry), source?.selection, normalizedFinishIntent(entry.finishIntent, source)]);
 }
 
 export function deduplicateEntries(entries: DeckEntry[]): DeckEntry[] {

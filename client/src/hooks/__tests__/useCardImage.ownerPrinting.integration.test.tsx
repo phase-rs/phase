@@ -10,6 +10,9 @@ import init, {
 } from "@wasm/engine";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
 import type { CardPrinting, GameAction, GameObject, GameState } from "../../adapter/types";
+import { DeckStack } from "../../components/deck-builder/DeckStack";
+import { useDeckBuilder } from "../../components/deck-builder/useDeckBuilder";
+import { installFifoWebLocks, resetSavedDeckLibraryForTests, uninstallWebLocks } from "../../test/helpers/webLocks";
 import { DeckCardContextMenu } from "../../components/deck-builder/DeckCardContextMenu";
 import { restoreGameState } from "../../game/dispatch";
 import { PrintingPickerModal } from "../../components/deck-builder/PrintingPickerModal";
@@ -148,7 +151,7 @@ function response(input: string) {
     return Response.json({
       [forestOracle]: [...entries, canonicalForest], [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
       [palinchronOracle]: [palinchronDigital, palinchronPaper],
-      [medallionOracle]: [medallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
+      [medallionOracle]: [medallionPrinting, normalMedallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
     });
   }
   if (input.includes("scryfall-data")) return Response.json({
@@ -156,6 +159,8 @@ function response(input: string) {
     forest: canonicalEntry("Forest", forestOracle, canonicalForest.id),
     [singletonOracle]: canonicalEntry(singletonName, singletonOracle, singletonId),
     [palinchronOracle]: canonicalEntry(palinchronName, palinchronOracle, palinchronDigitalId),
+    "pearl medallion": canonicalEntry("Pearl Medallion", medallionOracle, normalMedallionPrinting.id),
+    [medallionOracle]: canonicalEntry("Pearl Medallion", medallionOracle, normalMedallionPrinting.id),
     [witnessOracle]: canonicalEntry(witnessName, witnessOracle, witnessPrinting.id),
     [huatliOracle]: canonicalEntry(huatliName, huatliOracle, huatliId),
   });
@@ -400,6 +405,10 @@ const medallionOracle = "19015380-1332-4960-8cc6-0732009525a2";
 const medallionPrinting: PrintingEntry = {
   ...witnessPrinting, id: "33eec8c7-0391-4d9d-a388-d4bbd11abf03",
   collector_number: "612", finishes: ["etched"], promo_types: ["boosterfun"],
+};
+const normalMedallionPrinting: PrintingEntry = {
+  ...witnessPrinting, id: "f256e868-92b5-4506-b409-9e1190b049dd",
+  collector_number: "401",
 };
 const lurrusName = "Lurrus of the Dream-Den";
 const lurrusOracle = "3bc757c1-3adb-4321-8832-8e1cc9e687f7";
@@ -647,6 +656,87 @@ it.each(["menu", "picker"] as const)("submits one default-art Eternal Witness fo
       expect(result.current.src).toBe(baselineArt);
     });
   } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it("reopens and starts with the two different Pearl Medallion printings chosen in the stack", async () => {
+  const name = "Pearl Medallion";
+  const deckName = "Two Medallion printings";
+  const pin = { scryfallId: normalMedallionPrinting.id, setCode: "cmm", collectorNumber: "401" };
+  usePreferencesStore.setState({ artOverrides: { [medallionOracle]: pin } });
+  install(normalMedallionPrinting.id, "/medallion-401.jpg");
+  install(medallionPrinting.id, "/medallion-612.jpg");
+
+  await resetSavedDeckLibraryForTests();
+  installFifoWebLocks();
+  await getSharedAdapter().warmCardDatabase();
+  const cards = await realFinishCards(name, "Plains");
+  expect(load_card_database(JSON.stringify(cards))).toBe(4);
+  try {
+    const { result } = renderHook(() => useDeckBuilder({
+      format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    act(() => {
+      result.current.handleImport(parseMtgaDeck(`Deck\n2 ${name}\n58 Plains`));
+      result.current.handleDeckNameChange(deckName);
+    });
+    const preview = vi.fn();
+    const stack = () => <DeckStack deck={result.current.deck} commanders={[]}
+      cardDataCache={result.current.cardDataCache} groupMode="type"
+      onAddCard={vi.fn()} canAddCard={() => true} onRemoveCard={vi.fn()}
+      onMoveCard={vi.fn()} onRemoveCommander={vi.fn()} onCardHover={preview}
+      onChangePrinting={result.current.handleChangePrinting} />;
+    const editor = render(stack());
+    const initialImage = await screen.findByRole("img", { name });
+    expect(initialImage).toHaveAttribute("src", "/medallion-401.jpg");
+    await waitFor(() => {
+      fireEvent.contextMenu(initialImage);
+      expect(screen.getByRole("menuitem", { name: "Choose Art…" })).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Choose Art…" }));
+    fireEvent.click(await screen.findByRole("button", { name: /#612/ }));
+    editor.unmount();
+
+    await act(async () => expect(await result.current.handleSave()).toBe("saved"));
+    act(() => result.current.handleImport({ main: [], sideboard: [] }));
+    await act(async () => expect(await result.current.handleLoad(deckName)).toBe(true));
+    render(stack());
+    function tileImage(removeLabel: RegExp) {
+      const tile = screen.getByRole("button", { name: removeLabel }).closest('[aria-haspopup="menu"]');
+      expect(tile).toBeInstanceOf(HTMLElement);
+      return within(tile as HTMLElement).getByRole("img", { name });
+    }
+    const editedLabel = /^Remove one Pearl Medallion \(CMM 612/;
+    await waitFor(() => {
+      expect(tileImage(/^Remove one Pearl Medallion$/)).toHaveAttribute("src", "/medallion-401.jpg");
+      expect(tileImage(editedLabel)).toHaveAttribute("src", "/medallion-612.jpg");
+    });
+    fireEvent.click(tileImage(editedLabel));
+    expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ name, scryfallId: medallionPrinting.id }));
+    expect(usePreferencesStore.getState().artOverrides).toEqual({ [medallionOracle]: pin });
+
+    const submitted = await submitParsedDeck(result.current.deck);
+    const standard = { set_code: "cmm", collector_number: "401" };
+    const etched = { set_code: "cmm", collector_number: "612", finish: "etched" };
+    expect(submitted.printings).toEqual([
+      { section: "main_deck", name, count: 1, printing: standard },
+      { section: "main_deck", name, count: 1, printing: etched },
+    ]);
+    expect(submitted.main_deck).toHaveLength(60);
+    // Seed 41 puts both Medallions in the owner's opening hand.
+    const started = initialize_game({
+      player: submitted, opponent: { main_deck: Array<string>(60).fill("Plains"), sideboard: [] },
+    }, 41, FORMAT_DEFAULTS.FreeForAll, null, 2, 0);
+    expect(started.error).toBeUndefined();
+    expect(get_legal_actions_for_viewer_js(0).actions).toContainEqual(expect.objectContaining({ type: "MulliganDecision" }));
+    const state = get_filtered_game_state(0).state as GameState;
+    const stamps = state.players[0].hand.map((id) => state.objects[id]).filter((card) => card.name === name)
+      .map((card) => card.printing).sort((a, b) => a!.collector_number.localeCompare(b!.collector_number));
+    expect(stamps).toEqual([standard, { ...etched, resolved_finish: "etched" }]);
+  } finally {
+    uninstallWebLocks();
+    await resetSavedDeckLibraryForTests();
     load_card_database(JSON.stringify({ forest }));
   }
 }, 60_000);

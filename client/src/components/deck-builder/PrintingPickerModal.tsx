@@ -117,7 +117,7 @@ export function PrintingPickerModal({
   const [loading, setLoading] = useState(true);
   const [visibleCount, setVisibleCount] = useState(INITIAL_PAGE_SIZE);
   const [query, setQuery] = useState("");
-  const [chosenArtId, setChosenArtId] = useState<string>();
+  const [pendingPrintingId, setPendingPrintingId] = useState<string>();
 
   const currentOverride = usePreferencesStore((s) => s.artOverrides[oracleId]);
   const setArtOverride = usePreferencesStore((s) => s.setArtOverride);
@@ -132,19 +132,23 @@ export function PrintingPickerModal({
 
   const handleSelect = useCallback(
     (printing: PrintingEntry) => {
-      setArtOverride(oracleId, {
-        scryfallId: printing.id,
-        setCode: printing.set,
-        collectorNumber: printing.collector_number,
-      });
-      const choices = onApplyPrinting ? printingFinishChoices(printing) : [];
-      // A printing with one finish (a Surge foil print, a nonfoil-only print)
-      // leaves nothing to choose, so picking its art applies it outright.
-      if (onApplyPrinting && choices.length === 1) {
-        onApplyPrinting(choices[0].finish === "nonfoil" ? undefined : choices[0].finish, printingSource(printing));
+      if (!onApplyPrinting) {
+        setArtOverride(oracleId, {
+          scryfallId: printing.id,
+          setCode: printing.set,
+          collectorNumber: printing.collector_number,
+        });
         onClose();
-      } else if (choices.length > 1) setChosenArtId(printing.id);
-      else onClose();
+        return;
+      }
+      const choices = printingFinishChoices(printing);
+      if (choices.length > 1) {
+        setPendingPrintingId(printing.id);
+        return;
+      }
+      const finish = choices[0]?.finish;
+      onApplyPrinting(finish === "nonfoil" ? undefined : finish, printingSource(printing));
+      onClose();
     },
     [oracleId, setArtOverride, onApplyPrinting, onClose],
   );
@@ -172,7 +176,9 @@ export function PrintingPickerModal({
     setVisibleCount(INITIAL_PAGE_SIZE);
   }, [query]);
 
-  const { art, printing: selectedPrinting } = useFinishPrinting(entry, oracleId, printings);
+  const { art, printing: currentPrinting } = useFinishPrinting(entry, oracleId, printings);
+  const pendingPrinting = printings?.find((printing) => printing.id === pendingPrintingId);
+  const selectedPrinting = pendingPrinting ?? currentPrinting;
   const finishChoices = printingFinishChoices(selectedPrinting);
   const visiblePrintings = filteredPrintings.slice(0, visibleCount);
   const hasMore = filteredPrintings.length > visibleCount;
@@ -207,7 +213,7 @@ export function PrintingPickerModal({
               type="button"
               onClick={() => {
                 onApplyPrinting(choice === "nonfoil" ? undefined : choice,
-                  chosenArtId === selectedPrinting.id ? printingSource(selectedPrinting) : undefined);
+                  pendingPrinting ? printingSource(pendingPrinting) : undefined);
                 onClose();
               }}
               className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-slate-200 hover:bg-white/10"
@@ -258,7 +264,7 @@ export function PrintingPickerModal({
 
           <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
             {visiblePrintings.map((printing) => {
-              const isSelected = (onApplyPrinting ? art?.id : currentOverride?.scryfallId) === printing.id;
+              const isSelected = (onApplyPrinting ? (pendingPrinting ?? art)?.id : currentOverride?.scryfallId) === printing.id;
               return (
                 <PrintingTile
                   key={printing.id}

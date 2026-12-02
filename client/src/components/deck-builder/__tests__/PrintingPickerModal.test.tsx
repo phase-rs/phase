@@ -139,7 +139,8 @@ describe("Choose Art finish choices", () => {
     fireEvent.click(await screen.findByRole("button", { name: /#785/ }));
     expect(onApplyPrinting).toHaveBeenCalledWith("foil", { setCode: "ltr", collectorNumber: "785" });
     expect(onClose).toHaveBeenCalled();
-    expect(usePreferencesStore.getState().artOverrides[SHELOB_ORACLE]?.scryfallId).toBe(SHELOB_SURGE.id);
+    // An edit to one deck copy never sets the card-wide art pin.
+    expect(usePreferencesStore.getState().artOverrides[SHELOB_ORACLE]).toBeUndefined();
   });
 
   it("still asks for a finish when the picked print has more than one", async () => {

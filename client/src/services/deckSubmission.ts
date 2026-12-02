@@ -1,13 +1,12 @@
 import type { CardFinish, DeckPrinting, DeckSection } from "../adapter/types";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
-import type { SourcePrinting } from "../hooks/useCardImage";
 import {
   usePreferencesStore,
   type ArtChainEntry,
   type CardArtOverride,
 } from "../stores/preferencesStore";
 import { hasAutomaticBasicLandArt, selectSubmissionPrinting } from "./artSelection";
-import { expandParsedDeck, type ExpandedDeck, type FinishIntent, type ParsedDeck } from "./deckParser";
+import { expandParsedDeck, type DeckSourcePrinting, type ExpandedDeck, type FinishIntent, type ParsedDeck } from "./deckParser";
 import { getCardPrintings, getCanonicalFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "./scryfall";
 
 export type SubmissionArtSnapshot = Readonly<{
@@ -34,7 +33,7 @@ type EntryContext = {
   section: CardSection;
   name: string;
   count: number;
-  source?: SourcePrinting;
+  source?: DeckSourcePrinting;
   finishIntent?: FinishIntent;
 };
 
