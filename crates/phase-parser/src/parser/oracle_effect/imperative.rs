@@ -11375,7 +11375,9 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
         },
         PutImperativeAst::PutTopCardsIntoHandMatchingExileCount => Effect::Mill {
             count: QuantityExpr::Ref {
-                qty: QuantityRef::CardsExiledBySource,
+                qty: QuantityRef::CardsExiledBySource {
+                    card_types: Vec::new(),
+                },
             },
             target: TargetFilter::Controller,
             destination: Zone::Hand,
