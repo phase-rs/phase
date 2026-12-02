@@ -5233,6 +5233,9 @@ pub enum PlayFromExileProvenance {
     /// Land/look companion of an alternative-cost grant — never elected as a
     /// cast authority.
     LandLookCompanion,
+    /// CR 601.3 + CR 715.3a: Standing permission to cast the Adventure face
+    /// of this specific card from the grantee's graveyard.
+    GraveyardAdventure,
 }
 
 impl PlayFromExileProvenance {
@@ -5689,8 +5692,8 @@ pub enum CastingPermission {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalidation: Option<PlayPermissionInvalidation>,
         /// CR 305.1 + CR 406.3b + CR 118.9a: what kind of grant this is — a
-        /// self-standing impulse-class permission or the land-play/look
-        /// companion of an alternative-cost grant. See
+        /// self-standing impulse-class permission, a land-play/look companion
+        /// for an alternative-cost grant, or an Adventure-only graveyard grant. See
         /// [`PlayFromExileProvenance`]. The default (`Impulse`, and the value
         /// every pre-existing serialized grant deserializes to) is full cast
         /// authority; the companion is skipped by cast elections and lends
@@ -5857,10 +5860,10 @@ impl CastingPermission {
         }
     }
 
-    /// CR 514.2: mutable access to the same lifetime, for the untap-step
-    /// *arming* of `UntilEndOfNextTurnOf` (converted to `UntilEndOfTurn` so the
-    /// cleanup pass ends it at the end of that turn). Same variant knowledge as
-    /// [`Self::lifetime`], same wildcard-free match.
+    /// CR 514.2 + CR 614.10a: mutable access to the same lifetime. When the
+    /// grantee's next turn begins, the arming pass converts
+    /// `UntilEndOfNextTurnOf` to `UntilEndOfTurn` so cleanup ends it on that
+    /// turn. Same variant knowledge as [`Self::lifetime`], same wildcard-free match.
     ///
     /// The player it returns is the GRANTEE (`granted_to`), which is
     /// deliberately NOT [`PermissionLifetime::keyed_player`]: arming and expiry
@@ -5876,8 +5879,8 @@ impl CastingPermission {
     ///   cards they exiled this way." That is `exiled_by_ability_controller`
     ///   before `granted_to`, and it is what `lifetime()` returns.
     ///
-    /// Collapsing the two lets a Suspend Aggression grant arm on the activator's
-    /// untap step instead of the owner's, which extends it by a full turn cycle.
+    /// A Suspend Aggression grant must arm when the owner's next turn begins.
+    /// Using the activator's turn would give it the wrong cleanup deadline.
     pub fn lifetime_mut(&mut self) -> (Option<&mut Duration>, Option<PlayerId>) {
         match self {
             Self::PlayFromExile {

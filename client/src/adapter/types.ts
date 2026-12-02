@@ -1810,7 +1810,8 @@ export type CastingPermission =
     }
   | {
       type: "PlayFromExile";
-      duration: string;
+      duration: string | Record<string, unknown>;
+      provenance?: "Impulse" | "LandLookCompanion" | "GraveyardAdventure";
       /** CR 601.2f: see `ExileWithAltCost.cast_cost_modifier`. CR 305.1: a
        *  land played under this same grant is never a spell and is
        *  unaffected by it. */
