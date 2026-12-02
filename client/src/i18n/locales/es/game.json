@@ -2543,6 +2543,10 @@
     "dontAskAgainForSameCard": "Usar esta elección para cada copia de esta carta en esta partida"
   },
   "keywordDetail": {
+    "protectionOr": " o ",
+    "protectionYouControl": "{{quality}} que controlas",
+    "protectionOpponentsControl": "{{quality}} que controlan tus oponentes",
+    "protectionFrom": "contra {{quality}}",
     "selfManaCost": "su coste de maná",
     "selfManaValue": "su valor de maná",
     "manaCostReduced": "su coste de maná reducido en {{reduction}}",

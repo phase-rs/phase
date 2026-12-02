@@ -1867,6 +1867,10 @@
     "summary": "⚔×{{count}}来自{{name}}的攻击"
   },
   "keywordDetail": {
+    "protectionOr": "或",
+    "protectionYouControl": "由你操控的{{quality}}",
+    "protectionOpponentsControl": "由对手操控的{{quality}}",
+    "protectionFrom": "反{{quality}}",
     "manaCostReduced": "其法术力费用减少{{reduction}}",
     "selfManaCost": "其法术力费用",
     "selfManaValue": "其总法术力费用",

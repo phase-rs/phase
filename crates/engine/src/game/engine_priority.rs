@@ -612,15 +612,6 @@ fn run_post_action_pipeline_core(
                 consumed_trigger_events.extend(std::mem::take(
                     &mut state.consumed_before_priority_trigger_events,
                 ));
-                // CR 603.2c: occurrences a collector claimed for every collector
-                // (a player's departure, collected once against the observers
-                // latched before it) are not offered to the delayed scan again.
-                let raw_sba_events = triggers::filter_consumed_trigger_events_from(
-                    events,
-                    events_before,
-                    triggers::TriggerCollectionRequester::Delayed,
-                    &consumed_trigger_events,
-                );
                 let sba_events = triggers::filter_already_collected_trigger_events_from(
                     state,
                     events,
@@ -632,14 +623,30 @@ fn run_post_action_pipeline_core(
                 triggers::stamp_deferred_triggers_from(state, departure_first_queued, origin);
                 iteration_contexts.extend(triggers::collect_pending_triggers(state, &sba_events));
                 triggers::queue_parked_trigger_contexts(state, iteration_contexts, origin);
-                // Logical zone-change owners collect ordinary observers only.
-                // Delayed triggers remain entitled to the raw occurrences; the
-                // ordinary queued-context witness must not suppress them.
-                triggers::collect_parked_delayed_triggers_into_deferred(
-                    state,
-                    &raw_sba_events,
-                    origin,
+                // CR 603.2c: occurrences a collector claimed for every collector
+                // (a player's departure, collected once against the observers
+                // latched before it) are not offered to the delayed scan again.
+                // Ordinary-only zone-change claims leave occurrences eligible
+                // for delayed collection. Preserve their full-buffer ordinals.
+                let unclaimed_sba = triggers::unclaimed_trigger_events_from(
+                    events,
+                    events_before,
+                    triggers::TriggerCollectionRequester::Delayed,
+                    &consumed_trigger_events,
                 );
+                let first_sba_delayed = state.deferred_triggers.len();
+                triggers::collect_unclaimed_delayed_triggers_into_deferred(
+                    state,
+                    events,
+                    &unclaimed_sba,
+                );
+                // Fold the SBA delayed claims into the pass-local accumulator now so an
+                // intervening `check_exile_returns` pass cannot drop them before the
+                // `paused_exit_owns_delayed` scan below runs (CR 603.2c).
+                consumed_trigger_events.extend(std::mem::take(
+                    &mut state.consumed_before_priority_trigger_events,
+                ));
+                triggers::stamp_deferred_triggers_from(state, first_sba_delayed, origin);
             }
             // CR 117.5 + CR 603.3b: the boundary's queued batch waits behind the
             // choice with the SBA batch, under the same origin.
@@ -821,17 +828,26 @@ fn run_post_action_pipeline_core(
     }
 
     if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-        // CR 603.2c + CR 603.7b: a further canonical prompt retains fresh
-        // delayed occurrences now; its later answer has a different buffer.
-        // CR 603.2 + CR 603.7: so does a resolution paused on its untargeted
-        // object choice ("Destroy any number of target planeswalkers. Choose a
-        // planeswalker you control."): the instructions before the choice already
-        // happened, and a delayed trigger watching them ("When the permanent you
-        // don't control dies this turn") triggers now.
-        if (delayed_event_start.is_some()
+        // CR 603.2 + CR 603.2c + CR 603.3 + CR 603.7 + CR 608.2d: an action that
+        // pauses off-Priority (mid-resolution choice frame, frameless resolution
+        // choice, mid-resolution replacement, SBA-owned choice, payment, or further
+        // canonical prompt) must collect delayed triggers watching its already-
+        // produced events now into `deferred_triggers`; the answer runs on a fresh
+        // event buffer. Skip once the game has ended (CR 104.1) or while a combat
+        // damage batch is parked (CR 510.2 + CR 510.3a — combat_damage owns both
+        // ordinary and delayed triggers for that batch).
+        let paused_exit_owns_delayed = delayed_event_start.is_some()
             || payment_owned
-            || super::effects::resolution_object_choice_is_open(state))
+            || triggers::resolution_frame_is_live_off_priority(state)
+            || super::engine_resolution_choices::handles(&state.waiting_for)
+            || state.pending_replacement.is_some()
+            || (state.resolving_stack_entry.is_some()
+                && state.pending_trigger_order.is_none()
+                && !triggers::is_pending_trigger_construction_active(state));
+        if paused_exit_owns_delayed
             && state.game_end.is_none()
+            && !matches!(state.waiting_for, WaitingFor::GameOver { .. })
+            && !state.combat_damage_batch_parked()
         {
             let delayed_input = unclaimed_delayed_trigger_input(
                 state,
@@ -840,11 +856,22 @@ fn run_post_action_pipeline_core(
                 &mut consumed_trigger_events,
                 delayed_event_start,
             );
+            let first_new_context = state.deferred_triggers.len();
             triggers::collect_unclaimed_delayed_triggers_into_deferred(
                 state,
                 events,
                 &delayed_input,
             );
+            // CR 603.3b + CR 903.9a + CR 704.5j + CR 310.11: pre-SBA delayed
+            // triggers collected behind an SBA-owned choice join that choice's
+            // combined trigger batch.
+            if sba_choice_requires_combined_trigger_batch(&state.waiting_for) {
+                triggers::stamp_deferred_triggers_from(
+                    state,
+                    first_new_context,
+                    triggers::DeferredTriggerBatchOrigin::StateBasedActionChoice,
+                );
+            }
         }
         if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
             match_flow::handle_game_over_transition(state);
@@ -958,9 +985,15 @@ pub(super) fn unclaimed_delayed_trigger_input(
         triggers::TriggerCollectionRequester::Delayed,
         consumed,
     );
+    // CR 603.2c + CR 614.12a: off-Priority pauses (including frameless choices
+    // like `DiscardToHandSize` and mid-entry `NamedChoice`/`CopyTargetChoice`)
+    // must omit `PhaseChanged`, parked entries, and retained logical-zone/cost
+    // events so they are neither triggered prematurely nor double-scanned on
+    // settlement.
     if delivery_start.is_some()
         || state.payment_transaction.is_some()
         || state.payment_transaction_replay
+        || !matches!(state.waiting_for, WaitingFor::Priority { .. })
     {
         let mut retained = retained_logical_zone_events(state);
         retained.extend(retained_cost_events(state));
@@ -976,33 +1009,11 @@ pub(super) fn unclaimed_delayed_trigger_input(
 /// CR 603.2c: exact cost occurrences still retained by their typed payment
 /// owner, including suspended parent mana cursors, await that owner's scan.
 pub(crate) fn retained_cost_events(state: &GameState) -> Vec<GameEvent> {
-    let mut retained = Vec::new();
-    if let Some(
-        PendingCostMoveResume::SacrificeForCost {
-            deferred_cost_events,
-            ..
-        }
-        | PendingCostMoveResume::TurnFaceUpCostMove {
-            deferred_cost_events,
-            ..
-        },
-    ) = state.pending_cost_move_resume.as_ref()
-    {
-        retained.extend(deferred_cost_events.iter().cloned());
-    }
-    if let Some(PendingCostMoveResume::ManaAbilityPayment { cursor, .. }) =
-        state.pending_cost_move_resume.as_ref()
-    {
-        let mut cursor = cursor;
-        loop {
-            retained.extend(cursor.deferred_cost_events.iter().cloned());
-            let Some(parent) = cursor.parent.as_ref() else {
-                break;
-            };
-            cursor = parent.cursor.as_ref();
-        }
-    }
-    retained
+    state
+        .pending_cost_move_resume
+        .as_ref()
+        .map(PendingCostMoveResume::retained_cost_events)
+        .unwrap_or_default()
 }
 
 /// CR 603.3b: place a priority boundary's one batch, returning the prompt it
@@ -1337,4 +1348,592 @@ fn pop_next_live_miracle_offer(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashSet, VecDeque};
+
+    use super::*;
+    use crate::game::triggers::{
+        ConsumedTriggerEventOccurrence, ConsumedTriggerEventScope, DeferredTriggerBatchOrigin,
+    };
+    use crate::game::zones::create_object;
+    use crate::types::ability::{
+        DelayedTriggerCondition, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
+        TriggerDefinition, TurnUpCostSource, WheneverEventExpiry,
+    };
+    use crate::types::card_type::{CoreType, Supertype};
+    use crate::types::game_state::{
+        CombatDamageSubStep, DelayedTrigger, ExileLink, ExileLinkKind, GameEnd,
+        LogicalZoneChangeOccurrence, PendingBatchDeliveries, PendingCombatLifelink,
+        PendingCostMoveCompletion, PendingCostMoveResume, PendingReplacement,
+        ReplacementChoiceKind, TurnFaceUpMoveKind, ZoneChangeRecord, ZoneDeliveryExileTracking,
+    };
+    use crate::types::identifiers::{CardId, ObjectIncarnationRef};
+    use crate::types::phase::Phase;
+    use crate::types::proposed_event::ProposedEvent;
+    use crate::types::triggers::TriggerMode;
+    use crate::types::zones::{EtbTapState, Zone};
+
+    fn minimal_zone_changed(object_id: ObjectId, from: Zone, to: Zone) -> GameEvent {
+        GameEvent::ZoneChanged {
+            object_id,
+            from: Some(from),
+            to,
+            record: Box::new(ZoneChangeRecord::test_minimal(object_id, Some(from), to)),
+        }
+    }
+
+    fn minimal_pending_replacement(proposed: ProposedEvent) -> PendingReplacement {
+        PendingReplacement {
+            damage_delivery_owner: None,
+            settled_damage_guards: Vec::new(),
+            proposed,
+            token_substitute: None,
+            sacrifice_provenance: None,
+            candidates: Vec::new(),
+            search_found_candidates: Vec::new(),
+            ordering_peers: Vec::new(),
+            depth: 0,
+            is_optional: false,
+            choice_player: None,
+            exile_controller: None,
+            exile_duration: None,
+            exile_tracking: ZoneDeliveryExileTracking::None,
+            excess_recipient: None,
+            lifelink_bonus: 0,
+            source_incarnation: None,
+            may_cost_paid: false,
+            may_cost_remaining: None,
+            delivery_boundary: None,
+            unrepresentable_life_change: Default::default(),
+        }
+    }
+
+    fn dummy_delayed_ability(source_id: ObjectId, controller: PlayerId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source_id,
+            controller,
+        )
+    }
+
+    #[test]
+    fn unclaimed_delayed_input_filters_phase_changed_only_off_priority() {
+        let events = vec![GameEvent::PhaseChanged {
+            phase: Phase::Cleanup,
+        }];
+
+        // Frameless off-Priority wait: DiscardToHandSize omits PhaseChanged.
+        let mut discard_state = GameState::new_two_player(1);
+        discard_state.waiting_for = WaitingFor::DiscardToHandSize {
+            player: PlayerId(0),
+            count: 1,
+            cards: Vec::new(),
+        };
+        let mut consumed = Vec::new();
+        let discard_input =
+            unclaimed_delayed_trigger_input(&mut discard_state, &events, 0, &mut consumed, None);
+        assert!(
+            discard_input.events.is_empty(),
+            "DiscardToHandSize off-Priority pause must filter PhaseChanged, got {:?}",
+            discard_input.events
+        );
+
+        // Resolution-choice off-Priority wait: ScryChoice omits PhaseChanged.
+        let mut scry_state = GameState::new_two_player(2);
+        scry_state.waiting_for = WaitingFor::ScryChoice {
+            player: PlayerId(0),
+            cards: Vec::new(),
+        };
+        let mut consumed = Vec::new();
+        let scry_input =
+            unclaimed_delayed_trigger_input(&mut scry_state, &events, 0, &mut consumed, None);
+        assert!(
+            scry_input.events.is_empty(),
+            "ScryChoice off-Priority pause must filter PhaseChanged, got {:?}",
+            scry_input.events
+        );
+
+        // Positive reach-guard: at Priority (with delivery_start = None and no payment
+        // transaction), PhaseChanged is retained for step/phase delayed triggers.
+        let mut priority_state = GameState::new_two_player(3);
+        priority_state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let mut consumed = Vec::new();
+        let priority_input =
+            unclaimed_delayed_trigger_input(&mut priority_state, &events, 0, &mut consumed, None);
+        assert_eq!(
+            priority_input.events.len(),
+            1,
+            "Priority scan must retain PhaseChanged for phase-based delayed triggers"
+        );
+    }
+
+    #[test]
+    fn unclaimed_delayed_input_omits_parked_entries_retained_zone_and_cost_events_off_priority() {
+        let unrelated_event = minimal_zone_changed(ObjectId(99), Zone::Battlefield, Zone::Exile);
+
+        // (1) Parked mid-entry event (`CopyTargetChoice` + `park_pending_entry`).
+        let mut entry_state = GameState::new_two_player(10);
+        let parked_entry = minimal_zone_changed(ObjectId(1), Zone::Stack, Zone::Battlefield);
+        crate::game::engine_replacement::park_pending_entry(&mut entry_state, parked_entry.clone());
+        entry_state.waiting_for = WaitingFor::CopyTargetChoice {
+            player: PlayerId(0),
+            source_id: ObjectId(1),
+            valid_targets: Vec::new(),
+            max_mana_value: None,
+            purpose: Default::default(),
+        };
+        let entry_events = vec![parked_entry, unrelated_event.clone()];
+        let mut consumed = Vec::new();
+        let entry_input = unclaimed_delayed_trigger_input(
+            &mut entry_state,
+            &entry_events,
+            0,
+            &mut consumed,
+            None,
+        );
+        assert_eq!(
+            entry_input.events,
+            vec![unrelated_event.clone()],
+            "CopyTargetChoice must omit parked entry while keeping unrelated events"
+        );
+
+        // (2) Retained logical zone-change occurrence inside a parked `BatchDelivery` frame.
+        let mut batch_state = GameState::new_two_player(11);
+        let retained_zone_event =
+            minimal_zone_changed(ObjectId(2), Zone::Battlefield, Zone::Graveyard);
+        let mut group = batch_state.allocate_logical_zone_change_group(&[]);
+        group
+            .latch_immediately_before(Vec::new(), Vec::new())
+            .expect("empty batch group latches");
+        group
+            .all_origin_occurrences
+            .push(LogicalZoneChangeOccurrence {
+                ordinal: 0,
+                event: retained_zone_event.clone(),
+            });
+        batch_state
+            .resolution_stack
+            .park_batch_owner(PendingBatchDeliveries {
+                component_delivery_parent: None,
+                library_reorder: None,
+                logical_zone_change_group: group,
+                paused_current: None,
+                remaining: Vec::new(),
+                destination: Zone::Graveyard,
+                source_id: None,
+                enter_tapped: EtbTapState::Unspecified,
+                exile_tracking: ZoneDeliveryExileTracking::None,
+                library_placement: None,
+                completion: None,
+                replacement_applied: HashSet::new(),
+                requests: Vec::new(),
+                attempted: Vec::new(),
+                zone_change_record_start: batch_state.zone_changes_this_turn.len(),
+                deferred_events: Vec::new(),
+                staged: None,
+                pre_entry_battlefield: None,
+            })
+            .expect("park batch delivery owner");
+        batch_state.waiting_for = WaitingFor::ReplacementChoice {
+            player: PlayerId(0),
+            candidate_count: 2,
+            candidates: Vec::new(),
+            kind: ReplacementChoiceKind::Order,
+            last_applied_decides: false,
+            remember_identity: None,
+        };
+        let batch_events = vec![retained_zone_event, unrelated_event.clone()];
+        let mut consumed = Vec::new();
+        let batch_input = unclaimed_delayed_trigger_input(
+            &mut batch_state,
+            &batch_events,
+            0,
+            &mut consumed,
+            None,
+        );
+        assert_eq!(
+            batch_input.events,
+            vec![unrelated_event.clone()],
+            "parked BatchDelivery must omit retained logical zone event while keeping unrelated events"
+        );
+
+        // (3) Retained cost event on `PendingCostMoveResume::Cast`.
+        let mut cast_cost_state = GameState::new_two_player(12);
+        let cast_cost_event = minimal_zone_changed(ObjectId(3), Zone::Hand, Zone::Exile);
+        cast_cost_state.pending_cost_move_resume = Some(PendingCostMoveResume::Cast {
+            player: PlayerId(0),
+            pending: None,
+            chosen: vec![ObjectId(3)],
+            paused_at_index: 0,
+            destination: Zone::Exile,
+            completion: PendingCostMoveCompletion::FinishPending,
+            requested_cost_count: None,
+            deferred_cost_events: vec![cast_cost_event.clone()],
+            departure_record_indices: Vec::new(),
+        });
+        cast_cost_state.waiting_for = WaitingFor::ReplacementChoice {
+            player: PlayerId(0),
+            candidate_count: 2,
+            candidates: Vec::new(),
+            kind: ReplacementChoiceKind::Order,
+            last_applied_decides: false,
+            remember_identity: None,
+        };
+        let cast_cost_events = vec![cast_cost_event, unrelated_event.clone()];
+        let mut consumed = Vec::new();
+        let cast_cost_input = unclaimed_delayed_trigger_input(
+            &mut cast_cost_state,
+            &cast_cost_events,
+            0,
+            &mut consumed,
+            None,
+        );
+        assert_eq!(
+            cast_cost_input.events,
+            vec![unrelated_event.clone()],
+            "PendingCostMoveResume::Cast must omit deferred_cost_events while keeping unrelated events"
+        );
+
+        // (4) Retained cost event on `PendingCostMoveResume::TurnFaceUpCostMove`.
+        let mut turn_up_state = GameState::new_two_player(13);
+        let turn_up_cost_event = minimal_zone_changed(ObjectId(4), Zone::Battlefield, Zone::Hand);
+        turn_up_state.pending_cost_move_resume = Some(PendingCostMoveResume::TurnFaceUpCostMove {
+            player: PlayerId(0),
+            source: ObjectIncarnationRef::of(ObjectId(40), 1),
+            cost_source: TurnUpCostSource::Morph,
+            move_kind: TurnFaceUpMoveKind::ReturnToHand,
+            chosen: vec![ObjectId(4)],
+            paused_at_index: 0,
+            remaining_cost: None,
+            deferred_cost_events: vec![turn_up_cost_event.clone()],
+            departure_record_indices: Vec::new(),
+        });
+        turn_up_state.waiting_for = WaitingFor::ReplacementChoice {
+            player: PlayerId(0),
+            candidate_count: 2,
+            candidates: Vec::new(),
+            kind: ReplacementChoiceKind::Order,
+            last_applied_decides: false,
+            remember_identity: None,
+        };
+        let turn_up_events = vec![turn_up_cost_event, unrelated_event.clone()];
+        let mut consumed = Vec::new();
+        let turn_up_input = unclaimed_delayed_trigger_input(
+            &mut turn_up_state,
+            &turn_up_events,
+            0,
+            &mut consumed,
+            None,
+        );
+        assert_eq!(
+            turn_up_input.events,
+            vec![unrelated_event],
+            "PendingCostMoveResume::TurnFaceUpCostMove must omit deferred_cost_events while keeping unrelated events"
+        );
+    }
+
+    #[test]
+    fn paused_pipeline_skips_delayed_collection_when_combat_batch_parked_or_game_ended() {
+        let make_state = |seed: u64| -> (GameState, Vec<GameEvent>) {
+            let mut state = GameState::new_two_player(seed);
+            let watched = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Watched Permanent".to_string(),
+                Zone::Graveyard,
+            );
+            state.delayed_triggers.push(DelayedTrigger::new(
+                DelayedTriggerCondition::WhenDiesOrExiled {
+                    filter: TargetFilter::SpecificObject { id: watched },
+                },
+                Box::new(dummy_delayed_ability(watched, PlayerId(0))),
+                PlayerId(0),
+                watched,
+                true,
+            ));
+            let replacement_wf = WaitingFor::ReplacementChoice {
+                player: PlayerId(0),
+                candidate_count: 2,
+                candidates: Vec::new(),
+                kind: ReplacementChoiceKind::Order,
+                last_applied_decides: false,
+                remember_identity: None,
+            };
+            state.pending_replacement =
+                Some(minimal_pending_replacement(ProposedEvent::LifeGain {
+                    player_id: PlayerId(0),
+                    amount: 1,
+                    applied: HashSet::new(),
+                }));
+            state.waiting_for = replacement_wf;
+            let events = vec![minimal_zone_changed(
+                watched,
+                Zone::Battlefield,
+                Zone::Graveyard,
+            )];
+            (state, events)
+        };
+
+        // Guard 1: parked combat damage batch owns delayed triggers; pipeline must skip.
+        let (mut combat_state, mut combat_events) = make_state(20);
+        combat_state.pending_combat_lifelink = Some(Box::new(PendingCombatLifelink {
+            remaining: VecDeque::new(),
+            staged_gains: Vec::new(),
+            awaiting_staged_gain: false,
+            batch_events: Vec::new(),
+            damage_to_players: Vec::new(),
+            prevention_tally: Vec::new(),
+            sub_step: CombatDamageSubStep::Regular,
+            replacement: None,
+            phase_c_remnant: None,
+        }));
+        let wf = combat_state.waiting_for.clone();
+        run_post_action_pipeline(&mut combat_state, &mut combat_events, &wf, true, false)
+            .expect("pipeline succeeds with combat batch parked");
+        assert!(
+            combat_state.deferred_triggers.is_empty(),
+            "combat_damage_batch_parked must skip paused-exit delayed collection"
+        );
+        assert_eq!(
+            combat_state.delayed_triggers.len(),
+            1,
+            "delayed trigger must remain unconsumed while combat damage batch owns it"
+        );
+
+        // Guard 2: ended game (`game_end.is_some()`) must skip paused-exit delayed collection.
+        let (mut ended_state, mut ended_events) = make_state(21);
+        ended_state.game_end = Some(GameEnd {
+            winner: Some(PlayerId(0)),
+        });
+        let wf = ended_state.waiting_for.clone();
+        run_post_action_pipeline(&mut ended_state, &mut ended_events, &wf, true, false)
+            .expect("pipeline succeeds when game has ended");
+        assert!(
+            ended_state.deferred_triggers.is_empty(),
+            "game_end.is_some() must skip paused-exit delayed collection"
+        );
+        assert_eq!(
+            ended_state.delayed_triggers.len(),
+            1,
+            "delayed trigger must remain unconsumed after game end"
+        );
+
+        // Positive reach-guard: identical ReplacementChoice (`pending_replacement.is_some()`)
+        // with neither guard active collects the delayed trigger into `deferred_triggers`.
+        let (mut active_state, mut active_events) = make_state(22);
+        let wf = active_state.waiting_for.clone();
+        run_post_action_pipeline(&mut active_state, &mut active_events, &wf, true, false)
+            .expect("pipeline succeeds on active ReplacementChoice");
+        assert!(
+            active_state.delayed_triggers.is_empty(),
+            "one-shot delayed trigger must be consumed on active ReplacementChoice pause"
+        );
+        assert_eq!(
+            active_state.deferred_triggers.len(),
+            1,
+            "active ReplacementChoice pause must collect the delayed trigger into deferred_triggers"
+        );
+    }
+
+    /// CR 603.2c: synthetic occurrence-bookkeeping unit probe for equal events
+    /// spanning the SBA-choice branch, `check_exile_returns`, and the paused-exit
+    /// delayed scan. Uses a hand-installed repeating `Destroyed` watcher on a
+    /// synthetic `Watcher Emblem` plus a pre-seeded duplicate `CreatureDestroyed`
+    /// event so occurrence 0 vs occurrence 1 rebasing is directly observable;
+    /// Death Frenzy ("Whenever a creature dies this turn, you gain 1 life.") is
+    /// the nearest printed repeating death watcher, exercised through public game
+    /// actions in `trigger_batch_after_sba::sba_death_with_exile_return_fires_death_frenzy_once_behind_legend_choice`.
+    #[test]
+    fn sba_choice_preserves_full_buffer_occurrence_for_repeating_delayed_triggers() {
+        let setup = |seed: u64| -> (GameState, ObjectId, ObjectId, GameEvent) {
+            let mut state = GameState::new_two_player(seed);
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            // Victim creature with lethal damage so SBA destroys it (CR 704.5g) and emits
+            // `GameEvent::CreatureDestroyed { object_id: victim, source_id: None }`.
+            let victim = create_object(
+                &mut state,
+                CardId(100),
+                PlayerId(0),
+                "Doomed Bear".to_string(),
+                Zone::Battlefield,
+            );
+            {
+                let obj = state.objects.get_mut(&victim).unwrap();
+                obj.card_types.core_types.push(CoreType::Creature);
+                obj.base_power = Some(2);
+                obj.base_toughness = Some(2);
+                obj.power = Some(2);
+                obj.toughness = Some(2);
+                obj.damage_marked = 2;
+            }
+            // Exiled card linked "until victim leaves the battlefield" so
+            // `check_exile_returns` runs and emits a `ZoneChanged` event between
+            // the SBA choice branch and the paused-exit delayed scan.
+            let exiled = create_object(
+                &mut state,
+                CardId(101),
+                PlayerId(0),
+                "Exiled Relic".to_string(),
+                Zone::Exile,
+            );
+            state
+                .objects
+                .get_mut(&exiled)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(CoreType::Artifact);
+            state.exile_links.push(ExileLink {
+                exiled_id: exiled,
+                source_id: victim,
+                kind: ExileLinkKind::UntilSourceLeaves {
+                    return_zone: Zone::Battlefield,
+                },
+                supplier: None,
+            });
+            // Two legendary permanents with the same name so the same SBA pass
+            // opens `WaitingFor::ChooseLegend` (CR 704.5j).
+            for card_num in [102u64, 103u64] {
+                let legend = create_object(
+                    &mut state,
+                    CardId(card_num),
+                    PlayerId(0),
+                    "Twin Legend".to_string(),
+                    Zone::Battlefield,
+                );
+                let obj = state.objects.get_mut(&legend).unwrap();
+                obj.card_types.supertypes.push(Supertype::Legendary);
+                obj.card_types.core_types.push(CoreType::Artifact);
+            }
+            // Repeating `WheneverEvent` delayed trigger watching `CreatureDestroyed`.
+            let source = create_object(
+                &mut state,
+                CardId(104),
+                PlayerId(0),
+                "Watcher Emblem".to_string(),
+                Zone::Command,
+            );
+            let mut trigger_def = TriggerDefinition::new(TriggerMode::Destroyed);
+            trigger_def.valid_card = Some(TargetFilter::Any);
+            let mut ability = dummy_delayed_ability(source, PlayerId(0));
+            let source_obj = state.objects.get(&source).unwrap();
+            ability.trigger_source = Some(triggers::trigger_source_context_for_latch(
+                &state, source_obj,
+            ));
+            state.delayed_triggers.push(DelayedTrigger::new(
+                DelayedTriggerCondition::WheneverEvent {
+                    trigger: Box::new(trigger_def),
+                    expiry: WheneverEventExpiry::EndOfTurn,
+                },
+                Box::new(ability),
+                PlayerId(0),
+                source,
+                false,
+            ));
+            let destroy_event = GameEvent::CreatureDestroyed {
+                object_id: victim,
+                source_id: None,
+            };
+            (state, victim, exiled, destroy_event)
+        };
+
+        // Case A: occurrence 0 is unclaimed before `events_before`, SBA emits equal
+        // occurrence 1 and opens `ChooseLegend`, and `check_exile_returns` returns
+        // `exiled` between the SBA branch and the paused-exit scan.
+        // Result: exactly 2 deferred trigger contexts (1 per occurrence — no drop
+        // and no double-fire), both stamped `StateBasedActionChoice`.
+        let (mut state_a, _victim_a, exiled_a, event_a) = setup(30);
+        let mut events_a = vec![event_a.clone()];
+        let wf_a = run_post_action_pipeline(
+            &mut state_a,
+            &mut events_a,
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+            true,
+            false,
+        )
+        .expect("pipeline succeeds opening ChooseLegend");
+        assert!(
+            matches!(wf_a, WaitingFor::ChooseLegend { .. }),
+            "SBA pass must open ChooseLegend, got {wf_a:?}"
+        );
+        assert_eq!(
+            state_a.objects[&exiled_a].zone,
+            Zone::Battlefield,
+            "reach-guard: check_exile_returns must have run and returned the linked card"
+        );
+        assert_eq!(
+            events_a.iter().filter(|e| **e == event_a).count(),
+            2,
+            "reach-guard: buffer must contain 2 equal CreatureDestroyed occurrences"
+        );
+        assert_eq!(
+            state_a.deferred_triggers.len(),
+            2,
+            "each of the 2 equal occurrences must fire the repeating delayed trigger exactly once"
+        );
+        assert!(
+            state_a
+                .deferred_triggers
+                .iter()
+                .all(|ctx| ctx.batch_origin == DeferredTriggerBatchOrigin::StateBasedActionChoice),
+            "both SBA-pass and pre-SBA delayed triggers behind ChooseLegend must be stamped StateBasedActionChoice"
+        );
+
+        // Case B: occurrence 0 was already claimed before the pass. If SBA delayed
+        // collection rebased occurrence ordinals to the sub-slice (`occurrence: 0`
+        // instead of full-buffer `occurrence: 1`), the paused-exit scan would see
+        // occurrence 1 unclaimed and double-fire it (yielding 2 contexts instead of 1).
+        let (mut state_b, _victim_b, exiled_b, event_b) = setup(31);
+        state_b
+            .consumed_before_priority_trigger_events
+            .push(ConsumedTriggerEventOccurrence {
+                event: event_b.clone(),
+                occurrence: 0,
+                scope: ConsumedTriggerEventScope::AllCollectors,
+            });
+        let mut events_b = vec![event_b.clone()];
+        let wf_b = run_post_action_pipeline(
+            &mut state_b,
+            &mut events_b,
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+            true,
+            false,
+        )
+        .expect("pipeline succeeds opening ChooseLegend with occurrence 0 pre-claimed");
+        assert!(
+            matches!(wf_b, WaitingFor::ChooseLegend { .. }),
+            "SBA pass must open ChooseLegend, got {wf_b:?}"
+        );
+        assert_eq!(
+            state_b.objects[&exiled_b].zone,
+            Zone::Battlefield,
+            "reach-guard: check_exile_returns must have run"
+        );
+        assert_eq!(
+            state_b.deferred_triggers.len(),
+            1,
+            "full-buffer occurrence 1 claim must prevent double-firing when occurrence 0 was pre-claimed"
+        );
+        assert_eq!(
+            state_b.deferred_triggers[0].batch_origin,
+            DeferredTriggerBatchOrigin::StateBasedActionChoice,
+            "SBA delayed trigger must be stamped StateBasedActionChoice"
+        );
+    }
 }

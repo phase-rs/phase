@@ -60,7 +60,7 @@ function AdventureCastContent({
     <DialogShell
       eyebrow={t("adventureCast.eyebrow")}
       title={t("adventureCast.title")}
-      subtitle={t("adventureCast.subtitle")}
+      subtitle={creatureAction && adventureAction ? t("adventureCast.subtitle") : undefined}
       previewObjectId={objectId}
     >
       <div className="flex flex-col gap-2 px-3 py-3 lg:px-5 lg:py-5">

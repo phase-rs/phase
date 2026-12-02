@@ -425,6 +425,7 @@ mod q_stacking_the_deck;
 mod risky_move_gain_control_trigger;
 mod selfcraft_reflexive_tail_gates_draw;
 mod token_attack_destination;
+mod two_player_terminal_board_preserved_11477;
 mod unless_sacrifice_cant_be_sacrificed;
 mod venat_heros_sundering_transform_8071;
 mod xira_death_payload_draws_and_tokens;
