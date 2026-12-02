@@ -16350,6 +16350,7 @@ mod tests {
                     count: QuantityExpr::Fixed { value: 3 },
                     face_down,
                 },
+                None,
                 AbilityKind::Spell,
                 &env,
             );
