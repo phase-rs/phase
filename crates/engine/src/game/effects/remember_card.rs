@@ -52,6 +52,9 @@ pub fn resolve(
         super::effect_object_targets(&resolved, &ability.targets)
     } else {
         let ctx = FilterContext::from_source(state, ability.source_id);
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per object.
+        let pile = crate::game::filter::scan_linked_pile(state, &resolved, &ctx);
+        let ctx = ctx.scoped_to(&pile);
         state
             .objects
             .keys()

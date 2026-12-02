@@ -518,18 +518,19 @@ pub enum ResolvedContinuousEffectReplayInvariantError {
 }
 /// One exact effect-driven combat-membership edit (CR 506.3 / CR 506.4).
 ///
-/// The five production authorities — `enter_attacking`,
-/// `place_attacking_alongside`, `place_blocking`, `mark_attacker_blocked`, and
-/// `remove_object_from_combat` — all edit the one membership structure
+/// The production authorities — `enter_attacking`,
+/// `place_attacking_alongside`, `place_blocking`, `mark_attacker_blocked`,
+/// `remove_object_from_combat`, `retire_incoming_attack_relations_journaled`,
+/// and `reselect_attack_target` — all edit the one membership structure
 /// (`CombatState.attackers` plus the two blocker maps), so they share a single
-/// parameterized command rather than five sibling variants.
+/// parameterized command rather than sibling variants.
 ///
 /// The parameterization axis stays inside one CR section, as the categorical
 /// boundary rule requires: CR 506.3a-g govern putting a permanent onto the
 /// battlefield "attacking or blocking" in one breath, CR 506.4 governs removal,
 /// and the declaration-side rules delegate back to it — CR 509.1g ends with
-/// "See rule 506.4." CR 508.4 and CR 509.1g/h are the entry points; CR 506 is
-/// the section that actually defines membership.
+/// "See rule 506.4." CR 508.4, CR 508.7 and CR 509.1g/h are the entry points;
+/// CR 506 is the section that actually defines membership.
 ///
 /// Turn-based declaration (CR 508.1 / CR 509.1) is deliberately NOT part of this
 /// family: it does not use the stack and validates before mutating.
@@ -587,6 +588,29 @@ pub enum ResolvedCombatMembershipEdit {
     /// any role of its own. The applier requires the same attackers still attack
     /// this exact object before retiring their edges.
     RetireAttacked { expected_attacked_by: Vec<ObjectId> },
+    /// CR 508.7 + CR 508.7a: the object's attacked relation was reselected. It
+    /// stays attacking (not a new CR 508.4 attacker) and its declaration history
+    /// is unchanged. `expected_*` pin the relation it had, so a replay installs
+    /// the edit only onto that exact relation; `resulting_*` are the recorded
+    /// choice, installed verbatim.
+    Reselect {
+        expected_attack_target: AttackTarget,
+        expected_attack_target_identity: Option<ObjectIncarnationRef>,
+        resulting_defending_player: PlayerId,
+        resulting_attack_target: AttackTarget,
+        resulting_attack_target_identity: Option<ObjectIncarnationRef>,
+    },
+}
+
+/// CR 400.7: whether a recorded permanent pin names exactly the permanent an
+/// attacked relation targets. A player relation carries no pin, and a legacy
+/// (pre-incarnation) identity never names a specific incarnation.
+fn pin_names_attack_target(target: &AttackTarget, pin: &ObjectIncarnationRef) -> bool {
+    pin.incarnation != LEGACY_INCARNATION
+        && match target {
+            AttackTarget::Planeswalker(id) | AttackTarget::Battle(id) => *id == pin.object_id,
+            AttackTarget::Player(_) => false,
+        }
 }
 
 /// Typed failure while applying one already-resolved combat-membership edit.
@@ -633,6 +657,18 @@ pub enum ResolvedCombatMembershipReplayInvariantError {
         object: ObjectId,
         expected: Vec<ObjectId>,
         found: Vec<ObjectId>,
+    },
+    /// CR 508.7 + CR 400.7: a Reselect command's relation does not hold: the
+    /// creature's live prior relation differs from the recorded one, or the
+    /// recorded resulting relation is incoherent (a player destination carrying
+    /// a permanent pin). `expected` / `found` name the relation compared.
+    #[error(
+        "combat-membership reselection precondition mismatch for {object:?}: expected {expected:?}, found {found:?}"
+    )]
+    ReselectPreconditionMismatch {
+        object: ObjectId,
+        expected: Box<(AttackTarget, Option<ObjectIncarnationRef>)>,
+        found: Box<(AttackTarget, Option<ObjectIncarnationRef>)>,
     },
 }
 
@@ -1103,6 +1139,8 @@ pub struct ResolvedLibraryShuffleCommand {
     pub player: PlayerId,
     pub precondition_order: Vec<ObjectId>,
     pub resulting_order: Vec<ObjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<ObjectId>,
     pub pre_word_pos: u128,
     pub post_word_pos: u128,
     pub cause: RulesExecutionNodeRef,
@@ -1845,6 +1883,10 @@ pub enum ResolvedLibraryShuffleReplayInvariantError {
         cards: usize,
         position: u128,
     },
+    TrivialReceiptWithEntropy {
+        pre: u128,
+        post: u128,
+    },
     RngHighWater(ResolvedRngReplayInvariantError),
 }
 
@@ -1885,6 +1927,10 @@ impl std::fmt::Display for ResolvedLibraryShuffleReplayInvariantError {
             Self::MultiCardReceiptWithoutEntropy { cards, position } => write!(
                 f,
                 "resolved library shuffle permutes {cards} cards without advancing entropy past {position}"
+            ),
+            Self::TrivialReceiptWithEntropy { pre, post } => write!(
+                f,
+                "resolved library shuffle advances entropy from {pre} to {post} with fewer than two shuffled cards"
             ),
             Self::RngHighWater(error) => error.fmt(f),
         }
@@ -3798,14 +3844,7 @@ impl ResolvedRulesJournal {
                         resulting_attack_target,
                         resulting_attack_target_identity: Some(pin),
                         ..
-                    } if pin.incarnation == LEGACY_INCARNATION
-                        || match resulting_attack_target {
-                            AttackTarget::Planeswalker(id) | AttackTarget::Battle(id) => {
-                                *id != pin.object_id
-                            }
-                            AttackTarget::Player(_) => true,
-                        } =>
-                    {
+                    } if !pin_names_attack_target(resulting_attack_target, pin) => {
                         return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                             "combat-membership attack has incoherent permanent identity"
                                 .to_string(),
@@ -3844,11 +3883,83 @@ impl ResolvedRulesJournal {
                             "combat-membership retirement ends no attacked relation".to_string(),
                         ));
                     }
+                    // CR 508.7: re-choosing the current relation changes
+                    // nothing, so it is not a reselection that was journaled.
+                    ResolvedCombatMembershipEdit::Reselect {
+                        expected_attack_target,
+                        expected_attack_target_identity,
+                        resulting_attack_target,
+                        resulting_attack_target_identity,
+                        ..
+                    } if (resulting_attack_target, resulting_attack_target_identity)
+                        == (expected_attack_target, expected_attack_target_identity) =>
+                    {
+                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "combat-membership reselection changes no attacked relation"
+                                .to_string(),
+                        ));
+                    }
+                    // CR 400.7 + CR 506.4c: a prior player relation has no pin; a
+                    // prior permanent relation is pinned to that permanent, or is
+                    // unpinned when the relation was retired (attacking nothing).
+                    ResolvedCombatMembershipEdit::Reselect {
+                        expected_attack_target,
+                        expected_attack_target_identity,
+                        ..
+                    } if match (expected_attack_target, expected_attack_target_identity) {
+                        (AttackTarget::Player(_), Some(_)) => true,
+                        (AttackTarget::Player(_), None)
+                        | (AttackTarget::Planeswalker(_) | AttackTarget::Battle(_), None) => false,
+                        (
+                            target @ (AttackTarget::Planeswalker(_) | AttackTarget::Battle(_)),
+                            Some(pin),
+                        ) => !pin_names_attack_target(target, pin),
+                    } =>
+                    {
+                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "combat-membership reselection has incoherent prior identity"
+                                .to_string(),
+                        ));
+                    }
+                    // CR 508.5 + CR 508.7c: a creature reselected to attack a
+                    // player has that player as its defending player.
+                    ResolvedCombatMembershipEdit::Reselect {
+                        resulting_attack_target: AttackTarget::Player(player),
+                        resulting_defending_player,
+                        ..
+                    } if resulting_defending_player != player => {
+                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "combat-membership reselection has mismatched defending player"
+                                .to_string(),
+                        ));
+                    }
+                    // CR 400.7 + CR 508.7c: a reselected player has no pin; a
+                    // reselected permanent is pinned to that exact permanent.
+                    ResolvedCombatMembershipEdit::Reselect {
+                        resulting_attack_target,
+                        resulting_attack_target_identity,
+                        ..
+                    } if match (resulting_attack_target, resulting_attack_target_identity) {
+                        (AttackTarget::Player(_), Some(_))
+                        | (AttackTarget::Planeswalker(_) | AttackTarget::Battle(_), None) => true,
+                        (AttackTarget::Player(_), None) => false,
+                        (
+                            target @ (AttackTarget::Planeswalker(_) | AttackTarget::Battle(_)),
+                            Some(pin),
+                        ) => !pin_names_attack_target(target, pin),
+                    } =>
+                    {
+                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "combat-membership reselection has incoherent resulting identity"
+                                .to_string(),
+                        ));
+                    }
                     ResolvedCombatMembershipEdit::Attack { .. }
                     | ResolvedCombatMembershipEdit::Block { .. }
                     | ResolvedCombatMembershipEdit::MarkBlocked
                     | ResolvedCombatMembershipEdit::Remove { .. }
-                    | ResolvedCombatMembershipEdit::RetireAttacked { .. } => {}
+                    | ResolvedCombatMembershipEdit::RetireAttacked { .. }
+                    | ResolvedCombatMembershipEdit::Reselect { .. } => {}
                 }
             }
             ResolvedRulesCommand::ControllerOverride(command) => {
@@ -4269,6 +4380,28 @@ fn ledger_edit_has_legacy_object_identity(edit: &ResolvedLedgerEdit) -> bool {
 pub(crate) fn validate_library_shuffle_receipt(
     command: &ResolvedLibraryShuffleCommand,
 ) -> Result<(), ResolvedLibraryShuffleReplayInvariantError> {
+    if command.precondition_order.len() != command.resulting_order.len()
+        || has_duplicate_values(&command.precondition_order)
+        || has_duplicate_values(&command.resulting_order)
+    {
+        return Err(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt);
+    }
+
+    let expected: HashSet<_> = command.precondition_order.iter().copied().collect();
+    let resulting: HashSet<_> = command.resulting_order.iter().copied().collect();
+    let excluded: HashSet<_> = command.excluded.iter().copied().collect();
+    if expected != resulting
+        || excluded.len() != command.excluded.len()
+        || !excluded.is_subset(&expected)
+        || command
+            .precondition_order
+            .iter()
+            .zip(&command.resulting_order)
+            .any(|(before, after)| excluded.contains(before) && before != after)
+    {
+        return Err(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt);
+    }
+
     if command.post_word_pos < command.pre_word_pos {
         return Err(
             ResolvedLibraryShuffleReplayInvariantError::EntropyReceiptRegression {
@@ -4277,30 +4410,28 @@ pub(crate) fn validate_library_shuffle_receipt(
             },
         );
     }
-    if command.precondition_order.len() != command.resulting_order.len()
-        || has_duplicate_values(&command.precondition_order)
-        || has_duplicate_values(&command.resulting_order)
-    {
-        return Err(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt);
-    }
 
-    // CR 701.24a: A shuffle of two or more cards draws at least once, so its
-    // entropy span must be non-empty. A zero-span multi-card receipt is a
-    // corrupt permutation that would leave the RNG cursor unadvanced.
-    if command.resulting_order.len() >= 2 && command.post_word_pos == command.pre_word_pos {
+    // CR 701.24a + CR 701.24b: Only the cards included in the shuffle draw
+    // entropy, and Fisher-Yates draws only when there are at least two.
+    let shuffled = expected.len() - excluded.len();
+    if shuffled >= 2 && command.post_word_pos == command.pre_word_pos {
         return Err(
             ResolvedLibraryShuffleReplayInvariantError::MultiCardReceiptWithoutEntropy {
-                cards: command.resulting_order.len(),
+                cards: shuffled,
                 position: command.pre_word_pos,
             },
         );
     }
 
-    let expected: HashSet<_> = command.precondition_order.iter().copied().collect();
-    let resulting: HashSet<_> = command.resulting_order.iter().copied().collect();
-    (expected == resulting)
-        .then_some(())
-        .ok_or(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt)
+    if shuffled < 2 && command.post_word_pos != command.pre_word_pos {
+        return Err(
+            ResolvedLibraryShuffleReplayInvariantError::TrivialReceiptWithEntropy {
+                pre: command.pre_word_pos,
+                post: command.post_word_pos,
+            },
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4564,6 +4695,71 @@ mod tests {
     }
 
     #[test]
+    fn library_shuffle_receipt_checks_exclusions_before_counting_entropy() {
+        use ResolvedLibraryShuffleReplayInvariantError::{
+            InvalidLibraryOrderReceipt, MultiCardReceiptWithoutEntropy, TrivialReceiptWithEntropy,
+        };
+
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        let found = ObjectId(1);
+        let other = ObjectId(2);
+        let receipt = ResolvedLibraryShuffleCommand {
+            player: PlayerId(0),
+            precondition_order: vec![found, other],
+            resulting_order: vec![found, other],
+            excluded: vec![found],
+            pre_word_pos: 7,
+            post_word_pos: 7,
+            cause,
+        };
+        assert_eq!(validate_library_shuffle_receipt(&receipt), Ok(()));
+        journal.record_library_shuffle(receipt.clone()).unwrap();
+        serde_json::from_value::<ResolvedRulesJournal>(serde_json::to_value(&journal).unwrap())
+            .unwrap();
+
+        for invalid in [
+            ResolvedLibraryShuffleCommand {
+                resulting_order: vec![other, found],
+                ..receipt.clone()
+            },
+            ResolvedLibraryShuffleCommand {
+                excluded: vec![found, found, found],
+                ..receipt.clone()
+            },
+            ResolvedLibraryShuffleCommand {
+                excluded: vec![ObjectId(9)],
+                ..receipt.clone()
+            },
+        ] {
+            assert_eq!(
+                validate_library_shuffle_receipt(&invalid),
+                Err(InvalidLibraryOrderReceipt)
+            );
+        }
+
+        let mut all = ResolvedLibraryShuffleCommand {
+            excluded: Vec::new(),
+            ..receipt.clone()
+        };
+        assert_eq!(
+            validate_library_shuffle_receipt(&all),
+            Err(MultiCardReceiptWithoutEntropy {
+                cards: 2,
+                position: 7
+            })
+        );
+        all.precondition_order.pop();
+        all.resulting_order.pop();
+        assert_eq!(validate_library_shuffle_receipt(&all), Ok(()));
+        all.post_word_pos = 8;
+        assert_eq!(
+            validate_library_shuffle_receipt(&all),
+            Err(TrivialReceiptWithEntropy { pre: 7, post: 8 })
+        );
+    }
+
+    #[test]
     fn library_shuffle_command_roundtrips_and_rejects_invalid_receipts() {
         let mut journal = ResolvedRulesJournal::default();
         let cause = journal.begin_proposal().unwrap();
@@ -4572,6 +4768,7 @@ mod tests {
                 player: PlayerId(0),
                 precondition_order: vec![ObjectId(1), ObjectId(2), ObjectId(3)],
                 resulting_order: vec![ObjectId(3), ObjectId(1), ObjectId(2)],
+                excluded: Vec::new(),
                 pre_word_pos: 7,
                 post_word_pos: 11,
                 cause,

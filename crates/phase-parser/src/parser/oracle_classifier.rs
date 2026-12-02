@@ -1076,6 +1076,34 @@ pub(crate) fn is_replacement_pattern(lower: &str) -> bool {
     }
 }
 
+/// CR 608.2c + CR 611.2a: a text unit whose HEAD sentence is an instruction and
+/// whose replacement wording appears only in a LATER sentence — the spell
+/// instruction with a replacement rider (Flames of the Blood Hand: "~ deals 4
+/// damage to target player or planeswalker. The damage can't be prevented. If
+/// that player … would gain life this turn, that player gains no life instead.").
+///
+/// The rider is created by the instruction's resolution and is read with it
+/// (CR 608.2c), so the unit belongs to the spell's effect chain. The card-hosted
+/// replacement routes scan the whole unit for their markers and would claim it as
+/// one replacement, dropping the leading instruction.
+///
+/// A unit whose head sentence is itself replacement-shaped keeps its replacement
+/// routing: a standalone replacement line ("If ~ would be put into a graveyard
+/// from anywhere, … instead." — Nexus of Fate), a windowed installer ("If a card
+/// would be put into your graveyard from anywhere this turn, exile that card
+/// instead." — Yawgmoth's Will), or a durational lead ("Until end of turn, if
+/// target player would draw a card, instead …" — Plagiarize).
+///
+/// Segmentation uses `split_sentence_units`, the same sentence model that feeds
+/// `is_replacement_pattern` through `parse_replacement_sentence_sequence_ir`.
+pub(crate) fn is_instruction_led_replacement_rider(lower: &str) -> bool {
+    let units = nom_primitives::split_sentence_units(lower);
+    let Some((head, riders)) = units.split_first() else {
+        return false;
+    };
+    !is_replacement_pattern(head) && riders.iter().any(|unit| is_replacement_pattern(unit))
+}
+
 fn is_replacement_pattern_head_scoped(lower: &str) -> bool {
     if super::oracle_replacement::is_search_found_replacement_pattern(lower) {
         return true;

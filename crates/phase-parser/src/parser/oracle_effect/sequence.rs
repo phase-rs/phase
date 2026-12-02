@@ -1397,10 +1397,7 @@ fn condition_uses_chosen_card_predicate(condition: &AbilityCondition) -> bool {
         | AbilityCondition::SourceMatchesFilter { filter }
         | AbilityCondition::ZoneChangeObjectMatchesFilter { filter, .. }
         | AbilityCondition::ControllerControlsMatching { filter }
-        | AbilityCondition::ZoneChangedThisWay {
-            filter,
-            destination: _,
-        }
+        | AbilityCondition::ZoneChangedThisWay { filter, .. }
         | AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
             target_filter_uses_chosen_card_predicate(filter)
         }
@@ -1698,45 +1695,6 @@ fn parse_exile_n_of_them_face_down(lower: &str) -> Option<(u32, Vec<(CounterType
     }
 }
 
-// CR 603.7b + CR 608.2c: keep both life instructions in the creature-entry
-// watcher. The recursive body split sees no event head and splits them normally.
-fn keeps_delayed_entry_life_body(before: TextPair<'_>, after: &str) -> bool {
-    if terminated(
-        tag::<_, _, OracleError<'_>>("whenever"),
-        nom::character::complete::space1,
-    )
-    .parse(before.lower)
-    .is_err()
-    {
-        return false;
-    }
-    let Some((head, loss)) = super::parse_delayed_this_turn_head(before) else {
-        return false;
-    };
-    if !super::super::oracle_trigger::is_singular_controlled_creature_entry_head(head) {
-        return false;
-    }
-    let gain = take_until::<_, _, OracleError<'_>>(". ")
-        .parse(after)
-        .map_or(after, |(_, sentence)| sentence);
-    // allow-noncombinator: remove sentence punctuation after isolating the clause.
-    let gain = gain.strip_suffix('.').unwrap_or(gain);
-    let (scope, loss) = super::lower::strip_player_scope_subject(loss, false);
-    scope == Some(PlayerFilter::Opponent)
-        && all_consuming(preceded(
-            nom::bytes::complete::tag_no_case("lose "),
-            super::imperative::parse_fixed_life_amount,
-        ))
-        .parse(loss.trim())
-        .is_ok()
-        && all_consuming(preceded(
-            nom::bytes::complete::tag_no_case("you gain "),
-            super::imperative::parse_fixed_life_amount,
-        ))
-        .parse(gain.trim())
-        .is_ok()
-}
-
 // CR 603.7b + CR 608.2c: the installer owns the complete damage-trigger body,
 // including unsupported instructions that must prevent a partial installation.
 fn keeps_delayed_player_damage_body(text: TextPair<'_>) -> bool {
@@ -1804,6 +1762,12 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
     // of turn."), so it stays in the trigger's chunk and reaches the delayed
     // parser with its anaphors bound. See `continues_inline_delayed_body`.
     let mut inline_delayed_sticky = false;
+    // CR 608.2c: once a self-reference possessive (`~'s`) appears in the
+    // current chunk, a bare " and " in that chunk stays inside it ("~'s
+    // controller sacrifices it and draws a card" is one instruction for one
+    // subject). Cleared whenever a chunk is pushed and at every sentence
+    // boundary. See the bare-and site below.
+    let mut self_possessive_holds_bare_and = false;
 
     while let Some(ch) = chars.next() {
         match ch {
@@ -1816,21 +1780,32 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 current.push(ch);
             }
             '\'' if !in_double_quote => {
-                if is_possessive_apostrophe(&current, chars.peek().copied()) {
-                    current.push(ch);
-                } else {
-                    if in_single_quote {
-                        in_single_quote = false;
-                        single_quote_is_ability = false;
-                    } else {
-                        in_single_quote = true;
-                        // Anchor mirrors `extract_token_static_abilities`'s
-                        // single-quote pass: only `with '` / `and '` / `or '` /
-                        // `, '` opens a genuine nested ability span.
-                        single_quote_is_ability = ends_with_single_quote_ability_anchor(&current);
+                match classify_apostrophe(&current, chars.peek().copied()) {
+                    Apostrophe::WordPossessive => {}
+                    // CR 201.5 + CR 201.5c: `~` is the normalized name of the
+                    // object the text is on, so `~'s` is that object's
+                    // possessive, not quoted text (an opening quote follows a
+                    // space or an anchor, never `~`). It opens no quote span;
+                    // it only holds bare-and splitting for the rest of the
+                    // chunk.
+                    Apostrophe::SelfReferencePossessive => {
+                        self_possessive_holds_bare_and = true;
                     }
-                    current.push(ch);
+                    Apostrophe::QuoteMark => {
+                        if in_single_quote {
+                            in_single_quote = false;
+                            single_quote_is_ability = false;
+                        } else {
+                            in_single_quote = true;
+                            // Anchor mirrors `extract_token_static_abilities`'s
+                            // single-quote pass: only `with '` / `and '` / `or '` /
+                            // `, '` opens a genuine nested ability span.
+                            single_quote_is_ability =
+                                ends_with_single_quote_ability_anchor(&current);
+                        }
+                    }
                 }
+                current.push(ch);
             }
             '"' if !in_single_quote => {
                 in_double_quote = !in_double_quote;
@@ -1840,6 +1815,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                     if quote_closes_sentence_before_sequence(&current, &remainder) {
                         push_clause_chunk(&mut chunks, &current, Some(ClauseBoundary::Sentence));
                         current.clear();
+                        self_possessive_holds_bare_and = false;
                         while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
                             chars.next();
                         }
@@ -1872,6 +1848,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                     push_clause_chunk(&mut chunks, &current, Some(boundary));
                     current.clear();
                     compound_subject_each_sticky = false;
+                    self_possessive_holds_bare_and = false;
                     for _ in 0..chars_to_skip {
                         chars.next();
                     }
@@ -1880,12 +1857,14 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 }
             }
             // A sentence-ending period closes the clause (text-structure rule;
-            // no governing CR). Real quoted ability text in Oracle text always
-            // uses DOUBLE quotes, so a dangling single-quote here can only have
-            // been opened by a possessive/contraction apostrophe (e.g. "~'s
-            // power gains skulk until end of turn. Goad it." — The Master,
-            // Mesmerist). Such a "quote" must not swallow a sentence boundary:
-            // split here and reset the phantom single-quote state.
+            // no governing CR). Top-level quoted ability text uses DOUBLE
+            // quotes, so an open single quote here is either an apostrophe
+            // `classify_apostrophe` reads as a quote mark or an unanchored
+            // nested ability quote (Bloodrage Alpha's "it gains 'When this
+            // creature enters, …'"). Either way the period splits here and the
+            // single-quote state resets; splitting inside such a nested quote
+            // is a known gap. A self-reference possessive (`~'s`) never opens
+            // a quote (see `classify_apostrophe`).
             // `in_double_quote` (a genuine quoted ability) still suppresses the
             // split.
             // CR 111.3 (issue #4605): inside a genuine nested ability quote
@@ -1900,6 +1879,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
             {
                 in_single_quote = false;
                 single_quote_is_ability = false;
+                self_possessive_holds_bare_and = false;
                 let remainder = chars.clone().collect::<String>();
                 if (inline_delayed_sticky
                     || opens_inline_delayed_trigger(&current.to_ascii_lowercase()))
@@ -1941,13 +1921,15 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                 if paren_depth == 0 && !in_double_quote && current_ends_with_bare_and(&current) {
                     let remainder: String = chars.clone().collect();
                     let remainder_trimmed = remainder.trim_start();
-                    // CR 608.2c: Card-name possessives like "~'s controller …" open
-                    // quote mode on the apostrophe; suppress bare-and splitting inside
-                    // that quote so "~'s controller sacrifices it and draws a card"
-                    // stays one clause (Hold for Ransom). Zack Fair's counter-move +
-                    // attach tail is the sole exception: split at " and attach an
-                    // Equipment that was attached …" even inside quote mode.
-                    let allow_single_quote_attach_split = in_single_quote
+                    // CR 608.2c: Card-name possessives like "~'s controller …" hold
+                    // bare-and splitting for the rest of their chunk, so "~'s
+                    // controller sacrifices it and draws a card" stays one clause
+                    // (Hold for Ransom); an open single quote holds it too. Zack
+                    // Fair's counter-move + attach tail is the sole exception:
+                    // split at " and attach an Equipment that was attached …" even
+                    // while bare-and splitting is held.
+                    let holds_bare_and = in_single_quote || self_possessive_holds_bare_and;
+                    let allow_held_bare_and_split = holds_bare_and
                         && (starts_attach_equipment_was_attached_clause(remainder_trimmed)
                             // CR 608.2c + CR 113.7a: `~'s controller` is a
                             // complete player predicate, so its chained action
@@ -1958,7 +1940,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                 &current,
                                 remainder_trimmed,
                             ));
-                    if !in_single_quote || allow_single_quote_attach_split {
+                    if !holds_bare_and || allow_held_bare_and_split {
                         // Suppress split when "and put" follows "from among" — the
                         // "put into hand / onto battlefield" is part of the same
                         // compound action, not a separate clause.
@@ -2164,10 +2146,12 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         // "If you win the flip, copy that spell, and you may choose
                         // new targets for the copy" must reach coin-flip branch
                         // parsing as one chunk so the CopyMayRetarget continuation
-                        // absorbs the retarget grant. Only suppress when the ` and `
-                        // immediately follows a comma inside a prefix clause — bare
-                        // ` and ` without a comma (Chain cycle, many copies) must still
-                        // split so the retarget grant reaches followup absorption.
+                        // absorbs the retarget grant. Suppress when the ` and `
+                        // immediately follows a comma inside a prefix clause. Inside
+                        // other prefix clauses a bare ` and ` without a comma (Chain
+                        // cycle, many copies) must still split so the retarget grant
+                        // reaches followup absorption; a coin-flip outcome body is
+                        // held whole by `coin_flip_outcome_body` below.
                         let trimmed_before = before_lower.trim_end();
                         let inside_prefix_comma_and_continuation = trimmed_before.ends_with(',')
                             && starts_prefix_clause(
@@ -2241,13 +2225,31 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                     remainder_lower_for_loses.as_str(),
                                 )
                                 .is_ok();
+                        // CR 705.2 + CR 608.2c: an inline coin-flip outcome ("If you
+                        // win/lose the flip, <body>") governs its whole sentence, so
+                        // each " and " conjunct of the body belongs to that outcome
+                        // (Frenetic Sliver: "exile this permanent and return it …";
+                        // Goblin Archaeologist: "destroy target artifact and untap
+                        // this creature"; Sorcerer's Strongbox: "sacrifice this
+                        // artifact and draw three cards"). Keep the sentence whole:
+                        // the chunk-loop coin fold (`try_parse_coin_flip_branch`)
+                        // parses the body as its own chain, which splits the
+                        // conjuncts inside the outcome. The terminal "repeat this
+                        // process" directive is the exception: "this process" is the
+                        // whole ability, so it stays a chain-level chunk for
+                        // `try_parse_repeat_process_directive` (Crooked Scales).
+                        let coin_flip_outcome_body = super::conditions::parse_coin_flip_branch_head(
+                            before_lower.trim_start(),
+                        )
+                        .is_ok()
+                            && parse_terminal_repeat_process_directive(
+                                remainder_lower_for_loses.as_str(),
+                            )
+                            .is_err();
                         let suppress = (nom_primitives::scan_contains(&before_lower, "from among")
                         && !sacrifice_rest_remainder)
                         || is_inside_temporal_prefix(&before_lower)
-                        || keeps_delayed_entry_life_body(
-                            TextPair::new(before_and, &before_lower),
-                            remainder_trimmed,
-                        )
+                        || is_inside_when_delayed_body(&before_lower)
                         || keeps_delayed_player_damage_body(TextPair::new(before_and, &before_lower))
                         || targeted_compound_continuation
                         || prevent_then_put_continuation
@@ -2267,6 +2269,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         || loses_all_other_card_types_continuation
                         || shared_equal_to_quantity_conjunct
                         || inside_prefix_comma_and_continuation
+                        || coin_flip_outcome_body
                         || spellbook_draft_continuation;
                         if !suppress
                             && (starts_bare_and_clause(remainder_trimmed)
@@ -2278,6 +2281,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                             push_clause_chunk(&mut chunks, before_and, Some(ClauseBoundary::Comma));
                             current.clear();
                             compound_subject_each_sticky = false;
+                            self_possessive_holds_bare_and = false;
                         } else if !suppress {
                             // CR 508.1d / CR 509.1c: "<subj> gains <keyword> until end
                             // of turn and <attack|must-be-blocked> ... if able" — the
@@ -2315,6 +2319,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                 );
                                 current.clear();
                                 compound_subject_each_sticky = false;
+                                self_possessive_holds_bare_and = false;
                                 current.push_str(&prepend);
                             }
                         }
@@ -2851,6 +2856,32 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
             || starts_do_the_same_for_type_before_then(after_then)
         {
             return Some((ClauseBoundary::Then, whitespace_len + "then ".len()));
+        }
+        // Digital-only Alchemy (no CR entry): "draft a card from ~'s spellbook,
+        // then exile it" (Arms Scavenger, Tibalt, Wicked Tormentor) — the
+        // destination rider completes the draft and is consumed by
+        // `try_parse_spellbook_draft`, exactly like the bare-"and" form guarded
+        // by `spellbook_draft_continuation` in `split_clause_sequence`.
+        if is_spellbook_draft_bare_and_prefix(&current_lower)
+            && parse_spellbook_draft_destination_rider(after_then_lower).is_ok()
+        {
+            return None;
+        }
+        // CR 608.2c: "~'s controller sacrifices it, then draws two cards" (Soul
+        // Ransom) / "~'s owner draws a card, then that player may put …"
+        // (Pendant of Prosperity) — the continuation belongs to the source's
+        // controller or owner, a player the chain anchor cannot carry into a
+        // split chunk. Splitting would hand the continuation to the ability's
+        // controller, so keep it glued to its subject (like the Vulcan Mind-Meld
+        // guard above).
+        if alt((
+            tag::<_, _, OracleError<'_>>("~'s controller "),
+            tag("~'s owner "),
+        ))
+        .parse(current_lower.as_str())
+        .is_ok()
+        {
+            return None;
         }
         if starts_clause_text_or_conjugated(after_then)
             || starts_you_control_subject_predicate(after_then_lower)
@@ -3621,6 +3652,28 @@ fn is_inside_temporal_prefix(lower: &str) -> bool {
     .is_ok()
 }
 
+/// CR 603.7a + CR 608.2c: a bare " and " past the head comma of a
+/// when/whenever-headed clause is an internal conjunct of the delayed
+/// trigger's payload, not a clause boundary (Heroic Sacrifice: "When that
+/// creature dies this turn, put its counters on up to one target creature you
+/// control and draw a card" — the draw belongs inside the delayed payload, not
+/// as a sibling that resolves immediately). An " and " before the head comma
+/// (inside the head itself) still splits. Mirrors the ", and" suppression
+/// `inside_prefix_comma_and_continuation`, which already keeps comma-joined
+/// conjuncts of prefix heads intact.
+fn is_inside_when_delayed_body(lower: &str) -> bool {
+    let trimmed = lower.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+    if alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when ")))
+        .parse(trimmed)
+        .is_err()
+    {
+        return false;
+    }
+    take_until::<_, _, OracleError<'_>>(", ")
+        .parse(trimmed)
+        .is_ok()
+}
+
 /// CR 109.5 + CR 115.1 + CR 608.2c: Detect that the remainder after the first
 /// subject ("you and" / "~ and") starts a compound-subject distribution clause:
 /// "<noun> each <body>".
@@ -3668,7 +3721,7 @@ fn controlled_creature_each_subject_starts(lower: &str) -> bool {
 }
 
 /// CR 608.2c: Zack Fair — "put ~'s counters … and attach an Equipment that was
-/// attached …". Recognized as a bare-and tail even when ~'s quote mode is active.
+/// attached …". Recognized as a bare-and tail even while a self-reference possessive holds bare-and splitting (`self_possessive_holds_bare_and`).
 fn starts_attach_equipment_was_attached_clause(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let result = tag::<_, _, OracleError<'_>>("attach an equipment that was attached ")
@@ -3705,7 +3758,7 @@ pub(crate) fn starts_bare_and_clause(text: &str) -> bool {
 }
 
 /// CR 608.2c + CR 113.7a: `~'s controller loses 2 life and you draw a card`
-/// contains two actions. Card-name possessives otherwise keep quote mode to
+/// contains two actions. Card-name possessives otherwise hold bare-and splitting to
 /// protect object predicates such as "~'s controller sacrifices it and draws a
 /// card"; admit only the self-source player predicate followed by a normal
 /// imperative clause start.
@@ -4009,6 +4062,22 @@ fn starts_up_to_target_combat_clause_lower(s: &str) -> OracleResult<'_, ()> {
     Ok((rest, ()))
 }
 
+/// CR 608.2c: The bare terminal "repeat this process" directive, anchored to the
+/// end of its segment (an optional period, then end of input).
+///
+/// "This process" is a back-reference to the whole ability (Crooked Scales), so
+/// the directive always stays a chain-level chunk: the bare-and splitter splits
+/// it off, and the coin-outcome guard in `split_clause_sequence` never keeps it
+/// inside an outcome body. The counted, "for <kind>" and "any number of times"
+/// shapes do not match.
+fn parse_terminal_repeat_process_directive(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        terminated(tag("repeat this process"), (opt(tag(".")), eof)),
+    )
+    .parse(input)
+}
+
 /// Inner implementation operating on pre-lowercased input.
 fn starts_bare_and_clause_lower(s: &str) -> bool {
     // CR 118.14 + CR 609.4b: "<cast grant> and they may spend mana as though it
@@ -4063,10 +4132,7 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // terminal bare directive (anchored to the end of the segment) so
     // "... and repeat this process for first strike" and the counted / "any
     // number of times" shapes are not newly split.
-    .or(value(
-        (),
-        terminated(tag("repeat this process"), (opt(tag(".")), eof)),
-    ))
+    .or(parse_terminal_repeat_process_directive)
     .or(value((), tag("cloak ")))
     .or(value((), tag("convert ")))
     // CR 701.34a + CR 608.2c: "draw a card and proliferate" is two
@@ -4953,13 +5019,32 @@ fn ends_with_single_quote_ability_anchor(current: &str) -> bool {
         .any(|anchor| current.ends_with(anchor))
 }
 
-pub(super) fn is_possessive_apostrophe(current: &str, next: Option<char>) -> bool {
-    let prev = current.chars().last();
-    matches!(
-        (prev, next),
-        (Some(prev), Some(next)) if prev.is_alphanumeric() && next.is_alphanumeric()
-            || prev == 's' && next.is_whitespace()
-    )
+/// How `split_clause_sequence` reads an apostrophe in the text it scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Apostrophe {
+    /// A word's possessive or contraction ("opponent's", "can't", "players'").
+    WordPossessive,
+    /// CR 201.5 + CR 201.5c: the possessive of `~`, the normalized name of the
+    /// object the text is on ("~'s power").
+    SelfReferencePossessive,
+    /// A single quotation mark that opens or closes quoted text.
+    QuoteMark,
+}
+
+/// Classifies the apostrophe that follows `current` (the chunk scanned so far)
+/// and precedes `next`. A structural character test inside the char scanner,
+/// not phrase dispatch.
+fn classify_apostrophe(current: &str, next: Option<char>) -> Apostrophe {
+    match (current.chars().last(), next) {
+        (Some('~'), Some(next)) if next.is_alphanumeric() => Apostrophe::SelfReferencePossessive,
+        (Some(prev), Some(next))
+            if prev.is_alphanumeric() && next.is_alphanumeric()
+                || prev == 's' && next.is_whitespace() =>
+        {
+            Apostrophe::WordPossessive
+        }
+        _ => Apostrophe::QuoteMark,
+    }
 }
 
 pub(super) fn push_clause_chunk(
@@ -6345,6 +6430,7 @@ pub(super) fn apply_clause_continuation(
                         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                         enters_attacking: false,
                         enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
                         face_down_profile: None,
                         library_position: None,
                         library_shuffle: Default::default(),
@@ -6393,6 +6479,7 @@ pub(super) fn apply_clause_continuation(
                             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                             enters_attacking: false,
                             enter_with_counters: vec![],
+                            conditional_enter_with_counters: vec![],
                             face_down_profile: None,
                             library_position,
                             library_shuffle: Default::default(),
@@ -6529,6 +6616,7 @@ pub(super) fn apply_clause_continuation(
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: (destination == Zone::Library)
                         .then_some(LibraryPosition::Bottom),
@@ -6871,6 +6959,7 @@ pub(super) fn apply_clause_continuation(
                                 ),
                                 enters_attacking,
                                 enter_with_counters: vec![],
+                                conditional_enter_with_counters: vec![],
                                 face_down_profile,
                                 library_position: None,
                                 library_shuffle: Default::default(),
@@ -7230,6 +7319,7 @@ pub(super) fn apply_clause_continuation(
                         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                         enters_attacking: false,
                         enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
                         face_down_profile: None,
                         library_position: None,
                         library_shuffle: Default::default(),
@@ -7636,6 +7726,7 @@ pub(super) fn apply_clause_continuation(
                                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                                 enters_attacking: false,
                                 enter_with_counters: vec![],
+                                conditional_enter_with_counters: vec![],
                                 face_down_profile: None,
                                 library_position: (destination == Zone::Library)
                                     .then_some(LibraryPosition::Bottom),
@@ -7740,6 +7831,26 @@ pub(super) fn apply_clause_continuation(
             // controller over the union of exiled cards.
             let d = &mut defs[bound_index];
             super::lift_distributive_exile_top_scope(&mut d.effect, &mut d.player_scope);
+            // CR 406.3: "instructed to look at a card and then exile it face
+            // down" — the looking player keeps the look. The rewrite above
+            // erased the Dig look step, so chain the conceal that re-binds it
+            // to the just-published exiled set; without it visibility redacts
+            // the cards from their own controller. Scope: look access only.
+            // Whether a trailing "cast from among them" can select and cast
+            // during resolution (CR 608.2g) is a separate, still-open engine
+            // defect, not claimed here. Face-up exile needs nothing (public).
+            // The grantee is the recorded exiler — the controller in the
+            // usual shape, the performing subject when one is named (Vulcan
+            // Mind-Meld's "Target opponent looks … then exiles it").
+            if face_down {
+                append_conceal_sub_ability(
+                    d,
+                    PermissionGrantee::ObjectExiler,
+                    TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                );
+            }
         }
         // CR 702.75a + CR 406.3: "exile <N> of them face down" patches the
         // preceding private `Dig` into the Hideaway shape — the controller
@@ -7800,7 +7911,11 @@ pub(super) fn apply_clause_continuation(
                 _ => unreachable!(),
             }
             // CR 406.3 + CR 608.2c: the looking player, the ability's controller, keeps the look.
-            append_conceal_sub_ability(previous, PermissionGrantee::AbilityController);
+            append_conceal_sub_ability(
+                previous,
+                PermissionGrantee::AbilityController,
+                TargetFilter::ParentTarget,
+            );
             // CR 122.1: a "... face down with a <type> counter on it" rider (The
             // Dragon-Kami Reborn) places the counters on the CHOSEN dug card.
             // Append after the conceal so each `PutCounter { ParentTarget }`
@@ -7826,17 +7941,24 @@ pub(super) fn apply_clause_continuation(
     }
 }
 
-/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card
-/// face down and binds its look to `grantee`.
-fn append_conceal_sub_ability(dig: &mut AbilityDefinition, grantee: PermissionGrantee) {
+/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card(s)
+/// face down and binds their look to `grantee`. `target` names the exiled cards:
+/// `ParentTarget` for the Dig-choice flow (the chosen card), the just-published
+/// set sentinel for the look-then-exile-all rewrite (ExileTop publishes a set
+/// but binds no targets).
+fn append_conceal_sub_ability(
+    previous: &mut AbilityDefinition,
+    grantee: PermissionGrantee,
+    target: TargetFilter,
+) {
     let conceal = Box::new(AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::HideawayConceal {
-            target: TargetFilter::ParentTarget,
+            target,
             grantee: Some(grantee),
         },
     ));
-    let mut cursor = dig;
+    let mut cursor = previous;
     while cursor.sub_ability.is_some() {
         cursor = cursor
             .sub_ability
@@ -9356,6 +9478,7 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         | Effect::BecomeUnprepared { .. }
         | Effect::BecomeSaddled { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::SetClassLevel { .. }
         | Effect::CreateDelayedTrigger { .. }
         | Effect::CreateBoon { .. }
@@ -9381,6 +9504,7 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -12095,6 +12219,35 @@ mod tests {
         assert_eq!(split_clause_sequence(plain).len(), 2, "{plain}");
     }
 
+    /// CR 603.7a + CR 608.2c: a bare "and" past the head comma of a
+    /// when/whenever-headed clause stays inside it — Heroic Sacrifice's draw
+    /// belongs to the delayed payload. An "and" with no when head, or before
+    /// the head comma, still splits.
+    #[test]
+    fn when_delayed_body_keeps_its_bare_and_conjuncts() {
+        // Verbatim Heroic Sacrifice third sentence (Scryfall).
+        let heroic = "When that creature dies this turn, put its counters on up to one target creature you control and draw a card.";
+        let chunks = split_clause_sequence(heroic);
+        assert_eq!(chunks.len(), 1, "{chunks:?}");
+        assert_eq!(chunks[0].text, heroic.trim_end_matches('.'));
+        // Nearest printed grammar: Cruel Celebrant ("Whenever this creature or
+        // another creature or planeswalker you control dies, each opponent
+        // loses 1 life and you gain 1 life.") — whenever-dies head with a
+        // bare-and payload; the exile-and-gain verbs here are unmatched.
+        let whenever = "Whenever a creature dies this turn, exile it and you gain 1 life.";
+        assert_eq!(split_clause_sequence(whenever).len(), 1, "{whenever}");
+        // No when head: still splits.
+        let plain = "Put a +1/+1 counter on target creature you control and draw a card.";
+        assert_eq!(split_clause_sequence(plain).len(), 2, "{plain}");
+        // Before the head comma (inside the head itself): still splits.
+        assert!(!is_inside_when_delayed_body(
+            "when that creature dies this turn"
+        ));
+        assert!(!is_inside_when_delayed_body(
+            "put a counter on target creature you control"
+        ));
+    }
+
     #[test]
     fn then_for_each_prefix_keeps_its_effect_body_together() {
         let text = "put a blight counter on it. Then for each blight counter on it, each opponent loses 4 life unless that player sacrifices a nonland permanent of their choice or discards a card.";
@@ -12822,6 +12975,38 @@ mod tests {
     }
 
     #[test]
+    fn bare_and_keeps_portal_lose_body_together() {
+        // CR 705.2 + CR 608.2c: Negative Zone Portal's lose sentence holds
+        // both conjuncts — splitting would sever the return from the branch
+        // and it would resolve unconditionally. (Win-side holding is pinned
+        // by coin_flip_outcome_sentence_stays_one_chunk.)
+        let chunks =
+            clause_texts("If you lose the flip, sacrifice ~ and return a card exiled with it at random to its owner's hand.");
+        assert_eq!(
+            chunks,
+            vec!["If you lose the flip, sacrifice ~ and return a card exiled with it at random to its owner's hand"]
+        );
+    }
+
+    #[test]
+    fn bare_and_still_splits_outside_coin_flip_branches() {
+        // The flip-branch hold is scoped to sentences opening with the
+        // branch head: neighboring sentences keep splitting normally.
+        let chunks = clause_texts(
+            "Flip a coin. If you lose the flip, sacrifice ~ and draw a card. Untap all lands you control and draw a card.",
+        );
+        assert_eq!(
+            chunks,
+            vec![
+                "Flip a coin",
+                "If you lose the flip, sacrifice ~ and draw a card",
+                "Untap all lands you control",
+                "draw a card",
+            ]
+        );
+    }
+
+    #[test]
     fn bare_and_splits_lose_life_and_amass() {
         // CR 701.47a + CR 608.2c (issue #5341): Dreadhorde Invasion —
         // "you lose 1 life and amass Zombies 1". Without splitting the Amass
@@ -13356,6 +13541,148 @@ mod tests {
         assert_eq!(
             chunks,
             vec!["~'s controller sacrifices it and draws a card"]
+        );
+    }
+
+    /// Building block: the apostrophe classifier separates the three readings
+    /// across its input range.
+    #[test]
+    fn classify_apostrophe_reads_self_reference_word_possessives_and_quote_marks() {
+        // CR 201.5 + CR 201.5c: `~` is the object's normalized name.
+        assert_eq!(
+            classify_apostrophe("where X is ~", Some('s')),
+            Apostrophe::SelfReferencePossessive
+        );
+        assert_eq!(
+            classify_apostrophe("an opponent", Some('s')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("can", Some('t')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("your opponents", Some(' ')),
+            Apostrophe::WordPossessive
+        );
+        assert_eq!(
+            classify_apostrophe("a token with ", Some('W')),
+            Apostrophe::QuoteMark
+        );
+        assert_eq!(classify_apostrophe("~", Some(' ')), Apostrophe::QuoteMark);
+        assert_eq!(classify_apostrophe("~", None), Apostrophe::QuoteMark);
+    }
+
+    /// CR 608.2c + CR 701.24a: a self-reference possessive no longer hides the
+    /// ", then shuffle" boundary (Rampant Rejuvenator's dies trigger; Sisay,
+    /// Weatherlight Captain's activated ability).
+    #[test]
+    fn self_reference_possessive_keeps_later_comma_then_boundary() {
+        assert_eq!(
+            clause_texts(
+                "search your library for up to X basic land cards, where X is ~'s power, put them onto the battlefield, then shuffle"
+            ),
+            vec![
+                "search your library for up to X basic land cards, where X is ~'s power, put them onto the battlefield",
+                "shuffle",
+            ]
+        );
+        assert_eq!(
+            clause_texts(
+                "Search your library for a legendary permanent card with mana value less than ~'s power, put that card onto the battlefield, then shuffle"
+            ),
+            vec![
+                "Search your library for a legendary permanent card with mana value less than ~'s power, put that card onto the battlefield",
+                "shuffle",
+            ]
+        );
+    }
+
+    /// Parity control (Boundless Realms): the same search with no `~'s` has
+    /// the same two-chunk shape.
+    #[test]
+    fn where_x_search_without_self_possessive_splits_then_shuffle() {
+        assert_eq!(
+            clause_texts(
+                "Search your library for up to X basic land cards, where X is the number of lands you control, put them onto the battlefield tapped, then shuffle"
+            ),
+            vec![
+                "Search your library for up to X basic land cards, where X is the number of lands you control, put them onto the battlefield tapped",
+                "shuffle",
+            ]
+        );
+    }
+
+    /// Building block: double quotes after `~'s` are tracked, so a period
+    /// inside a granted ability's quotes does not cut a stray `"` chunk. No
+    /// printed card reaches the splitter with this shape: the created-token
+    /// head span keeps the printed name in the nearest printed card, Tamiyo,
+    /// Compleated Sage's −7 ("Create Tamiyo's Notebook, … with "Spells you
+    /// cast cost {2} less to cast" and "{T}: Draw a card.""), and Volo,
+    /// Itinerant Scholar's `~'s` sits inside a double-quoted grant.
+    #[test]
+    fn self_reference_possessive_keeps_double_quote_tracking() {
+        let chunks = clause_texts(
+            "Create ~'s Notebook, a legendary colorless Book artifact token with \"Spells you cast cost {2} less to cast\" and \"{T}: Draw a card.\"",
+        );
+        assert_eq!(chunks.len(), 1, "one token-creation chunk: {chunks:?}");
+        assert_eq!(
+            chunks[0],
+            "Create ~'s Notebook, a legendary colorless Book artifact token with \"Spells you cast cost {2} less to cast\" and \"{T}: Draw a card.\""
+        );
+    }
+
+    /// Digital-only Alchemy (no CR entry): the draft's destination rider stays
+    /// in the draft chunk on the comma path too (Arms Scavenger, Tibalt,
+    /// Wicked Tormentor), while a non-rider continuation still splits (Key to
+    /// the Archive).
+    #[test]
+    fn spellbook_draft_then_exile_rider_stays_one_chunk() {
+        assert_eq!(
+            clause_texts("draft a card from ~'s spellbook, then exile it"),
+            vec!["draft a card from ~'s spellbook, then exile it"]
+        );
+        assert_eq!(
+            clause_texts("draft a card from ~'s spellbook, then discard a card"),
+            vec!["draft a card from ~'s spellbook", "discard a card"]
+        );
+    }
+
+    /// CR 608.2c: a ", then" continuation of a source-possessive player head
+    /// stays glued to that head (Soul Ransom; Pendant of Prosperity).
+    #[test]
+    fn source_possessive_player_head_keeps_then_continuation() {
+        assert_eq!(
+            clause_texts("~'s controller sacrifices it, then draws two cards"),
+            vec!["~'s controller sacrifices it, then draws two cards"]
+        );
+        assert_eq!(
+            clause_texts(
+                "~'s owner draws a card, then that player may put a land card from their hand onto the battlefield"
+            ),
+            vec![
+                "~'s owner draws a card, then that player may put a land card from their hand onto the battlefield"
+            ]
+        );
+    }
+
+    /// CR 608.2c: a bare "and" in the chunk that holds `~'s` stays held
+    /// (Sokrates, Athenian Teacher; Lesser Werewolf).
+    #[test]
+    fn self_reference_possessive_holds_bare_and_in_its_chunk() {
+        assert_eq!(
+            clause_texts(
+                "~'s controller and that player each draw half that many cards, rounded down"
+            ),
+            vec!["~'s controller and that player each draw half that many cards, rounded down"]
+        );
+        assert_eq!(
+            clause_texts(
+                "if ~'s power is 1 or more, it gets -1/-0 until end of turn and put a -0/-1 counter on target creature blocking or blocked by ~"
+            ),
+            vec![
+                "if ~'s power is 1 or more, it gets -1/-0 until end of turn and put a -0/-1 counter on target creature blocking or blocked by ~"
+            ]
         );
     }
 
@@ -14234,17 +14561,107 @@ mod tests {
     // --- CR 707.10c: copy-retarget clause recognition ---
 
     /// CR 707.10c: Bare ` and ` (no comma) inside an `if` clause must still split.
+    /// Chain of Vapor's printed sentence: the retarget grant reaches followup
+    /// absorption as its own chunk.
     #[test]
     fn if_clause_bare_and_copy_retarget_splits() {
-        let text = "if you win the flip, copy that spell and may choose new targets for the copy";
+        let text =
+            "If the player does, they may copy this spell and may choose a new target for that copy";
         let chunks = clause_texts(text);
         assert_eq!(
             chunks,
             vec![
-                "if you win the flip, copy that spell",
-                "may choose new targets for the copy"
+                "If the player does, they may copy this spell",
+                "may choose a new target for that copy"
             ]
         );
+    }
+
+    /// CR 705 + CR 608.2c: a coin-flip branch head holds its whole sentence —
+    /// the retarget conjunct stays inside the win branch for the fold to
+    /// consume (no printed flip card uses this bare form; Krark's real comma
+    /// form is pinned by krark_coin_flip_win_branch_stays_single_chunk).
+    #[test]
+    fn if_clause_bare_and_copy_retarget_stays_whole() {
+        let text = "if you win the flip, copy that spell and may choose new targets for the copy";
+        let chunks = clause_texts(text);
+        assert_eq!(
+            chunks,
+            vec!["if you win the flip, copy that spell and may choose new targets for the copy"]
+        );
+    }
+
+    /// CR 705.2 + CR 608.2c: an inline coin-flip outcome owns its whole sentence,
+    /// so a bare " and " inside the outcome body never splits it (printed ability
+    /// bodies, cost stripped).
+    #[test]
+    fn coin_flip_outcome_sentence_stays_one_chunk() {
+        let frenetic_sliver = clause_texts(
+            "If this permanent is on the battlefield, flip a coin. If you win the flip, exile \
+             this permanent and return it to the battlefield under its owner's control at the \
+             beginning of the next end step. If you lose the flip, sacrifice it.",
+        );
+        assert_eq!(
+            frenetic_sliver.len(),
+            3,
+            "Frenetic Sliver: the gated flip and its two outcomes, got {frenetic_sliver:?}"
+        );
+        assert_eq!(
+            frenetic_sliver[1],
+            "If you win the flip, exile this permanent and return it to the battlefield under \
+             its owner's control at the beginning of the next end step"
+        );
+
+        let goblin_archaeologist = clause_texts(
+            "Flip a coin. If you win the flip, destroy target artifact and untap this creature. \
+             If you lose the flip, sacrifice this creature.",
+        );
+        assert_eq!(
+            goblin_archaeologist.len(),
+            3,
+            "Goblin Archaeologist: the flip and its two outcomes, got {goblin_archaeologist:?}"
+        );
+        assert_eq!(
+            goblin_archaeologist[1],
+            "If you win the flip, destroy target artifact and untap this creature"
+        );
+
+        let sorcerers_strongbox = clause_texts(
+            "Flip a coin. If you win the flip, sacrifice this artifact and draw three cards.",
+        );
+        assert_eq!(
+            sorcerers_strongbox.len(),
+            2,
+            "Sorcerer's Strongbox: the flip and its won outcome, got {sorcerers_strongbox:?}"
+        );
+        assert_eq!(
+            sorcerers_strongbox[1],
+            "If you win the flip, sacrifice this artifact and draw three cards"
+        );
+    }
+
+    /// CR 608.2c: "this process" names the whole ability (Crooked Scales), so the
+    /// terminal "repeat this process" directive still splits off a coin-flip
+    /// outcome and stays a chain-level chunk.
+    #[test]
+    fn coin_flip_outcome_keeps_terminal_repeat_directive_at_chain_level() {
+        let chunks = clause_texts(
+            "Flip a coin. If you win the flip, destroy target creature an opponent controls. If \
+             you lose the flip, destroy target creature you control unless you pay {3} and \
+             repeat this process.",
+        );
+        assert_eq!(chunks.len(), 4, "got {chunks:?}");
+        // Reach guard: the lose chunk opens with a coin-flip outcome head, so the
+        // outcome guard saw it and the directive exclusion is what split it.
+        let lose_lower = chunks[2].to_ascii_lowercase();
+        let (body, result) = super::super::conditions::parse_coin_flip_branch_head(&lose_lower)
+            .expect("the lose chunk opens with its outcome head");
+        assert_eq!(result, crate::types::ability::CoinFlipResult::Lost);
+        assert_eq!(
+            body,
+            "destroy target creature you control unless you pay {3}"
+        );
+        assert_eq!(chunks[3], "repeat this process");
     }
 
     /// CR 705 + CR 707.10c: Krark, the Thumbless — coin-flip win branch must not
@@ -15307,6 +15724,57 @@ mod tests {
             "the intervening def must be left untouched, got {:?}",
             defs[1].effect
         );
+    }
+
+    /// CR 406.3: a face-down look-then-exile-all fold keeps the controller's
+    /// look via a conceal on the just-published set; face-up exile (public)
+    /// chains no conceal.
+    #[test]
+    fn exile_looked_at_card_face_down_chains_conceal_on_published_set() {
+        for face_down in [true, false] {
+            let mut defs = vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                make_dig_effect(),
+            )];
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                ContinuationAst::ExileLookedAtCard {
+                    player: TargetFilter::Controller,
+                    count: QuantityExpr::Fixed { value: 3 },
+                    face_down,
+                },
+                AbilityKind::Spell,
+                &env,
+            );
+            assert!(
+                matches!(
+                    &*defs[0].effect,
+                    Effect::ExileTop {
+                        face_down: rewritten,
+                        ..
+                    } if *rewritten == face_down
+                ),
+                "the Dig must rewrite into an ExileTop carrying face_down={face_down}"
+            );
+            let conceal = defs[0].sub_ability.as_deref();
+            if face_down {
+                let conceal = conceal.expect("face-down fold must chain a conceal");
+                assert!(
+                    matches!(
+                        &*conceal.effect,
+                        Effect::HideawayConceal {
+                            target: TargetFilter::TrackedSet { id },
+                            grantee: Some(PermissionGrantee::ObjectExiler),
+                        } if id.0 == 0
+                    ),
+                    "conceal binds the just-published set, got {:?}",
+                    conceal.effect
+                );
+            } else {
+                assert!(conceal.is_none(), "face-up fold chains no conceal");
+            }
+        }
     }
 
     #[test]
@@ -16787,26 +17255,43 @@ mod tests {
         );
     }
 
+    /// CR 603.7a + CR 608.2c: every when/whenever-headed delayed body stays
+    /// whole — the whenever parser lowers each kept body end to end (plural
+    /// heads batch, "from your hand" binds origin Hand, "instead" raises an
+    /// honest swallow warning), so the old singular-only keeper is subsumed.
+    /// The same body without the event head still splits.
+    /// Printed analogues: the Berserker line is verbatim Bloodsky Massacre II
+    /// (Scryfall); the counter-and-haste line is verbatim The Naked Time II
+    /// (Scryfall); the plural-entry line mirrors Raven's Warning II (one-or-more
+    /// head with a bare-and payload, damage flavor unmatched); the from-hand
+    /// line mirrors Thousand-Faced Shadow (the only printed "enters from your
+    /// hand" head in Magic — self-head where the probe is an observer); the
+    /// instead lines mirror Rumor Gatherer (trigger body with a trailing
+    /// instead tail; closest compositional match). The singular-entry line is
+    /// verbatim Thunder of Unity II and III. The synthetic per-player line
+    /// combines that chapter body with Benediction of Moons' 'You gain 1 life
+    /// for each player.'
     #[test]
-    fn delayed_entry_life_body_shape_preserves_only_a_singular_complete_watcher() {
-        let admitted = "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life.";
-        assert_eq!(split_clause_sequence(admitted).len(), 1);
-        assert_eq!(
-            split_clause_sequence("each opponent loses 1 life and you gain 1 life.").len(),
-            2
-        );
-        for refused in [
+    fn delayed_entry_life_bodies_stay_whole() {
+        for kept in [
+            "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life.",
             "Whenever one or more creatures you control enter this turn, each opponent loses 1 life and you gain 1 life.",
+            // Mirrors Thousand-Faced Shadow ("When this creature enters from
+            // your hand, ...") — self-head where this probe is an observer.
             "Whenever a creature you control enters from your hand this turn, each opponent loses 1 life and you gain 1 life.",
+            // Mirror Rumor Gatherer (trigger body with a trailing instead tail).
             "Whenever a creature you control enters this turn, each opponent loses 1 life instead and you gain 1 life.",
             "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life instead.",
             "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life for each player.",
+            // Verbatim Bloodsky Massacre II (Scryfall).
             "Whenever a Berserker attacks this turn, you draw a card and you lose 1 life.",
+            // Verbatim The Naked Time II (Scryfall).
+            "Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.",
         ] {
-            assert_eq!(split_clause_sequence(refused).len(), 2, "{refused}");
+            assert_eq!(split_clause_sequence(kept).len(), 1, "{kept}");
         }
         assert_eq!(
-            split_clause_sequence("Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.").len(),
+            split_clause_sequence("each opponent loses 1 life and you gain 1 life.").len(),
             2
         );
     }

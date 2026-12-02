@@ -12445,7 +12445,7 @@ fn cast_from_zone_exile_redirect_pauses_before_lingering_permission_tail() {
             alt_ability_cost: None,
             constraint: None,
             duration: None,
-            driver: CastFromZoneDriver::LingeringPermission,
+            driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
@@ -12533,7 +12533,7 @@ fn cast_from_zone_exile_delivery_stays_synchronous_and_grants_permission() {
             alt_ability_cost: None,
             constraint: None,
             duration: None,
-            driver: CastFromZoneDriver::LingeringPermission,
+            driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
@@ -16889,6 +16889,7 @@ fn suspend_payment_witness_resumes_the_optional_exile_redirect() {
                 .iter()
                 .filter(|event| matches!(event, GameEvent::CounterAdded {
             object_id, counter_type: CounterType::Time, count: 10, actor: P0,
+            instruction_lead: _,
         } if *object_id == card))
                 .count(),
             usize::from(should_suspend)

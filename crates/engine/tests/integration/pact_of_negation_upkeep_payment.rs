@@ -260,10 +260,208 @@ fn pact_of_negation_loses_the_game_when_upkeep_cost_goes_unpaid() {
         "P0 must lose the game when the deferred {{3}}{{U}}{{U}} cost goes unpaid, got {:?}",
         runner.state().waiting_for
     );
-    // CR 800.4a: losing P0 leaves the game, so every card P0 owns — including
-    // the already-resolved Pact in its graveyard — leaves the game as well.
-    assert_eq!(runner.state().objects[&pact].zone, Zone::Exile);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) },
+        "CR 104.2a: P1 wins once P0 has left the two-player game"
+    );
+    // CR 800.1 + CR 104.1: P0's loss ends this two-player game, so CR 800.4a
+    // (a multiplayer rule) moves none of P0's cards: the resolved Pact stays in
+    // P0's graveyard.
+    assert_eq!(runner.state().objects[&pact].zone, Zone::Graveyard);
     assert!(runner.state().delayed_triggers.is_empty());
+
+    // CR 109.1 + CR 608.2n + CR 104.1: the unpaid upkeep trigger that caused the
+    // loss is still on the stack in the terminal state (its execution state is
+    // retired but its display row remains).
+    let pact_trigger_entries: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| {
+            matches!(
+                &entry.kind,
+                StackEntryKind::TriggeredAbility { source_id, .. } if *source_id == pact
+            )
+        })
+        .collect();
+    assert_eq!(
+        pact_trigger_entries.len(),
+        1,
+        "terminal stack must show the unpaid Pact upkeep trigger"
+    );
+    let trigger_id = pact_trigger_entries[0].id;
+    let views = engine::game::derived_views::derive_views(runner.state(), None);
+    assert_eq!(
+        views.stack_display_groups.len(),
+        1,
+        "terminal board projection must show the unpaid Pact upkeep trigger"
+    );
+    assert_eq!(views.stack_display_groups[0].representative, trigger_id);
+    assert_eq!(
+        views.stack_entry_details[&trigger_id].source_name,
+        "Pact of Negation"
+    );
+    assert_eq!(
+        views.stack_entry_details[&trigger_id].ability_kind,
+        Some(engine::game::derived_views::StackAbilityKindView::Triggered)
+    );
+    // No live carrier or pending payment.
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert!(runner.state().owed_spell_final_part().is_none());
+    assert!(runner.state().resolution_stack.is_empty());
+
+    // Terminal state with the restored triggered ability must round-trip cleanly
+    // through PersistedGameState (preserving its firing carrier).
+    let encoded = serde_json::to_string(&engine::types::game_state::PersistedGameState::capture(
+        runner.state().clone(),
+    ))
+    .expect("terminal state with preserved trigger encodes");
+    let decoded = serde_json::from_str::<engine::types::game_state::PersistedGameState>(&encoded)
+        .expect("terminal state with preserved trigger decodes")
+        .into_game_state()
+        .expect("terminal state with preserved trigger passes checked restore");
+    assert_eq!(decoded.stack.len(), 1);
+    assert_eq!(decoded.stack[0].id, trigger_id);
+}
+
+/// Verified Scryfall Oracle text for Opt.
+const OPT_ORACLE: &str =
+    "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
+
+/// Build a printed-card duel (Pact of Negation + Opt, no synthetic spells or
+/// Dash controls) up to P0's upkeep with Pact's upkeep trigger on the stack.
+fn printed_pact_and_opt_at_upkeep(with_payment_lands: bool) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pact = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pact of Negation", true, PACT_ORACLE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let opt = scenario
+        .add_spell_to_hand_from_oracle(P1, "Opt", true, OPT_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    scenario.with_library_top(P0, &["Island", "Island", "Island", "Island", "Island"]);
+    scenario.with_library_top(P1, &["Island", "Island", "Island", "Island", "Island"]);
+    if with_payment_lands {
+        for _ in 0..5 {
+            scenario.add_basic_land(P0, ManaColor::Blue);
+        }
+    }
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+    }
+
+    runner.cast(opt).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority after casting Opt");
+    let outcome = runner.cast(pact).target_object(opt).resolve();
+    assert_eq!(outcome.zone_of(opt), Zone::Graveyard);
+    assert_eq!(runner.state().objects[&pact].zone, Zone::Graveyard);
+
+    advance_to_p0_upkeep(&mut runner);
+    let stacked: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| {
+            matches!(
+                &entry.kind,
+                StackEntryKind::TriggeredAbility { source_id, .. } if *source_id == pact
+            )
+        })
+        .collect();
+    assert_eq!(
+        stacked.len(),
+        1,
+        "reach guard: Pact of Negation's upkeep trigger must be on the stack"
+    );
+    (runner, pact)
+}
+
+fn assert_terminal_pact_trigger_preserved(
+    runner: &GameRunner,
+    pact: ObjectId,
+    expected_winner: engine::types::player::PlayerId,
+) {
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver {
+            winner: Some(expected_winner)
+        }
+    );
+    let trigger_entries: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| {
+            matches!(
+                &entry.kind,
+                StackEntryKind::TriggeredAbility { source_id, .. } if *source_id == pact
+            )
+        })
+        .collect();
+    assert_eq!(
+        trigger_entries.len(),
+        1,
+        "terminal stack must preserve Pact of Negation's resolving upkeep trigger"
+    );
+    let trigger_id = trigger_entries[0].id;
+    let views = engine::game::derived_views::derive_views(runner.state(), None);
+    assert_eq!(views.stack_display_groups.len(), 1);
+    assert_eq!(views.stack_display_groups[0].representative, trigger_id);
+    assert_eq!(
+        views.stack_entry_details[&trigger_id].source_name,
+        "Pact of Negation"
+    );
+    assert_eq!(
+        views.stack_entry_details[&trigger_id].ability_kind,
+        Some(engine::game::derived_views::StackAbilityKindView::Triggered)
+    );
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert!(runner.state().owed_spell_final_part().is_none());
+    assert!(runner.state().resolution_stack.is_empty());
+
+    // Terminal state with the restored triggered ability must round-trip cleanly
+    // through PersistedGameState (preserving its firing carrier).
+    let encoded = serde_json::to_string(&engine::types::game_state::PersistedGameState::capture(
+        runner.state().clone(),
+    ))
+    .expect("terminal state with preserved trigger encodes");
+    let decoded = serde_json::from_str::<engine::types::game_state::PersistedGameState>(&encoded)
+        .expect("terminal state with preserved trigger decodes")
+        .into_game_state()
+        .expect("terminal state with preserved trigger passes checked restore");
+    assert_eq!(decoded.stack.len(), 1);
+    assert_eq!(decoded.stack[0].id, trigger_id);
+}
+
+/// CR 109.1 + CR 608.2n + CR 104.1: Printed-card Pact of Negation + Opt duel
+/// where P0 lacks mana at upkeep. Both players pass, the trigger ends the duel
+/// inline, and the terminal stack and board projection preserve the upkeep
+/// trigger with no live carrier or pending payment.
+#[test]
+fn printed_pact_and_opt_unpaid_upkeep_preserves_trigger_in_terminal_stack_and_projection() {
+    let (mut runner, pact) = printed_pact_and_opt_at_upkeep(false);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes on Pact upkeep trigger");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes on Pact upkeep trigger");
+
+    assert_terminal_pact_trigger_preserved(&runner, pact, P1);
 }
 
 #[test]

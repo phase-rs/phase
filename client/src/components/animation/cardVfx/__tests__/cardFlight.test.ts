@@ -12,6 +12,7 @@ import {
   createCardFlight,
   flightPose,
   type FlightCurve,
+  type FlightBackImage,
   type FlightWash,
   type FlightRelease,
   HOLD_RISE_FRACTION,
@@ -71,6 +72,8 @@ function fly(
     delayMs = 0,
     wash = null,
     rest = null,
+    startBack,
+    endBack,
   }: {
     aim: () => Aim;
     committed?: () => boolean;
@@ -78,6 +81,8 @@ function fly(
     delayMs?: number;
     wash?: FlightWash | null;
     rest?: BoardSurface | null;
+    startBack?: FlightBackImage;
+    endBack?: FlightBackImage;
   },
 ): Harness {
   const releases: FlightRelease[] = [];
@@ -88,6 +93,8 @@ function fly(
     from: restingState(FROM, "none"),
     front: null,
     back: effectHost.backTexture,
+    startBack,
+    endBack,
     flip: "none",
     pace,
     delayMs,
@@ -113,6 +120,37 @@ function fly(
 function card(effectHost: EffectHost) {
   return effectHost.scene.getObjectByName("card-flight") as Mesh<never, ShaderMaterial>;
 }
+
+it("switches sleeves at the midpoint and shares the current texture to a successor", () => {
+  const slate = { seat: 0, image: { texture: new Texture(), loading: false } };
+  const coral = { seat: 1, local: true as const, image: { texture: new Texture(), loading: false } };
+  coral.image.texture.repeat.set(0.5, 1);
+  const route: CardFlightRoute = { from: "Hand", to: "Stack", ownerId: 0 };
+  const target = own(TO);
+  const first = fly(route, { aim: () => target, startBack: slate, endBack: coral });
+  const uniforms = (flight: Harness) => card(flight.host).material.uniforms;
+  const backTexture = (flight: Harness) => uniforms(flight).uBack.value;
+
+  first.frame(0);
+  first.frame(CAST_FLIGHT_MS / 2 - 1);
+  expect(backTexture(first)).toBe(slate.image.texture);
+  first.frame(CAST_FLIGHT_MS / 2);
+  expect(backTexture(first)).toBe(coral.image.texture);
+  expect(uniforms(first).uBackCrop.value.toArray()).toEqual([0.5, 1]);
+  expect(uniforms(first).uFrontCrop.value.toArray()).toEqual([0.5, 1]);
+  const handedOff = first.flight.shownBack();
+  expect(handedOff).toBe(coral);
+  first.flight.dispose(true);
+
+  const successor = fly(route, { aim: () => target, startBack: handedOff });
+  successor.frame(0);
+  expect(backTexture(successor)).toBe(coral.image.texture);
+  successor.frame(CAST_FLIGHT_MS / 2);
+  expect(backTexture(successor)).toBe(successor.host.backTexture);
+  expect(uniforms(successor).uBackCrop.value.toArray()).toEqual([1, 1]);
+  expect(uniforms(successor).uFrontCrop.value.toArray()).toEqual([1, 1]);
+  successor.flight.dispose(true);
+});
 
 describe("a waiting flight", () => {
   const GRAVEYARD: CardFlightRoute = { from: "Stack", to: "Graveyard", ownerId: 0 };

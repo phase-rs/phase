@@ -1,3 +1,4 @@
+import { CardFoilImage } from "./cardVfx/CardFoilOverlay.tsx";
 import type { ImgHTMLAttributes, ReactNode } from "react";
 import { useEffect, useRef } from "react";
 
@@ -70,7 +71,7 @@ export function ResolvedAnimationImage({
   onExhausted,
   ...imageAttributes
 }: ResolvedAnimationImageProps) {
-  const { src, isLoading, advanceFailedSource } = useCardImage(snapshot.cardName, {
+  const { src, isLoading, advanceFailedSource, ownerFace } = useCardImage(snapshot.cardName, {
     size,
     faceIndex: snapshot.faceIndex,
     isToken: snapshot.isToken,
@@ -92,7 +93,9 @@ export function ResolvedAnimationImage({
 
   const capturedSrc = src;
   return (
-    <img
+    <CardFoilImage
+      ownerFace={ownerFace}
+      foilObjectId={snapshot.objectId}
       {...imageAttributes}
       src={capturedSrc}
       alt={alt}

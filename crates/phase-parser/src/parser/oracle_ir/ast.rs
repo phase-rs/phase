@@ -1184,6 +1184,8 @@ pub(crate) enum ImperativeFamilyAst {
     },
     /// CR 506.4: Remove a creature from combat.
     RemoveFromCombat(TargetFilter),
+    /// CR 508.7: reselect what an attacking creature is attacking.
+    ReselectAttackTarget(TargetFilter),
     Shuffle(ShuffleImperativeAst),
     Put(PutImperativeAst),
     YouMay {
@@ -1280,6 +1282,7 @@ impl ImperativeFamilyAst {
             | Self::RollDie { .. }
             | Self::FlipCoins { .. }
             | Self::RemoveFromCombat(..)
+            | Self::ReselectAttackTarget(..)
             | Self::Shuffle(..)
             | Self::Put(..)
             | Self::YouMay { .. }
@@ -1878,6 +1881,8 @@ pub(crate) enum UtilityImperativeAst {
     },
     Copy {
         target: TargetFilter,
+        /// CR 601.2c + CR 115.6: announced target cardinality.
+        multi_target: Option<MultiTargetSpec>,
         /// CR 707.10c: set when the imperative remainder is a copy-retarget grant.
         retarget: CopyRetargetPermission,
         /// CR 707.9a + CR 707.10: typed modifications declared by a trailing
@@ -2110,6 +2115,17 @@ pub(crate) enum ChooseImperativeAst {
         target: TargetFilter,
         domain: CounterKindDomain,
         chooser: CounterKindChooser,
+    },
+    /// CR 115.1 + CR 608.2d + CR 122.1: "choose a counter on target <object>"
+    /// (Dathon, His Heart Open; Ichormoon Gauntlet; Clockspinning). The object
+    /// is a declared target, designated when the ability is put on the stack;
+    /// the kind of counter on it is chosen while the ability resolves. The
+    /// clause itself lowers to both: a `TargetOnly` owning the declared slot
+    /// and, chained beneath it, a `ChooseCounterKind` over that same target
+    /// (`ParentTarget`), so the choice's object is bound by the clause that
+    /// prints it rather than inferred from neighbouring instructions.
+    CounterKindOnTarget {
+        target: TargetFilter,
     },
     /// CR 115.1 + CR 608.2d: A standalone, NON-target battlefield-object choice
     /// ("choose a creature an opponent controls"). The chooser is the ability's
@@ -2483,9 +2499,12 @@ pub(crate) enum ZoneCounterImperativeAst {
     },
     /// CR 122.1 + CR 608.2d (Clockspinning sentence 2): "Remove that counter ...
     /// or put another of those counters on it." The single target object is
-    /// established by the preceding `TargetOnly` clause; this clause only records
-    /// the operation set the controller may choose among at resolution. Lowers to
-    /// `Effect::ChooseCounterAdjustment` (which has no target slot of its own).
+    /// established by the preceding `TargetOnly` clause, and the counter kind by
+    /// the `ChooseCounterKind` chained beneath it (sentence 1, "Choose a counter
+    /// on target ...", `ChooseImperativeAst::CounterKindOnTarget`); this clause
+    /// only records the operation set the controller may choose among at
+    /// resolution, over that chosen kind. Lowers to `Effect::ChooseCounterAdjustment`
+    /// (which has no target slot of its own).
     ChooseCounterAdjustment {
         adjustment: CounterAdjustment,
         counter_type: Option<CounterType>,
@@ -2499,6 +2518,10 @@ pub(crate) enum ZoneCounterImperativeAst {
         mode: crate::types::ability::CounterTransferMode,
         selection: crate::types::ability::CounterMoveSelection,
         target: TargetFilter,
+        /// CR 115.6: a recipient quantifier ("up to one target …", Heroic
+        /// Sacrifice) announces a zero-inclusive slot; `None` for a single
+        /// required target (modular).
+        multi_target: Option<MultiTargetSpec>,
     },
     /// CR 122.1 + CR 603.2c: "put the same number and kind of counters" / "put
     /// one of each of those kinds of counters" — reproduce the triggering
@@ -2789,20 +2812,20 @@ pub(crate) fn cast_cost_modifier_without_host_gap(
 }
 
 /// CR 601.2f + CR 608.2c: a `CastFromZone` that still carries a
-/// `cast_cost_modifier` on a driver OTHER than `LingeringPermission` would drop
+/// `cast_cost_modifier` on a non-lingering driver would drop
 /// that rider at resolution, so the clause becomes the
 /// `CAST_COST_MODIFIER_WITHOUT_HOST_GAP` instead.
 ///
 /// Twin of [`refuse_additional_cost_on_lingering_cast`], inverted on the driver
 /// axis because the two riders ride opposite mechanisms:
 /// `record_lingering_permissions` is the one site that stamps a cost modifier
-/// onto the permissions the grant creates, so `LingeringPermission` is the only
-/// driver with a slot — while an additional cost is charged only by the
-/// during-resolution cast.
+/// onto the permissions the grant creates, so a lingering driver
+/// is the only kind with a slot — while an additional cost is charged only by
+/// the during-resolution cast.
 ///
 /// Called at the one seam that can DEGRADE an already-stamped grant off the
 /// lingering mechanism (`attach_alt_cost_to_prior_cast_from_zone`, beside its
-/// twin); the absorption site refuses a non-`LingeringPermission` host up front
+/// twin); the absorption site refuses a non-lingering host up front
 /// (`attach_cast_cost_modifier_to_prior_cast_from_zone`), so that path never
 /// stamps one for this to find. Zero printed carriers today.
 pub(crate) fn refuse_cast_cost_modifier_on_unsupported_driver(effect: &mut Effect) {
@@ -2814,7 +2837,7 @@ pub(crate) fn refuse_cast_cost_modifier_on_unsupported_driver(effect: &mut Effec
     else {
         return;
     };
-    if *driver == crate::types::ability::CastFromZoneDriver::LingeringPermission {
+    if driver.is_lingering() {
         return;
     }
     let gap = cast_cost_modifier_without_host_gap(modifier);
@@ -2926,6 +2949,22 @@ pub(crate) fn is_graveyard_permission_grant(effect: &Effect) -> bool {
                 crate::types::statics::StaticMode::GraveyardCastPermission { .. }
             )
     )
+}
+
+/// CR 601.3: the choice under a standing graveyard permission occurs when
+/// the player later casts the spell, so resolution installs the grant.
+pub(crate) fn graveyard_permission_may_is_later_cast(effect: &Effect) -> bool {
+    is_graveyard_permission_grant(effect)
+        || matches!(
+            effect,
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    provenance: crate::types::ability::PlayFromExileProvenance::GraveyardAdventure,
+                    ..
+                },
+                ..
+            }
+        )
 }
 
 /// CR 611.2a: stamp the sentence's duration on one cast grant and reconcile its
@@ -3588,6 +3627,7 @@ pub(crate) fn duration_governs(effect: &Effect) -> bool {
         | Effect::VentureIntoDungeon
         | Effect::VentureInto { .. }
         | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
         | Effect::ArrangePlanarDeckTop { .. }
         | Effect::Planeswalk
         | Effect::AbandonScheme
@@ -3674,6 +3714,7 @@ pub(crate) fn duration_governs(effect: &Effect) -> bool {
         | Effect::GiveControl { .. }
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
         | Effect::Conjure { .. }
         | Effect::CreateCardCopyByName { .. }
         | Effect::ApplyPerpetual { .. }
@@ -4041,7 +4082,7 @@ mod duration_distribution_tests_7923 {
             alt_ability_cost: None,
             constraint: None,
             duration,
-            driver: CastFromZoneDriver::LingeringPermission,
+            driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
@@ -4229,7 +4270,7 @@ mod duration_distribution_tests_7923 {
         // ROW 2 — only this PR's rule applies: the driver reconciles cleanly, so the
         // unevaluable inner lifetime is what gaps the node.
         let lifetime_only = stamped_with(
-            &cast_from_zone_driven(unevaluable, CastFromZoneDriver::LingeringPermission),
+            &cast_from_zone_driven(unevaluable, CastFromZoneDriver::PER_OBJECT_LINGERING),
             &outer(),
         );
         assert_eq!(
@@ -4251,7 +4292,7 @@ mod duration_distribution_tests_7923 {
         // gapped, the driver is reconciled, and the governing window is written.
         // Without this the three rows above would pass on a seam that gaps everything.
         let ok = stamped_with(
-            &cast_from_zone_driven(None, CastFromZoneDriver::LingeringPermission),
+            &cast_from_zone_driven(None, CastFromZoneDriver::PER_OBJECT_LINGERING),
             &outer(),
         );
         assert_eq!(
@@ -4266,7 +4307,7 @@ mod duration_distribution_tests_7923 {
                 assert_eq!(duration.as_ref(), Some(&outer()), "the window is written");
                 assert_eq!(
                     driver,
-                    &CastFromZoneDriver::LingeringPermission,
+                    &CastFromZoneDriver::PER_OBJECT_LINGERING,
                     "CR 608.2g: the driver is reconciled, not refused"
                 );
             }

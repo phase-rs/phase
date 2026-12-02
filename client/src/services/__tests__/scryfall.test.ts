@@ -615,7 +615,7 @@ describe("fetchCardImageUrl", () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to a real local printing when canonical image data is Scryfall's soon placeholder", async () => {
+  it.each([false, true])("falls back from Scryfall's placeholder with finish metadata present = %s", async (metadata) => {
     const oracleId = "war-room-oracle";
     global.fetch = vi.fn()
       .mockResolvedValueOnce(
@@ -686,6 +686,7 @@ describe("fetchCardImageUrl", () => {
                 set: "cmm",
                 set_name: "Commander Masters",
                 collector_number: "1054",
+                ...(metadata ? { finishes: ["nonfoil"], promo_types: [], games: ["paper"] } : {}),
                 released_at: "2023-08-04",
                 border_color: "black",
                 frame_effects: [],
@@ -703,12 +704,17 @@ describe("fetchCardImageUrl", () => {
         ),
       );
 
-    const { fetchCardImageAssetByOracleId, fetchCardImageUrl } = await loadScryfallModule();
+    const { fetchCardImageAssetByOracleId, fetchCardImageUrl, getCardPrintings, hasAlternatePrintingsSync } =
+      await loadScryfallModule();
     const url = await fetchCardImageUrl("War Room", 0, "normal");
     const oracleAsset = await fetchCardImageAssetByOracleId(oracleId, "War Room", "normal");
 
     expect(url).toBe("https://cards.scryfall.io/normal/front/w/r/war-room.jpg");
     expect(oracleAsset.src).toBe("https://cards.scryfall.io/normal/front/w/r/war-room.jpg");
+    expect(hasAlternatePrintingsSync(oracleId)).toBe(true);
+    const printings = await getCardPrintings(oracleId);
+    expect(printings.map((printing) => printing.id)).toEqual(["future-placeholder", "real-printing"]);
+    expect(printings[1].games).toEqual(metadata ? ["paper"] : undefined);
     expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -787,6 +793,8 @@ describe("card image rotation — landscape faces (issue #9502)", () => {
   const delverOracleId = "delver-of-secrets";
   const roomOracleId = "unholy-annex-ritual-chamber";
   const legacyRoomOracleId = "legacy-unholy-annex-ritual-chamber";
+  const legacyAftermathOracleId = "legacy-commit-memory";
+  const legacySplitOracleId = "legacy-fire-ice";
 
   type FixtureFace = { name: string; orientation?: "landscape" | "portrait" };
 
@@ -843,6 +851,17 @@ describe("card image rotation — landscape faces (issue #9502)", () => {
         "Enchantment — Room // Enchantment — Room",
         [{ name: "Legacy Annex" }, { name: "Legacy Chamber" }],
       ),
+      [legacyAftermathOracleId]: {
+        ...multiFaceEntry(legacyAftermathOracleId, "split", "Instant // Sorcery", [
+          { name: "Commit" },
+          { name: "Memory" },
+        ]),
+        keywords: ["Aftermath"],
+      },
+      [legacySplitOracleId]: multiFaceEntry(legacySplitOracleId, "split", "Instant // Instant", [
+        { name: "Fire" },
+        { name: "Ice" },
+      ]),
     }));
   });
 
@@ -890,6 +909,24 @@ describe("card image rotation — landscape faces (issue #9502)", () => {
 
     expect(secondDoor.isRotated).toBe(true);
     expect(isCardImageRotatedSync(legacyRoomOracleId, "Legacy Annex", 0)).toBe(true);
+  });
+
+  it("falls back to upright faces for an Aftermath card while Fire // Ice and a Room still turn", async () => {
+    const { fetchCardImageAssetByOracleId, isCardImageRotatedSync } = await loadScryfallModule();
+
+    const commit = await fetchCardImageAssetByOracleId(legacyAftermathOracleId, "Commit");
+    const memory = await fetchCardImageAssetByOracleId(legacyAftermathOracleId, "Memory");
+    const ice = await fetchCardImageAssetByOracleId(legacySplitOracleId, "Ice");
+    const secondDoor = await fetchCardImageAssetByOracleId(legacyRoomOracleId, "Legacy Chamber");
+
+    expect(commit.isRotated).toBe(false);
+    expect(memory.src).toBe("https://img.example/Memory.jpg");
+    expect(memory.isRotated).toBe(false);
+    expect(isCardImageRotatedSync(legacyAftermathOracleId, "Commit", 0)).toBe(false);
+    expect(isCardImageRotatedSync(legacyAftermathOracleId, "Memory", 1)).toBe(false);
+    expect(ice.isRotated).toBe(true);
+    expect(isCardImageRotatedSync(legacySplitOracleId, "Fire", 0)).toBe(true);
+    expect(secondDoor.isRotated).toBe(true);
   });
 
   it("uses the selected face, explicit portrait, and the same face-zero fallback as its URL", async () => {
@@ -947,7 +984,7 @@ describe("Scryfall generation scripts — face orientation (issue #9502)", () =>
     };
   }
 
-  it("emits a landscape orientation only for battle faces and split layouts", () => {
+  it("emits a landscape orientation only for battle faces and split layouts other than Aftermath", () => {
     withTempDir((dir) => {
       const input = path.join(dir, "oracle-cards.json");
       const output = path.join(dir, "scryfall-data.json");
@@ -980,15 +1017,42 @@ describe("Scryfall generation scripts — face orientation (issue #9502)", () =>
               scryfallFace("Insectile Aberration", "Creature — Human Insect", true),
             ],
           },
+          // Aftermath cards share the `split` layout; only the card's keywords
+          // set them apart from Fire // Ice.
           {
             oracle_id: "commit",
             layout: "split",
             name: "Commit // Memory",
             type_line: "Instant // Sorcery",
+            keywords: ["Aftermath"],
             ...sharedImages,
             card_faces: [
               scryfallFace("Commit", "Instant", false),
               scryfallFace("Memory", "Sorcery", false),
+            ],
+          },
+          {
+            oracle_id: "insult-injury",
+            layout: "split",
+            name: "Insult // Injury",
+            type_line: "Sorcery // Sorcery",
+            keywords: ["Double", "Aftermath"],
+            ...sharedImages,
+            card_faces: [
+              scryfallFace("Insult", "Sorcery", false),
+              scryfallFace("Injury", "Sorcery", false),
+            ],
+          },
+          {
+            oracle_id: "fire-ice",
+            layout: "split",
+            name: "Fire // Ice",
+            type_line: "Instant // Instant",
+            keywords: [],
+            ...sharedImages,
+            card_faces: [
+              scryfallFace("Fire", "Instant", false),
+              scryfallFace("Ice", "Instant", false),
             ],
           },
           {
@@ -1031,7 +1095,9 @@ describe("Scryfall generation scripts — face orientation (issue #9502)", () =>
         generated[oracleId].faces.map((face: { orientation: string }) => face.orientation);
       expect(orientations("battle")).toEqual(["landscape", "portrait"]);
       expect(orientations("delver")).toEqual(["portrait", "portrait"]);
-      expect(orientations("commit")).toEqual(["landscape", "landscape"]);
+      expect(orientations("commit")).toEqual(["portrait", "portrait"]);
+      expect(orientations("insult-injury")).toEqual(["portrait", "portrait"]);
+      expect(orientations("fire-ice")).toEqual(["landscape", "landscape"]);
       expect(orientations("bolt")).toEqual(["portrait"]);
       expect(orientations("room")).toEqual(["landscape", "landscape"]);
       expect(orientations("mdfc")).toEqual(["portrait", "portrait"]);

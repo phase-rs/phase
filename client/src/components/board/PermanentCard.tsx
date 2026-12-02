@@ -1,3 +1,4 @@
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { motion, useReducedMotion, type Easing } from "framer-motion";
 import type React from "react";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -5,7 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import type { GameObject, Keyword, ObjectId } from "../../adapter/types.ts";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
-import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
@@ -57,6 +58,7 @@ import {
   collectObjectActions,
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle } from "./tapGeometry.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -71,7 +73,6 @@ interface PermanentCardProps {
   coveredIds?: number[];
 }
 
-const EXILE_GHOST_OFFSET_PX = 20;
 // Attachments stagger to the RIGHT of the host instead of above so the host
 // row's vertical layout is unchanged — adding marginTop to reserve peek
 // space made hosts uneven against their neighbors. The right side of a
@@ -79,17 +80,14 @@ const EXILE_GHOST_OFFSET_PX = 20;
 // subtype badge lives, so a rightward peek surfaces the type indicator
 // without eating any of the host's frame.
 //
-// `BASE_PEEK_PX` is how much of the closest attachment sticks out past the
-// host's right edge. Each subsequent attachment in the stack reveals a
-// further `STACK_STEP_PX` so a creature with two Auras shows both visible
-// portions cleanly without occluding either.
+// `attachmentPeekPx` is shared with the scrollport's swept paint bounds. Each
+// subsequent attachment reveals another step, so multiple visible portions
+// remain distinguishable.
 // 22px = badge size (20) + right-0.5 padding (2). Just enough for the
 // AttachmentTypeBadge to be visible past the host's right edge with no
 // extra card art revealed — the badge alone carries the "is this
 // attached?" + "what type?" signal; the actual card is hover-accessible
 // via the recursive PermanentCard's existing handlers.
-const ATTACHMENT_PEEK_PX = 22;
-const ATTACHMENT_STACK_STEP_PX = 22;
 const HOVERED_CARD_Z_INDEX = 60;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
 const EMPTY_KEYWORD_BADGES: Keyword[] = [];
@@ -316,9 +314,15 @@ export const PermanentCard = memo(function PermanentCard({
   const { t } = useTranslation("game");
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
+  // The seat whose area the board renders at the bottom — the layout's own
+  // authority (GameBoard). It differs from the local seat while this client
+  // controls another player's turn, and a card's lunge direction must follow
+  // the area that renders it, not who owns it.
+  const perspectivePlayerId = usePerspectivePlayerId();
   const canActForWaitingState = useCanActForWaitingState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
+  const sleeve = useObjectBack(objectId);
   const battlefieldKeywordBadges = useGameStore(
     (s) =>
       s.gameState?.derived?.battlefield_keyword_badges?.[String(objectId)]
@@ -459,11 +463,7 @@ export const PermanentCard = memo(function PermanentCard({
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
 
-  // On compact-height (landscape phones), use a subtler 12° rotation:
-  // 17° (MTGA) widens the card's bounding box by ~26px on a 70px-wide
-  // creature, which crowds tightly-packed attacker rows. 12° widens by
-  // ~18px while still clearly reading as rotated.
-  const tapAngle = isCompactHeight ? 12 : tapRotation === "mtga" ? 17 : 90;
+  const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
 
   const exileLinks = useGameStore(
     (s) => s.gameState?.derived?.linked_exile_ids?.[String(objectId)] ?? EMPTY_LINKED_EXILE_IDS,
@@ -589,9 +589,11 @@ export const PermanentCard = memo(function PermanentCard({
       if (!obj) return;
       const band = attackLungeBand(obj.power);
       // Compact height uses its own smaller magnitude; an opponent's card mirrors
-      // the direction because its slide already points the other way.
+      // the direction because its slide already points the other way. Direction
+      // follows the area that renders the card: the perspective seat's own area
+      // is at the bottom, every other seat's is mirrored above it.
       const magnitude = isCompactHeight ? 12 : 30;
-      const direction = obj.controller === playerId ? -1 : 1;
+      const direction = obj.controller === perspectivePlayerId ? -1 : 1;
       const from = currentTranslateY(cardRef.current);
       // Wind-up pulls back from wherever the card sits; the thrust is measured
       // from the card's slot.
@@ -634,7 +636,7 @@ export const PermanentCard = memo(function PermanentCard({
       if (id === objectId || !isAttacker(id) || lungeRecord(id, sessionGeneration)) continue;
       recordLunge(id, own ?? { generation: sessionGeneration, startedAt: 0, lunge: null });
     }
-  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, playerId, reduceMotion, selectedAttackers, sessionGeneration]);
+  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration]);
 
   // The lunge is a finite keyframe run; after it, y is the resting slide again.
   useEffect(() => {
@@ -646,7 +648,7 @@ export const PermanentCard = memo(function PermanentCard({
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
   const cardTransition = useMemo(() => {
-    const spring = { type: "spring" as const, stiffness: 300, damping: 20 };
+    const spring = PERMANENT_SPRING;
     if (!lunge) return { rotate: spring, opacity: spring, y: spring, scale: spring };
     // The spring stays on rotate/opacity (attackers tap while they slide); only
     // y and scale run keyframes.
@@ -815,10 +817,11 @@ export const PermanentCard = memo(function PermanentCard({
   const tapOpacity = isPhasedOut ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
-  // Attacker slide-forward: player creatures slide up, opponent creatures slide down.
+  // Attacker slide-forward: the perspective player's creatures slide up, every
+  // other area's slide down; the card follows the area that renders it.
   // Reduced on compact-height where 30px would overflow the small creature row.
   const attackSlideMagnitude = isCompactHeight ? 12 : 30;
-  const attacksUpward = obj.controller === playerId;
+  const attacksUpward = obj.controller === perspectivePlayerId;
   const attackSlide = isAttacking ? (attacksUpward ? -attackSlideMagnitude : attackSlideMagnitude) : 0;
 
   const handleClick = (e: React.MouseEvent) => {
@@ -948,7 +951,7 @@ export const PermanentCard = memo(function PermanentCard({
     ) {
       // The host offers nothing, but an attached Aura/Equipment/Fortification does
       // (CR 301.5 / CR 303.4 — it is its own object). Its only in-place affordance is
-      // a ~22px peek deliberately rendered BELOW the host (ATTACHMENT_PEEK_PX, zIndex
+      // a ~22px peek deliberately rendered BELOW the host (attachmentPeekPx, zIndex
       // 5 - i), under the 44px touch-target floor. Fall through to the full-card
       // chooser. Same affordance sets the host's own ring uses, so this can never
       // offer what the board would not; placed LAST so it can never pre-empt the
@@ -970,6 +973,7 @@ export const PermanentCard = memo(function PermanentCard({
   };
 
   const useArtCrop = battlefieldCardDisplay === "art_crop";
+  const keywordStrip = permanentKeywordStrip(battlefieldCardDisplay, showKeywordStrip, battlefieldKeywordBadges.length);
   const highlightRadiusClass = useArtCrop ? "rounded-[6px]" : "rounded-lg";
 
   // ⧉ badge scales with the active card width var (same idiom as the keyword
@@ -1036,7 +1040,7 @@ export const PermanentCard = memo(function PermanentCard({
           hovered, lift only the outer permanent tree above sibling
           permanents; internal host/attachment ordering stays unchanged. */}
       {renderableAttachmentIds.map((attachId, i) => {
-        const peekPx = ATTACHMENT_PEEK_PX + i * ATTACHMENT_STACK_STEP_PX;
+        const peekPx = attachmentPeekPx(i);
         return (
           <div
             key={attachId}
@@ -1092,7 +1096,7 @@ export const PermanentCard = memo(function PermanentCard({
       {/* Main card — art crop or full card based on preference */}
       {useArtCrop ? (
         <div className="relative z-10 rounded-lg">
-          <ArtCropCard objectId={objectId} />
+          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} />
           {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
               matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
           {isPhasedOut && (
@@ -1114,7 +1118,7 @@ export const PermanentCard = memo(function PermanentCard({
       ) : (
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
-            <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} size="small" unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
+            <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
             {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
                 matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
             {isPhasedOut && (
@@ -1248,17 +1252,13 @@ export const PermanentCard = memo(function PermanentCard({
           documents the contract on `battlefield_keyword_badges` itself and pins
           both halves (`face_down_keyword_badges_carry_only_granted_keywords`,
           `a_face_down_profile_ward_is_badged_like_any_public_keyword`). */}
-      {showKeywordStrip && battlefieldKeywordBadges.length > 0 && (
+      {keywordStrip && (
         <KeywordStrip
           keywords={battlefieldKeywordBadges}
           baseKeywords={obj.base_keywords}
           sourceByKeyword={keywordSourceMap}
-          badgeSize={
-            useArtCrop
-              ? "clamp(11px, calc(var(--art-crop-w) * 0.22), 22px)"
-              : "clamp(13px, calc(var(--card-w) * 0.2), 26px)"
-          }
-          maxVisible={useArtCrop ? 4 : 5}
+          badgeSize={keywordStrip.badgeSize}
+          maxVisible={keywordStrip.maxVisible}
         />
       )}
 
@@ -1427,6 +1427,7 @@ const AttachmentTypeBadge = memo(function AttachmentTypeBadge({ attachId }: { at
   return (
     <span
       aria-hidden
+      data-attachment-type-badge
       // pointer-events-none so the badge doesn't intercept clicks/hovers on
       // the underlying PermanentCard — events must continue to reach the
       // card's own handlers for targeting/selection/preview.
@@ -1444,6 +1445,7 @@ interface ExileGhostCardProps {
 
 const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileGhostCardProps) {
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
+  const sleeve = useObjectBack(objectId);
   const { handlers: hoverHandlers } = useCardHover(objectId);
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const flightHidden = useFlightVeil(objectId);
@@ -1474,9 +1476,9 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
       {/* Purple exile tint */}
       <div className="absolute inset-0 z-10 rounded-lg bg-purple-600/30 pointer-events-none" />
       {useArtCrop ? (
-        <ArtCropCard objectId={objectId} />
+        <ArtCropCard objectId={objectId} foilHidden={flightHidden} />
       ) : (
-        <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} size="small" colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} faceDown={obj.face_down} faceDownCause={obj.face_down_cause} />
+        <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={flightHidden} size="small" colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={obj.face_down} faceDownCause={obj.face_down_cause} />
       )}
     </div>
   );

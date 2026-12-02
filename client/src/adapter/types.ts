@@ -787,10 +787,16 @@ export type DeckSection =
   | "main_deck" | "sideboard" | "commander" | "companion" | "attraction_deck"
   | "planar_deck" | "scheme_deck" | "contraption_deck" | "signature_spell" | "unknown";
 
+export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
+
 /** Mirrors the engine's `CardPrinting`. */
 export interface CardPrinting {
   set_code: string;
   collector_number: string;
+  /** Opaque metadata retained for round trips. */
+  finish?: unknown;
+  /** Engine-resolved finish for gameplay display. */
+  resolved_finish?: CardFinish;
   automatic_art_catalog_version?: number;
 }
 
@@ -799,7 +805,7 @@ export interface DeckPrinting {
   section: DeckSection;
   name: string;
   count: number;
-  printing: Pick<CardPrinting, "set_code" | "collector_number">;
+  printing: Pick<CardPrinting, "set_code" | "collector_number" | "finish">;
 }
 
 /** Name-only per-player deck list, mirroring the engine's `PlayerDeckList`. */
@@ -817,6 +823,7 @@ export interface ReplayPlayerDeckList {
   combo_declaration?: import("../types/bracketEstimate").ComboDeclaration;
   /** The owner's explicit printing choices; display-only. Absent when empty. */
   printings?: DeckPrinting[];
+  sleeve?: import("../services/sleeves.ts").SleeveRef;
 }
 
 /** Mirrors the engine's `DeckList` — the name-only deck payload `initializeGame` accepts. */
@@ -946,6 +953,7 @@ export interface BlockRequirementInfo {
 
 // CR 702.19: Which trample variant applies to combat damage assignment.
 export type TrampleKind = "Standard" | "OverPlaneswalkers";
+export type CombatDamageAssignmentMode = "Normal" | "AsThoughUnblocked";
 
 // ── Commander Damage ────────────────────────────────────────────────────
 
@@ -1242,6 +1250,14 @@ export type SpecialAction =
   | "Foretell"
   | "Suspend";
 
+// Mirrors `crate::types::mana::SpellProperty` (CR 106.6): a static property of
+// the spell a restricted mana may be spent on. Plain externally-tagged payload.
+export type SpellProperty =
+  | "Commander"
+  | "NotOwnedByCaster"
+  | "NoAbilities"
+  | "WithoutXInManaCost";
+
 export type ManaRestriction =
   // "Spend this mana only to cast spells."
   | "OnlyForSpell"
@@ -1291,6 +1307,10 @@ export type ManaRestriction =
   | { CannotCastSpellFromZone: Zone }
   // "Spend this mana only to cast a face-down spell."
   | "OnlyForFaceDownSpell"
+  // "Spend this mana only to cast your commander" / "spells you don't own" /
+  // "creature spells with no abilities" / "a spell that's one or more colors
+  // without {X} in its mana cost" (CR 106.6).
+  | { OnlyForSpellProperty: SpellProperty }
   // "Spend this mana only to activate abilities."
   | "OnlyForActivation"
   // "Spend this mana only on costs that include {X}."
@@ -1797,13 +1817,13 @@ export type CastingPermission =
     }
   | {
       type: "PlayFromExile";
-      duration: string;
+      duration: string | Record<string, unknown>;
+      provenance?: "Impulse" | "LandLookCompanion" | "GraveyardAdventure";
       /** CR 601.2f: see `ExileWithAltCost.cast_cost_modifier`. CR 305.1: a
        *  land played under this same grant is never a spell and is
        *  unaffected by it. */
       cast_cost_modifier?: CastCostModifier;
     }
-  | { type: "ExileWithEnergyCost" }
   | { type: "WarpExile"; castable_after_turn: number };
 
 // ── Game Restriction ────────────────────────────────────────────────────
@@ -1812,7 +1832,11 @@ export type RestrictionExpiry =
   | { type: "EndOfTurn" }
   | { type: "EndOfCombat" }
   | { type: "UntilPlayerNextTurn"; player: PlayerId }
-  | { type: "UntilEndOfNextTurnOf"; player: PlayerId };
+  | { type: "UntilEndOfNextTurnOf"; player: PlayerId }
+  // CR 611.2a + CR 500.7: the granted extra turn named by the preceding
+  // instruction of the same resolution; `turn` is `ExtraTurnId` (a u64
+  // serialized as a number, 0 = no minted turn).
+  | { type: "UntilEndOfGrantedTurn"; turn: number };
 
 export type RestrictionScope =
   | { type: "SourcesControlledBy"; data: PlayerId }
@@ -2346,16 +2370,18 @@ export type PlayerStatus =
   | { type: "PhasedOut" };
 
 export interface Player {
+  sleeve?: import("../services/sleeves.ts").SleeveRef;
   id: PlayerId;
   life: number;
   /**
    * Engine-derived: this seat has NO life total, so `life` is meaningless for it
    * and must not be presented as a resource. True only for the Horde seat in a
    * `Horde` game — damage and life loss are redirected into milling its library,
-   * and it is defeated when that library runs out.
+   * and the Horde loses when its libraries are empty AND it controls no
+   * creatures (an empty library alone does NOT end the game).
    *
-   * Render the seat's library count instead (see `LifeTotal`). Never infer this
-   * from format/archenemy on the client; the engine publishes it.
+   * Render the shared defeat-clock instead (see `HordeClockReadout`). Never
+   * infer this from format/archenemy on the client; the engine publishes it.
    */
   has_no_life_total?: boolean;
   poison_counters: number;
@@ -2805,6 +2831,14 @@ export type CastOpponentChoicePurpose =
   | { type: "Gift" }
   | { type: "EffectCost"; cost: SerializedAbilityCost };
 
+/**
+ * CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
+ * engine-provided purpose; absent = EnterAttacking (serde default).
+ */
+export type AttackTargetChoicePurpose =
+  | { type: "EnterAttacking" }
+  | { type: "Reselect" };
+
 export type ResolutionOptionalPaymentChoice =
   | { type: "Decline" }
   | { type: "Pay"; data: { index: number } };
@@ -2948,6 +2982,10 @@ export type CastOfferKind =
       // ("by paying {R}{R} in addition to its other costs", Ogre Battlecaster).
       // Absent for every other paid offer.
       additional_cost?: ManaCost;
+      // CR 118.9: a non-mana alternative cost paid instead of the mana cost
+      // (Amped Raptor's energy, The Infamous Cruelclaw's discard, Bismuth
+      // Mindrender's life). Absent when the offer pays the printed cost.
+      alternative_cost?: SerializedAbilityCost;
       // CR 614.1a + CR 608.2n: optional cast-this-way redirect.
       graveyard_replacement?: SpellStackToGraveyardReplacement;
       // CR 608.2c + CR 611.2a: optional cast-this-way gains-modifications
@@ -3113,7 +3151,7 @@ export type WaitingFor =
   | { type: "ResolveAllReady"; data: { epoch: number } }
   | { type: "MeldPairChoice"; data: { player: PlayerId; choices: MeldSelection[] } }
   | { type: "MeldAttackTargetChoice"; data: { player: PlayerId; context: MeldSelection; valid_targets: AttackTarget[] } }
-  | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[] } }
+  | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[]; purpose?: AttackTargetChoicePurpose } }
   | { type: "ActivationCostOneOfChoice"; data: { player: PlayerId; costs: SerializedAbilityCost[]; pending_cast: PendingCast } }
   | {
       type: "MulliganDecision";
@@ -3159,6 +3197,7 @@ export type WaitingFor =
   | { type: "CrewVehicle"; data: { player: PlayerId; vehicle_id: ObjectId; crew_power: number; eligible_creatures: ObjectId[]; contributions?: number[] } }
   | { type: "StationTarget"; data: { player: PlayerId; spacecraft_id: ObjectId; eligible_creatures: ObjectId[] } }
   | { type: "SaddleMount"; data: { player: PlayerId; mount_id: ObjectId; saddle_power: number; eligible_creatures: ObjectId[]; contributions?: number[] } }
+  | { type: "LibraryTopArrangement"; data: { chooser: PlayerId; sets: { holder: PlayerId; cards: ObjectId[] }[] } }
   | { type: "ScryChoice"; data: { player: PlayerId; cards: ObjectId[] } }
   | { type: "RippleRevealChoice"; data: { player: PlayerId; source_id: ObjectId; count: number } }
   | { type: "RippleBottomOrder"; data: { player: PlayerId; source_id: ObjectId; cards: ObjectId[]; final_cast?: ObjectId | null } }
@@ -3194,6 +3233,7 @@ export type WaitingFor =
   | { type: "BetweenGamesSideboard"; data: { player: PlayerId; game_number: number; score: MatchScore; min_main_deck_size: number; max_sideboard_size: number | null } }
   | { type: "BetweenGamesChoosePlayDraw"; data: { player: PlayerId; game_number: number; score: MatchScore } }
   | { type: "ChooseStartingPlayer"; data: { player: PlayerId; candidates: PlayerId[] } }
+  | { type: "ChooseDrawStepOrder"; data: { player: PlayerId; candidates: PlayerId[]; ordered?: PlayerId[] } }
   | { type: "NamedChoice"; data: { player: PlayerId; decision_subject_id?: ObjectId; choice_type: string | Record<string, unknown>; options: string[]; source?: { prompt: { identity: unknown; controller: PlayerId; display_name: string }; binding: "ResolutionContext" | "ExactObjectAndResolution" | "PendingEntry" }; persist_player?: PlayerId; free_entry?: FreeEntry } }
   | { type: "OpponentGuess"; data: { player: PlayerId; options: string[]; choice_type: string | Record<string, unknown>; source: { prompt: { identity: unknown; controller: PlayerId; display_name: string } }; proposition_truth?: boolean } }
   | { type: "SpellbookDraft"; data: { player: PlayerId; source_id: ObjectId; options: string[]; destination: Zone; tapped?: boolean } }
@@ -3294,7 +3334,7 @@ export type WaitingFor =
   | { type: "ExertChoice"; data: { player: PlayerId; attacker: ObjectId; permission: TriggerDefinitionRef; remaining?: { attacker: ObjectId; permission: TriggerDefinitionRef }[] } }
   | { type: "EnlistChoice"; data: { player: PlayerId; attacker: ObjectId; eligible: ObjectId[]; remaining?: ObjectId[] } }
   | { type: "PhyrexianPayment"; data: { player: PlayerId; spell_object: ObjectId; shards: PhyrexianShard[] } }
-  | { type: "AssignCombatDamage"; data: { player: PlayerId; attacker_id: ObjectId; total_damage: number; blockers: { blocker_id: ObjectId; lethal_minimum: number }[]; trample: TrampleKind | null; defending_player: PlayerId; attack_target: AttackTarget; pw_loyalty?: number; pw_controller?: PlayerId } }
+  | { type: "AssignCombatDamage"; data: { player: PlayerId; attacker_id: ObjectId; total_damage: number; blockers: { blocker_id: ObjectId; lethal_minimum: number }[]; assignment_modes?: CombatDamageAssignmentMode[]; trample: TrampleKind | null; defending_player: PlayerId; attack_target: AttackTarget; pw_loyalty?: number; pw_controller?: PlayerId } }
   // CR 510.1d + CR 702.22k: a blocking creature blocking a banded attacker —
   // the active player divides that blocker's combat damage among the attackers
   // it's blocking (free division, no lethal ordering).
@@ -3413,12 +3453,14 @@ export type WaitingFor =
       choose_filter: TargetFilter;
       copy_modifications?: unknown[];
       scale?: unknown;
-      // CR 102.1 + CR 103.1: whose battlefield the chooser's pool was drawn from
-      // (their own or a seat-neighbor's). Resolver-internal; the modal renders the
-      // precomputed public `eligible` list and ignores this.
+      // CR 102.1 + CR 103.1 + CR 608.2c: whose battlefield the chooser's pool
+      // was drawn from (their own or a seat-neighbor's; `Any` has no controller
+      // restriction, so `choose_filter` alone names the pool). Resolver-internal;
+      // the modal renders the precomputed public `eligible` list and ignores this.
       choose_scope?:
         | { type: "Chooser" }
-        | { type: "Neighbor"; direction: { type: "Left" | "Right" } };
+        | { type: "Neighbor"; direction: { type: "Left" | "Right" } }
+        | { type: "Any" };
       source_id: ObjectId;
       source_controller: PlayerId;
       remaining_players: PlayerId[];
@@ -3784,6 +3826,7 @@ export type GameAction =
   | { type: "SpendPoolMana"; data: { pip_id: number } }
   | { type: "UnspendPoolMana"; data: { pip_id: number } }
   | { type: "TapForConvoke"; data: { object_id: ObjectId; mana_type: ManaType } }
+  | { type: "ArrangeLibraryTop"; data: { arrangements: { holder: PlayerId; top: ObjectId[]; bottom: ObjectId[] }[] } }
   | { type: "SelectCards"; data: { cards: ObjectId[] } }
   | { type: "SelectCoinFlips"; data: { keep_indices: number[] } }
   | { type: "SelectDieRolls"; data: { ignore_indices: number[] } }
@@ -3810,6 +3853,7 @@ export type GameAction =
   | { type: "SubmitSideboard"; data: { main: DeckCardCount[]; sideboard: DeckCardCount[] } }
   | { type: "ChoosePlayDraw"; data: { play_first: boolean } }
   | { type: "ChooseStartingPlayer"; data: { player: PlayerId } }
+  | { type: "ChooseDrawStepPlayer"; data: { player: PlayerId } }
   | { type: "ChooseOption"; data: { choice: string } }
   // CR 701.38b: Cast a vote for one object candidate in an object-pool vote.
   // `candidate_index` indexes `WaitingFor::VoteChoice.candidate_objects`.
@@ -3900,7 +3944,7 @@ export type GameAction =
   | { type: "UnAction"; data: { action: UnAction } }
   // CR 603.3b: mirror engine GameAction::SetTriggerOrderTemplate (PR-7 phase-2 boundary sync).
   | { type: "SetTriggerOrderTemplate"; data: { op: TriggerOrderTemplateOp } }
-  | { type: "AssignCombatDamage"; data: { assignments: [ObjectId, number][]; trample_damage: number; controller_damage: number } }
+  | { type: "AssignCombatDamage"; data: { mode: CombatDamageAssignmentMode; assignments: [ObjectId, number][]; trample_damage: number; controller_damage: number } }
   // CR 510.1d + CR 702.22k: blocker's combat-damage division among the attackers it blocks.
   | { type: "AssignBlockerDamage"; data: { assignments: [ObjectId, number][] } }
   | { type: "DistributeAmong"; data: { distribution: [TargetRef, number][] } }
@@ -4038,7 +4082,7 @@ export type GameEvent =
   | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
-  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone } }
+  | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
   // `new_total` is the player's life total once this change is applied, supplied
   // by the engine (`LifeTotalReading`, serialized transparently) so a mid-animation
   // display can show intermediate totals. Absent on an event from a peer older than
@@ -4268,6 +4312,14 @@ export interface HordeView {
   horde_seat_ids?: PlayerId[];
   hero_player_ids?: PlayerId[];
   deployed_boss_ids?: ObjectId[];
+  /**
+   * Per-Horde-seat phased-in creature census, keyed by player id; sparse — a
+   * Horde seat with no phased-in creatures has no entry, and the key is
+   * omitted when no Horde seat controls one. Read it through
+   * `hordeCreatureCount`. Mirrors
+   * `engine::game::derived_views::HordeView::creature_counts`.
+   */
+  creature_counts?: Record<string, number>;
 }
 
 /** Mirrors `engine::analysis::resource::ObjectClass` (unit variants → strings). */
@@ -4691,6 +4743,7 @@ export interface DecisionBinding {
 }
 
 export interface DerivedViews {
+  stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
   unique_authorized_submitter?: PlayerId;
@@ -4997,6 +5050,16 @@ export interface DerivedViews {
    * Mirrors `engine::game::derived_views::DerivedViews::combat_damage_suggestion`.
    */
   combat_damage_suggestion?: CombatDamageSplit;
+  /** Engine-projected total for normal assignment on the open AssignCombatDamage prompt, including zero. */
+  combat_damage_normal_total?: number;
+
+  /**
+   * CR 102.3 + CR 805.1: teammate membership per seat — the other seats on the
+   * seat's side of the engine's team grouping, in side order. Absent entirely
+   * when no seat has mates; an absent map or entry means no teammates, never a
+   * crash. Mirrors `engine::game::derived_views::DerivedViews::teammates`.
+   */
+  teammates?: Record<number, PlayerId[]>;
 }
 
 /** Mirrors `engine::types::game_state::CombatDamageSplit`. */
@@ -5077,6 +5140,7 @@ export interface GameState {
   active_player: PlayerId;
   phase: Phase;
   players: Player[];
+  card_back_seats?: Record<ObjectId, PlayerId>;
   priority_player: PlayerId;
   turn_decision_controller?: PlayerId | null;
   active_library_searches?: ActiveLibrarySearches;
@@ -6189,7 +6253,8 @@ export interface EngineAdapter {
   ): Promise<AiLlmProposalResult | null>;
   /** The engine-owned LLM provider/model catalog for the settings UI. */
   llmProviderCatalog?(): Promise<unknown>;
-  restoreState(state: PersistedGameState): void | Promise<void>;
+  /** Use the external source for user-imported files or text, including trusted-format envelopes. */
+  restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

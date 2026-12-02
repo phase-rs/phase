@@ -1164,7 +1164,7 @@ where
 /// `enters_modified_if_is_only_if_marker`,
 /// `cast_this_way_alt_cost_is_only_if_marker`,
 /// `strip_represented_replacement_instead_sentences`,
-/// `strip_cr_implicit_if_phrases` and `strip_represented_tiered_pairs_from_line`
+/// `strip_represented_search_guard_sentences` and `strip_represented_tiered_pairs_from_line`
 /// (`rg "split\('\.'\)" crates/phase-parser/src/parser/swallow_check.rs` enumerates
 /// them). They are the known remaining drift surface, NOT a claim of delegation;
 /// converting one is a behavior-affecting change (a newline directly after a

@@ -3,9 +3,11 @@ import { useTranslation } from "react-i18next";
 
 import type { DeckEntry } from "../../services/deckParser";
 import type { ParsedItem, UnsupportedCard } from "../../services/deckCompatibility";
-import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
-import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
+import { hasAlternatePrintingsSync } from "../../services/scryfall";
+import { OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
+import { useDeckCardMenuTrigger, useDeckEntryPrinting } from "./deckGrouping";
+import { UnsupportedGapList } from "./UnsupportedGapList";
 
 const CATEGORY_COLORS: Record<string, string> = {
   keyword: "text-sky-400",
@@ -17,26 +19,81 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 
 function ParseItemPill({ item, depth = 0 }: { item: ParsedItem; depth?: number }) {
+  const { t } = useTranslation("deck-builder");
   return (
     <>
       <span
         className={`inline-flex items-center gap-1 rounded px-1 py-px text-[9px] leading-tight ${
           item.supported
             ? "bg-emerald-500/15 text-emerald-300"
-            : "bg-rose-500/15 text-rose-300"
+            : "bg-rose-500/15 text-rose-300 ring-1 ring-rose-400/60"
         }`}
+        data-supported={item.supported ? "true" : "false"}
         title={item.source_text ?? item.label}
       >
         <span className={`font-semibold uppercase ${CATEGORY_COLORS[item.category] ?? "text-gray-400"}`}>
           {item.category.slice(0, 3)}
         </span>
         <span>{item.label}</span>
-        {!item.supported && <span className="text-rose-400">&#x2717;</span>}
+        {!item.supported && (
+          <span className="text-rose-400" role="img" aria-label={t("card.parseItemUnsupported")}>
+            &#x2717;
+          </span>
+        )}
       </span>
       {item.children?.map((child, i) => (
         <ParseItemPill key={`${depth}-${i}`} item={child} depth={depth + 1} />
       ))}
     </>
+  );
+}
+
+export interface UnsupportedExpandButtonProps {
+  unsupported: UnsupportedCard;
+  expanded: boolean;
+  onToggle: () => void;
+}
+
+/** Amber `!` toggle that expands a card's unsupported reasons. Lives here (not
+ *  in `CardEntryRow`) so the pinned commander rows in `DeckList` show the same
+ *  control and panel as a main-deck row; each caller owns the `expanded` state,
+ *  because the panel renders after the row rather than beside the toggle. */
+export function UnsupportedExpandButton({
+  unsupported,
+  expanded,
+  onToggle,
+}: UnsupportedExpandButtonProps) {
+  const { t } = useTranslation("deck-builder");
+  return (
+    <button
+      onClick={(e) => { e.stopPropagation(); onToggle(); }}
+      className="ml-1 inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm bg-amber-500/80 text-[8px] font-bold leading-none text-black"
+      aria-label={t("card.unsupportedExpand", { count: unsupported.gaps.length })}
+      aria-expanded={expanded}
+      title={t("card.unsupportedTitle", { count: unsupported.gaps.length })}
+    >
+      !
+    </button>
+  );
+}
+
+/** The expanded reason panel: engine gap list, printed Oracle text, and parse
+ *  chips. Shared with the commander rows in `DeckList`. */
+export function UnsupportedReasonPanel({ unsupported }: { unsupported: UnsupportedCard }) {
+  return (
+    <div className="mb-1.5 ml-4 mt-0.5 rounded-lg border border-white/6 bg-black/30 px-2 py-1.5">
+      <UnsupportedGapList card={unsupported} />
+      {unsupported.oracle_text && (
+        <div className="mb-1.5 font-mono text-[10px] leading-snug text-slate-400 italic">
+          {unsupported.oracle_text}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-1">
+        {(unsupported.parse_details ?? []).map((item, i) => (
+          <ParseItemPill key={i} item={item} />
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -60,7 +117,7 @@ export interface CardEntryRowProps {
   canIncrement?: (name: string) => boolean;
   onCardHover?: CardHoverHandler;
   unsupported?: UnsupportedCard;
-  onChooseArt?: (cardName: string, x: number, y: number) => void;
+  onChooseArt?: (entry: DeckEntry, section: "main" | "sideboard", x: number, y: number) => void;
   /** When defined and the card is commander-eligible in the current format,
    *  renders a crown button that promotes the card to commander (add/partner
    *  /swap semantics handled by the parent). Only shown in main section. */
@@ -75,7 +132,7 @@ export interface CardEntryRowProps {
   /** When provided, the alternate-art (✦) badge becomes a tap target that
    *  opens the printing picker — the touch path for art selection (right-click
    *  context menus don't exist on touch). */
-  onOpenArtPicker?: (name: string, launcher: HTMLButtonElement) => void;
+  onOpenArtPicker?: (entry: DeckEntry, section: "main" | "sideboard", launcher: HTMLButtonElement) => void;
   /** Destination name shown on the move button (e.g. "Sideboard",
    *  "Maybeboard", "Main"). When provided, the move control renders as a
    *  labelled "→ {label}" pill so the move target is explicit on touch (where
@@ -116,10 +173,9 @@ export function CardEntryRow({
   // Absent predicate = no known ceiling yet, so don't block a legal add.
   const incrementAllowed = canIncrement?.(entry.name) ?? true;
   const [expanded, setExpanded] = useState(false);
-  const printingsLoaded = usePrintingsLoaded();
-  const oracleId = printingsLoaded ? resolveOracleIdSync(entry.name) : null;
+  const { oracleId, scryfallId } = useDeckEntryPrinting(entry);
   const hasAlternates = oracleId ? hasAlternatePrintingsSync(oracleId) : false;
-  const hoverInfo = { name: entry.name, sourcePrinting: entry.sourcePrinting };
+  const hoverInfo = { name: entry.name, scryfallId, sourcePrinting: entry.sourcePrinting };
   // Same-name rows differ only by printing, so their controls name it too.
   const controlName = printingLabel ? `${entry.name} (${printingLabel})` : entry.name;
   // Labelled "→ {target}" pill when the destination name is known (deck
@@ -130,6 +186,7 @@ export function CardEntryRow({
     : section === "main"
       ? t("card.moveToSideboard", { name: controlName })
       : t("card.moveToMain", { name: controlName });
+  const menuTrigger = useDeckCardMenuTrigger(onChooseArt && ((x, y) => onChooseArt(entry, section, x, y)));
   const moveControlSize = moveTargetLabel
     ? comfortable
       ? "h-9 px-2 text-xs lg:h-7"
@@ -140,34 +197,26 @@ export function CardEntryRow({
     <div data-card-name={entry.name.toLowerCase()}>
       <div
         className="group flex items-center justify-between py-0.5 text-sm"
-        onContextMenu={(e) => {
-          if (onChooseArt) {
-            e.preventDefault();
-            onChooseArt(entry.name, e.clientX, e.clientY);
-          }
-        }}
+        {...menuTrigger.handlers}
       >
         {/* Tapping the name previews the card — the touch path (hover above is
             mouse-only). The ✦ / ! badges stopPropagation so they keep their
             own actions. */}
         <span
           className={`${unsupported ? "text-amber-200/80" : "text-gray-300"} ${onCardHover ? "cursor-pointer" : ""}`}
-          onClick={() => onCardHover?.(hoverInfo)}
+          {...{ [OWNS_TAP_ATTRIBUTE]: "" }}
+          onClick={() => { if (!menuTrigger.firedRef.current) onCardHover?.(hoverInfo); }}
           {...mouseHoverPreview(onCardHover, hoverInfo)}
         >
           <span className="mr-1 text-gray-500">{entry.count}x</span>
           {entry.name}
           {printingLabel && <span className="ml-1 whitespace-nowrap text-[10px] text-gray-500">{printingLabel}</span>}
           {unsupported && (
-            <button
-              onClick={(e) => { e.stopPropagation(); setExpanded((v) => !v); }}
-              className="ml-1 inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm bg-amber-500/80 text-[8px] font-bold leading-none text-black"
-              aria-label={t("card.unsupportedExpand", { count: unsupported.gaps.length })}
-              aria-expanded={expanded}
-              title={t("card.unsupportedTitle", { count: unsupported.gaps.length })}
-            >
-              !
-            </button>
+            <UnsupportedExpandButton
+              unsupported={unsupported}
+              expanded={expanded}
+              onToggle={() => setExpanded((v) => !v)}
+            />
           )}
           {hasAlternates && (
             onOpenArtPicker ? (
@@ -175,7 +224,7 @@ export function CardEntryRow({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onOpenArtPicker(entry.name, e.currentTarget);
+                  onOpenArtPicker(entry, section, e.currentTarget);
                 }}
                 className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-sm bg-sky-500/60 text-[9px] leading-none text-sky-100 hover:bg-sky-500/80"
                 aria-label={t("card.chooseArtFor", { name: entry.name })}
@@ -256,20 +305,7 @@ export function CardEntryRow({
           )}
         </span>
       </div>
-      {expanded && unsupported && (
-        <div className="mb-1.5 ml-4 mt-0.5 rounded-lg border border-white/6 bg-black/30 px-2 py-1.5">
-          {unsupported.oracle_text && (
-            <div className="mb-1.5 font-mono text-[10px] leading-snug text-slate-400 italic">
-              {unsupported.oracle_text}
-            </div>
-          )}
-          <div className="flex flex-wrap gap-1">
-            {(unsupported.parse_details ?? []).map((item, i) => (
-              <ParseItemPill key={i} item={item} />
-            ))}
-          </div>
-        </div>
-      )}
+      {expanded && unsupported && <UnsupportedReasonPanel unsupported={unsupported} />}
     </div>
   );
 }

@@ -2695,9 +2695,10 @@ pub(crate) fn mana_ability_ready_without_simulation_gated(
 /// spurious guard costs performance, never correctness. Note that Guard 2's
 /// granularity is the whole board rather than this source: `static_kind_present`
 /// is a board-global `StaticModeKind` presence read (CR 604.1), so a single
-/// `CantPayCost` permanent anywhere on the battlefield (Yasharn, Impeccable Sire)
-/// returns EVERY mana source to the clone path, not only the sources a
-/// prohibition could actually name.
+/// `CantPayCost` or `CantSacrifice` permanent anywhere on the battlefield
+/// (Yasharn, Impeccable Sire; Quark, Humble Proprietor) returns EVERY mana
+/// source to the clone path, not only the sources a prohibition could actually
+/// name.
 ///
 /// Two divergences deliberately need NO guard:
 /// * CR 616.1 — a replacement on the sacrifice's battlefield -> graveyard move
@@ -2729,10 +2730,13 @@ fn legality_simulation_is_redundant(
         // `player_cant_sacrifice_as_cost` on the PRE-payment state, but the
         // payment re-evaluates it after this tree's `{T}` component has
         // already tapped the source, and a prohibition's object filter can
-        // read that tapped bit (`FilterProp::Tapped`). O(1) presence read
-        // (CR 604.1): a `false` here is precise post-flush, so the two
-        // evaluations are provably identical; a `true` declines and simulates.
+        // read that tapped bit (`FilterProp::Tapped`). `CantSacrifice` (Quark)
+        // reaches the same function through its object filter, so its
+        // presence declines too. O(1) presence reads (CR 604.1): a `false`
+        // here is precise post-flush, so the two evaluations are provably
+        // identical; a `true` declines and simulates.
         && !static_kind_present(state, StaticModeKind::CantPayCost)
+        && !static_kind_present(state, StaticModeKind::CantSacrifice)
 }
 
 pub fn can_activate_mana_ability_now(
@@ -4014,7 +4018,9 @@ fn pay_mana_ability_cost_component(
                     "This permanent is already committed to a spell sacrifice cost".to_string(),
                 ));
             }
-            if super::static_abilities::player_cant_sacrifice_as_cost(
+            // CR 118.3: the general bar was evaluated by
+            // object_cant_be_sacrificed_by; only the CantPayCost half runs here.
+            if super::static_abilities::player_cant_pay_sacrifice_cost(
                 state,
                 pending.player,
                 pending.source_id,
@@ -5621,7 +5627,9 @@ where
                     "This permanent is already committed to a spell sacrifice cost".to_string(),
                 ));
             }
-            if super::static_abilities::player_cant_sacrifice_as_cost(state, player, source_id)
+            // CR 118.3: the general bar was evaluated by
+            // object_cant_be_sacrificed_by; only the CantPayCost half runs here.
+            if super::static_abilities::player_cant_pay_sacrifice_cost(state, player, source_id)
                 || super::static_abilities::object_cant_be_sacrificed_by(state, player, source_id)
             {
                 return Err(EngineError::ActionNotAllowed(
@@ -7018,7 +7026,9 @@ fn sacrifice_selected_permanent_for_mana_cost(
             "Selected permanent does not match the sacrifice cost filter".to_string(),
         ));
     }
-    if super::static_abilities::player_cant_sacrifice_as_cost(state, player, chosen_id)
+    // CR 118.3: the general bar was evaluated by object_cant_be_sacrificed_by;
+    // only the CantPayCost half runs here.
+    if super::static_abilities::player_cant_pay_sacrifice_cost(state, player, chosen_id)
         || super::static_abilities::object_cant_be_sacrificed_by(state, player, chosen_id)
     {
         return Err(EngineError::ActionNotAllowed(
@@ -8908,6 +8918,8 @@ mod tests {
             enters_with_modifications: Default::default(),
             mana_spend_permission: None,
             cast_cost_modifier: None,
+            single_use_group: None,
+            alt_ability_cost: None,
         };
         let grant = |graveyard_replacement: Option<SpellStackToGraveyardReplacement>| {
             Effect::GrantCastingPermission {
@@ -12744,6 +12756,7 @@ mod tests {
             exiled_id: exiled,
             source_id: pit,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         (pit, exiled)
     }
@@ -12896,6 +12909,7 @@ mod tests {
                 exiled_id: exiled,
                 source_id: pit,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 
@@ -12965,6 +12979,7 @@ mod tests {
                 exiled_id: exiled,
                 source_id: pit,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 

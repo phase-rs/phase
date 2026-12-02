@@ -74,6 +74,9 @@
     "saveMine": "Guardar mi versión"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Foil grabado",
+    "finishSurge": "Surge foil",
     "moveToSideboard": "Mover un/a {{name}} al banquillo",
     "moveToMain": "Mover un/a {{name}} al mazo principal",
     "removeOne": "Quitar un/a {{name}}",
@@ -88,6 +91,8 @@
     "unsupportedExpand_other": "{{count}} mecánicas no compatibles; expandir detalles",
     "unsupportedTitle_one": "{{count}} mecánica no compatible — haz clic para expandir",
     "unsupportedTitle_other": "{{count}} mecánicas no compatibles — haz clic para expandir",
+    "unsupportedReasonsHeading": "Por qué esta carta no es compatible",
+    "parseItemUnsupported": "No compatible",
     "moveToTarget": "Mover un/a {{name}} a {{target}}"
   },
   "grid": {
@@ -258,6 +263,10 @@
     "banned": "Prohibida",
     "restricted": "Restringida",
     "notLegal": "No legal"
+  },
+  "finish": {
+    "label": "Acabado",
+    "normal": "Normal"
   },
   "contextMenu": {
     "chooseArt": "Elegir ilustración…",

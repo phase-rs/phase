@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Jugador — {{life}} vidas)",
     "playerTargetProjected": "{{name}} (Jugador — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Jugador — {{life}} → {{projectedLife}} · Letal)",
+    "hordeTarget": "{{name}} (Horda — {{library}} cartas)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Batalla)",
     "you": "Tú",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "libraryLabel": "CARTAS",
-    "libraryTooltip": "La Horda no tiene total de vidas. El daño y la pérdida de vidas la hacen descartar cartas de su biblioteca en su lugar: es derrotada cuando su biblioteca se agota, así que este número es su verdadero reloj."
+    "libraryTooltip": "La Horda no tiene total de vidas — el daño hace que muela su biblioteca en su lugar. La Horda pierde cuando sus bibliotecas están vacías y no controla criaturas (este mazo: {{library}} cartas, {{creatures}} criaturas).",
+    "creaturesLeft_one": "{{count}} criatura restante",
+    "creaturesLeft_few": "{{count}} criaturas restantes",
+    "creaturesLeft_many": "{{count}} criaturas restantes",
+    "creaturesLeft_other": "{{count}} criaturas restantes"
   },
   "phaseStop": {
     "untapLabel": "Paso de enderezar",
@@ -658,6 +663,7 @@
     "onlyForXCosts": "Gastar solo en costes que incluyan {X}",
     "onlyForAny": "Gastar solo en uno de los usos indicados",
     "onlyForSpecialAction": "Gastar solo en una acción especial específica",
+    "onlyForSpellProperty": "Gastar solo para lanzar hechizos con una propiedad específica",
     "impossible": "Este maná no se puede gastar",
     "convokePayment": "Pago de convocar",
     "grantsProperty": "Otorga una propiedad al hechizo",
@@ -832,8 +838,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Asignar {{amount}} de daño de combate",
+    "noDamageToAssignTitle": "No hay daño de combate que asignar",
     "assignDamageSubtitle": "{{name}} — Restante: {{remaining}}",
     "assignDamageButton": "Asignar daño",
+    "damageAssignmentMode": "Modo de asignación de daño",
+    "assignDamageNormally": "Asignar daño normalmente",
+    "assignDamageAsThoughUnblocked": "Asignar daño como si la criatura no hubiera sido bloqueada",
     "lethalLabel": "letal: {{amount}}",
     "lethalBadge": "Letal",
     "planeswalkerLoyalty": "Planeswalker (lealtad: {{loyalty}})",
@@ -864,7 +874,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pila",
     "collapsePanel": "Contraer el panel de la pila",
-    "expandPanel": "Expandir el panel de la pila",
+    "expandPanelWithCount": "Mostrar la pila ({{count}}), siguiente: {{next}}",
+    "allTargets": "Todos los objetivos",
+    "moreTargets_one": "+{{count}} más",
+    "moreTargets_other": "+{{count}} más",
+    "moreTargets_few": "+{{count}} más",
+    "moreTargets_many": "+{{count}} más",
     "dockLeft": "Acoplar la pila a la izquierda",
     "dockRight": "Acoplar la pila a la derecha",
     "casting": "Lanzando…",
@@ -873,10 +888,6 @@
     "activated": "Activada",
     "triggered": "Disparada",
     "triggeredFrom": "Disparada — De {{source}}",
-    "controllerYou": "Tú",
-    "controllerOpp": "Op",
-    "controllerInitialYou": "T",
-    "controllerInitialOpp": "J{{seat}}",
     "targetingLabel": "Apuntando a {{label}}",
     "titleTargets": "Objetivos: {{targets}}",
     "titlePaid": "Pagado: {{paid}}",
@@ -1294,6 +1305,13 @@
       "onlyForFaceDownSpell": "Solo para hechizos boca abajo.",
       "onlyForAny": "Solo para uno de estos usos: {{restrictions}}",
       "onlyForSpecialAction": "Solo para la acción especial {{action}}.",
+      "onlyForSpellProperty": "Solo para {{property}}.",
+      "spellProperty": {
+        "commander": "tu comandante",
+        "notOwnedByCaster": "hechizos que no posees",
+        "noAbilities": "hechizos sin habilidades",
+        "withoutXInManaCost": "hechizos sin {X} en su coste de maná"
+      },
       "impossible": "Este maná no se puede gastar.",
       "convokePayment": "Solo para este pago de convocar.",
       "anySpell": "cualquiera"
@@ -1470,6 +1488,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Elige una criatura para copiar",
+      "singlePrompt": "Se copia la criatura que elijas.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Confirmar",
@@ -1550,9 +1570,11 @@
       "badgeTop": "Arriba {{order}}",
       "badgeBottom": "Fondo",
       "hintSplit": "Arrastra para reordenar · las verdes van arriba (la primera es la superior), las grises al fondo",
-      "moveEarlier": "Mover {{card}} antes",
-      "moveLater": "Mover {{card}} después",
       "hintSplitOrderOnly": "Arrastra o usa las flechas para reordenar dentro de cada montón · otro jugador eligió qué cartas van arriba"
+    },
+    "reorder": {
+      "moveEarlier": "Mover {{card}} en la posición {{position}} hacia delante",
+      "moveLater": "Mover {{card}} en la posición {{position}} hacia atrás"
     },
     "surveil": {
       "title": "Vigilar",
@@ -1964,9 +1986,15 @@
       "title": "Pon el resto en el fondo",
       "subtitle_one": "Pon {{count}} carta mostrada en el fondo de tu biblioteca",
       "subtitle_other": "Pon {{count}} cartas mostradas en el fondo de tu biblioteca en cualquier orden",
-      "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón",
-      "moveLeft": "Mover a la izquierda",
-      "moveRight": "Mover a la derecha"
+      "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón"
+    },
+    "libraryArrangement": {
+      "title": "Ordenar cartas de la biblioteca",
+      "subtitle": "Mueve cartas entre las pilas y ordena cada pila de la primera a la última.",
+      "library": "Biblioteca de {{player}}",
+      "moveEarlier": "Mover antes",
+      "moveToTop": "Mover arriba",
+      "moveToBottom": "Mover abajo"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2172,6 +2200,10 @@
     "title": "Elegir controlador al entrar",
     "subtitle": "Elige qué oponente controla este permanente al entrar."
   },
+  "drawStepOrder": {
+    "title": "Elegir orden de robo",
+    "subtitle": "Elige qué compañero de equipo roba a continuación durante este paso de robar."
+  },
   "replacementDecisionOrder": {
     "title": "Elige qué decisión tomar primero",
     "subtitle": "Estas elecciones de reemplazo ocurren a la vez. Elige cuál tomar primero.",
@@ -2258,7 +2290,17 @@
     "decline": "Rechazar",
     "discoverDeclineSuffix": "(pon el resto en el fondo)",
     "cascadeDeclineSuffix": "(baraja todas las cartas exiliadas hacia el fondo)",
-    "graveyardPaidDeclineSuffix": "(dejarla en el cementerio)"
+    "graveyardPaidDeclineSuffix": "(dejarla en el cementerio)",
+    "alternativePaidEyebrow": "Coste alternativo",
+    "subtitleAlternativePaid": "Lanza {{name}} {{cost}} en vez de pagar su coste de maná. O rehúsa y déjala donde está.",
+    "castAlternativeSuffix": "({{cost}} en vez de su coste de maná)",
+    "alternativePaidDeclineSuffix": "(dejarla donde está)",
+    "altCostEnergyAmount": "pagando {{amount}} de energía",
+    "altCostEnergyManaValue": "pagando energía igual a su valor de maná",
+    "altCostLifeAmount": "pagando {{amount}} vidas",
+    "altCostLifeManaValue": "pagando vidas igual a su valor de maná",
+    "altCostDiscard": "descartando una carta",
+    "altCostGeneric": "pagando un coste alternativo"
   },
   "freeCastWindow": {
     "eyebrow": "Lanzamiento gratis",
@@ -2500,6 +2542,10 @@
     "dontAskAgainForSameCard": "Usar esta elección para cada copia de esta carta en esta partida"
   },
   "keywordDetail": {
+    "protectionOr": " o ",
+    "protectionYouControl": "{{quality}} que controlas",
+    "protectionOpponentsControl": "{{quality}} que controlan tus oponentes",
+    "protectionFrom": "contra {{quality}}",
     "selfManaCost": "su coste de maná",
     "selfManaValue": "su valor de maná",
     "manaCostReduced": "su coste de maná reducido en {{reduction}}",

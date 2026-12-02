@@ -291,6 +291,9 @@ function waitingForActorMatches(
   // queued action for e.g. a flashback sacrifice-cost PayCost prompt gets
   // dropped as "stale" purely because the controller's id doesn't match the
   // controlled seat's id (#6431).
+  if (waitingFor.type === "LibraryTopArrangement") {
+    return waitingFor.data.chooser === actor || gameState?.priority_player === actor;
+  }
   if ("player" in fields) {
     return fields.player === actor || gameState?.priority_player === actor;
   }
@@ -1192,7 +1195,7 @@ function enqueueRemoteUpdate(
  */
 export async function restoreGameState(
   state: PersistedGameState,
-  options: { preserveCheckpoints?: boolean } = {},
+  options: { preserveCheckpoints?: boolean; source?: "external" } = {},
 ): Promise<string | null> {
   const { adapter, gameId } = useGameStore.getState();
   if (!adapter) return "No adapter available";
@@ -1200,8 +1203,10 @@ export async function restoreGameState(
   abandonPendingDispatches();
   useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
   try {
-    await adapter.restoreState(state);
+    if (options.source === "external") await adapter.restoreState(state, options.source);
+    else await adapter.restoreState(state);
   } catch (err) {
+    if (options.source === "external" && typeof err === "string") return err;
     return err instanceof Error ? err.message : "Failed to restore state";
   }
 

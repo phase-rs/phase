@@ -20,10 +20,11 @@ use crate::types::display_only::DisplayOnly;
 use crate::types::format::CompanionSlot;
 use crate::types::game_state::{GameState, OutsideGameCardUse, PlayerDeckPool};
 use crate::types::identifiers::CardId;
-use crate::types::mana::ManaCost;
+use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
+use super::deck_validation::pregame_chosen_colors;
 use super::printed_cards::apply_card_face_to_object;
 use super::zones::create_object;
 
@@ -149,6 +150,13 @@ pub struct PlayerDeckPayload {
         deserialize_with = "crate::types::card_printing::deserialize_deck_printings"
     )]
     pub printings: Vec<DeckPrinting>,
+    /// Display sleeve selected for the seat submitting this list.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::sleeve::deserialize_optional"
+    )]
+    pub sleeve: Option<crate::types::sleeve::SleeveRef>,
     /// Required correspondence for nonempty normalized printing streams.
     /// Legacy annotated payloads must be normalized with a database before loading.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -215,6 +223,13 @@ pub struct PlayerDeckList {
         deserialize_with = "crate::types::card_printing::deserialize_deck_printings"
     )]
     pub printings: Vec<DeckPrinting>,
+    /// Display sleeve selected for the seat submitting this list.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::sleeve::deserialize_optional"
+    )]
+    pub sleeve: Option<crate::types::sleeve::SleeveRef>,
 }
 
 /// `DeckData` (the wire deck) and `PlayerDeckList` (the engine's name-only seat list)
@@ -237,6 +252,7 @@ impl From<DeckData> for PlayerDeckList {
             bracket_tier,
             combo_declaration,
             printings,
+            sleeve,
         } = deck;
         Self {
             main_deck,
@@ -252,6 +268,7 @@ impl From<DeckData> for PlayerDeckList {
             bracket_tier,
             combo_declaration,
             printings,
+            sleeve,
         }
     }
 }
@@ -272,6 +289,7 @@ impl From<PlayerDeckList> for DeckData {
             bracket_tier,
             combo_declaration,
             printings,
+            sleeve,
         } = list;
         Self {
             main_deck,
@@ -287,6 +305,7 @@ impl From<PlayerDeckList> for DeckData {
             bracket_tier,
             combo_declaration,
             printings,
+            sleeve,
         }
     }
 }
@@ -807,6 +826,7 @@ fn resolve_seat_deck_list(
         bracket_tier: list.bracket_tier,
         estimated_bracket_tier,
         printings: list.printings.clone(),
+        sleeve: list.sleeve,
         printing_entry_names: Vec::new(),
     };
     normalize_deck_printings(db, &mut payload);
@@ -1050,6 +1070,7 @@ fn main_deck_only_payload(main_deck: Vec<DeckEntry>) -> PlayerDeckPayload {
         estimated_bracket_tier: None,
         // Synthetic decks have no submitted printing choices or bindings.
         printings: Vec::new(),
+        sleeve: None,
         printing_entry_names: Vec::new(),
     }
 }
@@ -1953,6 +1974,15 @@ impl PrintingRecordSource<'_> {
     }
 }
 
+fn bind_submitted_sleeves(state: &mut GameState, payload: &DeckPayload) {
+    let submitted = std::iter::once(&payload.player)
+        .chain(std::iter::once(&payload.opponent))
+        .chain(&payload.ai_decks);
+    for (player, deck) in state.players.iter_mut().zip(submitted) {
+        player.set_setup_sleeve(deck.sleeve);
+    }
+}
+
 /// Load deck data into a GameState, creating GameObjects in each player's library and shuffling.
 ///
 /// Panics before mutating state if printing streams lack consistent retained
@@ -1960,6 +1990,7 @@ impl PrintingRecordSource<'_> {
 /// printing-free legacy payloads need no bindings.
 pub fn load_deck_into_state(state: &mut GameState, payload: &DeckPayload) {
     load_decks(state, payload, PrintingRecordSource::Payload);
+    bind_submitted_sleeves(state, payload);
 }
 
 /// CR 100.4 + CR 203.1 + CR 206.1: load the next game of a match. Each seat's pool
@@ -2156,6 +2187,29 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
             Vec::new()
         }
     };
+    // CR 903.4a + CR 903.4b: a commander whose player chooses its color before the game
+    // begins has the choice its starting deck fixes latched now, for the whole game. The
+    // companion joins the choice only when one choice covers it and the starting deck
+    // together (`deck_validation::pregame_chosen_colors`), the rule the pre-game companion
+    // offer applies (CR 903.11a). Each entry counts once per copy, so two commanders of one
+    // name (CR 903.13e) make two choices. Gated on `place_commanders`: a format whose command
+    // zone holds no decklist commander has no commander to choose for.
+    let commander_chosen_colors_for =
+        |commanders: &[DeckEntry], main: &[DeckEntry], companion: &[DeckEntry]| -> Vec<ManaColor> {
+            if !place_commanders {
+                // The format rule, not missing data: a populated `commander` slot here is an
+                // ordinary main-deck copy, never a commander.
+                return Vec::new();
+            }
+            let commander_faces: Vec<(&CardFace, u32)> = commanders
+                .iter()
+                .map(|entry| (&entry.card, entry.count))
+                .collect();
+            let starting_deck = main.iter().map(|entry| (&entry.card, entry.count));
+            // The pre-game offer reads only the slot's first entry (`companion_offers`).
+            let companion = companion.first().map(|entry| &entry.card);
+            pregame_chosen_colors(&commander_faces, starting_deck, companion)
+        };
 
     // Build each Arc<Vec<_>> once and share between registered_X and current_X —
     // they start identical and diverge via Arc::make_mut on first mutation.
@@ -2168,6 +2222,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
     let p0_sig = std::sync::Arc::new(signature_spell_for(&payload.player.signature_spell));
     let p0_planar = std::sync::Arc::new(payload.player.planar_deck.clone());
     let p0_scheme = std::sync::Arc::new(payload.player.scheme_deck.clone());
+    let p0_chosen_colors = commander_chosen_colors_for(&p0_cmdr, &p0_main, &p0_companion);
     state
         .deck_pools
         .push(crate::types::game_state::PlayerDeckPool {
@@ -2187,6 +2242,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
             current_scheme_deck: p0_scheme,
             bracket_tier: payload.player.bracket_tier,
             estimated_bracket_tier: payload.player.estimated_bracket_tier,
+            commander_chosen_colors: p0_chosen_colors,
             printings: records.record_for(PlayerId(0), &payload.player),
         });
     let (p1_side_entries, p1_comp_entries) =
@@ -2197,6 +2253,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
     let p1_companion = std::sync::Arc::new(p1_comp_entries);
     let p1_sig = std::sync::Arc::new(signature_spell_for(&payload.opponent.signature_spell));
     let p1_scheme = std::sync::Arc::new(payload.opponent.scheme_deck.clone());
+    let p1_chosen_colors = commander_chosen_colors_for(&p1_cmdr, &p1_main, &p1_companion);
     state
         .deck_pools
         .push(crate::types::game_state::PlayerDeckPool {
@@ -2216,6 +2273,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
             current_scheme_deck: p1_scheme,
             bracket_tier: payload.opponent.bracket_tier,
             estimated_bracket_tier: payload.opponent.estimated_bracket_tier,
+            commander_chosen_colors: p1_chosen_colors,
             printings: records.record_for(PlayerId(1), &payload.opponent),
         });
     for (i, ai_deck) in payload.ai_decks.iter().enumerate() {
@@ -2228,6 +2286,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
         let companion = std::sync::Arc::new(ai_comp_entries);
         let sig = std::sync::Arc::new(signature_spell_for(&ai_deck.signature_spell));
         let scheme = std::sync::Arc::new(ai_deck.scheme_deck.clone());
+        let chosen_colors = commander_chosen_colors_for(&cmdr, &main, &companion);
         state
             .deck_pools
             .push(crate::types::game_state::PlayerDeckPool {
@@ -2247,6 +2306,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
                 current_scheme_deck: scheme,
                 bracket_tier: ai_deck.bracket_tier,
                 estimated_bracket_tier: ai_deck.estimated_bracket_tier,
+                commander_chosen_colors: chosen_colors,
                 printings: records.record_for(player_id, ai_deck),
             });
     }
@@ -2745,6 +2805,7 @@ fn assign_basic_land_art(copies: &mut [DeckCardCopy<'_>]) {
         copy.printing = Some(Cow::Owned(CardPrinting {
             set_code: choice.set_code.clone(),
             collector_number: choice.collector_number.clone(),
+            finish: None,
             automatic_art_catalog_version: Some(catalog.version),
         }));
         rotation.next = (rotation.next + 1) % rotation.choices.len();
@@ -3015,6 +3076,7 @@ pub fn load_and_hydrate_decks(
     payload: &DeckPayload,
     db: Option<&CardDatabase>,
 ) {
+    bind_submitted_sleeves(state, payload);
     // Momir's Madness supplies a fixed deck (CR-defined: 12× each snow basic) for
     // every seat — players never build it. Synthesize it here, in the canonical
     // init path shared by all transports, so web/server/tauri and every AI seat
@@ -3093,7 +3155,7 @@ pub fn load_and_hydrate_decks(
     } else {
         payload
     };
-    load_deck_into_state(state, payload);
+    load_decks(state, payload, PrintingRecordSource::Payload);
     match db {
         Some(db) => {
             // Horde Magic: inject the Horde seat's engine-supplied library
@@ -3240,6 +3302,7 @@ mod tests {
             is_oathbreaker: false,
             deck_copy_limit: None,
             deck_size_override: None,
+            pregame_color_choice: None,
             metadata: Default::default(),
             rarities: Default::default(),
             attraction_lights: vec![],
@@ -3294,6 +3357,7 @@ mod tests {
             is_oathbreaker: false,
             deck_copy_limit: None,
             deck_size_override: None,
+            pregame_color_choice: None,
             metadata: Default::default(),
             rarities: Default::default(),
             attraction_lights: vec![],
@@ -3727,6 +3791,29 @@ mod tests {
     }
 
     #[test]
+    fn submitted_deck_sleeve_is_optional_and_lenient() {
+        let mut wire = serde_json::json!({"main_deck": ["Forest"]});
+        for (sleeve, expected) in [
+            (
+                serde_json::json!({"type": "Pattern", "pattern": "Waves", "color": "#12AbEF"}),
+                serde_json::json!({"type": "Pattern", "pattern": "Waves", "color": "#12abef"}),
+            ),
+            (
+                serde_json::json!({"type": "Pattern", "pattern": "Waves", "color": 7}),
+                serde_json::Value::Null,
+            ),
+            (
+                serde_json::json!(["Pattern", "Waves", "#12abef"]),
+                serde_json::Value::Null,
+            ),
+        ] {
+            wire["sleeve"] = sleeve;
+            let deck: PlayerDeckList = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(deck).unwrap()["sleeve"], expected);
+        }
+    }
+
+    #[test]
     fn momir_auto_supplies_fixed_deck_for_every_seat() {
         // The bug: starting a Momir's Madness game failed deck validation because
         // no Momir-legal deck was selected. The engine now supplies the fixed
@@ -3736,14 +3823,31 @@ mod tests {
         let mut state = GameState::new(crate::types::format::FormatConfig::momir(), 3, 42);
         let db = snow_basics_db();
 
-        // Submit nothing — just a seat for one AI deck (3 players total).
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        let sleeve = |pattern, color| {
+            Some(SleeveRef::Pattern {
+                pattern,
+                color: SleeveColor::from_rgb(color),
+            })
+        };
         let submitted = DeckPayload {
+            player: PlayerDeckPayload {
+                sleeve: sleeve(SleevePattern::Panel, 0x171e2a),
+                ..Default::default()
+            },
+            opponent: PlayerDeckPayload {
+                sleeve: sleeve(SleevePattern::Slash, 0x763137),
+                ..Default::default()
+            },
             ai_decks: vec![PlayerDeckPayload::default()],
             ..Default::default()
         };
 
         load_and_hydrate_decks(&mut state, &submitted, Some(&db));
 
+        assert_eq!(*state.players[0].sleeve.get(), submitted.player.sleeve);
+        assert_eq!(*state.players[1].sleeve.get(), submitted.opponent.sleeve);
+        assert_eq!(*state.players[2].sleeve.get(), None);
         for player in 0..3 {
             let library = &state.players[player].library;
             assert_eq!(

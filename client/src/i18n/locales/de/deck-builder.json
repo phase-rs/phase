@@ -74,6 +74,9 @@
     "saveMine": "Meine Version speichern"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Etched-Foil",
+    "finishSurge": "Surge-Foil",
     "moveToSideboard": "Ein {{name}} ins Sideboard verschieben",
     "moveToMain": "Ein {{name}} ins Hauptdeck verschieben",
     "removeOne": "Ein {{name}} entfernen",
@@ -88,6 +91,8 @@
     "unsupportedExpand_other": "{{count}} nicht unterstützte Mechaniken; Details aufklappen",
     "unsupportedTitle_one": "{{count}} nicht unterstützte Mechanik — zum Aufklappen klicken",
     "unsupportedTitle_other": "{{count}} nicht unterstützte Mechaniken — zum Aufklappen klicken",
+    "unsupportedReasonsHeading": "Warum diese Karte nicht unterstützt wird",
+    "parseItemUnsupported": "Nicht unterstützt",
     "moveToTarget": "Ein {{name}} in {{target}} verschieben"
   },
   "grid": {
@@ -258,6 +263,10 @@
     "banned": "Verboten",
     "restricted": "Eingeschränkt",
     "notLegal": "Nicht legal"
+  },
+  "finish": {
+    "label": "Veredelung",
+    "normal": "Normal"
   },
   "contextMenu": {
     "chooseArt": "Artwork wählen…",

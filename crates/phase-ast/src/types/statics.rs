@@ -38,6 +38,17 @@ pub enum ProhibitionScope {
     EnchantedCreatureController,
 }
 
+/// CR 701.23 + CR 608.2c: Which participant the search prohibition scopes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SearchProhibitionSubject {
+    /// "Your opponents can't search libraries."
+    #[default]
+    Searcher,
+    /// "Spells and abilities your opponents control can't cause their controller
+    /// to search their library."
+    CauseController,
+}
+
 /// Legacy name retained as a type alias during the codebase-wide rename.
 /// Prefer `ProhibitionScope` in new code.
 pub type CastingProhibitionScope = ProhibitionScope;
@@ -1407,15 +1418,15 @@ pub enum StaticMode {
         #[serde(default)]
         kind: Option<ActivatedAbilityKind>,
     },
-    /// CR 701.23 + CR 609.3: "Spells and abilities <scope> can't cause their controller
-    /// to search their library." E.g., Ashiok, Dream Render's first static ability.
-    /// When a muzzled spell/ability would cause a search, the search is treated as
-    /// impossible and produces no-op behavior (CR 609.3).
-    ///
-    /// `cause` = which player's spells/abilities are muzzled (the *source* of the search,
-    /// not the searcher). For Ashiok: `cause = Opponents`.
+    /// CR 701.23 + CR 101.2 + CR 609.3: Prohibit a library search, scoping
+    /// either the searcher ("Your opponents can't search libraries.") or the
+    /// controller of the spell or ability causing them to search their own
+    /// library (Ashiok, Dream Render). A prohibited search does nothing.
     CantSearchLibrary {
         cause: ProhibitionScope,
+        // Older Opponents definitions are ambiguous between the two bindings.
+        // Require the subject even when it is Searcher.
+        subject: SearchProhibitionSubject,
     },
     /// CR 701.23f + CR 614.1a: "If an opponent would search a library, that
     /// player searches the top N cards of that library instead." (Aven
@@ -1720,6 +1731,16 @@ pub enum StaticMode {
         who: ProhibitionScope,
         cost: CostPaymentProhibition,
     },
+    /// CR 701.21a + CR 101.2: The scoped player(s) can't sacrifice permanents
+    /// matching `filter`, whether as a cost or during an effect's resolution.
+    ///
+    /// Quark, Humble Proprietor's class: "You can't sacrifice Treasure tokens."
+    /// Unlike [`StaticMode::CantPayCost`] this is not cost-scoped; the sacrifice
+    /// simply doesn't happen. `filter` is evaluated per candidate permanent.
+    CantSacrifice {
+        who: ProhibitionScope,
+        filter: TargetFilter,
+    },
     CantGainLife,
     CantLoseLife,
     /// CR 702.16: The scoped player(s) have protection from a quality —
@@ -2018,7 +2039,7 @@ pub enum StaticMode {
     /// (per-turn-scoped), not the controller's graveyard. Distinct from
     /// `TopOfLibraryCastPermission`: the eligible cards are a tracked exile
     /// set carved out by a prior exile-with-source effect, not the live top
-    /// of library. Distinct from `Effect::CastFromZone` (Court of Locthwain,
+    /// of library. Distinct from `Effect::CastFromZone` (Idol of Endurance,
     /// Mizzix's Mastery): that is a one-shot effect that grants per-card
     /// permissions; this is a continuous static that grants the controller a
     /// recurring per-turn cast slot.
@@ -2670,15 +2691,29 @@ pub enum StaticMode {
     /// Used for creatures like Ornithopter of Paradise and various Walls that can
     /// attack/block but deal 0 combat damage.
     AssignNoCombatDamage,
-    /// CR 502.3 + CR 113.6: Continuous static that grants a second untap pass
-    /// during each OTHER player's untap step. The source's controller untaps
-    /// the permanents matching `StaticDefinition.affected` — NOT the active
-    /// player's permanents. Canonical card: Seedborn Muse ("Untap all
-    /// permanents you control during each other player's untap step.").
-    /// Runtime: `turns::execute_untap` runs a second pass after the active
-    /// player's normal untap, scanning the battlefield for this variant on
-    /// permanents whose controller != active_player.
+    /// CR 502.3 + CR 113.6: Continuous static that adds the source controller's
+    /// permanents matching `StaticDefinition.affected` to the untap of each
+    /// untap step that is not that controller's own (CR 805.4a: on a shared
+    /// team turn the step belongs to every member of the active team). Canonical
+    /// card: Seedborn Muse ("Untap all permanents you control during each other
+    /// player's untap step.").
+    ///
+    /// CR 102.3: the printed "each opponent's untap step" form (Teferi, Who
+    /// Slows the Sunset's emblem) is this mode gated by
+    /// `StaticCondition::DuringOpponentsTurn`, so a teammate's untap step is
+    /// excluded while "each other player's" keeps it.
+    /// Runtime: `turns::untap_permanents` folds these grants into the single
+    /// CR 502.3 untap together with the active player's own permanents.
     UntapsDuringEachOtherPlayersUntapStep,
+    /// CR 504.1 + CR 113.6: Continuous static that makes its controller draw a
+    /// card during each draw step that is not that controller's own.
+    /// CR 102.3: the printed "each opponent's draw step" form (Teferi, Who
+    /// Slows the Sunset's emblem) is this mode gated by
+    /// `StaticCondition::DuringOpponentsTurn`, the same scope axis as
+    /// `UntapsDuringEachOtherPlayersUntapStep`.
+    /// Runtime: `turns::execute_draw` queues each granted draw after the active
+    /// player's (team's) draws, in turn order (CR 121.2c + CR 805.6a).
+    DrawsDuringEachOtherPlayersDrawStep,
     /// CR 502.3: "Players can't untap more than `max` `filter` during their
     /// untap steps." A continuous restriction on the untap turn-based action:
     /// while any source with this static is on the battlefield, the active
@@ -2789,6 +2824,7 @@ pub enum StaticModeKind {
     ModifyActivationLimit,
     ActivateAsInstant,
     CantPayCost,
+    CantSacrifice,
     CantGainLife,
     CantLoseLife,
     PlayerProtection,
@@ -2880,6 +2916,7 @@ pub enum StaticModeKind {
     CanBlockShadow,
     AssignNoCombatDamage,
     UntapsDuringEachOtherPlayersUntapStep,
+    DrawsDuringEachOtherPlayersDrawStep,
     MaxUntapPerType,
     EntersWithAdditionalCounters,
     CountersCantBeRemoved,
@@ -2956,6 +2993,7 @@ impl StaticMode {
             StaticMode::ModifyActivationLimit { .. } => StaticModeKind::ModifyActivationLimit,
             StaticMode::ActivateAsInstant { .. } => StaticModeKind::ActivateAsInstant,
             StaticMode::CantPayCost { .. } => StaticModeKind::CantPayCost,
+            StaticMode::CantSacrifice { .. } => StaticModeKind::CantSacrifice,
             StaticMode::CantGainLife => StaticModeKind::CantGainLife,
             StaticMode::CantLoseLife => StaticModeKind::CantLoseLife,
             StaticMode::PlayerProtection(..) => StaticModeKind::PlayerProtection,
@@ -3061,6 +3099,9 @@ impl StaticMode {
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 StaticModeKind::UntapsDuringEachOtherPlayersUntapStep
             }
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep => {
+                StaticModeKind::DrawsDuringEachOtherPlayersDrawStep
+            }
             StaticMode::MaxUntapPerType { .. } => StaticModeKind::MaxUntapPerType,
             StaticMode::EntersWithAdditionalCounters { .. } => {
                 StaticModeKind::EntersWithAdditionalCounters
@@ -3129,6 +3170,7 @@ impl StaticMode {
             | StaticMode::ModifyActivationLimit { .. }
             | StaticMode::ActivateAsInstant { .. }
             | StaticMode::CantPayCost { .. }
+            | StaticMode::CantSacrifice { .. }
             | StaticMode::CantGainLife
             | StaticMode::CantLoseLife
             | StaticMode::PlayerProtection(_)
@@ -3206,6 +3248,7 @@ impl StaticMode {
             | StaticMode::CanBlockShadow
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            | StaticMode::DrawsDuringEachOtherPlayersDrawStep
             | StaticMode::MaxUntapPerType { .. }
             | StaticMode::EntersWithAdditionalCounters { .. }
             | StaticMode::CountersCantBeRemoved { .. }
@@ -3434,6 +3477,7 @@ impl Hash for StaticMode {
             StaticMode::ModifyCost { .. }
             | StaticMode::ImposeAdditionalCost { .. }
             | StaticMode::CantPayCost { .. }
+            | StaticMode::CantSacrifice { .. }
             | StaticMode::DefilerCostReduction { .. }
             | StaticMode::CantDraw { .. }
             | StaticMode::DrawFromBottom { .. }
@@ -3515,6 +3559,7 @@ impl StaticMode {
             | StaticMode::ModifyActivationLimit { .. }
             | StaticMode::ActivateAsInstant { .. }
             | StaticMode::CantPayCost { .. }
+            | StaticMode::CantSacrifice { .. }
             | StaticMode::CantGainLife
             | StaticMode::CantLoseLife
             | StaticMode::PlayerProtection(_)
@@ -3593,6 +3638,7 @@ impl StaticMode {
             | StaticMode::CanBlockShadow
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            | StaticMode::DrawsDuringEachOtherPlayersDrawStep
             | StaticMode::MaxUntapPerType { .. }
             | StaticMode::EntersWithAdditionalCounters { .. }
             | StaticMode::CountersCantBeRemoved { .. }
@@ -3639,7 +3685,12 @@ impl fmt::Display for StaticMode {
             },
             StaticMode::CantBeCast { who } => write!(f, "CantBeCast({who})"),
             StaticMode::CantBeActivated { who, .. } => write!(f, "CantBeActivated({who})"),
-            StaticMode::CantSearchLibrary { cause } => write!(f, "CantSearchLibrary({cause})"),
+            StaticMode::CantSearchLibrary { cause, subject } => match subject {
+                SearchProhibitionSubject::Searcher => write!(f, "CantSearchLibrary({cause})"),
+                SearchProhibitionSubject::CauseController => {
+                    write!(f, "CantSearchLibrary({cause},cause_controller)")
+                }
+            },
             StaticMode::RestrictLibrarySearchToTop { who, count } => {
                 write!(f, "RestrictLibrarySearchToTop({who},{count})")
             }
@@ -3734,6 +3785,7 @@ impl fmt::Display for StaticMode {
                 None => write!(f, "ActivateAsInstant({cost_category:?})"),
             },
             StaticMode::CantPayCost { who, cost } => write!(f, "CantPayCost({who},{cost})"),
+            StaticMode::CantSacrifice { who, filter: _ } => write!(f, "CantSacrifice({who})"),
             StaticMode::CantGainLife => write!(f, "CantGainLife"),
             StaticMode::CantLoseLife => write!(f, "CantLoseLife"),
             StaticMode::PlayerProtection(target) => {
@@ -4080,6 +4132,9 @@ impl fmt::Display for StaticMode {
             StaticMode::AssignNoCombatDamage => write!(f, "AssignNoCombatDamage"),
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 write!(f, "UntapsDuringEachOtherPlayersUntapStep")
+            }
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep => {
+                write!(f, "DrawsDuringEachOtherPlayersDrawStep")
             }
             // CR 502.3: Debug format, one-way (mirrors BlockRestriction). The
             // `filter` carries a TargetFilter, so no from_str reconstruction.
@@ -4626,6 +4681,9 @@ impl FromStr for StaticMode {
             "UntapsDuringEachOtherPlayersUntapStep" => {
                 StaticMode::UntapsDuringEachOtherPlayersUntapStep
             }
+            "DrawsDuringEachOtherPlayersDrawStep" => {
+                StaticMode::DrawsDuringEachOtherPlayersDrawStep
+            }
             // CR 701.38d: "While voting, you may vote an additional time."
             "GrantsExtraVote" => StaticMode::GrantsExtraVote,
             // CR 701.55c: "If an opponent would face a villainous choice, they
@@ -4700,9 +4758,13 @@ impl FromStr for StaticMode {
                     .strip_prefix("CantSearchLibrary(")
                     .and_then(|s| s.strip_suffix(')'))
                 {
-                    // CR 701.23: Round-trip of the scope identifier.
-                    if let Ok(cause) = ProhibitionScope::from_str(inner) {
-                        return Ok(StaticMode::CantSearchLibrary { cause });
+                    let (scope, subject) = inner
+                        .strip_suffix(",cause_controller")
+                        .map_or((inner, SearchProhibitionSubject::Searcher), |scope| {
+                            (scope, SearchProhibitionSubject::CauseController)
+                        });
+                    if let Ok(cause) = ProhibitionScope::from_str(scope) {
+                        return Ok(StaticMode::CantSearchLibrary { cause, subject });
                     }
                     return Ok(StaticMode::Other(other.to_string()));
                 } else if let Some(inner) = other
@@ -5005,6 +5067,15 @@ where
             }
         }
         other => {
+            if other
+                .get("CantSearchLibrary")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|fields| !fields.contains_key("subject"))
+            {
+                return Err(serde::de::Error::custom(
+                    "Incompatible CantSearchLibrary definition: required field `subject` is missing",
+                ));
+            }
             if let Some(mode) = deserialize_legacy_modify_cost_object(&other) {
                 return mode.map_err(serde::de::Error::custom);
             }
@@ -5337,6 +5408,14 @@ mod tests {
         assert_eq!(
             StaticMode::GrantsExtraVillainousChoice.to_string(),
             "GrantsExtraVillainousChoice"
+        );
+        assert_eq!(
+            StaticMode::from_str("DrawsDuringEachOtherPlayersDrawStep").unwrap(),
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep
+        );
+        assert_eq!(
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep.to_string(),
+            "DrawsDuringEachOtherPlayersDrawStep"
         );
     }
 
@@ -6206,11 +6285,30 @@ mod tests {
         };
         assert_eq!(mode.to_string(), "CantBeActivated(all_players)");
 
-        // CR 701.23: CantSearchLibrary display carries the cause scope.
-        let mode = StaticMode::CantSearchLibrary {
-            cause: ProhibitionScope::Opponents,
-        };
-        assert_eq!(mode.to_string(), "CantSearchLibrary(opponents)");
+        // CR 701.23: Both forms round-trip with their search prohibition subject.
+        for (subject, text) in [
+            (
+                SearchProhibitionSubject::Searcher,
+                "CantSearchLibrary(opponents)",
+            ),
+            (
+                SearchProhibitionSubject::CauseController,
+                "CantSearchLibrary(opponents,cause_controller)",
+            ),
+        ] {
+            let mode = StaticMode::CantSearchLibrary {
+                cause: ProhibitionScope::Opponents,
+                subject,
+            };
+            assert_eq!(mode.to_string(), text);
+            assert_eq!(StaticMode::from_str(text).unwrap(), mode);
+            let json = serde_json::to_value(&mode).unwrap();
+            assert_eq!(
+                json["CantSearchLibrary"]["subject"],
+                serde_json::to_value(subject).unwrap(),
+            );
+            assert_eq!(serde_json::from_value::<StaticMode>(json).unwrap(), mode);
+        }
 
         // CR 701.23f + CR 614.1a: RestrictLibrarySearchToTop display + FromStr
         // round-trip carries both the searcher scope and the count.

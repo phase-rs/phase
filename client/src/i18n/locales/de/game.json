@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Spieler — {{life}} Leben)",
     "playerTargetProjected": "{{name}} (Spieler — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Spieler — {{life}} → {{projectedLife}} · Tödlich)",
+    "hordeTarget": "{{name}} (Horde — {{library}} Karten)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Schlacht)",
     "you": "Du",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
     "libraryLabel": "KARTEN",
-    "libraryTooltip": "Die Horde hat keine Lebenspunkte. Schaden und Lebensverlust lassen sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen – sie ist besiegt, wenn ihre Bibliothek leer ist. Diese Zahl ist ihre echte Uhr."
+    "libraryTooltip": "Die Horde hat keine Lebenspunkte — Schaden lässt sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen. Die Horde verliert, wenn ihre Bibliotheken leer sind und sie keine Kreaturen kontrolliert (dieses Deck: {{library}} Karten, {{creatures}} Kreaturen).",
+    "creaturesLeft_one": "{{count}} Kreatur übrig",
+    "creaturesLeft_few": "{{count}} Kreaturen übrig",
+    "creaturesLeft_many": "{{count}} Kreaturen übrig",
+    "creaturesLeft_other": "{{count}} Kreaturen übrig"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
@@ -658,6 +663,7 @@
     "onlyForXCosts": "Nur für Kosten ausgeben, die {X} enthalten",
     "onlyForAny": "Nur für eine der aufgeführten Verwendungen ausgeben",
     "onlyForSpecialAction": "Nur für eine bestimmte Sonderaktion ausgeben",
+    "onlyForSpellProperty": "Nur zum Wirken von Zaubersprüchen mit einer bestimmten Eigenschaft ausgeben",
     "impossible": "Dieses Mana kann nicht ausgegeben werden",
     "convokePayment": "Beschwörbeitrag-Bezahlung",
     "grantsProperty": "Verleiht dem Zauberspruch eine Eigenschaft",
@@ -832,8 +838,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "{{amount}} Kampfschaden zuteilen",
+    "noDamageToAssignTitle": "Kein Kampfschaden zuzuteilen",
     "assignDamageSubtitle": "{{name}} — Verbleibend: {{remaining}}",
     "assignDamageButton": "Schaden zuteilen",
+    "damageAssignmentMode": "Art der Schadenszuteilung",
+    "assignDamageNormally": "Schaden wie üblich zuteilen",
+    "assignDamageAsThoughUnblocked": "Schaden zuteilen, als wäre die Kreatur nicht geblockt worden",
     "lethalLabel": "tödlich: {{amount}}",
     "lethalBadge": "Tödlich",
     "planeswalkerLoyalty": "Planeswalker (Loyalität: {{loyalty}})",
@@ -864,7 +874,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Stapel",
     "collapsePanel": "Stapelleiste einklappen",
-    "expandPanel": "Stapelleiste ausklappen",
+    "expandPanelWithCount": "Stapel anzeigen ({{count}}), als Nächstes: {{next}}",
+    "allTargets": "Alle Ziele",
+    "moreTargets_one": "+{{count}} weiteres",
+    "moreTargets_other": "+{{count}} weitere",
+    "moreTargets_few": "+{{count}} weitere",
+    "moreTargets_many": "+{{count}} weitere",
     "dockLeft": "Stapel links andocken",
     "dockRight": "Stapel rechts andocken",
     "casting": "Wird gewirkt…",
@@ -873,10 +888,6 @@
     "activated": "Aktiviert",
     "triggered": "Ausgelöst",
     "triggeredFrom": "Ausgelöst — von {{source}}",
-    "controllerYou": "Du",
-    "controllerOpp": "Geg",
-    "controllerInitialYou": "D",
-    "controllerInitialOpp": "S{{seat}}",
     "targetingLabel": "Visiert {{label}} an",
     "titleTargets": "Ziele: {{targets}}",
     "titlePaid": "Bezahlt: {{paid}}",
@@ -1294,6 +1305,13 @@
       "onlyForFaceDownSpell": "Nur für verdeckte Zaubersprüche.",
       "onlyForAny": "Nur für eine dieser Verwendungen: {{restrictions}}",
       "onlyForSpecialAction": "Nur für die Sonderaktion {{action}}.",
+      "onlyForSpellProperty": "Nur für {{property}}.",
+      "spellProperty": {
+        "commander": "deinen Kommandeur",
+        "notOwnedByCaster": "Zaubersprüche, die du nicht besitzt",
+        "noAbilities": "Zaubersprüche ohne Fähigkeiten",
+        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten"
+      },
       "impossible": "Dieses Mana kann nicht ausgegeben werden.",
       "convokePayment": "Nur für diese Einberufen-Zahlung.",
       "anySpell": "beliebige"
@@ -1470,6 +1488,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Wähle eine Kreatur zum Kopieren",
+      "singlePrompt": "Die gewählte Kreatur wird kopiert.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Bestätigen",
@@ -1550,9 +1570,11 @@
       "badgeTop": "Oben {{order}}",
       "badgeBottom": "Unten",
       "hintSplit": "Zum Umsortieren ziehen · grüne Karten kommen nach oben (ganz links zuoberst), graue nach unten",
-      "moveEarlier": "{{card}} nach vorne verschieben",
-      "moveLater": "{{card}} nach hinten verschieben",
       "hintSplitOrderOnly": "Ziehen oder die Pfeiltasten nutzen, um innerhalb jedes Stapels umzusortieren · welche Karten nach oben kommen, hat ein anderer Spieler gewählt"
+    },
+    "reorder": {
+      "moveEarlier": "{{card}} an Position {{position}} nach vorne verschieben",
+      "moveLater": "{{card}} an Position {{position}} nach hinten verschieben"
     },
     "surveil": {
       "title": "Überwachen",
@@ -1964,9 +1986,15 @@
       "title": "Die restlichen Karten unter die Bibliothek legen",
       "subtitle_one": "{{count}} aufgedeckte Karte unter deine Bibliothek legen",
       "subtitle_other": "Lege {{count}} aufgedeckte Karten in beliebiger Reihenfolge unter deine Bibliothek",
-      "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel",
-      "moveLeft": "Nach links verschieben",
-      "moveRight": "Nach rechts verschieben"
+      "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel"
+    },
+    "libraryArrangement": {
+      "title": "Bibliothekskarten anordnen",
+      "subtitle": "Verschiebe Karten zwischen den Stapeln und ordne jeden Stapel von der ersten bis zur letzten Karte.",
+      "library": "Bibliothek von {{player}}",
+      "moveEarlier": "Nach vorne",
+      "moveToTop": "Nach oben legen",
+      "moveToBottom": "Nach unten legen"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2172,6 +2200,10 @@
     "title": "Kontrolleur beim Eintreten wählen",
     "subtitle": "Wähle, welcher Gegner diese bleibende Karte beim Eintreten kontrolliert."
   },
+  "drawStepOrder": {
+    "title": "Ziehreihenfolge wählen",
+    "subtitle": "Wähle, welches Teammitglied in diesem Ziehsegment als Nächstes zieht."
+  },
   "replacementDecisionOrder": {
     "title": "Wähle die erste Entscheidung",
     "subtitle": "Diese Ersetzungsentscheidungen fallen gleichzeitig an. Wähle, welche du zuerst triffst.",
@@ -2258,7 +2290,17 @@
     "decline": "Ablehnen",
     "discoverDeclineSuffix": "(den Rest unter die Bibliothek legen)",
     "cascadeDeclineSuffix": "(alle ins Exil geschickten Karten unter die Bibliothek mischen)",
-    "graveyardPaidDeclineSuffix": "(im Friedhof lassen)"
+    "graveyardPaidDeclineSuffix": "(im Friedhof lassen)",
+    "alternativePaidEyebrow": "Alternative Kosten",
+    "subtitleAlternativePaid": "Wirke {{name}}, indem du {{cost}}, statt seine Manakosten zu bezahlen. Oder lehne ab und lass es, wo es ist.",
+    "castAlternativeSuffix": "({{cost}} statt seiner Manakosten)",
+    "alternativePaidDeclineSuffix": "(lassen, wo es ist)",
+    "altCostEnergyAmount": "{{amount}} Energie bezahlst",
+    "altCostEnergyManaValue": "Energie in Höhe seines Manabetrags bezahlst",
+    "altCostLifeAmount": "{{amount}} Lebenspunkte bezahlst",
+    "altCostLifeManaValue": "Lebenspunkte in Höhe seines Manabetrags bezahlst",
+    "altCostDiscard": "eine Karte abwirfst",
+    "altCostGeneric": "alternative Kosten bezahlst"
   },
   "freeCastWindow": {
     "eyebrow": "Kostenlos wirken",
@@ -2500,6 +2542,10 @@
     "dontAskAgainForSameCard": "Diese Entscheidung für jede Kopie dieser Karte in diesem Spiel verwenden"
   },
   "keywordDetail": {
+    "protectionOr": " oder ",
+    "protectionYouControl": "{{quality}}, die du kontrollierst",
+    "protectionOpponentsControl": "{{quality}}, die deine Gegner kontrollieren",
+    "protectionFrom": "vor {{quality}}",
     "selfManaCost": "seine Manakosten",
     "selfManaValue": "sein Manawert",
     "manaCostReduced": "seine Manakosten, verringert um {{reduction}}",

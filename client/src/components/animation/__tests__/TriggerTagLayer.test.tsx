@@ -200,6 +200,31 @@ describe("TriggerTagLayer", () => {
     expect(document.querySelector("[data-trigger-tag]")).toBeNull();
   });
 
+  it("stands a tag on the seat's plate when that seat's card is not mounted", () => {
+    // An unfocused seat in a focused or tabbed layout renders no battlefield
+    // cards; its name plate still stands for the seat.
+    const entry = triggerEntry();
+    const onOtherSeat = { ...source(), controller: 1 };
+    const state = stateWith(entry, onOtherSeat);
+    const plate = document.createElement("div");
+    plate.setAttribute("data-player-hud", "1");
+    plate.getBoundingClientRect = () => rect(600, 20);
+    plate.animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation);
+    document.body.appendChild(plate);
+    render(<TriggerTagLayer />);
+
+    commit(state, [push(entry.id)]);
+
+    const tag = document.querySelector<HTMLElement>('[data-trigger-tag="80"]');
+    expect(tag?.textContent).toBe(TEXT);
+    // Placed from the plate's box (below it in the top half of the screen).
+    expect(Number.parseFloat(tag!.style.top)).toBeGreaterThan(20);
+    // The plate is not outlined as if it were the card.
+    expect(plate.animate).not.toHaveBeenCalled();
+
+    plate.remove();
+  });
+
   it("tags nothing for an entry no longer on the committed stack", () => {
     const state = buildGameState({
       objects: buildObjectMap(source()),

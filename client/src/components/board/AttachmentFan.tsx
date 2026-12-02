@@ -1,3 +1,4 @@
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { type CSSProperties, useCallback, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
@@ -269,6 +270,7 @@ function FanCard({
 }) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
+  const sleeve = useObjectBack(objectId);
   if (!obj) return null;
 
   const lookup = cardImageLookup(obj);
@@ -307,7 +309,7 @@ function FanCard({
           tokenFilters={isToken ? tokenFiltersForObject(obj) : undefined}
           tokenImageRef={isToken ? obj.token_image_ref : undefined}
           oracleText={isToken ? obj.token_rules_text : undefined}
-          faceDown={obj.face_down === true}
+          faceDown={obj.face_down === true} sleeve={sleeve}
           faceDownCause={obj.face_down ? obj.face_down_cause : undefined}
           className="!w-[var(--fan-card-w)] !h-[var(--fan-card-h)]"
         />

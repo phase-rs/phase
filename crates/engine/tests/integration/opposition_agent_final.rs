@@ -16,7 +16,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::statics::{ProhibitionScope, StaticMode};
+use engine::types::statics::{ProhibitionScope, SearchProhibitionSubject, StaticMode};
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -236,6 +236,7 @@ fn cross_library_and_muzzled_searches_do_not_activate_agent_control() {
         .add_creature(P0, "Search Muzzle", 1, 1)
         .with_static_definition(StaticDefinition::new(StaticMode::CantSearchLibrary {
             cause: ProhibitionScope::Opponents,
+            subject: SearchProhibitionSubject::Searcher,
         }));
     let tutor = muzzled
         .add_spell_to_hand_from_oracle(P1, "Test Tutor", false, TEST_TUTOR)

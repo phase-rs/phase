@@ -187,7 +187,7 @@ pub(crate) fn destroy_single_object(
 /// its group reaches back to that instruction's start and the list's last slot
 /// groups every slot; any other node groups only its own events.
 fn destroy_group_start(state: &GameState, ability: &ResolvedAbility, events_len: usize) -> usize {
-    match ability.instruction_join {
+    match ability.instruction_join.unwrap_or_default() {
         InstructionJoin::ListSlot => crate::game::zones::open_instruction_start(state, events_len),
         InstructionJoin::Own => events_len,
     }
@@ -430,7 +430,19 @@ pub fn resolve_all(
     // simultaneous destruction. A pause must not lose the unprocessed suffix.
     // CR 101.4 + CR 616.1: its replacement decisions are asked in APNAP order
     // by the staged batch's scheduler (`zone_pipeline::drive_staged_approval`).
-    if !matching.is_empty() && (matching.len() >= 2 || ability.declares_return_result.is_some()) {
+    // CR 608.2c + CR 603.2c: an explicitly independent singleton also owns
+    // its death occurrence. A following list slot shares this instruction;
+    // missing join metadata cannot establish an independent boundary.
+    let standalone_instruction = ability.instruction_join == Some(InstructionJoin::Own)
+        && ability
+            .sub_ability
+            .as_deref()
+            .is_none_or(|next| next.instruction_join == Some(InstructionJoin::Own));
+    if !matching.is_empty()
+        && (matching.len() >= 2
+            || ability.declares_return_result.is_some()
+            || standalone_instruction)
+    {
         let logical_zone_change_group = crate::game::triggers::allocate_logical_zone_change_group(
             state,
             &ZoneChangeAnnouncement::all(&matching, Zone::Graveyard),

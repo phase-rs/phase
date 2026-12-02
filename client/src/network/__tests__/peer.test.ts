@@ -5,7 +5,7 @@ import { trackEvent } from "../../services/telemetry";
 import { buildGameState } from "../../test/factories/gameStateFactory";
 import { createPeerSession } from "../peer";
 import type { PeerSessionOptions } from "../peer";
-import { validateMessage } from "../protocol";
+import { encodeWireMessage, validateMessage } from "../protocol";
 import type { P2PMessage } from "../protocol";
 import { FakeDataConnection } from "./fakeDataConnection";
 
@@ -119,6 +119,58 @@ describe("PeerSession", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["close", "error", "send failure"] as const)(
+    "dispatches an already-received farewell before reporting transport %s",
+    async (failure) => {
+      const conn = new RawFrameConnection();
+      const ended = vi.fn();
+      const transportClosed = vi.fn();
+      const session = createPeerSession(conn as never, { onTransportClosed: transportClosed, onSessionEnd: ended });
+      const order: string[] = [];
+      let release!: () => void;
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => { release = resolve; });
+      const handling = new Promise<void>((resolve) => { entered = resolve; });
+      session.onMessage(async (message) => {
+        order.push(message.type);
+        if (message.type === "game_paused") {
+          entered();
+          await blocked;
+        }
+      });
+      session.onDisconnect(() => { order.push("disconnected"); });
+      const earlierBytes = await encodeWireMessage({ type: "game_paused", reason: "Earlier state" });
+      const farewellBytes = await encodeWireMessage({ type: "host_left", reason: "Host left the game" });
+      const earlier = conn.deliverRaw(earlierBytes);
+      await handling;
+      // deliverRaw invokes onData synchronously: both frames have reached the
+      // real receive FIFO, but the second cannot dispatch past the first.
+      const farewell = conn.deliverRaw(farewellBytes);
+      try {
+        if (failure === "close") conn.simulateClose();
+        else if (failure === "error") conn.simulateError(new Error("Transport failed"));
+        else {
+          conn.send = () => { throw new Error("Channel send failed"); };
+          await expect(session.send({ type: "ping", timestamp: 0 })).resolves.toBe(false);
+        }
+        expect(transportClosed).toHaveBeenCalledOnce();
+        expect(order).toEqual(["game_paused"]);
+        expect(ended).not.toHaveBeenCalled();
+        await expect(session.send({ type: "concede" })).resolves.toBe(false);
+        release();
+        await Promise.all([earlier, farewell]);
+        await flushAsync();
+        expect(order).toEqual(["game_paused", "host_left", "disconnected"]);
+        expect(ended).toHaveBeenCalledOnce();
+        expect(transportClosed).toHaveBeenCalledOnce();
+      } finally {
+        release();
+        await Promise.all([earlier, farewell]);
+        session.close();
+      }
+    },
+  );
 
   it("retains ordinary dispatch for an unclaimed state acknowledgement", async () => {
     const { conn, session } = createTestSession({ onStateAck: () => false });
@@ -254,7 +306,8 @@ describe("PeerSession", () => {
 
   it("invokes disconnect handlers immediately if subscribed after disconnect", () => {
     const onSessionEnd = vi.fn();
-    const { session } = createTestSession({ onSessionEnd });
+    const onTransportClosed = vi.fn();
+    const { session } = createTestSession({ onTransportClosed, onSessionEnd });
 
     session.close("Peer closed");
 
@@ -264,20 +317,52 @@ describe("PeerSession", () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler).toHaveBeenCalledWith("Peer closed");
     expect(onSessionEnd).toHaveBeenCalledTimes(1);
+    expect(onTransportClosed).toHaveBeenCalledOnce();
   });
 
   it("onSessionEnd fires exactly once per session, even on cascading errors", () => {
     const onSessionEnd = vi.fn();
-    const { conn, session } = createTestSession({ onSessionEnd });
+    const onTransportClosed = vi.fn();
+    const { conn, session } = createTestSession({ onTransportClosed, onSessionEnd });
 
     conn.simulateClose();
     conn.simulateClose(); // duplicate
     session.close("manual"); // additional close attempt
 
     expect(onSessionEnd).toHaveBeenCalledTimes(1);
+    expect(onTransportClosed).toHaveBeenCalledOnce();
     expect(trackEvent).toHaveBeenCalledExactlyOnceWith("p2p_disconnect", expect.objectContaining({
       reason: "connection-close", channel_open: false,
     }));
+  });
+
+  it("deliberate local close stays immediate while an inbound handler is pending", async () => {
+    const transportClosed = vi.fn();
+    const ended = vi.fn();
+    const { conn, session } = createTestSession({ onTransportClosed: transportClosed, onSessionEnd: ended });
+    // The app's ES2020 library does not include Promise.withResolvers.
+    let release!: () => void;
+    let entered!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const handling = new Promise<void>((resolve) => { entered = resolve; });
+    session.onMessage(async () => {
+      entered();
+      await blocked;
+    });
+    const inbound = conn.simulateData({ type: "concede" });
+    try {
+      await handling;
+      session.close("Local cancellation");
+      expect(transportClosed).toHaveBeenCalledOnce();
+      expect(ended).toHaveBeenCalledOnce();
+      const disconnected = vi.fn();
+      session.onDisconnect(disconnected);
+      expect(disconnected).toHaveBeenCalledExactlyOnceWith("Local cancellation");
+    } finally {
+      release();
+      await inbound;
+      session.close();
+    }
   });
 
   it("reports remote closure without collecting the remote's free-form reason", async () => {
