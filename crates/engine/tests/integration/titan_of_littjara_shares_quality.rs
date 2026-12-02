@@ -655,19 +655,19 @@ fn titan_of_littjara_flickered_in_response_counts_firing_incarnation_types() {
         .expect("accepting the original draw must succeed");
     assert_eq!(
         hand_size(&runner),
-        hand_before + 2,
-        "the firing incarnation's Elf LKI must count 2 Elves (CR 400.7: not the live Goblin incarnation)"
+        hand_before + 3,
+        "the firing incarnation's LKI {{Illusion, Elf}} must count 2 Elves plus the new Titan via shared Illusion (CR 400.7: not the live Goblin incarnation; CR 608.2h)"
     );
     assert_eq!(
         library_len(&runner),
-        library_before - 2,
+        library_before - 3,
         "the LKI draws must come from the library"
     );
     answer_discard(&mut runner);
     drive_to_completion(&mut runner);
     assert_eq!(
         hand_size(&runner),
-        hand_before + 1,
-        "draw 2 then discard 1 nets +1 card"
+        hand_before + 2,
+        "draw 3 then discard 1 nets +2 cards"
     );
 }

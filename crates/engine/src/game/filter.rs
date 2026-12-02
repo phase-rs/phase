@@ -14326,22 +14326,97 @@ fn object_shares_quality_with_reference_filter(
                 TargetRef::Player(_) => None,
             })
             .any(|reference_id| {
-                let values = state
-                    .objects
-                    .get(&reference_id)
-                    .map(|reference_obj| {
-                        object_shared_quality_values(
-                            reference_obj,
-                            quality,
-                            &state.all_creature_types,
-                        )
+                // CR 608.2h + CR 400.7: gate the event-context read on the
+                // firing incarnation. The naming event is the resolving
+                // entry's own event when it names this id (per-stack-entry
+                // provenance), else the ambient trigger event naming it. A
+                // pinned reference reads live only while the firing
+                // incarnation is still on the battlefield; a departed or
+                // blinked reference answers from its exit LKI, never from a
+                // same-id successor. Unpinned ids keep the live-first ladder.
+                let naming_event = source
+                    .stack_trigger_context
+                    .as_ref()
+                    .and_then(|context| context.event)
+                    .filter(|event| {
+                        crate::game::targeting::extract_source_from_event(event)
+                            == Some(reference_id)
                     })
                     .or_else(|| {
-                        state.lki_cache.get(&reference_id).map(|lki| {
-                            lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                        state.current_trigger_events.iter().find(|event| {
+                            crate::game::targeting::extract_source_from_event(event)
+                                == Some(reference_id)
                         })
-                    })
-                    .unwrap_or_default();
+                    });
+                let pin = naming_event.and_then(|event| {
+                    crate::game::targeting::event_context_incarnation(
+                        reference_filter,
+                        event,
+                        reference_id,
+                    )
+                });
+                let values = match pin {
+                    Some(pin) => state
+                        .objects
+                        .get(&reference_id)
+                        .filter(|reference_obj| {
+                            reference_obj.zone == Zone::Battlefield
+                                && reference_obj.incarnation == pin.incarnation
+                        })
+                        .map(|reference_obj| {
+                            object_shared_quality_values(
+                                reference_obj,
+                                quality,
+                                &state.all_creature_types,
+                            )
+                        })
+                        .or_else(|| {
+                            exit_lki_for_incarnation(state, reference_id, pin.incarnation).map(
+                                |lki| {
+                                    lki_shared_quality_values(
+                                        lki,
+                                        quality,
+                                        &state.all_creature_types,
+                                    )
+                                },
+                            )
+                        })
+                        .or_else(|| {
+                            // Saves written before incarnation-versioned LKI
+                            // have only the legacy cache. Once any versioned
+                            // history exists for this ObjectId, fail closed
+                            // instead of reading a different incarnation
+                            // through the overwritten legacy slot.
+                            if state.lki_by_incarnation.contains_key(&reference_id) {
+                                None
+                            } else {
+                                state.lki_cache.get(&reference_id).map(|lki| {
+                                    lki_shared_quality_values(
+                                        lki,
+                                        quality,
+                                        &state.all_creature_types,
+                                    )
+                                })
+                            }
+                        })
+                        .unwrap_or_default(),
+                    None => state
+                        .objects
+                        .get(&reference_id)
+                        .map(|reference_obj| {
+                            object_shared_quality_values(
+                                reference_obj,
+                                quality,
+                                &state.all_creature_types,
+                            )
+                        })
+                        .or_else(|| {
+                            state.lki_cache.get(&reference_id).map(|lki| {
+                                lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                            })
+                        })
+                        .unwrap_or_default(),
+                };
                 object_shares_quality_values(obj, quality, &values, &state.all_creature_types)
             });
     }
