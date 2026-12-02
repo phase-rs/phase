@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +12,11 @@ import {
   snapshotShortcutEnvironment,
 } from "../../../test/helpers/shortcutBoundaryHarness.tsx";
 import { TakebackRequestDialog } from "../TakebackRequestDialog.tsx";
+
+type TakebackHandlers = Pick<
+  Parameters<typeof TakebackRequestDialog>[0],
+  "onApprove" | "onDecline" | "onCancel"
+>;
 
 const dispatchActionMock = vi.hoisted(() => vi.fn<(action: GameAction) => Promise<void>>());
 vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock }));
@@ -34,26 +39,92 @@ describe("TakebackRequestDialog global activation boundary", () => {
     vi.clearAllMocks();
   });
 
-  function mountTakeback(isOwnRequest: boolean) {
+  function takeback(isOpen: boolean, isOwnRequest: boolean, handlers: TakebackHandlers) {
+    return (
+      <TakebackRequestDialog
+        isOpen={isOpen}
+        requesterName="Opp"
+        isOwnRequest={isOwnRequest}
+        {...handlers}
+      />
+    );
+  }
+
+  // FocusScope moves focus into the dialog on the next animation frame; every
+  // row lets that frame pass so the initial focus cannot land after the row's own.
+  async function mountTakeback(isOwnRequest: boolean, isOpen = true) {
     setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build(), storeDispatch);
     const handlers = { onApprove: vi.fn(), onDecline: vi.fn(), onCancel: vi.fn() };
-    renderWithShortcuts(
-      <TakebackRequestDialog isOpen requesterName="Opp" isOwnRequest={isOwnRequest} {...handlers} />
-    );
-    return handlers;
+    const { rerender } = renderWithShortcuts(takeback(isOpen, isOwnRequest, handlers));
+    await act(() => new Promise<number>(requestAnimationFrame));
+    return { handlers, rerender };
   }
 
   it.each([
-    { isOwnRequest: false, name: "Opp requests a takeback", buttons: ["Approve", "Decline"] },
+    { isOwnRequest: false, name: "Opp requests a takeback", buttons: ["Decline", "Approve"] },
     { isOwnRequest: true, name: "Takeback requested", buttons: ["Cancel request"] },
-  ])("exposes the $name prompt as a modal dialog named by its title", ({ isOwnRequest, name, buttons }) => {
-    mountTakeback(isOwnRequest);
+  ])("exposes the $name prompt as a modal dialog that starts on its first button", async ({ isOwnRequest, name, buttons }) => {
+    await mountTakeback(isOwnRequest);
     const dialog = screen.getByRole("dialog", { name });
     expect(dialog).toHaveAttribute("aria-modal", "true");
     for (const button of buttons) {
       expect(dialog).toContainElement(screen.getByRole("button", { name: button }));
     }
     expect(dialog).not.toContainElement(screen.getByRole("button", { name: "Outside shortcuts" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: buttons[0] })).toHaveFocus());
+  });
+
+  it("wraps Tab and Shift+Tab inside the responder's dialog", async () => {
+    const user = userEvent.setup();
+    await mountTakeback(false);
+    const decline = screen.getByRole("button", { name: "Decline" });
+    const approve = screen.getByRole("button", { name: "Approve" });
+    await waitFor(() => expect(decline).toHaveFocus());
+
+    await user.tab();
+    expect(approve).toHaveFocus();
+    await user.tab();
+    expect(decline).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(approve).toHaveFocus();
+  });
+
+  it("keeps Tab on the requester's only button", async () => {
+    const user = userEvent.setup();
+    await mountTakeback(true);
+    const cancel = screen.getByRole("button", { name: "Cancel request" });
+    await waitFor(() => expect(cancel).toHaveFocus());
+
+    await user.tab();
+    expect(cancel).toHaveFocus();
+  });
+
+  it.each([
+    { isOwnRequest: false, start: "Decline", handler: "onDecline" },
+    { isOwnRequest: true, start: "Cancel request", handler: "onCancel" },
+  ] as const)("answers Escape with $handler and leaves the game shortcuts alone", async ({ isOwnRequest, start, handler }) => {
+    const user = userEvent.setup();
+    const { handlers } = await mountTakeback(isOwnRequest);
+    await waitFor(() => expect(screen.getByRole("button", { name: start })).toHaveFocus());
+
+    await user.keyboard("{Escape}");
+
+    expect(handlers[handler]).toHaveBeenCalledTimes(1);
+    expect(handlers.onApprove).not.toHaveBeenCalled();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(storeDispatch).not.toHaveBeenCalled();
+  });
+
+  it("returns focus to the control that held it before the prompt opened", async () => {
+    const { handlers, rerender } = await mountTakeback(false, false);
+    const outside = screen.getByRole("button", { name: "Outside shortcuts" });
+    outside.focus();
+
+    rerender(takeback(true, false, handlers));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toHaveFocus());
+
+    rerender(takeback(false, false, handlers));
+    await waitFor(() => expect(outside).toHaveFocus());
   });
 
   it.each([
@@ -64,7 +135,7 @@ describe("TakebackRequestDialog global activation boundary", () => {
     { isOwnRequest: true, button: "Cancel request", key: " ", handler: "onCancel" },
   ] as const)("activates the focused $button button on $key", async ({ isOwnRequest, button, key, handler }) => {
     const user = userEvent.setup();
-    const handlers = mountTakeback(isOwnRequest);
+    const { handlers } = await mountTakeback(isOwnRequest);
 
     const control = screen.getByRole("button", { name: button });
     control.focus();
@@ -77,17 +148,15 @@ describe("TakebackRequestDialog global activation boundary", () => {
     expect(storeDispatch).not.toHaveBeenCalled();
   });
 
-  // The dialog never takes focus, so a key pressed with focus outside it still
+  // The hook is live: a key that does not start inside the dialog still
   // reaches the game's shortcuts.
   it.each([
     { key: "Enter", action: SET_AUTO_PASS },
     { key: " ", action: PASS_PRIORITY },
-  ])("keeps the global $key shortcut for focus outside the dialog", ({ key, action }) => {
-    mountTakeback(false);
-    const outside = screen.getByRole("button", { name: "Outside shortcuts" });
-    outside.focus();
+  ])("keeps the global $key shortcut for keys outside the dialog", async ({ key, action }) => {
+    await mountTakeback(false);
 
-    fireEvent.keyDown(outside, { key });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Outside shortcuts" }), { key });
 
     expect(dispatchActionMock.mock.calls).toEqual([[action]]);
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();

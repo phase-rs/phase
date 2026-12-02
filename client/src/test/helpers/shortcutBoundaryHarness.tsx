@@ -25,14 +25,19 @@ export const ARMED_AUTO_PASS: GameState["auto_pass"] = {
 /**
  * Renders `ui` beside the real global game shortcuts and a button, named
  * "Outside shortcuts", that sits outside every dialog boundary for reach
- * controls.
+ * controls. The returned `rerender` keeps that button mounted, so focus left
+ * on it survives an overlay opening or closing.
  */
 export function renderWithShortcuts(ui: ReactNode) {
   renderHook(() => useKeyboardShortcuts());
-  return render(<>
-    <button type="button">Outside shortcuts</button>
-    {ui}
-  </>);
+  const withOutside = (node: ReactNode) => (
+    <>
+      <button type="button">Outside shortcuts</button>
+      {node}
+    </>
+  );
+  const result = render(withOutside(ui));
+  return { ...result, rerender: (next: ReactNode) => result.rerender(withOutside(next)) };
 }
 
 /**
