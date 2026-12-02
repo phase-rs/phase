@@ -256,6 +256,14 @@ pub fn resolve(
             // CR 706.3b + CR 603.7c: a captured result-table operand keeps
             // the creating resolution's population through replacement choices.
             Some(id)
+        } else if condition.returns_exiled_event_subject(&effect_def.effect) {
+            // CR 400.7j + CR 609.3: only this exile's arrival can return. A
+            // present empty set binds normally. Without a publication there
+            // is no move to perform when the timer fires.
+            if state.chain_tracked_set_id.is_none() {
+                *effect_def.effect = Effect::NoOp;
+            }
+            state.chain_tracked_set_id
         } else if matches!(
             &*effect_def.effect,
             Effect::ChangeZone {
@@ -8355,18 +8363,7 @@ mod attached_set_delayed_tests {
         assert!(ability.targets.is_empty());
     }
 
-    /// CR 608.2c + CR 603.7c: a delayed payload's SINGULAR creation-source
-    /// anaphor ("exile it", Fortune, Loyal Steed) keeps its own referent even
-    /// when an unrelated tracked set is the most recently published one. The
-    /// source-filtered binding must not be widened to that whole set: only a
-    /// payload that NAMES the published set (a plural anaphor, which the parser
-    /// emits as `TrackedSet`) reads it.
-    ///
-    /// Revert probe: reinstate a creation-time "no declared referent ⇒ whole
-    /// set" rewrite here and the payload becomes a bare `TrackedSet`, so the
-    /// `TrackedSetFiltered { filter: ParentTarget }` assertion flips.
-    #[test]
-    fn singular_source_anaphor_does_not_absorb_an_unrelated_tracked_set() {
+    fn fortune_attacks_with_prior_set() -> (GameState, ResolvedAbility, TrackedSetId) {
         let parsed = crate::parser::oracle::parse_oracle_text(
             "When Fortune enters, scry 2.\nWhenever Fortune attacks while saddled, at end of combat, exile it and up to one creature that saddled it this turn, then return those cards to the battlefield under their owner's control.\nSaddle 1",
             "Fortune, Loyal Steed",
@@ -8415,14 +8412,53 @@ mod attached_set_delayed_tests {
         // the globally latest one, never a publisher of this resolution.
         state.chain_tracked_set_id = None;
 
-        let ability = ResolvedAbility::new(
-            (*execute.effect).clone(),
-            vec![],
-            ObjectId(100),
-            PlayerId(0),
-        );
-        let mut events = Vec::new();
-        resolve(&mut state, &ability, &mut events).expect("the delayed trigger installs");
+        let fortune = attacker(&mut state, PlayerId(0));
+        state.current_trigger_event = Some(GameEvent::AttackersDeclared {
+            attacker_ids: vec![fortune],
+            defending_player: PlayerId(1),
+            attacks: vec![],
+            declaration_records: vec![],
+        });
+        let ability = ResolvedAbility::new((*execute.effect).clone(), vec![], fortune, PlayerId(0));
+        (state, ability, foreign_set)
+    }
+
+    #[test]
+    fn singular_source_anaphor_does_not_absorb_an_unrelated_tracked_set() {
+        let (mut state, ability, foreign_set) = fortune_attacks_with_prior_set();
+        assert!(matches!(
+            ability.effect,
+            Effect::CreateDelayedTrigger {
+                uses_tracked_set: false,
+                ..
+            }
+        ));
+        let foreign = state.tracked_object_sets[&foreign_set][0];
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        let delayed = &state.delayed_triggers[0].ability;
+        assert!(matches!(
+            delayed.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert_eq!(delayed.targets, [TargetRef::Object(ability.source_id)]);
+        assert_ne!(ability.source_id, foreign);
+    }
+
+    #[test]
+    fn legacy_singular_parent_target_with_set_demand_keeps_its_source_filter() {
+        let (mut state, mut ability, foreign_set) = fortune_attacks_with_prior_set();
+        let Effect::CreateDelayedTrigger {
+            uses_tracked_set, ..
+        } = &mut ability.effect
+        else {
+            panic!("expected Fortune's installer")
+        };
+        *uses_tracked_set = true;
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
 
         let delayed = state.delayed_triggers[0].ability.clone();
         let Effect::ChangeZoneAll {

@@ -6775,6 +6775,21 @@ impl DelayedTriggerCondition {
             | Self::WheneverEvent { .. } => false,
         }
     }
+
+    /// CR 400.7j + CR 603.7c: a phase-delayed return can follow the exile
+    /// arrival of the creating event's subject when the preceding move supplied it.
+    pub fn returns_exiled_event_subject(&self, body: &Effect) -> bool {
+        self.uses_creation_time_provenance()
+            && matches!(
+                body,
+                Effect::ChangeZone {
+                    origin: None | Some(Zone::Exile),
+                    destination: Zone::Battlefield,
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                }
+            )
+    }
 }
 
 /// Specifies variable-count targeting for "any number of" effects.
@@ -33372,7 +33387,7 @@ impl Effect {
         }
         // CR 400.7j + CR 603.7c: a timed return of the creating event's object
         // follows the exile arrival produced by the preceding instruction.
-        let returns_exiled_event_subject = condition.uses_creation_time_provenance()
+        let returns_exiled_event_subject = condition.returns_exiled_event_subject(&body.effect)
             && matches!(
                 preceding,
                 Some(Self::ChangeZone {
@@ -33380,15 +33395,6 @@ impl Effect {
                     target: TargetFilter::TriggeringSource,
                     ..
                 })
-            )
-            && matches!(
-                body.effect.as_ref(),
-                Self::ChangeZone {
-                    origin: None | Some(Zone::Exile),
-                    destination: Zone::Battlefield,
-                    target: TargetFilter::TriggeringSource,
-                    ..
-                }
             );
         returns_exiled_event_subject
             || counts_creating_mill
