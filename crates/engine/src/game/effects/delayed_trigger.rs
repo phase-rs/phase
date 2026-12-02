@@ -10,7 +10,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BattlefieldDepartureSourceContext, DelayedTrigger, GameState, TriggerSourceContext,
 };
-use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::zones::Zone;
 
 /// CR 603.7e + CR 400.7: The source context a delayed triggered ability created
@@ -1130,16 +1130,50 @@ fn tracked_member_pins(
     state: &GameState,
     real_id: TrackedSetId,
     zone: Zone,
-) -> Vec<crate::types::identifiers::ObjectIncarnationRef> {
+) -> Vec<ObjectIncarnationRef> {
     state
         .tracked_object_sets
         .get(&real_id)
         .into_iter()
         .flatten()
-        .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.zone == zone)
-        .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+        .filter_map(|id| {
+            if zone == Zone::Exile {
+                if let Some(pin) = published_exile_arrival(state, real_id, *id) {
+                    return Some(pin);
+                }
+            }
+            state
+                .objects
+                .get(id)
+                .filter(|object| object.zone == zone)
+                .map(ObjectIncarnationRef::from_object)
+        })
         .collect()
+}
+
+/// CR 400.7j + CR 603.7c: a later instruction can move the member again before
+/// installation. Keep the object its producer exiled, even when that pin is stale.
+fn published_exile_arrival(
+    state: &GameState,
+    set: TrackedSetId,
+    member: ObjectId,
+) -> Option<ObjectIncarnationRef> {
+    if state.tracked_set_member_causes.get(&set)?.get(&member)?
+        != &crate::types::ability::ThisWayCause::Exiled
+    {
+        return None;
+    }
+    let origin = state.tracked_set_member_origins.get(&set)?.get(&member)?;
+    let departure = ObjectIncarnationRef::of(member, origin.departure_incarnation);
+    let record = state.incarnation_departure_record(departure)?;
+    // An exile action can be redirected. Check where this exact departure landed.
+    if origin.departed_from == Zone::Exile
+        || record.from_zone != Some(origin.departed_from)
+        || record.to_zone != Zone::Exile
+    {
+        return None;
+    }
+    record.recorded_zone_change_successor()
 }
 
 /// CR 108.3: the owner of the first object in `targets`.

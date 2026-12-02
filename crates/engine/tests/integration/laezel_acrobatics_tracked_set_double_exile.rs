@@ -336,7 +336,9 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
     };
     assert_eq!(cards, &cast.members);
     assert!(cast.runner.state().delayed_triggers.is_empty());
-    let selected = cast.members[0];
+    let untouched = cast.members[0];
+    let selected = cast.members[1];
+    let first_exile = cast.runner.state().objects[&selected].incarnation;
     let result = cast
         .runner
         .act(GameAction::SelectCards {
@@ -359,6 +361,58 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
     assert_ne!(local, inherited);
     assert_eq!(state.tracked_object_sets[&local], [selected]);
     assert_eq!(state.tracked_object_sets[&inherited], cast.members);
+    let second_exile = state.objects[&selected].incarnation;
+    assert!(second_exile > first_exile);
+    for (set, member, arrival) in [
+        (local, selected, second_exile),
+        (inherited, selected, first_exile),
+        (inherited, untouched, state.objects[&untouched].incarnation),
+    ] {
+        assert_eq!(
+            state.tracked_set_member_causes[&set][&member],
+            engine::types::ability::ThisWayCause::Exiled
+        );
+        let origin = state.tracked_set_member_origins[&set][&member];
+        assert_eq!(origin.departed_from, Zone::Battlefield);
+        assert_eq!(origin.departure_incarnation + 1, arrival);
+    }
+
+    cast.runner.advance_to_end_step();
+    let state = cast.runner.state();
+    assert_eq!(state.phase, Phase::End);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::OrderTriggers { player: P0, .. }
+    ));
+    let pending = &state.pending_trigger_order.as_ref().unwrap().groups[0].triggers;
+    let position = |set| {
+        pending
+            .iter()
+            .position(|t| t.pending.ability.effect.zone_move_tracked_set_id() == Some(set))
+            .unwrap()
+    };
+    let order = vec![position(local), position(inherited)];
+    cast.runner
+        .act(GameAction::OrderTriggers { order })
+        .unwrap();
+    let resolve_return = |runner: &mut GameRunner, set| {
+        let top = runner.state().stack.last().unwrap().ability().unwrap();
+        assert_eq!(top.effect.zone_move_tracked_set_id(), Some(set));
+        runner.resolve_top();
+    };
+    resolve_return(&mut cast.runner, inherited);
+    let state = cast.runner.state();
+    assert_eq!(state.objects[&untouched].zone, Zone::Battlefield);
+    let chosen = &state.objects[&selected];
+    assert_eq!(
+        (chosen.zone, chosen.incarnation),
+        (Zone::Exile, second_exile)
+    );
+
+    resolve_return(&mut cast.runner, local);
+    let chosen = &cast.runner.state().objects[&selected];
+    assert_eq!((chosen.zone, chosen.controller), (Zone::Battlefield, P1));
+    assert!(cast.runner.state().stack.is_empty());
 }
 
 #[test]
