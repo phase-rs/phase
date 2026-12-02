@@ -63,14 +63,14 @@ fn bind_row_input(def: &mut AbilityDefinition, input: Option<TrackedSetId>) {
     }
     // Older phase-delayed rows carried a sentinel without the creation flag.
     // A phase change supplies no object that could bind that missing input.
-    let unbound_phase_move = input.is_none()
-        && matches!(def.effect.as_ref(),
+    let unbound_phase_move = matches!(def.effect.as_ref(),
         Effect::CreateDelayedTrigger {
             condition: crate::types::ability::DelayedTriggerCondition::AtNextPhase { .. }
                 | crate::types::ability::DelayedTriggerCondition::AtNextPhaseForPlayer { .. },
-            effect, ..
+            effect, uses_tracked_set: false,
         } if effect.effect.zone_move_tracked_set_id() == Some(TrackedSetId(0)));
     if move_reads_incoming_set(&def.effect) || unbound_phase_move {
+        let input = if unbound_phase_move { None } else { input };
         let operand = match def.effect.as_mut() {
             Effect::CreateDelayedTrigger {
                 effect,
@@ -831,6 +831,14 @@ pub(crate) fn resume_after_ignore(
         chain_tracked_set_id
     };
 
+    // CR 706.3b + CR 608.2c: bind every outstanding row to the frame's
+    // captured input before a branch can suspend and park the table again.
+    // The legacy fallback above restores chain state but cannot supply a
+    // missing operand for a saved row.
+    for row in &mut results_table {
+        bind_row_input(&mut row.effect, chain_tracked_set_id);
+    }
+
     // Clear any resolving keep choice so a re-suspension below is unambiguous
     // for `super::waits_for_resolution_choice`, mirroring `resume_after_keep`.
     if matches!(state.waiting_for, WaitingFor::DieKeepChoice { .. }) {
@@ -928,15 +936,13 @@ pub(crate) fn resume_after_ignore(
         // CR 706.3a: Find the matching result branch and resolve its effect.
         // Each die consults the same table independently.
         if let Some(branch) = results_table
-            .iter_mut()
+            .iter()
             .find(|b| actual >= b.min && actual <= b.max)
         {
             // CR 608.2c: Branch bodies are full `AbilityDefinition`s (player_scope,
             // sub_abilities, conditions, etc.). `ResolvedAbility::new` with only the
             // effect drops `player_scope`, so "each opponent loses N life" on a d20
             // table (Herald of Hadar) incorrectly hit the controller (#2026).
-            // Saved frames predating proposal-time capture have no authoritative input.
-            bind_row_input(&mut branch.effect, None);
             let mut sub = build_resolved_from_def_with_targets_and_chain_root(
                 &branch.effect,
                 source_id,
