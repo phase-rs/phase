@@ -68,6 +68,7 @@ use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
 use super::combat::AttackTarget;
+use super::combat_damage::normal_assignment_total;
 use super::derived_views::{family_of, payload_seat, UnboundedFamily};
 use super::dungeon::DungeonId;
 use super::engine::{
@@ -2878,7 +2879,7 @@ fn damage_assignment_projection(
             available: *total_damage,
         });
     }
-    let mut modes: Vec<_> = assignment_modes
+    let modes = assignment_modes
         .iter()
         .map(|mode| match mode {
             CombatDamageAssignmentMode::Normal => InteractionDamageAssignmentMode::Normal,
@@ -2887,12 +2888,9 @@ fn damage_assignment_projection(
             }
         })
         .collect();
-    if !modes.contains(&InteractionDamageAssignmentMode::Normal) {
-        modes.insert(0, InteractionDamageAssignmentMode::Normal);
-    }
     Ok(Some(DamageAssignmentProjection {
         candidates,
-        total: *total_damage,
+        total: normal_assignment_total(*total_damage, blockers, *trample),
         modes,
         blocker_count: blockers.len(),
         has_trample_target,
@@ -9426,7 +9424,10 @@ fn opportunity_for_slot(
                         minimum: projection.total,
                         maximum: Some(projection.total),
                         aggregate: Some(0),
-                        confirmable: false,
+                        confirmable: projection.total == 0
+                            && projection
+                                .modes
+                                .contains(&InteractionDamageAssignmentMode::Normal),
                     },
                 },
                 InteractionAvailability::InputRequired,
