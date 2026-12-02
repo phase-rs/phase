@@ -2475,6 +2475,7 @@ export class WebSocketAdapter implements EngineAdapter {
         return;
       }
       socket = await openPhaseSocket(this.serverUrl, {
+        requireFull: true,
         socketFactory: this.nativeSocketOptions()?.socketFactory,
         signal: this.disposeAbort.signal,
         // A lease that arrives after this adapter degraded is closed and not offered.

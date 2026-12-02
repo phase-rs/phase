@@ -404,6 +404,7 @@ fn legacy_willie_planeswalker_only_restriction_snapshots_selected_player() {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         }],
     );
     for _ in 0..24 {
@@ -606,6 +607,7 @@ fn willie_damaged_opponent_announces_the_optional_draw() {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             }],
         );
 
@@ -695,6 +697,7 @@ fn willie_damaged_opponent_announces_the_optional_draw() {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             }],
         );
 
