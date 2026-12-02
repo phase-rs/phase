@@ -3033,16 +3033,22 @@ function handleServerHostMessage(
     const data = msg.data as { message: string; code?: string };
     // These reducer errors are specific to Remove. A refused removal has
     // no slot publication, so retire its index without shifting bindings.
-    const removalRefused = data.message === "Seat mutation failed: SeatClaimed"
-      || data.message === "Seat mutation failed: BelowFormatMin";
-    // Another connection has taken over this room, so the server refuses every
-    // mutation sent here. None of these removals may explain a later snapshot.
-    const socketSuperseded = data.message === "This socket's game session identity is no longer current";
-    if (removalRefused || socketSuperseded) {
+    if (data.message === "Seat mutation failed: SeatClaimed"
+      || data.message === "Seat mutation failed: BelowFormatMin") {
       const room = get().hostSession;
-      const refused = room?.sleeveRemovals?.splice(0, socketSuperseded ? Infinity : 1);
-      if (room?.sleeveRemovals && refused?.length) {
+      if (room?.sleeveRemovals?.shift() !== undefined) {
         if (!room.sleeveRemovals.length) stopSeatRemovalRecovery(held);
+        if (held.session) saveWsSession({ ...held.session, hostSession: room }, held.session);
+        set({ hostSession: room });
+      }
+    } else if (data.message === "This socket's game session identity is no longer current") {
+      // Another tab holds this room and may have moved its seats, so this tab
+      // can't tell which AI its images belong to. Use the public sleeves.
+      const room = get().hostSession;
+      if (room?.aiSleeves || room?.sleeveRemovals) {
+        delete room.aiSleeves;
+        delete room.sleeveRemovals;
+        stopSeatRemovalRecovery(held);
         if (held.session) saveWsSession({ ...held.session, hostSession: room }, held.session);
         set({ hostSession: room });
       }

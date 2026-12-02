@@ -2097,7 +2097,7 @@ describe("multiplayerStore", () => {
       expect(gameBindings()).toEqual({ 1: [unaffected] });
     });
 
-    it("drops AI images on reload when another tab changed the lobby and this tab's removals were refused", async () => {
+    it.each(["lobby", "started game"])("drops AI images after another tab changed the seats and this tab reloads into the %s", async (resumed) => {
       await createServerRoom(hostingSettings({
         formatConfig: { ...FORMAT_DEFAULTS.Commander, max_players: 5 },
       }));
@@ -2120,9 +2120,12 @@ describe("multiplayerStore", () => {
         useMultiplayerStore.setState({ hostSession: savedRoom!.hostSession!, playerSlots: [] });
         await vi.advanceTimersByTimeAsync(1_000);
         expect(JSON.parse(socketMocks.send.mock.lastCall![0] as string)).toMatchObject({ type: "Reconnect" });
-        emitServerMessage("GameCreated", created);
         // The other tab removed the first AI, so its identical neighbor moved into seat 1.
-        emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), waiting(2), waiting(3)] });
+        // A reconnect into a started game sends no slots.
+        if (resumed === "lobby") {
+          emitServerMessage("GameCreated", created);
+          emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), waiting(2), waiting(3)] });
+        }
         emitServerMessage("GameStarted", {});
       } finally {
         vi.useRealTimers();
